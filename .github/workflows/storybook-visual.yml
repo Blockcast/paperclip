@@ -55,7 +55,7 @@ jobs:
           cache: pnpm
 
       - name: Set up GHA-backed sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
