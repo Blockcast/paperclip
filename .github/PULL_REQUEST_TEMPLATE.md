@@ -42,8 +42,9 @@
 ## Verification
 
 <!--
-  How can a reviewer confirm this works? Include test commands, manual
-  steps, or both. For UI changes, include before/after screenshots.
+  Testing evidence: the commands you ran and their results, or the CI run
+  that shows them. "CI passes" alone is not evidence. Add manual steps a
+  reviewer can repeat. For UI changes, include before/after screenshots.
 -->
 
 -
@@ -51,13 +52,25 @@
 ## Risks
 
 <!--
-  What could go wrong? Mention migration safety, breaking changes,
-  behavioral shifts, or "Low risk" if genuinely minor.
+  What could break and how widely: docs-only, one component, or the prod
+  data path. Say Low, Medium or High. Mention migration safety, breaking
+  changes and behavioral shifts.
 -->
 
 -
 
 > For core feature work, check [`ROADMAP.md`](ROADMAP.md) first and discuss it in `#dev` before opening the PR. Feature PRs that overlap with planned core work may need to be redirected — check the roadmap first. See `CONTRIBUTING.md`.
+
+## How to revert
+
+<!--
+  The one step that undoes this: revert the commits this PR lands (the
+  merge queue rebases, so there is no merge commit), roll back an image
+  pin, or flip a flag. Name anything a revert does not undo (migrations,
+  published artifacts, external state).
+-->
+
+-
 
 ## Model Used
 

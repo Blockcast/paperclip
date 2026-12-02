@@ -650,6 +650,13 @@ re-derive it or re-file it as a fresh misattribution report:
 - Use company selection context for company-scoped pages
 - Surface failures clearly; do not silently ignore API errors
 
+## Before you open a PR
+
+1. Run the checks for what you touched (`pnpm test` at minimum; `pnpm -r typecheck`, `pnpm test:run` and `pnpm build` for broad changes; per-area checks are in `REVIEW.md`) and paste the commands and their results into the PR's **Verification** section.
+2. Review your own diff in a fresh context before opening or updating the PR: run the code-review skill at medium effort on the diff (or have a fresh subagent review it) and fix what it marks Important. Run the security-review skill when the change touches auth, secrets, CI workflows, network-facing input or shell/SQL construction.
+3. Fill in **Risks** and **How to revert**. Keep the PR small enough to review and revert as one unit.
+4. Read `REVIEW.md`; it says what reviewers check here.
+
 ## 11. Pull Request Requirements
 
 When creating a pull request (via `gh pr create` or any other method), you **must** read and fill in every section of [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Do not craft ad-hoc PR bodies — use the template as the structure for your PR description. Required sections:
