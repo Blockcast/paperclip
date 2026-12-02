@@ -123,15 +123,17 @@ pnpm-workspace.yaml @kkroo
 
 # Agent-policy files and shared actions (owner decision 2026-12-02). Org ruleset
 # "Human review: agent-policy files and shared actions" needs an approval from
-# @Blockcast/ci-policy-reviewers before a change to these paths merges; these
-# lines request that review. Keep them last: the last matching line wins.
-REVIEW.md @Blockcast/ci-policy-reviewers
-CLAUDE.md @Blockcast/ci-policy-reviewers
-CLAUDE.local.md @Blockcast/ci-policy-reviewers
-AGENTS.md @Blockcast/ci-policy-reviewers
-/.claude/ @Blockcast/ci-policy-reviewers
-/.mcp.json @Blockcast/ci-policy-reviewers
-/.github/actions/ @Blockcast/ci-policy-reviewers
-/CODEOWNERS @Blockcast/ci-policy-reviewers
-/.github/CODEOWNERS @Blockcast/ci-policy-reviewers
-/docs/CODEOWNERS @Blockcast/ci-policy-reviewers
+# Team ci-policy-reviewers (kkroo only) before a change to these paths merges.
+# These lines name the human, not the team: scripts/land-clean-prs.mjs matches
+# owners against approvals by login, so a team owner would hold the PR for good.
+# Keep them last: the last matching line wins.
+REVIEW.md @kkroo
+CLAUDE.md @kkroo
+CLAUDE.local.md @kkroo
+AGENTS.md @kkroo
+/.claude/ @kkroo
+/.mcp.json @kkroo
+/.github/actions/ @kkroo
+/CODEOWNERS @kkroo
+/.github/CODEOWNERS @kkroo
+/docs/CODEOWNERS @kkroo
