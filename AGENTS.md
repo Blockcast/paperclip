@@ -652,7 +652,7 @@ re-derive it or re-file it as a fresh misattribution report:
 
 ## Before you open a PR
 
-1. Run the checks for what you touched (`pnpm test` at minimum; `pnpm -r typecheck`, `pnpm test:run` and `pnpm build` for broad changes; per-area checks are in `REVIEW.md`) and paste the commands and their results into the PR's **Verification** section.
+1. Run the §7 checks for what you touched (the full `pnpm -r typecheck`, `pnpm test:run` and `pnpm build` before a PR-ready hand-off; per-area commands are in `REVIEW.md`) and paste the commands and their results into the PR's **Verification** section.
 2. Review your own diff in a fresh context before opening or updating the PR: run the code-review skill at medium effort on the diff (or have a fresh subagent review it) and fix what it marks Important. Run the security-review skill when the change touches auth, secrets, CI workflows, network-facing input or shell/SQL construction.
 3. Fill in **Risks** and **How to revert**. Keep the PR small enough to review and revert as one unit.
 4. Read `REVIEW.md`; it says what reviewers check here.
