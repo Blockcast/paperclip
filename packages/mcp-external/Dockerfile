@@ -16,7 +16,7 @@
 # secret): PAPERCLIP_BASE_URL (or PAPERCLIP_API_URL), optional PAPERCLIP_API_KEY,
 # PAPERCLIP_COMPANY_ID. Listens on MCP_HOST:MCP_PORT (default 0.0.0.0:9011) /mcp.
 
-ARG BASE=harbor.blockcast.net/paperclip/node:lts-trixie-slim
+ARG BASE=harbor.blockcast.net/docker-hub/library/node:24-trixie-slim
 
 # ---- build: compile dist/http.js (needs devDeps: typescript, @types/node) ----
 FROM ${BASE} AS build
@@ -37,8 +37,8 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY packages/mcp-external/package.json ./package.json
 COPY --from=build /build/packages/mcp-external/dist ./dist
-# Upgrade Debian packages at build time: the harbor `node:lts-trixie-slim`
-# mirror lags security point releases (BLO-51885: perl-base 5.40.1-6 shipped
+# Upgrade Debian packages at build time: the node base image lags
+# security point releases (BLO-51885: perl-base 5.40.1-6 shipped
 # with three Criticals fixed in 5.40.1-6+deb13u1). Then delete npm/npx — the
 # entrypoint is plain `node`, and npm's bundled `tar` was a Critical of its own.
 RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
