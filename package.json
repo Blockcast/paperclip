@@ -233,6 +233,7 @@
       "picomatch": "^4.0.4",
       "@anthropic-ai/sdk": ">=0.91.1",
       "brace-expansion": "5.0.12",
+      "cross-spawn": "^7.1.2",
       "@tootallnate/once": "^2.0.1",
       "form-data": ">=4.0.6",
       "@babel/core": ">=7.29.7 <8",
