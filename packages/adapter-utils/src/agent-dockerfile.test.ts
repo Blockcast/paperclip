@@ -493,9 +493,9 @@ describe("paperclip agent Dockerfile", () => {
   });
 
   it("pins and smoke tests a local headless screenshot browser", () => {
-    expect(dockerfileToolchain).toContain("ARG CHROME_HEADLESS_SHELL_VERSION=151.0.7922.71");
+    expect(dockerfileToolchain).toContain("ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.107");
     expect(dockerfileToolchain).toContain(
-      "ARG CHROME_HEADLESS_SHELL_SHA256=7dd9d23b46fa7a9bfa26f1af96f413e0514c32698f6a43a57e1ade48d88a6578",
+      "ARG CHROME_HEADLESS_SHELL_SHA256=a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af",
     );
     expect(dockerfileToolchain).toContain("sha256sum -c -");
     expect(dockerfileToolchain).toContain("/usr/local/bin/google-chrome");
