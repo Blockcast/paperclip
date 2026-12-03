@@ -4,11 +4,11 @@
 # upstream base image changes.
 # Per-commit server images add vendored adapters and /app on top.
 
-# Mirrored from docker.io/library/node:lts-trixie-slim to avoid Docker Hub
-# anonymous rate limits on self-hosted BuildKit runners. CI resolves this tag
-# to a digest before deriving the runtime tag so Node/Debian security updates
-# produce a new immutable runtime automatically.
-ARG RUNTIME_BASE_IMAGE=harbor.blockcast.net/paperclip/node:lts-trixie-slim
+# Harbor proxy cache of docker.io/library/node: no Docker Hub anonymous rate
+# limits on self-hosted BuildKit runners, and it follows upstream. 24, not lts:
+# lts is Node 26, which ships no corepack, and `corepack enable` below needs it.
+# CI resolves this tag to a digest, so Node/Debian updates roll the runtime.
+ARG RUNTIME_BASE_IMAGE=harbor.blockcast.net/docker-hub/library/node:24-trixie-slim
 FROM ${RUNTIME_BASE_IMAGE}
 
 ARG USER_UID=1000
@@ -19,7 +19,7 @@ ARG USER_GID=1000
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
   && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 
-# `apt-get upgrade` because the harbor node mirror lags Debian point/security
+# `apt-get upgrade` because the node base image lags Debian point/security
 # releases, so packages inherited from the base stay vulnerable even on a fresh
 # runtime build (BLO-54733: libbrotli1, libsqlite3-0, libpcre2-8-0, apt; same
 # cause as BLO-51885).

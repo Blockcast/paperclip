@@ -352,7 +352,7 @@ jobs:
         id: runtime
         run: |
           set -euo pipefail
-          base_ref="harbor.blockcast.net/paperclip/node:lts-trixie-slim"
+          base_ref="harbor.blockcast.net/docker-hub/library/node:24-trixie-slim"
           base_digest=""
           for attempt in 1 2 3 4 5; do
             if base_digest="$(docker buildx imagetools inspect "$base_ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')" \

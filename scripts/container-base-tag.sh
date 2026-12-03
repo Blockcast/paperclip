@@ -17,7 +17,7 @@ sha256_digest() {
 
 case "${1:-}" in
   runtime)
-    runtime_base_image="${2:-harbor.blockcast.net/paperclip/node:lts-trixie-slim}"
+    runtime_base_image="${2:-harbor.blockcast.net/docker-hub/library/node:24-trixie-slim}"
     digest="$({
       printf 'paperclip-container-base-tag-v1\n'
       printf 'label=runtime\n'

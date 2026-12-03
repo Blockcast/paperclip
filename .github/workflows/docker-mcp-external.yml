@@ -109,7 +109,7 @@ jobs:
         id: base
         run: |
           set -euo pipefail
-          resolved="$(scripts/resolve-base-digest.sh 'harbor.blockcast.net/paperclip/node:lts-trixie-slim')"
+          resolved="$(scripts/resolve-base-digest.sh 'harbor.blockcast.net/docker-hub/library/node:24-trixie-slim')"
           echo "image=${resolved}" >> "$GITHUB_OUTPUT"
           echo "Base pinned to ${resolved}"
 

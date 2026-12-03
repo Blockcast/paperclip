@@ -144,7 +144,7 @@ RUN set -eux; \
   ldconfig -p | grep -q amt_protocol; \
   test -f /usr/local/include/amt_protocol.h
 
-# Python dev headers (node:lts-trixie-slim ships python3 but no -dev/venv)
+# Python dev headers (the runtime image installs python3 but no -dev/venv)
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3-pip python3-venv python3-dev \
   && rm -rf /var/lib/apt/lists/*

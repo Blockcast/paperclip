@@ -505,7 +505,7 @@ describe("paperclip agent Dockerfile", () => {
   it("derives stable image tags from their declared inputs", () => {
     const script = path.join(repoRoot, "scripts/container-base-tag.sh");
     const tagScript = readFileSync(script, "utf8");
-    const runtimeBaseImage = `harbor.blockcast.net/paperclip/node@sha256:${"c".repeat(64)}`;
+    const runtimeBaseImage = `harbor.blockcast.net/docker-hub/library/node@sha256:${"c".repeat(64)}`;
     const runtimeTagFor = (base: string, aptEpoch: string) =>
       execFileSync("bash", [script, "runtime", base], {
         cwd: repoRoot,
@@ -513,7 +513,7 @@ describe("paperclip agent Dockerfile", () => {
         env: { ...process.env, APT_EPOCH: aptEpoch },
       }).trim();
     const runtimeTag = runtimeTagFor(runtimeBaseImage, "2026-W48");
-    const changedRuntimeBaseTag = runtimeTagFor(`harbor.blockcast.net/paperclip/node@sha256:${"d".repeat(64)}`, "2026-W48");
+    const changedRuntimeBaseTag = runtimeTagFor(`harbor.blockcast.net/docker-hub/library/node@sha256:${"d".repeat(64)}`, "2026-W48");
     // BLO-58805: a new ISO week must roll the tag so Debian security fixes land.
     const changedAptEpochTag = runtimeTagFor(runtimeBaseImage, "2026-W49");
     const runtimeImage = `harbor.blockcast.net/paperclip/paperclip-runtime:${runtimeTag}`;

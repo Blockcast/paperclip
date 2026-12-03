@@ -86,7 +86,7 @@ const FAILS = "echo 'dial tcp: connection refused' >&2; exit 1";
 
 test("strip_tag drops a tag but never a registry port", () => {
   assert.equal(stripTag("node:22-alpine"), "node");
-  assert.equal(stripTag("harbor.blockcast.net/paperclip/node:lts-trixie-slim"), "harbor.blockcast.net/paperclip/node");
+  assert.equal(stripTag("harbor.blockcast.net/docker-hub/library/node:24-trixie-slim"), "harbor.blockcast.net/docker-hub/library/node");
   assert.equal(stripTag("mcr.microsoft.com/playwright:v1.49.1-jammy"), "mcr.microsoft.com/playwright");
   // The case the inline `${ref%:*}` copies get wrong.
   assert.equal(stripTag("host:5000/img:tag"), "host:5000/img");
