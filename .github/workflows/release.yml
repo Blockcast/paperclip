@@ -69,7 +69,7 @@ jobs:
           cache: pnpm
 
       - name: Set up GHA-backed sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Validate release package manifest
         run: node ./scripts/release-package-map.mjs check
@@ -130,7 +130,7 @@ jobs:
           cache: pnpm
 
       - name: Set up GHA-backed sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Validate release package manifest
         run: node ./scripts/release-package-map.mjs check
@@ -176,7 +176,7 @@ jobs:
           cache: pnpm
 
       - name: Set up GHA-backed sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
