@@ -111,7 +111,7 @@ jobs:
             --output /tmp/shard-${{ matrix.shard_index }}.json
 
       - name: Upload measured durations
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shard-durations-${{ matrix.shard_index }}
           path: /tmp/shard-${{ matrix.shard_index }}.json
