@@ -368,12 +368,12 @@ const EMITTED_BUCKET_RE = new RegExp(
 // (2026-12-06), in EMITTED_BUCKET_RE's emitted form. The heading word follows
 // the `#` run directly, so `Answered Suggestions (N)` is not a Suggestions heading.
 const EMITTED_SUGGESTIONS_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}` +
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}[^\w\n]*` +
     String.raw`Suggestions[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
   "gi",
 );
 const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}` +
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}[^\w\n]*` +
     String.raw`(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
   "gi",
 );
@@ -806,6 +806,40 @@ export function reportedSuggestionCount(body) {
  * Items a review lists under `Pre-existing Issues (N)` and `Missed Earlier (N)`.
  * Ally lists them once and never in the block, so only the prose can say.
  */
+/** Ally's carry-forward marker (live charter, 2026-12-06), read like the other emitted lines. */
+const CARRY_FORWARD_LINE_RE = /(?:^|\n)[ \t]{0,3}_Suggestions carry forward \(2026-12-06\)\._[ \t]*(?=\n|$)/;
+
+/** Whether a review carries the marker outside any fenced block, after CRLF normalisation. */
+export function hasSuggestionsCarryForward(body) {
+  return CARRY_FORWARD_LINE_RE.test(withoutFencedSpans(reviewText(body)));
+}
+
+/**
+ * The `file` of every bullet listed under `Pre-existing Issues (N)` or
+ * `Missed Earlier (N)`, read from its first backticked `path:line`. Fenced spans
+ * are ignored. An item with no such token is returned as `null`, which callers
+ * treat as "cannot be matched", so it fails closed.
+ */
+export function listedFollowUpFiles(body) {
+  const files = [];
+  let inSection = false;
+  for (const line of withoutFencedSpans(reviewText(body)).split("\n")) {
+    if (/^ {0,3}#{1,6}[ \t]/.test(line)) {
+      inSection = /^ {0,3}#{1,6}[ \t]*[*_]{0,3}[^\w\n]*(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)\b/i.test(line);
+      continue;
+    }
+    if (!inSection || !/^ {0,3}[-*][ \t]/.test(line)) continue;
+    const token = line.match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
+    files.push(token ? token[1].split("/").pop() : null);
+  }
+  return files;
+}
+
+/** Fence-stripped, CRLF-normalised text of a comment, for line matching. */
+export function emittedText(body) {
+  return withoutFencedSpans(reviewText(body));
+}
+
 export function listedFollowUpCount(body) {
   return emittedHeadingTotal(body, EMITTED_FOLLOW_UP_SECTION_RE);
 }

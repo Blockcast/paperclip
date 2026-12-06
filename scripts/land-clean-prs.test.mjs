@@ -488,10 +488,13 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
         timeline,
       });
     assert.equal(classify(laterListing([comment("2026-09-13T05:00:00Z")])).action, "follow-ups-missing");
+    const all = (at) => ({ ...comment(at), body: "Review follow-ups: BLO-61272 (lexer.go:238); BLO-61300 (a.mjs:9, b.mjs:3)" });
+    // The 07:00 line names only lexer.go, so the two later items are still uncovered.
     assert.equal(
       classify(laterListing([comment("2026-09-13T05:00:00Z"), comment("2026-09-13T07:00:00Z")])).action,
-      "enqueue",
+      "follow-ups-missing",
     );
+    assert.equal(classify(laterListing([all("2026-09-13T07:00:00Z")])).action, "enqueue");
   });
 
   it("reads Pre-existing items Ally posted as an issue comment (head-advanced or supplementary pass)", () => {
@@ -532,9 +535,51 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       created_at: "2026-09-13T07:00:00Z",
       user: { login: "allyblockcast[bot]" },
       author_association: "NONE",
-      body: "Review follow-ups: parser.go:309 fixed in 3bf13ef6",
+      body: "Review follow-ups: lexer.go:238 fixed in 3bf13ef6",
     };
     assert.equal(classify(listedEarlier({ timeline: [fixedOnly] })).action, "enqueue");
+  });
+
+  it("does not clear a follow-up hold on a line that names no listed file, opens with none, or sits in a fence", () => {
+    const at = "2026-09-13T07:00:00Z";
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    for (const body of [
+      "Review follow-ups: BLO-1",
+      "Review follow-ups: none, unrelated to BLO-1 (lexer.go:238)",
+      "```\nReview follow-ups: BLO-61272 (lexer.go:238)\n```",
+    ]) {
+      const row = classify(listedEarlier({ timeline: [{ event: "commented", created_at: at, body, ...by }] }));
+      assert.equal(row.action, "follow-ups-missing", body);
+    }
+  });
+
+  it("reads a decorated Suggestions heading and a CRLF carry-forward marker", () => {
+    const decorated = blockBody(HEAD).replace('"suggestions":0', '"suggestions":0').concat("\n\n### 💡 Suggestions (2)\n- `x.go:1` — y");
+    assert.equal(classify({ reviews: [review({ body: decorated })] }).action, "suggestions-open");
+    const crlf = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] }).replace(/\n/g, "\r\n");
+    const row = classify({
+      reviews: [
+        review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(OTHER, { suggestions: 1 }) }),
+        review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: crlf }),
+      ],
+    });
+    assert.equal(row.action, "enqueue");
+  });
+
+  it("holds when an Ally pass posted after the newest review lists Suggestions, marker or not", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const laterPass = {
+      event: "commented",
+      created_at: "2026-09-13T06:30:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `Head advanced during this review.\n\n${blockBody(OTHER, { suggestions: 2 })}`,
+    };
+    const row = classify({
+      reviews: [review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried })],
+      timeline: [laterPass],
+    });
+    assert.equal(row.action, "suggestions-open");
   });
 
   it("keeps an unreadable verdict block fail-closed", () => {

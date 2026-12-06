@@ -184,7 +184,7 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
   - **Earlier Suggestions are re-checked every round** (owner rule 2026-12-06: a PR lands only at Ally 0/0/0). Collect every `### Suggestions (N)` bullet from every Ally body on the PR, pre-rule ones included, and give each one outcome:
     - fixed (listed under `### Answered Suggestions (N)` as `fixed: <file:line>`);
     - answered, when a PR comment shows it is wrong: its cost cannot happen (a refuter answers REFUTED), the change would break a consumer the comment cites (`FIX_SAFE: no` with that evidence), the code is vendored or generated and unpatched, or it is only style;
-    - waived by a human with write access in a PR comment such as `Waive foo.go:88: <reason>` (agreement or a bare "accept" is not a waiver; a deferral such as "out of scope" or "follow-up filed" is never an answer);
+    - waived by a human with write access in a PR comment such as `Waive foo.go:88: <reason>` (agreement or a bare "accept" is not a waiver; a deferral such as "out of scope", "follow-up filed" or a `Review follow-ups:` line is never an answer);
     - withdrawn (a refuter shows it was wrong);
     - or still open: repeated under `### Suggestions (N)`, counted in `findings.suggestions`, outside the cap of 3.
     Answered, waived and withdrawn ones go under `### Answered Suggestions (N)`, which is never counted. From round 4, raise none of the 3 capped new Suggestions; `Unconfirmed:`, `Unverified:` and skipped-lens items are still raised.
@@ -192,6 +192,7 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
   - From round 4 with a finding still open, the body adds `### Convergence`, asking the author to re-evaluate the approach.
 
 <!-- bundle-anchor: Answered Suggestions (N) -->
+<!-- bundle-anchor: _Suggestions carry forward (2026-12-06)._ -->
 
 ### Step 4 — Aggregate
 
