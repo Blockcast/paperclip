@@ -84,8 +84,11 @@ import {
   hasBlockingFindings,
   hasBlockingVerdict,
   hasStillPresentDisposition,
+  emittedText,
+  hasSuggestionsCarryForward,
   isAllyAppLogin,
   listedFollowUpCount,
+  listedFollowUpFiles,
   reportedSuggestionCount,
 } from "./check-ally-review-consistency.mjs";
 // The SAME helper the Ally review-consistency guard adopted for this exact
@@ -646,8 +649,6 @@ export function attestingAppReviews(reviews, headSha) {
  */
 const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
 
-/** Ally's marker that a review re-checked every earlier Suggestion (live bundle, 2026-12-06). */
-const SUGGESTIONS_CARRY_FORWARD_RE = /(?:^|\n)[ \t]{0,3}_Suggestions carry forward \(2026-12-06\)\._[ \t]*(?=\n|$)/;
 
 /** Who may post the follow-ups line: the App, or a member/collaborator. The repo is public. */
 const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -659,14 +660,19 @@ const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"
  * Comments come from the `--paginate`d timeline `fetchOpenPrs` already reads
  * for the ejection rule, so this costs no call of its own.
  */
-function namesReviewFollowUps(pr, since) {
-  return (Array.isArray(pr?.timeline) ? pr.timeline : []).some(
-    (event) =>
-      event?.event === "commented" &&
-      (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)) &&
-      (Date.parse(event?.created_at ?? "") || 0) >= since &&
-      REVIEW_FOLLOW_UPS_RE.test(String(event?.body ?? "")),
-  );
+function namesReviewFollowUps(pr, since, files = []) {
+  const lines = (Array.isArray(pr?.timeline) ? pr.timeline : [])
+    .filter(
+      (event) =>
+        event?.event === "commented" &&
+        (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)) &&
+        (Date.parse(event?.created_at ?? "") || 0) >= since,
+    )
+    .flatMap((event) => emittedText(event?.body).split("\n"))
+    .filter((line) => REVIEW_FOLLOW_UPS_RE.test(line) && !/Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line));
+  if (lines.length === 0) return false;
+  // Every listed item must be named by file on a line that also names its BLO- issue or fixing commit.
+  return files.every((file) => file !== null && lines.some((line) => line.includes(file)));
 }
 
 /**
@@ -742,9 +748,20 @@ export function allyVerdictAtHead(pr) {
     };
   }
 
+  const newestAt = Date.parse(newest?.submitted_at ?? "") || 0;
   const earlier = [...operative, ...allyComments].filter((review) => review !== newest);
-  const earlierSuggested = earlier.some((review) => (reportedSuggestionCount(review?.body) ?? 1) > 0);
-  if (earlierSuggested && !SUGGESTIONS_CARRY_FORWARD_RE.test(String(newest.body ?? ""))) {
+  const atOrAfter = (review) => (Date.parse(review?.submitted_at ?? "") || 0) >= newestAt;
+  const lists = (review) => (reportedSuggestionCount(review?.body) ?? 1) > 0;
+  const later = earlier.find((review) => atOrAfter(review) && lists(review));
+  if (later) {
+    return {
+      verdict: "suggestions-open",
+      review: newest,
+      detail: `Ally pass ${later.id}, posted at or after review ${newest.id}, lists Suggestions`,
+    };
+  }
+  const earlierSuggested = earlier.some((review) => !atOrAfter(review) && lists(review));
+  if (earlierSuggested && !hasSuggestionsCarryForward(newest.body)) {
     return {
       verdict: "suggestions-open",
       review: newest,
@@ -756,7 +773,8 @@ export function allyVerdictAtHead(pr) {
 
   const listing = [...operative, ...allyComments].filter((review) => listedFollowUpCount(review?.body) > 0);
   const listedAt = Math.max(0, ...listing.map((review) => Date.parse(review?.submitted_at ?? "") || 0));
-  if (listing.length > 0 && !namesReviewFollowUps(pr, listedAt)) {
+  const listedFiles = listing.flatMap((review) => listedFollowUpFiles(review?.body));
+  if (listing.length > 0 && !namesReviewFollowUps(pr, listedAt, listedFiles)) {
     return {
       verdict: "follow-ups-missing",
       review: newest,
@@ -2417,14 +2435,16 @@ const ALLY_RULE_REMEDY = new Map([
     "PRs land only at Ally 0/0/0. Fix each open Suggestion, or answer it on this PR with a " +
       "reason, then push a commit (an empty commit is enough). Ally never reviews the same head " +
       "twice, and a `paperclip:review-request` at an already-reviewed head is dropped, so an " +
-      "answer is re-checked only in Ally's review of a new head.\n\n",
+      "answer is re-checked only in Ally's review of a new head. A `Review follow-ups:` line " +
+      "does not answer a Suggestion.\n\n",
   ],
   [
     "review:follow-ups-missing",
     "An Ally review on this PR lists Pre-existing Issues or Missed Earlier items. File a " +
       "Paperclip follow-up for each, then, after the newest Ally review that lists them, post " +
-      "one comment with a line that starts `Review follow-ups:` and names them, for example " +
-      "`Review follow-ups: BLO-<n> (file:line)`.\n\n",
+      "one comment with a line that starts `Review follow-ups:` and names each item by file " +
+      "with its issue or fixing commit, for example " +
+      "`Review follow-ups: BLO-<n> (file.go:12); other.go:40 fixed in <sha>`.\n\n",
   ],
 ]);
 
@@ -2475,7 +2495,11 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
   return commentOnce(
     repo,
     number,
-    statedHoldMarker(reason),
+    statedHoldMarker(
+      ALLY_RULE_REMEDY.has(reason)
+        ? `${reason}-${(String(detail ?? "").match(/\d{6,}/g) ?? []).join("-")}`
+        : reason,
+    ),
     `The landing routine is not enqueuing this PR: \`${reason}\`.\n\n` +
       `This head last reported ${age} ago, so the reason has stopped being a wait and is ` +
       `stated here rather than left in the routine's receipt. Clear it, or say on this PR why ` +
