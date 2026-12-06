@@ -644,7 +644,7 @@ export function attestingAppReviews(reviews, headSha) {
  * A line opening `Review follow-ups:` that names at least one BLO- issue. No `m`
  * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
  */
-const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*\bBLO-\d+/i;
+const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
 
 /** Ally's marker that a review re-checked every earlier Suggestion (live bundle, 2026-12-06). */
 const SUGGESTIONS_CARRY_FORWARD_RE = /(?:^|\n)[ \t]{0,3}_Suggestions carry forward \(2026-12-06\)\._[ \t]*(?=\n|$)/;
@@ -712,6 +712,23 @@ export function allyVerdictAtHead(pr) {
     hasStillPresentDisposition(newest.body)
   ) {
     return { verdict: "blocking", review: newest };
+  }
+
+  // A concurrent Ally run posts its pass at this head as a `_Supplementary pass`
+  // issue comment; its findings count exactly like the review object's.
+  const head = lower(pr?.headRefOid);
+  for (const pass of allyComments.filter((comment) => canonicalReviewHead(comment.body) === head)) {
+    if (hasBlockingVerdict(pass.body) || hasBlockingFindings(pass.body) || hasStillPresentDisposition(pass.body)) {
+      return { verdict: "blocking", review: newest, detail: `Ally comment ${pass.id} at this head reports a blocking finding` };
+    }
+    const passSuggestions = reportedSuggestionCount(pass.body);
+    if (passSuggestions !== 0) {
+      return {
+        verdict: "suggestions-open",
+        review: newest,
+        detail: `Suggestions (${passSuggestions ?? "unreadable"}) in Ally comment ${pass.id} at this head`,
+      };
+    }
   }
 
   // `null` is an unreadable block: `canonicalReviewHead` already refuses such a

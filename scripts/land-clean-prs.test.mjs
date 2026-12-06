@@ -513,6 +513,30 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.notEqual(row.action, "enqueue");
   });
 
+  it("holds on Suggestions a concurrent Ally run posted as a supplementary comment at this head", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const supplementary = {
+      event: "commented",
+      created_at: "2026-09-13T06:10:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `_Supplementary pass_\n\n${blockBody(HEAD, { suggestions: 1 })}`,
+    };
+    const row = classify({ reviews: [review({ body: carried })], timeline: [supplementary] });
+    assert.equal(row.action, "suggestions-open");
+  });
+
+  it("accepts a follow-ups line that cites only fixing commits", () => {
+    const fixedOnly = {
+      event: "commented",
+      created_at: "2026-09-13T07:00:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: "Review follow-ups: parser.go:309 fixed in 3bf13ef6",
+    };
+    assert.equal(classify(listedEarlier({ timeline: [fixedOnly] })).action, "enqueue");
+  });
+
   it("keeps an unreadable verdict block fail-closed", () => {
     // `canonicalReviewHead` refuses an unreadable block as an attestation, so
     // the review cannot clear this head even though its prose reads 0/0/0.

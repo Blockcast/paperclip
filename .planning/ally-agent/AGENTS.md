@@ -181,7 +181,13 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
   - Re-reviews cover only the delta since the last reviewed head.
   - A new non-Critical finding on lines that were unchanged since then is not raised.
   - Retired findings are never re-raised.
-  - **Earlier Suggestions are re-checked every round** (owner rule 2026-12-06: a PR lands only at Ally 0/0/0). Each one is fixed (drop it); answered (a PR comment shows it is wrong: its cost cannot happen at `HEAD_SHA`, the change would break a consumer, the code is vendored or generated, or it is style that is dropped anyway; checked with a refuter like an author rebuttal; a deferral such as "out of scope" or "follow-up filed" is never an answer unless a human owner accepts it in a PR comment); withdrawn (a refuter shows it was wrong); or still open, repeated under `### Suggestions (N)`, counted in `findings.suggestions`, outside the cap of 3. Answered and withdrawn ones go under `### Answered Suggestions (N)`, which is never counted. From round 4, raise no new Suggestion.
+  - **Earlier Suggestions are re-checked every round** (owner rule 2026-12-06: a PR lands only at Ally 0/0/0). Collect every `### Suggestions (N)` bullet from every Ally body on the PR, pre-rule ones included, and give each one outcome:
+    - fixed (listed under `### Answered Suggestions (N)` as `fixed: <file:line>`);
+    - answered, when a PR comment shows it is wrong: its cost cannot happen (a refuter answers REFUTED), the change would break a consumer the comment cites (`FIX_SAFE: no` with that evidence), the code is vendored or generated and unpatched, or it is only style;
+    - waived by a human with write access in a PR comment such as `Waive foo.go:88: <reason>` (agreement or a bare "accept" is not a waiver; a deferral such as "out of scope" or "follow-up filed" is never an answer);
+    - withdrawn (a refuter shows it was wrong);
+    - or still open: repeated under `### Suggestions (N)`, counted in `findings.suggestions`, outside the cap of 3.
+    Answered, waived and withdrawn ones go under `### Answered Suggestions (N)`, which is never counted. From round 4, raise none of the 3 capped new Suggestions; `Unconfirmed:`, `Unverified:` and skipped-lens items are still raised.
   - Every review carries `_Suggestions carry forward (2026-12-06)._` directly after the Summary line, always emits `### Suggestions (N)` (with `(0)` when there are none), and approves a human-authored PR only at 0 Critical / 0 Important / 0 Suggestions.
   - From round 4 with a finding still open, the body adds `### Convergence`, asking the author to re-evaluate the approach.
 
