@@ -644,7 +644,9 @@ export function attestingAppReviews(reviews, headSha) {
 }
 
 /**
- * A line opening `Review follow-ups:` that names at least one BLO- issue. No `m`
+ * A line opening `Review follow-ups:` that names at least one BLO- issue or a
+ * `fixed in <sha>` commit. Each listed item must also be named by file in one of
+ * its `;`-separated segments, beside its own issue or commit (namesReviewFollowUps). No `m`
  * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
  */
 const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
@@ -670,9 +672,16 @@ function namesReviewFollowUps(pr, since, files = []) {
     )
     .flatMap((event) => emittedText(event?.body).split("\n"))
     .filter((line) => REVIEW_FOLLOW_UPS_RE.test(line) && !/Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line));
-  if (lines.length === 0) return false;
-  // Every listed item must be named by file on a line that also names its BLO- issue or fixing commit.
-  return files.every((file) => file !== null && lines.some((line) => line.includes(file)));
+  if (lines.length === 0 || files.length === 0) return false;
+  // Each listed item must be named by file, token-bounded, in a `;` segment that also names its
+  // BLO- issue or fixing commit. An item whose file could not be parsed is never covered.
+  const segments = lines.flatMap((line) => line.replace(/^.*?Review follow-ups:[*_]{0,3}/i, "").split(";"));
+  const ref = /\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b/i;
+  return files.every((file) => {
+    if (file === null) return false;
+    const name = new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
+    return segments.some((segment) => name.test(segment) && ref.test(segment));
+  });
 }
 
 /**
@@ -723,7 +732,11 @@ export function allyVerdictAtHead(pr) {
   // A concurrent Ally run posts its pass at this head as a `_Supplementary pass`
   // issue comment; its findings count exactly like the review object's.
   const head = lower(pr?.headRefOid);
-  for (const pass of allyComments.filter((comment) => canonicalReviewHead(comment.body) === head)) {
+  // A comment whose attestation is missing or duplicated (`null`) is read too: fail closed.
+  for (const pass of allyComments.filter((comment) => {
+    const attested = canonicalReviewHead(comment.body);
+    return attested === head || attested === null;
+  })) {
     if (hasBlockingVerdict(pass.body) || hasBlockingFindings(pass.body) || hasStillPresentDisposition(pass.body)) {
       return { verdict: "blocking", review: newest, detail: `Ally comment ${pass.id} at this head reports a blocking finding` };
     }
@@ -780,7 +793,7 @@ export function allyVerdictAtHead(pr) {
       review: newest,
       detail:
         `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")}; ` +
-        "no PR comment since the newest of them has a `Review follow-ups:` line naming a BLO- issue",
+        "no PR comment since the newest of them names every listed file beside its BLO- issue or `fixed in <sha>`",
     };
   }
   return { verdict: "clean", review: newest };
@@ -2506,7 +2519,8 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
       `it stands.\n\n` +
       reviewGateRemedy(detail) +
       (ALLY_RULE_REMEDY.get(reason) ?? "") +
-      `Posted once per reason, not once per fire — the routine will not repeat this.`,
+      `Posted once per reason, not once per fire — the routine will not repeat this.` +
+      (ALLY_RULE_REMEDY.has(reason) ? " A 0/0/0 hold is stated again when the Ally review state behind it changes." : ""),
     run,
   );
 }
