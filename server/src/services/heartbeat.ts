@@ -322,6 +322,7 @@ import {
   githubReviewerIdentityMatches,
   type PrRequiredStatusContextLookup,
 } from "./github-app-auth.js";
+import { parseAllyVerdictBlock, type PrReviewNonActionableReason } from "./ally-review-detection.js";
 import { loadConfig } from "../config.js";
 import { enqueueGithubCommitStatusDelivery } from "./github-status-delivery-outbox.js";
 import { resolveSharedDocSearchBoundaryPath } from "./shared-doc-search-boundary.js";
@@ -14021,6 +14022,58 @@ function resolveThirdPartyPrAuthor(prReview: { prAuthorLogin?: string | null }):
   return author === configured ? null : raw;
 }
 
+// BLO-61016: a 0/0/N review is declined under this reason, because the classifier
+// counts only Critical/Important. Typed against the taxonomy so a rename breaks
+// the build here.
+const ALLY_FINDINGS_ALL_ZERO_REASON: PrReviewNonActionableReason = "ally_review_findings_all_zero";
+
+// The largest `### <label> (N)` the review emits itself, so a leading "(0)"
+// cannot hide a later tally. Fenced quotes and indented code are skipped. Bounded
+// runs and a four-digit cap: no input makes this slow, and no count too large to
+// be a real tally reaches the directive text.
+// shortcut: a fence line toggles regardless of its character or length, so a
+// nested fence can flip the state; upgrade if one turns up in a real review.
+function countedSectionHeading(body: string, label: string): number {
+  const heading = new RegExp(
+    String.raw`^ {0,3}(?:#{1,6}[ \t]+)?[*_]{0,3}${label}[*_ \t]{0,8}\((\d{1,4})\)`,
+    "i",
+  );
+  let count = 0;
+  let fenced = false;
+  for (const line of body.split("\n")) {
+    if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) fenced = !fenced;
+    else if (!fenced) count = Math.max(count, Number(heading.exec(line)?.[1] ?? 0));
+  }
+  return count;
+}
+
+/**
+ * BLO-61016: how many open items a review lists beyond the Critical/Important
+ * findings the classifier counts, read from the body a run receives.
+ *
+ * That body is clamped (`githubPrReviewBody`) and the head of an Ally review is
+ * what the clamp is sure to keep: the verdict block sits above the buckets,
+ * while `### Suggestions` and `### Pre-existing Issues` come after the Critical
+ * and Important ones. So the block's `suggestions` count leads. The heading is
+ * read as well, in case the block is unreadable or disagrees, and the larger
+ * tally wins: either one above zero means something is open. A clipped tail can
+ * only under-count.
+ *
+ * Both formats are covered. The new one counts every open item, `[pre-existing]`
+ * ones included, in `suggestions`, and has no Pre-existing heading. The old one
+ * listed Pre-existing items under their own heading, which the block never
+ * counted, so that heading is added and nothing is counted twice.
+ */
+export function countPrReviewOpenItems(body: string | null | undefined): number {
+  if (typeof body !== "string") return 0;
+  const block = parseAllyVerdictBlock(body);
+  const blockSuggestions = block.kind === "ok" ? (block.verdict.findings.get("suggestions") ?? 0) : 0;
+  return (
+    Math.max(blockSuggestions, countedSectionHeading(body, "Suggestions")) +
+    countedSectionHeading(body, "Pre-existing(?: Issues)?")
+  );
+}
+
 export function buildPaperclipTaskMarkdown(input: {
   issue: {
     id: string;
@@ -14422,13 +14475,26 @@ export function buildPaperclipTaskMarkdown(input: {
       // BLO-30420 exists to close, which until now stopped at the
       // `heartbeat_runs` row and never reached the run itself.
       const declinedReason = prReview.reviewFeedbackSuppressionReason ?? null;
+      // BLO-61016: "NO actionable findings ... do NOT push" is true of the merge
+      // gate and false of the owner's 2026-12-06 ruling that every open
+      // Suggestion and Pre-existing item is owed a response; it was one of four
+      // texts that told the trafficcontrol#3414 author nothing was owed. Keyed
+      // on the all-zero reason alone, and not for a PR the woken agent did not
+      // write. Classification, wake reasons and gates are untouched.
+      const openItems =
+        !thirdPartyAuthor && declinedReason === ALLY_FINDINGS_ALL_ZERO_REASON
+          ? countPrReviewOpenItems(prReview.reviewBody)
+          : 0;
       if (declinedReason) {
         const predicateSuffix = prReview.reviewFeedbackSuppressionPredicate
           ? `, predicate: ${quoteTaskScalar(prReview.reviewFeedbackSuppressionPredicate)}`
           : "";
+        const classifiedAs = `(reason: ${quoteTaskScalar(declinedReason)}${predicateSuffix})`;
         lines.push(
           "",
-          `This review was classified as carrying NO actionable findings (reason: ${quoteTaskScalar(declinedReason)}${predicateSuffix}). That verdict is recorded, not inferred from an empty body.`,
+          openItems > 0
+            ? `This review was classified as carrying no Critical or Important findings ${classifiedAs}. That verdict is recorded, not inferred from an empty body.`
+            : `This review was classified as carrying NO actionable findings ${classifiedAs}. That verdict is recorded, not inferred from an empty body.`,
         );
       } else if (prReview.reviewFeedbackActionable) {
         // The positive half of the same signal. Without it the run can only
@@ -14452,17 +14518,23 @@ export function buildPaperclipTaskMarkdown(input: {
         "",
         thirdPartyAuthor
           ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here) so you know where it leaves your issue. You are not this PR's author: do NOT commit to its branch. Raise anything that needs changing as a PR comment, or act in your own branch. ${commonClosing}`
-          : normalizedReviewState === "approved"
-            ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It APPROVED your PR, so no implementation pass is required: do NOT push a no-op or invented follow-up commit, because any new push invalidates this approval and restarts CI. Act on a note only if it identifies a real defect; otherwise proceed to merge once required checks pass. ${commonClosing}`
-            // BLO-38816: same damage shape as the APPROVED arm above — a run
-            // told to "push a follow-up commit addressing them" when there is
-            // nothing to address pushes a no-op, which restarts CI and (on a
-            // queued PR) ejects the entry. Declining to render the directive is
-            // the load-bearing half; the named reason alone would still ship
-            // the contradiction.
-            : declinedReason
-              ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It records NO actionable findings, so no implementation pass is required: do NOT push a follow-up or invented commit on the strength of it. If you believe that classification is wrong, reply on the PR with rationale instead of pushing. ${commonClosing}`
-              : `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). If the findings are correct, push a follow-up commit addressing them. If they are wrong or out of scope, reply on the PR with rationale. ${commonClosing}`,
+          // BLO-61016: ahead of the APPROVED arm, whose "do NOT push" and
+          // "proceed to merge" tell an author who owes responses the opposite.
+          // The body shown is clamped and the count a floor, so the run is sent
+          // to the full review.
+          : openItems > 0
+            ? `Read the FULL latest review on the PR above, because the body shown here is clamped and can be cut short (use \`gh pr view\` / \`gh api\`). It has no Critical or Important findings, so the merge gate is not blocked, but it still lists at least ${openItems} open item(s): Suggestions, including pre-existing items whether they are tagged \`[pre-existing]\` or listed under \`### Pre-existing Issues\`. Owner ruling 2026-12-06: you, as the author, owe each of them a response, and this overrides any standing guidance to leave Suggestions or pre-existing items alone. Fix every item in ONE batched push, or rebut each one on the PR with \`file:line\` evidence, then request re-review with a PR comment that starts with the \`<!-- paperclip:review-request -->\` marker and mentions \`@ally\`. Do NOT merge or hand off until the newest review at the current head shows 0 critical, 0 important and 0 suggestions. ${commonClosing}`
+            : normalizedReviewState === "approved"
+              ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It APPROVED your PR, so no implementation pass is required: do NOT push a no-op or invented follow-up commit, because any new push invalidates this approval and restarts CI. Act on a note only if it identifies a real defect; otherwise proceed to merge once required checks pass. ${commonClosing}`
+              // BLO-38816: same damage shape as the APPROVED arm above — a run
+              // told to "push a follow-up commit addressing them" when there is
+              // nothing to address pushes a no-op, which restarts CI and (on a
+              // queued PR) ejects the entry. Declining to render the directive is
+              // the load-bearing half; the named reason alone would still ship
+              // the contradiction.
+              : declinedReason
+                ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It records NO actionable findings, so no implementation pass is required: do NOT push a follow-up or invented commit on the strength of it. If you believe that classification is wrong, reply on the PR with rationale instead of pushing. ${commonClosing}`
+                : `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). If the findings are correct, push a follow-up commit addressing them. If they are wrong or out of scope, reply on the PR with rationale. ${commonClosing}`,
       );
     } else {
       lines.push(
