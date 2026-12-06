@@ -464,12 +464,193 @@ describe("open items hold the landing (BLO-61016)", () => {
       }
     });
 
+    describe("the counted heading", () => {
+      // No verdict block, so the headings are all there is to read.
+      const prose = (...lines) => ({ reviews: [review({ body: [body(), "", ...lines].join("\n") })] });
+
+      it("reads the count as a number, so (00) is zero and (007) is not", () => {
+        assert.equal(classify(prose("### Suggestions (00)")).action, "enqueue");
+        assert.equal(classify(prose("### Suggestions (007)")).reason, "review:open-items");
+      });
+
+      // Decided: a heading states its count after the label and, as the template emits it, at
+      // the end of the line. Each is read as a number and the larger counts, so a heading only
+      // ever over-holds.
+      it("reads (0) (carried from 1a2b3c4 (2)) as zero, and lets a block that says otherwise hold it", () => {
+        // The 2 sits inside an annotation: neither the first number nor the last.
+        const carried = (label) => `### ${label} (0) (carried from 1a2b3c4 (2))`;
+        for (const label of ["Suggestions", "Pre-existing Issues", "Missed Earlier"]) {
+          assert.equal(classify(prose(carried(label))).action, "enqueue", `no block: ${label}`);
+          assert.equal(classify(listing(0, [[carried(label)]])).action, "enqueue", `block 0: ${label}`);
+        }
+        const held = classify(listing(2, [[carried("Suggestions")]]));
+        assert.equal(held.reason, "review:open-items");
+        assert.equal(held.detail, "Suggestions (2)");
+      });
+
+      it("holds on a heading that goes on after its count, in every bucket, block or none", () => {
+        for (const [heading, detail] of [
+          ["### Pre-existing Issues (1) (not introduced here)", "Pre-existing Issues (1)"],
+          ["### Pre-existing Issues (1):", "Pre-existing Issues (1)"],
+          ["### Pre-existing Issues (1) ###", "Pre-existing Issues (1)"],
+          ["### Missed Earlier (1) (carried)", "Missed Earlier (1)"],
+          ["### Suggestions (2) \u2014 non-blocking", "Suggestions (2)"],
+          // Where the first number and the last differ, the larger counts.
+          ["### Suggestions (0) (3)", "Suggestions (3)"],
+          ["### Suggestions (3) (0)", "Suggestions (3)"],
+          ["### Suggestions (3) (1)", "Suggestions (3)"],
+          ["### Suggestions (9) (10)", "Suggestions (10)"],
+        ]) {
+          for (const [how, pr] of [["no block", prose(heading)], ["block 0", listing(0, [[heading]])]]) {
+            const row = classify(pr);
+            assert.equal(row.reason, "review:open-items", `${how}: ${heading}`);
+            assert.equal(row.detail, detail, `${how}: ${heading}`);
+          }
+        }
+      });
+
+      it("reads a heading's count from its own line, whatever ends the line", () => {
+        // `m` ends a line at CR, U+2028 and U+2029, so a number on the next line is not this one's.
+        for (const [name, end] of [["CR", "\r"], ["U+2028", "\u2028"], ["U+2029", "\u2029"]]) {
+          const held = classify(prose(`### Pre-existing Issues (2)${end}- item (0)`));
+          assert.equal(held.reason, "review:open-items", name);
+          const clean = classify(prose(`### Pre-existing Issues (0)${end}- fixed in (3)`));
+          assert.equal(clean.action, "enqueue", `${name}: a zero heading is not held by the next line`);
+        }
+      });
+
+      it("still reads a count that ends the line after blanks, in any heading level, and in a CRLF body", () => {
+        for (const heading of ["## Suggestions (2)", "### Suggestions (2) \t", "#### Pre-existing Issues (2)"]) {
+          assert.equal(classify(prose(heading)).reason, "review:open-items", JSON.stringify(heading));
+        }
+        const crlf = [body(), "", "### Suggestions (2)", "- x", ""].join("\n").replaceAll("\n", "\r\n");
+        assert.equal(classify({ reviews: [review({ body: crlf })] }).reason, "review:open-items", "CRLF");
+      });
+
+      // Deliberate, and the same as `hasBlockingFindings`, which strips no fence either: a counted
+      // heading quoted in a fence holds. That can only add a hold, and the next review lifts it.
+      it("does not strip code fences, so a counted heading quoted in one holds, as a blocking one does", () => {
+        const quoted = ["```markdown", "### Suggestions (2)", "```"];
+        assert.equal(classify(listing(0, [quoted])).reason, "review:open-items");
+        const fencedBlocking = `${body()}\n\n\`\`\`\n### Important Issues (1)\n\`\`\``;
+        assert.equal(classify({ reviews: [review({ body: fencedBlocking })] }).reason, "review:blocking");
+      });
+    });
+
+    describe("the verdict block", () => {
+      it("holds on the block's suggestions count when no heading carries it", () => {
+        for (const [shape, count, sections] of [
+          ["a singular heading", 1, [["### Suggestion (1)", bullet("code-review")]]],
+          ["a bold heading", 2, [["**Suggestions (2)**", bullet("code-review")]]],
+          ["an indented heading", 2, [[" ### Suggestions (2)", bullet("code-review")]]],
+          ["a heading that says zero", 2, [["### Suggestions (0)"]]],
+          ["no heading at all", 3, []],
+        ]) {
+          const row = classify(listing(count, sections));
+          assert.equal(row.action, "skip", shape);
+          assert.equal(row.reason, "review:open-items", shape);
+          assert.equal(row.detail, `Suggestions (${count})`, shape);
+        }
+      });
+
+      it("names the block's Suggestions beside a Pre-existing heading, and never twice", () => {
+        // The old-template block never counts a Pre-existing item, so with the Suggestions
+        // heading drifted the review has two buckets and only one of them is in a heading.
+        assert.equal(classify(listing(1, [OLD.preExisting])).detail, "Suggestions (1), Pre-existing Issues (2)");
+        // A Suggestions heading that did match is the block's bucket, not a second one.
+        assert.equal(
+          classify(listing(1, [OLD.suggestion, OLD.preExisting])).detail,
+          "Suggestions (1), Pre-existing Issues (2)",
+        );
+      });
+
+      it("adds nothing when the review has no block, and a block that cannot be read never reaches it", () => {
+        const none = allyVerdictAtHead(pr({ reviews: [review()] }));
+        assert.deepEqual([none.verdict, none.open], ["clean", []]);
+        // The block states 2 Suggestions but not `important`, which makes it unreadable: the
+        // review attests no head at all, so the PR is held as `stale-head`, never as open items.
+        const unreadable = reviewBody(2, []).replace('"important": 0,', "");
+        assert.ok(!unreadable.includes('"important"'), "fixture drifted");
+        assert.equal(classify({ reviews: [review({ body: unreadable })] }).reason, "review:stale-head");
+      });
+    });
+
+    describe("a real old-template review, trafficcontrol#3414 round 1", () => {
+      // Review 6206460969 at cc31607e, posted 2026-12-05T22:18:35Z by the live reviewer: the old
+      // template is still emitted. Every structural line is as posted; the finding and strength
+      // text is elided because that repository is private and this one is public. The block
+      // counts the Suggestion and not the Pre-existing item, and the review closes with the
+      // sentence that told the author nothing was owed. This is what BLO-61016 announced as
+      // "clean at its current head".
+      //
+      // The limit `OPEN_ITEMS_HEADING_RE` documents is the next round of that template, which
+      // writes `Pre-existing issues were listed at <head7>` under no counted heading
+      // (trafficcontrol#3400, round 1 review 6202576917, round 2 review 6202606876).
+      const TC_HEAD = "cc31607e5c0341ca67e83984071b181c2d606166";
+      const TC3414_ROUND1 = [
+        "## Ally — Consolidated PR Review",
+        "",
+        "<!-- ally-verdict:1",
+        "{",
+        `  "head": "${TC_HEAD}",`,
+        '  "reviewer": "ally@paperclip.blockcast.net",',
+        '  "findings": { "critical": 0, "important": 0, "suggestions": 1 },',
+        '  "dispositions": []',
+        "}",
+        "-->",
+        "",
+        "_Lenses: code-review medium + security-review + 1 refuter(s); scope: full._",
+        `Reviewed head: ${TC_HEAD}`,
+        "**Summary:** 0 critical, 0 important, 1 suggestions, 1 pre-existing. Tier: Standard. Round 1.",
+        "",
+        "### Critical Issues (0)",
+        "",
+        "### Important Issues (0)",
+        "",
+        "### Suggestions (1)",
+        "- **[code-review]** `<file>:33-36` — (finding text elided)",
+        "",
+        "### Pre-existing Issues (1)",
+        "- `<file>:78-88` — (finding text elided)",
+        "",
+        "### Strengths",
+        "- (text elided)",
+        "- (text elided)",
+        "",
+        "### Recommended Action",
+        "1. No blocking changes requested.",
+        "2. Merge once the remaining required CI checks finish green.",
+      ].join("\n");
+
+      it("is held, and the receipt names both buckets", () => {
+        const tc = {
+          headRefOid: TC_HEAD,
+          reviews: [review({ id: 6206460969, commit_id: TC_HEAD, body: TC3414_ROUND1 })],
+        };
+        const row = classify(tc);
+        assert.equal(row.action, "skip");
+        assert.equal(row.reason, "review:open-items");
+        assert.equal(row.detail, "Suggestions (1), Pre-existing Issues (1)");
+      });
+    });
+
     it("reports a blocking finding as blocking, with no open-item counts", () => {
       const row = classify({
         reviews: [review({ body: `${body(HEAD, { important: 1 })}\n\n### Suggestions (2)\n- x` })],
       });
       assert.equal(row.reason, "review:blocking");
       assert.equal(row.detail, null);
+    });
+
+    it("lets a blocking finding that only the verdict block states outrank open items", () => {
+      // No `#`-headed Important bucket carries it, so the prose reader sees none.
+      const stated = (sections) =>
+        reviewBody(1, sections).replace('"important": 0', '"important": 1');
+      for (const sections of [[], [["**Important Issues (1)**", bullet("code-review")]]]) {
+        const row = classify({ reviews: [review({ body: stated(sections) })] });
+        assert.equal(row.reason, "review:blocking", JSON.stringify(sections));
+        assert.equal(row.detail, null);
+      }
     });
 
     it("judges the newest review at the head, in both directions", () => {
@@ -562,14 +743,38 @@ describe("open items hold the landing (BLO-61016)", () => {
       assert.match(text, /is not enqueuing this PR: `review:open-items`/);
       assert.match(text, /Suggestions \(1\), Pre-existing Issues \(2\)/);
       assert.match(text, /0 critical, 0 important and 0 suggestions/);
-      assert.match(text, /`file:line` evidence/);
-      assert.match(text, /ask Ally to re-review the head/);
+      assert.match(text, /Resolve every open item in a push\./);
+      // Ally reads a rebuttal when it reviews the NEXT head, and this routine reads no PR
+      // comment, so the text may promise neither a comment nor a re-review request at this head.
+      assert.match(text, /A rebuttal is read when Ally reviews the next head, so it goes with the push/);
+      assert.match(text, /the code comment that explains why the code is right/);
+      assert.match(text, /`file:line` evidence in a PR comment/);
+      assert.match(text, /A PR comment on its own lifts nothing\./);
+      assert.match(text, /lifts only when the newest Ally review at the head no longer lists the item/);
+      assert.match(text, /If Ally keeps carrying a rebutted item, a human owner can accept it onto a follow-up/);
+      assert.doesNotMatch(text, /rebut it with/);
+      assert.doesNotMatch(text, /ask Ally to re-review/);
+      assert.doesNotMatch(text, /say on this PR why it stands/);
       assert.doesNotMatch(text, /clean at its current head/);
       // github-webhook.ts reports a comment by the reviewer bot that names the
       // reviewer alias without the review-request marker at byte 0 as a dropped
       // hand-off (BLO-18273), and this comment is posted by that bot. So Ally
       // is named in words, never as a mention.
       assert.doesNotMatch(text, /(^|[^\w])@(?:ally|allyblockcast|blockcast-ci-packages)(?![-\w])/i);
+    });
+
+    it("offers no PR comment as the way out of an open-items hold, and keeps offering it for the others", () => {
+      // The sentence is shared by every durable hold. For this one a PR comment lifts nothing:
+      // the routine reads none, and Ally reads a rebuttal only when it reviews the next head.
+      const stated = (reason) => {
+        const calls = [];
+        const run = (args) => (calls.push(args), args[0] === "api" ? "[]" : "");
+        stateHold("a/one", { number: 7, reason, ageHours: 40, detail: "Suggestions (1)" }, run);
+        return calls.find(([a, b]) => a === "pr" && b === "comment")[6];
+      };
+      assert.match(stated("review:open-items"), /receipt\. Clear it\.\n\n/);
+      assert.match(stated("review:blocking"), /receipt\. Clear it, or say on this PR why it stands\.\n\n/);
+      assert.match(stated("checks:FAILURE"), /receipt\. Clear it, or say on this PR why it stands\.\n\n/);
     });
 
     it("says nothing while the head has reported inside the window", () => {

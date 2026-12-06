@@ -678,6 +678,17 @@ export function canonicalReviewHead(body) {
   return attestedHeadFrom(text);
 }
 
+/**
+ * The block's `findings.suggestions`: `0` when the block omits the optional key,
+ * `null` when the body has no readable block, so the caller has only the prose.
+ * Read through `structuredVerdict`, as every block reader here is. No gate counterpart:
+ * the gate never blocks on Suggestions, and only scripts/land-clean-prs.mjs asks.
+ */
+export function verdictSuggestionCount(body) {
+  const verdict = structuredVerdict(reviewText(body));
+  return verdict.kind === "ok" ? (verdict.counts.get("suggestions") ?? 0) : null;
+}
+
 // The two GitHub principals the guard must recognise. Recognising both is not
 // endorsing both: only the App may carry a verdict, and every operative seat
 // review is a violation (I6, R4/BLO-24056). Do not read this pair as a shape

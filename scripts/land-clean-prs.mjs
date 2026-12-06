@@ -82,8 +82,10 @@ import {
   assertPrListComplete,
   canonicalReviewHead,
   hasBlockingFindings,
+  hasBlockingVerdict,
   hasStillPresentDisposition,
   isAllyAppLogin,
+  verdictSuggestionCount,
 } from "./check-ally-review-consistency.mjs";
 // The SAME helper the Ally review-consistency guard adopted for this exact
 // failure class (BLO-48423). Shared rather than re-implemented: PEN-5314 asked
@@ -638,7 +640,8 @@ export function attestingAppReviews(reviews, headSha) {
 
 /**
  * A `### Suggestions (N)`, `### Pre-existing Issues (N)` or `### Missed Earlier (N)`
- * heading with N > 0: what the newest review itself leaves open.
+ * heading with N > 0, or a verdict block counting Suggestions: what the newest review
+ * itself leaves open.
  *
  * ## Why these hold the landing when the gate does not
  *
@@ -656,18 +659,61 @@ export function attestingAppReviews(reviews, headSha) {
  * is not a bucket here. The bullets are never read, only the counted heading, so a tag
  * cannot change the answer.
  *
- * shortcut: reads the newest review's prose headings only, as `hasBlockingFindings`
- * does, and not the verdict block's `suggestions` count. The old template lists a
- * Pre-existing item once and writes "listed at <head7>" in later rounds, so under it
- * that item is invisible after the round that listed it; upgrade to a ledger across
- * reviews if the old template outlives the new one.
+ * ## How the count is read
+ *
+ * In the form the template emits, a heading's count is both the first number in parentheses
+ * after the label and the number that ENDS the line. Each is read as a number (`(00)` is
+ * zero) and, where they differ, the larger one counts, so a heading can only over-hold:
+ * `(1) (not introduced here)` and `(1):` read 1, `(0) (3)` and `(3) (0)` read 3. `(0)
+ * (carried from 1a2b3c4 (2))` reads 0: its 2 sits inside an annotation, neither first nor
+ * last, and does not hold on its own. The verdict block, which counts Suggestions, holds it
+ * when it says otherwise, and also holds a heading that drifted out of the pattern
+ * (`### Suggestion (1)`, `**Suggestions (2)**`, an indented one): `findings.suggestions` > 0
+ * holds even where no heading matched. That only adds holds. A review with no readable
+ * block is read by its headings alone.
+ *
+ * `m` is for `^`, which finds every heading line, a CRLF body's included; the heading's own
+ * line is cut at `\r`, U+2028 and U+2029 as well as `\n`, where `m` cuts a line. The no-`m`
+ * rule in check-ally-review-consistency.mjs binds the readers that must agree with the gate;
+ * this one reads for what the gate never counts.
+ *
+ * Fences are not stripped, as in `hasBlockingFindings`: a counted heading quoted in a fence
+ * holds, which can only add a hold, and the next review lifts it.
+ *
+ * shortcut: the old template lists a Pre-existing or Missed Earlier item once, in the round
+ * that first found it, and later rounds write "listed at <head7>" under no counted heading,
+ * so the next review releases the hold. The new template carries every open item in the
+ * counted `Suggestions` heading and in the block, both read here, so the limit applies only
+ * to reviews produced before it. The old template is still emitted (the trafficcontrol#3414
+ * round-1 fixture in the tests); upgrade to a ledger across reviews if it outlives the new one.
  */
 const OPEN_ITEMS_HEADING_RE =
-  /(?:^|\n)#+[ \t]*(suggestions|pre-existing issues|missed earlier)[^\n]*\((?!0\))(\d+)\)/gi;
+  /^#+[ \t]*(suggestions|pre-existing issues|missed earlier)([^\r\n\u2028\u2029]*)/gim;
 
-/** `["Suggestions (2)", "Pre-existing Issues (1)"]`: the open buckets a review body lists. */
-const openItemsIn = (body) =>
-  Array.from(String(body ?? "").matchAll(OPEN_ITEMS_HEADING_RE), ([, name, count]) => `${name} (${count})`);
+/** The digits of the larger count a heading's text states: the first `(N)`, or the one ending the line. */
+const statedCount = (text) => {
+  const first = /\((\d+)\)/.exec(text)?.[1] ?? "0";
+  const ends = /\((\d+)\)[ \t]*$/.exec(text)?.[1] ?? "0";
+  return Number(ends) > Number(first) ? ends : first;
+};
+
+/**
+ * `["Suggestions (2)", "Pre-existing Issues (1)"]`: the open buckets a review lists. The
+ * block's own count names the Suggestions bucket only when no heading did, so it is never
+ * named twice.
+ */
+const openItemsIn = (body) => {
+  const counted = Array.from(String(body ?? "").matchAll(OPEN_ITEMS_HEADING_RE), ([, name, text]) => ({
+    name,
+    count: statedCount(text),
+  })).filter(({ count }) => Number(count) > 0);
+  const open = counted.map(({ name, count }) => `${name} (${count})`);
+  const stated = verdictSuggestionCount(body) ?? 0;
+  if (stated > 0 && !counted.some(({ name }) => name.toLowerCase() === "suggestions")) {
+    open.unshift(`Suggestions (${stated})`);
+  }
+  return open;
+};
 
 /**
  * @returns {{verdict: "clean"|"blocking"|"open-items"|"stale-head"|"missing", review: object|null, open?: string[]}}
@@ -684,8 +730,12 @@ export function allyVerdictAtHead(pr) {
   const newest = attesting.reduce((a, b) =>
     (Date.parse(b?.submitted_at ?? "") || 0) >= (Date.parse(a?.submitted_at ?? "") || 0) ? b : a,
   );
+  // `hasBlockingVerdict` also reads the block's Critical, Important and still-present counts and
+  // the loose prose ledger line: a drifted heading must not let open items outrank what they state.
   const blocking =
-    hasBlockingFindings(newest.body) || hasStillPresentDisposition(newest.body);
+    hasBlockingVerdict(newest.body) ||
+    hasBlockingFindings(newest.body) ||
+    hasStillPresentDisposition(newest.body);
   if (blocking) return { verdict: "blocking", review: newest };
   const open = openItemsIn(newest.body);
   return { verdict: open.length > 0 ? "open-items" : "clean", review: newest, open };
@@ -2336,6 +2386,10 @@ export function reviewGateRemedy(detail) {
  * here is only the counts, and a `review:blocking` hold must not be told that
  * resolving suggestions would release it.
  *
+ * The way out is a push, and a rebuttal rides on it. `allyVerdictAtHead` reads no PR comment,
+ * and Ally reads an author's rebuttal only when it reviews a NEW head, so the text never says
+ * that a comment, or a re-review request, at this head lifts the hold.
+ *
  * It names Ally in words and never as a mention. This comment is posted by the
  * reviewer bot, and `github-webhook.ts` reports a bot-authored comment that carries
  * the reviewer alias without the review-request marker at byte 0 as a dropped
@@ -2349,8 +2403,11 @@ export function openItemsRemedy(reason, detail) {
     `lists open items${detail ? `: ${detail}` : ""}. The routine lands a PR only when that ` +
     `review lists none, that is at 0 critical, 0 important and 0 suggestions, where a ` +
     `pre-existing or missed-earlier item counts as a suggestion. Resolve every open item in a ` +
-    `push, or rebut it with \`file:line\` evidence in a PR comment, then ask Ally to re-review ` +
-    `the head. The hold lifts when the newest Ally review at the head lists no open item.\n\n`
+    `push. A rebuttal is read when Ally reviews the next head, so it goes with the push: ` +
+    `usually the code comment that explains why the code is right, with the \`file:line\` ` +
+    `evidence in a PR comment. A PR comment on its own lifts nothing. The hold lifts only when ` +
+    `the newest Ally review at the head no longer lists the item. If Ally keeps carrying a ` +
+    `rebutted item, a human owner can accept it onto a follow-up.\n\n`
   );
 }
 
@@ -2398,14 +2455,16 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
     ageHours === null || ageHours === undefined
       ? "an unknown time (no dated check on this head)"
       : `${ageHours.toFixed(1)}h`;
+  // A PR comment lifts no open-items hold (see `openItemsRemedy`), so it is not offered there.
+  const wayOut =
+    reason === "review:open-items" ? "Clear it." : "Clear it, or say on this PR why it stands.";
   return commentOnce(
     repo,
     number,
     statedHoldMarker(reason),
     `The landing routine is not enqueuing this PR: \`${reason}\`.\n\n` +
       `This head last reported ${age} ago, so the reason has stopped being a wait and is ` +
-      `stated here rather than left in the routine's receipt. Clear it, or say on this PR why ` +
-      `it stands.\n\n` +
+      `stated here rather than left in the routine's receipt. ${wayOut}\n\n` +
       reviewGateRemedy(detail) +
       openItemsRemedy(reason, detail) +
       `Posted once per reason, not once per fire — the routine will not repeat this.`,

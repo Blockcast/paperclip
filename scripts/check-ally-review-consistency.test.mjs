@@ -50,6 +50,7 @@ import {
   sameLaneBodyRelation,
   scopeSummary,
   supersedingAttestation,
+  verdictSuggestionCount,
   violationFingerprint,
   gh,
   attestedHeadsDuring,
@@ -1632,6 +1633,39 @@ describe("countedFindingKeys", () => {
       assert.deepEqual(countedFindingKeys(body), upTo(expected));
     });
   }
+});
+
+describe("verdictSuggestionCount", () => {
+  // The landing routine's one read of the block's Suggestions count. It goes through the same
+  // structuredVerdict as every other block reader here, so it cannot disagree with them about
+  // which block is readable. No gate counterpart: the gate never blocks on Suggestions.
+  const counts = (suggestions) => ({ critical: 0, important: 0, suggestions });
+
+  it("reads the block's count, and an omitted optional key as zero", () => {
+    assert.equal(verdictSuggestionCount(verdictBody(counts(3))), 3);
+    assert.equal(verdictSuggestionCount(verdictBody(counts(0))), 0);
+    assert.equal(verdictSuggestionCount(verdictBody({ critical: 0, important: 0 })), 0);
+  });
+
+  it("reads a CRLF body as the other readers do, through a fenced quote of the marker", () => {
+    // Un-normalised, the quote's closing fence never closes, and the real block after it is
+    // blanked along with it.
+    const quoted = "```markdown\n<!-- ally-verdict:1\n{}\n-->\n```\n\n";
+    const text = verdictBody(counts(2)).replace("<!-- ally-verdict:1", `${quoted}<!-- ally-verdict:1`);
+    assert.equal(verdictSuggestionCount(text), 2, "control: LF");
+    assert.equal(verdictSuggestionCount(text.replaceAll("\n", "\r\n")), 2);
+  });
+
+  it("is null when there is no readable block, so the caller has only the prose", () => {
+    assert.equal(verdictSuggestionCount(canonicalBody()), null, "absent");
+    assert.equal(verdictSuggestionCount(undefined), null, "no body");
+    // `important` is required, so this block cannot be trusted; nor can a second one.
+    assert.equal(verdictSuggestionCount(verdictBody({ critical: 0, suggestions: 2 })), null, "unreadable");
+    assert.equal(verdictSuggestionCount(verdictBody(counts(2)) + verdictBody(counts(2))), null, "two blocks");
+    // A fenced copy of the marker is quoted text, not a block.
+    const fenced = canonicalBody(HEAD, "```\n<!-- ally-verdict:1\n{}\n-->\n```");
+    assert.equal(verdictSuggestionCount(fenced), null, "fenced");
+  });
 });
 
 describe("retiredFindingKeys", () => {
