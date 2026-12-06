@@ -181,7 +181,8 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
   - Re-reviews cover only the delta since the last reviewed head.
   - A new non-Critical finding on lines that were unchanged since then is not raised.
   - Retired findings are never re-raised.
-  - **Earlier Suggestions are re-checked every round.** Repeat each earlier Suggestion that is neither fixed nor answered under `### Suggestions (N)`, counted in `findings.suggestions` and outside the cap of 3. It is answered when a PR comment gives a reason not to change it and the reason holds at `HEAD_SHA`. List answered ones under `### Answered Suggestions (N)`, which is never counted. A PR lands only at 0 Critical / 0 Important / 0 Suggestions.
+  - **Earlier Suggestions are re-checked every round** (owner rule 2026-12-06: a PR lands only at Ally 0/0/0). Each one is fixed (drop it); answered (a PR comment shows it is wrong: its cost cannot happen at `HEAD_SHA`, the change would break a consumer, the code is vendored or generated, or it is style that is dropped anyway; checked with a refuter like an author rebuttal; a deferral such as "out of scope" or "follow-up filed" is never an answer unless a human owner accepts it in a PR comment); withdrawn (a refuter shows it was wrong); or still open, repeated under `### Suggestions (N)`, counted in `findings.suggestions`, outside the cap of 3. Answered and withdrawn ones go under `### Answered Suggestions (N)`, which is never counted. From round 4, raise no new Suggestion.
+  - Every review carries `_Suggestions carry forward (2026-12-06)._` directly after the Summary line, always emits `### Suggestions (N)` (with `(0)` when there are none), and approves a human-authored PR only at 0 Critical / 0 Important / 0 Suggestions.
   - From round 4 with a finding still open, the body adds `### Convergence`, asking the author to re-evaluate the approach.
 
 <!-- bundle-anchor: Answered Suggestions (N) -->
