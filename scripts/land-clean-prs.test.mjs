@@ -15,6 +15,7 @@ import {
   stateHold,
   statedHoldMarker,
   reviewGateRemedy,
+  openItemsRemedy,
   renderUnlandedEligible,
   unlandedEligible,
   capStarved,
@@ -360,6 +361,255 @@ describe("Ally verdict selection (BLO-32240)", () => {
   it("ignores reviews from identities that are not the Ally App", () => {
     const seat = review({ user: { login: "allyblockcast", id: 296676656, type: "User" } });
     assert.equal(classify({ reviews: [seat] }).reason, "review:missing");
+  });
+});
+
+describe("open items hold the landing (BLO-61016)", () => {
+  // trafficcontrol#3414 reached 0 critical / 0 important / 1 suggestion plus 1
+  // pre-existing and was announced "clean at its current head"; multicast PRs
+  // of the same shape were armed for the queue. Two review formats carry open
+  // items, and one reader has to hold on both: the old one gives a
+  // Pre-existing or Missed Earlier item its own heading, which the verdict
+  // block never counts; the new one lists every open item under
+  // `### Suggestions (N)` with a tag, and N counts them all.
+  const bullet = (tag, where = "pkg/a.go:12") => `- **[${tag}]** \`${where}\` — left open`;
+  const OLD = {
+    suggestion: ["### Suggestions (1)", bullet("code-review")],
+    preExisting: [
+      "### Pre-existing Issues (2)",
+      "- `pkg/b.go:78-88` — the loop never checks `rows.Err()`",
+      "- `pkg/b.go:120` — a second one",
+    ],
+    missedEarlier: ["### Missed Earlier (1)", "- `pkg/c.go:9` — added before the last reviewed head"],
+  };
+  const NEW = {
+    open: [
+      "### Suggestions (3)",
+      bullet("code-review"),
+      bullet("pre-existing", "pkg/b.go:78"),
+      bullet("open since 1a2b3c4", "pkg/c.go:9"),
+    ],
+    closed: [
+      "### Closed (2)",
+      "- **[closed]** `pkg/d.go:4` — fixed — now checked",
+      "- **[closed]** `pkg/e.go:8` — tracked: BLO-61100 — accepted onto a follow-up",
+    ],
+  };
+  const NONE = [["### Suggestions (0)"], ["### Pre-existing Issues (0)"], ["### Missed Earlier (0)"]];
+
+  const reviewBody = (suggestions, sections) =>
+    [
+      "## Ally — Consolidated PR Review",
+      "",
+      "<!-- ally-verdict:1",
+      JSON.stringify(
+        {
+          head: HEAD,
+          reviewer: "ally@paperclip.blockcast.net",
+          findings: { critical: 0, important: 0, suggestions },
+          dispositions: [],
+        },
+        null,
+        2,
+      ),
+      "-->",
+      "",
+      `Reviewed head: ${HEAD}`,
+      "",
+      "### Critical Issues (0)",
+      "",
+      "### Important Issues (0)",
+      "",
+      ...sections.flatMap((section) => [...section, ""]),
+      "### Strengths",
+      "- The consumer check was done before narrowing emission.",
+      "",
+      "### Recommended Action",
+      "1. No blocking changes requested.",
+      "2. Merge once the remaining required CI checks finish green.",
+    ].join("\n");
+  const listing = (suggestions, sections, overrides = {}) => ({
+    ...overrides,
+    reviews: [review({ body: reviewBody(suggestions, sections) })],
+  });
+
+  describe("classification", () => {
+    it("holds on an old-format Suggestions, Pre-existing Issues or Missed Earlier section", () => {
+      for (const [sections, suggestions, detail] of [
+        [[OLD.suggestion], 1, "Suggestions (1)"],
+        [[OLD.preExisting], 0, "Pre-existing Issues (2)"],
+        [[OLD.missedEarlier], 0, "Missed Earlier (1)"],
+        [
+          [OLD.suggestion, OLD.preExisting, OLD.missedEarlier],
+          1,
+          "Suggestions (1), Pre-existing Issues (2), Missed Earlier (1)",
+        ],
+      ]) {
+        const row = classify(listing(suggestions, sections));
+        assert.equal(row.action, "skip", detail);
+        assert.equal(row.reason, "review:open-items", detail);
+        assert.equal(row.detail, detail);
+      }
+    });
+
+    it("holds on a new-format review, where Suggestions counts every tagged open item", () => {
+      const row = classify(listing(3, [NEW.open, NEW.closed]));
+      assert.equal(row.reason, "review:open-items");
+      assert.equal(row.detail, "Suggestions (3)", "the Closed section is not an open bucket");
+    });
+
+    it("does not hold on a zero count, nor on a new-format review with every item closed", () => {
+      for (const sections of [NONE, [["### Suggestions (0)"], NEW.closed]]) {
+        assert.equal(classify(listing(0, sections)).action, "enqueue");
+      }
+    });
+
+    it("reports a blocking finding as blocking, with no open-item counts", () => {
+      const row = classify({
+        reviews: [review({ body: `${body(HEAD, { important: 1 })}\n\n### Suggestions (2)\n- x` })],
+      });
+      assert.equal(row.reason, "review:blocking");
+      assert.equal(row.detail, null);
+    });
+
+    it("judges the newest review at the head, in both directions", () => {
+      const clean = (submitted_at) =>
+        review({ id: 1, submitted_at, body: reviewBody(0, NONE) });
+      const open = (submitted_at) =>
+        review({ id: 2, submitted_at, body: reviewBody(1, [OLD.suggestion]) });
+      // A re-review at the same head that lists nothing supersedes the one that did.
+      assert.equal(
+        classify({ reviews: [open("2026-09-13T06:00:00Z"), clean("2026-09-13T09:00:00Z")] }).action,
+        "enqueue",
+      );
+      // The mirror is the dangerous one: older clean, newer open must NOT land.
+      assert.equal(
+        classify({ reviews: [clean("2026-09-13T06:00:00Z"), open("2026-09-13T09:00:00Z")] }).reason,
+        "review:open-items",
+      );
+    });
+
+    it("holds before the code-owner step, so a PR with open items is not announced as clean", () => {
+      const requested = { reviewRequests: [{ login: "kkroo" }] };
+      const row = classify(listing(1, [OLD.suggestion], requested));
+      assert.equal(row.action, "skip");
+      assert.equal(row.reason, "review:open-items");
+      assert.equal(
+        classify(requested).action,
+        "codeowner-review-requested",
+        "control: the same PR with nothing open is still held on the owner",
+      );
+    });
+  });
+
+  describe("what a held PR is told", () => {
+    const OLD_CHECK = "2026-09-12T20:00:00Z"; // 16h before NOW, past STALE_HOLD_HOURS
+    const rollupAt = (completedAt) => [{ name: "verify", conclusion: "SUCCESS", completedAt }];
+
+    // Real `runRepo`, real classifier, real appliers: only `gh` is recorded.
+    // `Date.now` is pinned because `judgeableAgeHours` reads the wall clock.
+    const fire = ({ prs, apply = true, landable = true }) => {
+      const calls = [];
+      const run = (args) => (calls.push(args), args[0] === "api" ? "[]" : "");
+      const out = [];
+      const realLog = console.log;
+      const realNow = Date.now;
+      console.log = (...parts) => out.push(parts.join(" "));
+      Date.now = () => NOW;
+      try {
+        runRepo({
+          repo: "a/one",
+          apply,
+          settleMinutes: 0,
+          spent: 0,
+          rotted: [],
+          stranded: [],
+          starved: [],
+          queued: [],
+          landable,
+          fetch: () => prs,
+          applyRun: run,
+          state: (repo, row) => stateHold(repo, row, run),
+        });
+      } finally {
+        console.log = realLog;
+        Date.now = realNow;
+      }
+      return {
+        comments: calls.filter(([a, b]) => a === "pr" && b === "comment").map((call) => call[6]),
+        receipt: out.join("\n"),
+      };
+    };
+
+    const held = pr({
+      ...listing(1, [OLD.suggestion, OLD.preExisting]),
+      statusCheckRollup: rollupAt(OLD_CHECK),
+    });
+
+    it("names the reason and the counts in the receipt", () => {
+      const { receipt } = fire({ prs: [held], apply: false });
+      assert.match(
+        receipt,
+        /\| #1418 \| `skip` \| `review:open-items` \| Suggestions \(1\), Pre-existing Issues \(2\) \|/,
+      );
+    });
+
+    it("states the hold once it outlives the window, and says what clears it", () => {
+      const { comments } = fire({ prs: [held] });
+      assert.equal(comments.length, 1);
+      const [text] = comments;
+      assert.match(text, /^<!-- landing-routine:stated-hold:review-open-items -->/);
+      assert.match(text, /is not enqueuing this PR: `review:open-items`/);
+      assert.match(text, /Suggestions \(1\), Pre-existing Issues \(2\)/);
+      assert.match(text, /0 critical, 0 important and 0 suggestions/);
+      assert.match(text, /`file:line` evidence/);
+      assert.match(text, /ask Ally to re-review the head/);
+      assert.doesNotMatch(text, /clean at its current head/);
+      // github-webhook.ts reports a comment by the reviewer bot that names the
+      // reviewer alias without the review-request marker at byte 0 as a dropped
+      // hand-off (BLO-18273), and this comment is posted by that bot. So Ally
+      // is named in words, never as a mention.
+      assert.doesNotMatch(text, /(^|[^\w])@(?:ally|allyblockcast|blockcast-ci-packages)(?![-\w])/i);
+    });
+
+    it("says nothing while the head has reported inside the window", () => {
+      const fresh = pr({
+        ...listing(1, [OLD.suggestion]),
+        statusCheckRollup: rollupAt("2026-09-13T08:00:00Z"),
+      });
+      assert.deepEqual(fire({ prs: [fresh] }).comments, []);
+    });
+
+    it("never posts the clean-at-head code-owner announcement for a PR with open items", () => {
+      const requested = { reviewRequests: [{ login: "kkroo" }] };
+      for (const landable of [true, false]) {
+        const open = fire({ prs: [pr(listing(1, [OLD.suggestion], requested))], landable });
+        assert.deepEqual(open.comments, [], `landable=${landable}`);
+        // Control: without it this proves nothing, because a held PR posts nothing either way.
+        const clean = fire({ prs: [pr(requested)], landable });
+        assert.equal(clean.comments.length, 1, `landable=${landable}`);
+        assert.match(clean.comments[0], /clean at its current head/);
+      }
+    });
+
+    it("ages like a blocking review and never feeds the stranded alarm", () => {
+      const rows = classifyAll([held], { now: NOW });
+      assert.equal(rows[0].reason, "review:open-items");
+      assert.deepEqual(
+        stalledHolds([held], rows, { now: NOW }).map((r) => r.reason),
+        ["review:open-items"],
+      );
+      assert.deepEqual(unlandedEligible([held], rows, { now: NOW }), []);
+      // Control: this PR used to classify `enqueue`, and that age is stranded.
+      const clean = pr({ statusCheckRollup: rollupAt(OLD_CHECK) });
+      assert.equal(unlandedEligible([clean], classifyAll([clean], { now: NOW }), { now: NOW }).length, 1);
+    });
+
+    it("gives the remedy to no other hold, and reads without a detail", () => {
+      assert.equal(openItemsRemedy("review:blocking", "Suggestions (1)"), "");
+      assert.equal(openItemsRemedy("checks:FAILURE", "review=FAILURE"), "");
+      assert.doesNotMatch(openItemsRemedy("review:open-items", undefined), /undefined|null|\(\)/);
+    });
   });
 });
 

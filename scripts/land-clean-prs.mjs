@@ -637,7 +637,40 @@ export function attestingAppReviews(reviews, headSha) {
 }
 
 /**
- * @returns {{verdict: "clean"|"blocking"|"stale-head"|"missing", review: object|null}}
+ * A `### Suggestions (N)`, `### Pre-existing Issues (N)` or `### Missed Earlier (N)`
+ * heading with N > 0: what the newest review itself leaves open.
+ *
+ * ## Why these hold the landing when the gate does not
+ *
+ * None of them is a blocking finding. The comment-review gate reads Critical and
+ * Important only, on purpose: the ledger dispositions nothing else, so a gate that
+ * blocked on a Suggestion could never be released. But a PR with one is not finished,
+ * and this script's output is "merge it". Owner policy 2026-12-06: an author addresses
+ * every open item. trafficcontrol#3414 (BLO-61016) stood at 0 critical / 0 important /
+ * 1 suggestion plus 1 pre-existing, and was announced "clean at its current head".
+ *
+ * Two review formats, one reader. The old template gives a Pre-existing or Missed
+ * Earlier item its own heading and never counts it in the verdict block. The new one
+ * lists every open item under `### Suggestions (N)`, tagged `[pre-existing]`,
+ * `[missed-earlier]` or `[open since <head7>]`, and N counts all of them. `### Closed (N)`
+ * is not a bucket here. The bullets are never read, only the counted heading, so a tag
+ * cannot change the answer.
+ *
+ * shortcut: reads the newest review's prose headings only, as `hasBlockingFindings`
+ * does, and not the verdict block's `suggestions` count. The old template lists a
+ * Pre-existing item once and writes "listed at <head7>" in later rounds, so under it
+ * that item is invisible after the round that listed it; upgrade to a ledger across
+ * reviews if the old template outlives the new one.
+ */
+const OPEN_ITEMS_HEADING_RE =
+  /(?:^|\n)#+[ \t]*(suggestions|pre-existing issues|missed earlier)[^\n]*\((?!0\))(\d+)\)/gi;
+
+/** `["Suggestions (2)", "Pre-existing Issues (1)"]`: the open buckets a review body lists. */
+const openItemsIn = (body) =>
+  Array.from(String(body ?? "").matchAll(OPEN_ITEMS_HEADING_RE), ([, name, count]) => `${name} (${count})`);
+
+/**
+ * @returns {{verdict: "clean"|"blocking"|"open-items"|"stale-head"|"missing", review: object|null, open?: string[]}}
  */
 export function allyVerdictAtHead(pr) {
   const attesting = attestingAppReviews(pr?.reviews, pr?.headRefOid);
@@ -653,7 +686,9 @@ export function allyVerdictAtHead(pr) {
   );
   const blocking =
     hasBlockingFindings(newest.body) || hasStillPresentDisposition(newest.body);
-  return { verdict: blocking ? "blocking" : "clean", review: newest };
+  if (blocking) return { verdict: "blocking", review: newest };
+  const open = openItemsIn(newest.body);
+  return { verdict: open.length > 0 ? "open-items" : "clean", review: newest, open };
 }
 
 /**
@@ -1500,8 +1535,12 @@ export function classifyPr(pr, { now = Date.now(), settleMinutes = CHECK_SETTLE_
   const settlement = checkSettlement(checks, { now, settleMinutes });
   if (!settlement.settled) return row("skip", `checks:${settlement.reason}`, settlement.detail);
 
-  const { verdict } = allyVerdictAtHead(pr);
-  if (verdict !== "clean") return row("skip", `review:${verdict}`);
+  const { verdict, open } = allyVerdictAtHead(pr);
+  if (verdict !== "clean") {
+    // Before the owner step, and that is the point of its position: a PR with open
+    // items must not reach the comment that calls it "clean at its current head".
+    return row("skip", `review:${verdict}`, verdict === "open-items" ? open.join(", ") : null);
+  }
 
   const owners = unsatisfiedOwners(pr);
   if (owners.length > 0) {
@@ -2290,6 +2329,32 @@ export function reviewGateRemedy(detail) {
 }
 
 /**
+ * The remedy paragraph for a hold on `review:open-items`, or `""` for every other
+ * hold.
+ *
+ * Keyed on the REASON, where `reviewGateRemedy` is keyed on the detail: the detail
+ * here is only the counts, and a `review:blocking` hold must not be told that
+ * resolving suggestions would release it.
+ *
+ * It names Ally in words and never as a mention. This comment is posted by the
+ * reviewer bot, and `github-webhook.ts` reports a bot-authored comment that carries
+ * the reviewer alias without the review-request marker at byte 0 as a dropped
+ * hand-off (BLO-18273): a mention here would file a false one on every PR it is
+ * posted to.
+ */
+export function openItemsRemedy(reason, detail) {
+  if (reason !== "review:open-items") return "";
+  return (
+    `The newest Ally review at this head has no Critical or Important finding but still ` +
+    `lists open items${detail ? `: ${detail}` : ""}. The routine lands a PR only when that ` +
+    `review lists none, that is at 0 critical, 0 important and 0 suggestions, where a ` +
+    `pre-existing or missed-earlier item counts as a suggestion. Resolve every open item in a ` +
+    `push, or rebut it with \`file:line\` evidence in a PR comment, then ask Ally to re-review ` +
+    `the head. The hold lifts when the newest Ally review at the head lists no open item.\n\n`
+  );
+}
+
+/**
  * The sentence a durable hold gets on its own PR.
  *
  * ## Why only the DURABLE holds, when PEN-5263 asked for every decline
@@ -2342,6 +2407,7 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
       `stated here rather than left in the routine's receipt. Clear it, or say on this PR why ` +
       `it stands.\n\n` +
       reviewGateRemedy(detail) +
+      openItemsRemedy(reason, detail) +
       `Posted once per reason, not once per fire — the routine will not repeat this.`,
     run,
   );
