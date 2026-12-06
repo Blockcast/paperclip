@@ -368,12 +368,12 @@ const EMITTED_BUCKET_RE = new RegExp(
 // (2026-12-06), in EMITTED_BUCKET_RE's emitted form. The heading word follows
 // the `#` run directly, so `Answered Suggestions (N)` is not a Suggestions heading.
 const EMITTED_SUGGESTIONS_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}[^\w\n]*` +
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?` +
     String.raw`Suggestions[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
   "gi",
 );
 const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}[^\w\n]*` +
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?` +
     String.raw`(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
   "gi",
 );
@@ -822,16 +822,36 @@ export function hasSuggestionsCarryForward(body) {
  */
 export function listedFollowUpFiles(body) {
   const files = [];
+  // A section opens on a Pre-existing/Missed Earlier heading, with or without `#`
+  // (a bold-only line counts), and closes on the next heading or bold-only line.
+  const OPEN = /^ {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)/i;
+  const CLOSE = /^ {0,3}(?:#{1,6}[ \t]|[*_]{2}[^*_\n]+[*_]{2}[ \t]*$)/;
+  let declared = 0;
+  let parsed = 0;
   let inSection = false;
+  const pad = () => {
+    for (; inSection && parsed < declared; parsed += 1) files.push(null);
+  };
   for (const line of withoutFencedSpans(reviewText(body)).split("\n")) {
-    if (/^ {0,3}#{1,6}[ \t]/.test(line)) {
-      inSection = /^ {0,3}#{1,6}[ \t]*[*_]{0,3}[^\w\n]*(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)\b/i.test(line);
+    const open = line.match(OPEN);
+    if (open) {
+      pad();
+      inSection = true;
+      declared = Math.min(Number(open[1]), MAX_VERDICT_FINDING_COUNT);
+      parsed = 0;
       continue;
     }
-    if (!inSection || !/^ {0,3}[-*][ \t]/.test(line)) continue;
+    if (CLOSE.test(line)) {
+      pad();
+      inSection = false;
+      continue;
+    }
+    if (!inSection || !/^ {0,3}(?:[-*+]|\d{1,3}[.)])[ \t]/.test(line)) continue;
     const token = line.match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
     files.push(token ? token[1].split("/").pop() : null);
+    parsed += 1;
   }
+  pad();
   return files;
 }
 

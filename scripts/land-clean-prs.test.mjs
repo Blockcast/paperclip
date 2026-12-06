@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { listedFollowUpCount, listedFollowUpFiles, reportedSuggestionCount } from "./check-ally-review-consistency.mjs";
 import { describe, it } from "node:test";
 
 import {
@@ -580,6 +581,73 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       timeline: [laterPass],
     });
     assert.equal(row.action, "suggestions-open");
+  });
+
+  it("round 3: per-item follow-ups fail closed and match whole file tokens beside their own reference", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const at = (body) => ({ event: "commented", created_at: "2026-09-13T07:00:00Z", body, ...by });
+    const listedAs = (section) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", ...section] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [at("Review follow-ups: BLO-1 (lexer.go:238)")],
+      }).action;
+    // Unparseable items (no backticked path) and a count with no bullets both hold.
+    assert.equal(listedAs(["### Pre-existing Issues (2)", "- lexer has a bug", "- another"]), "follow-ups-missing");
+    assert.equal(listedAs(["### Pre-existing Issues (2)"]), "follow-ups-missing");
+    // A bold heading and a numbered list still parse.
+    assert.equal(listedAs(["**Pre-existing Issues (1)**", "1. `lexer.go:238` — old bug"]), "enqueue");
+    // `data.mjs` does not cover `a.mjs`, and a file must sit in the segment that names its own reference.
+    const item = (ref) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- `src/a.mjs:4` — x"] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [at(ref)],
+      }).action;
+    assert.equal(item("Review follow-ups: BLO-9 (data.mjs:3)"), "follow-ups-missing");
+    assert.equal(item("Review follow-ups: BLO-9 (x.go:1); a.mjs:4"), "follow-ups-missing");
+    assert.equal(item("Review follow-ups: BLO-9 (x.go:1); a.mjs:4 fixed in 3bf13ef6"), "enqueue");
+  });
+
+  it("round 3: Ally comment passes at this head or with no readable head are read; a clean one does not hold", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const pass = (body) => ({
+      event: "commented",
+      created_at: "2026-09-13T05:50:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body,
+    });
+    const run = (body) =>
+      classify({ reviews: [review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried })], timeline: [pass(body)] });
+    assert.equal(run(`_Supplementary pass_\n\n${blockBody(HEAD)}`).action, "enqueue");
+    const noHead = `## Ally — Consolidated PR Review\n\n### Critical Issues (0)\n### Important Issues (0)\n### Suggestions (1)\n- \`x.go:1\` — y`;
+    assert.equal(run(noHead).action, "suggestions-open");
+    const blocking = blockBody(HEAD).replace('"important":0', '"important":1').concat("\n### Important Issues (1)\n- `x.go:2` — z");
+    assert.notEqual(run(`_Supplementary pass_\n\n${blocking}`).action, "enqueue");
+  });
+
+  it("round 3: a heading line of tens of thousands of spaces does not backtrack", () => {
+    const line = "#" + " ".repeat(60000) + "x";
+    const started = process.hrtime.bigint();
+    reportedSuggestionCount(line);
+    listedFollowUpCount(line);
+    listedFollowUpFiles(line);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 250, "regexes must stay linear");
+  });
+
+  it("round 3: a 0/0/0 hold is keyed by the Ally review state, so a new state is stated again", () => {
+    const markers = [];
+    const run = (args) => (args[0] === "api" ? JSON.stringify([]) : (markers.push(args[6].split("\n")[0]), ""));
+    stateHold("a/one", { number: 9, reason: "review:suggestions-open", ageHours: 13, detail: "Suggestions (1) in Ally review 6213632102" }, run);
+    stateHold("a/one", { number: 9, reason: "review:suggestions-open", ageHours: 13, detail: "Suggestions (2) in Ally review 6213999999" }, run);
+    assert.equal(markers.length, 2);
+    assert.notEqual(markers[0], markers[1]);
+    assert.match(markers[0], /review-suggestions-open-6213632102/);
   });
 
   it("keeps an unreadable verdict block fail-closed", () => {
