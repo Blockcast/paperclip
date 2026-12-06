@@ -409,16 +409,31 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.equal(row.action, "suggestions-open");
   });
 
-  it("enqueues once a newer 0/0/0 review follows an earlier 0/0/1", () => {
+  it("enqueues once a newer 0/0/0 review that carries earlier Suggestions forward follows an earlier 0/0/1", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
     for (const earlierHead of [OTHER, HEAD]) {
       const row = classify({
         reviews: [
           review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(earlierHead, { suggestions: 1 }) }),
-          review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+          review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried }),
         ],
       });
       assert.equal(row.action, "enqueue", `earlier 0/0/1 at ${earlierHead.slice(0, 7)}`);
     }
+  });
+
+  it("holds a newer 0/0/0 review that predates the carry-forward rule when an earlier review listed Suggestions", () => {
+    // Before 2026-12-06 Ally said each Suggestion once, so a later 0 does not mean it was handled.
+    const row = classify({
+      reviews: [
+        review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(OTHER, { suggestions: 2 }) }),
+        review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+      ],
+    });
+    assert.equal(row.action, "suggestions-open");
+    assert.match(row.detail ?? "", /carry-forward/);
+    // Without any earlier Suggestion, the marker is not needed.
+    assert.equal(classify({ reviews: [review({ body: blockBody(HEAD) })] }).action, "enqueue");
   });
 
   it("does not count Answered Suggestions as Suggestions", () => {
@@ -442,11 +457,20 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
   });
 
   it("clears only on a PR comment posted at or after the newest review that lists items", () => {
-    const comment = (at) => ({
+    const comment = (at, who = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" }) => ({
       event: "commented",
       created_at: at,
       body: "Filed.\nReview follow-ups: BLO-61272 (lexer.go:238)",
+      ...who,
     });
+    // The repo is public: a line from an outside account never clears the hold.
+    const outsider = { user: { login: "someone-random" }, author_association: "NONE" };
+    assert.equal(
+      classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z", outsider)] })).action,
+      "follow-ups-missing",
+    );
+    const member = { user: { login: "kkroo" }, author_association: "MEMBER" };
+    assert.equal(classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z", member)] })).action, "enqueue");
     assert.equal(classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z")] })).action, "enqueue");
     // The PR body has no edit time to bound it, so a line there never counts.
     assert.equal(
@@ -468,6 +492,25 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       classify(laterListing([comment("2026-09-13T05:00:00Z"), comment("2026-09-13T07:00:00Z")])).action,
       "enqueue",
     );
+  });
+
+  it("reads Pre-existing items Ally posted as an issue comment (head-advanced or supplementary pass)", () => {
+    const allyComment = {
+      event: "commented",
+      created_at: "2026-09-13T05:30:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `${blockBody(OTHER)}\n\n### Pre-existing Issues (1)\n- \`x.go:1\` — old bug`,
+    };
+    const row = classify({ reviews: [review({ body: blockBody(HEAD) })], timeline: [allyComment] });
+    assert.equal(row.action, "follow-ups-missing");
+  });
+
+  it("blocks when the verdict block reports a Critical that the prose heading omits", () => {
+    const hidden = blockBody(HEAD).replace('"critical":0', '"critical":1');
+    assert.notEqual(hidden, blockBody(HEAD), "the fixture must change the block");
+    const row = classify({ reviews: [review({ body: hidden })] });
+    assert.notEqual(row.action, "enqueue");
   });
 
   it("keeps an unreadable verdict block fail-closed", () => {

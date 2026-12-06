@@ -82,6 +82,7 @@ import {
   assertPrListComplete,
   canonicalReviewHead,
   hasBlockingFindings,
+  hasBlockingVerdict,
   hasStillPresentDisposition,
   isAllyAppLogin,
   listedFollowUpCount,
@@ -643,7 +644,13 @@ export function attestingAppReviews(reviews, headSha) {
  * A line opening `Review follow-ups:` that names at least one BLO- issue. No `m`
  * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
  */
-const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}Review follow-ups:[^\n]*\bBLO-\d+/;
+const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*\bBLO-\d+/i;
+
+/** Ally's marker that a review re-checked every earlier Suggestion (live bundle, 2026-12-06). */
+const SUGGESTIONS_CARRY_FORWARD_RE = /(?:^|\n)[ \t]{0,3}_Suggestions carry forward \(2026-12-06\)\._[ \t]*(?=\n|$)/;
+
+/** Who may post the follow-ups line: the App, or a member/collaborator. The repo is public. */
+const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
  * Whether a PR comment created at or after `since` carries a `Review follow-ups:`
@@ -656,6 +663,7 @@ function namesReviewFollowUps(pr, since) {
   return (Array.isArray(pr?.timeline) ? pr.timeline : []).some(
     (event) =>
       event?.event === "commented" &&
+      (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)) &&
       (Date.parse(event?.created_at ?? "") || 0) >= since &&
       REVIEW_FOLLOW_UPS_RE.test(String(event?.body ?? "")),
   );
@@ -682,6 +690,14 @@ export function allyVerdictAtHead(pr) {
   const operative = (pr?.reviews ?? []).filter(
     (review) => allyReviewLane(review?.user) === "app" && !isDismissedOrPending(review),
   );
+  const allyComments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
+    .filter(
+      (event) =>
+        event?.event === "commented" &&
+        isAllyAppLogin(event?.user?.login) &&
+        String(event?.body ?? "").includes("## Ally — Consolidated PR Review"),
+    )
+    .map((event) => ({ id: event?.id, body: event?.body, submitted_at: event?.created_at }));
   const attesting = attestingAppReviews(pr?.reviews, pr?.headRefOid);
   if (attesting.length === 0) {
     return { verdict: operative.length > 0 ? "stale-head" : "missing", review: null };
@@ -690,7 +706,11 @@ export function allyVerdictAtHead(pr) {
   const newest = attesting.reduce((a, b) =>
     (Date.parse(b?.submitted_at ?? "") || 0) >= (Date.parse(a?.submitted_at ?? "") || 0) ? b : a,
   );
-  if (hasBlockingFindings(newest.body) || hasStillPresentDisposition(newest.body)) {
+  if (
+    hasBlockingVerdict(newest.body) ||
+    hasBlockingFindings(newest.body) ||
+    hasStillPresentDisposition(newest.body)
+  ) {
     return { verdict: "blocking", review: newest };
   }
 
@@ -705,7 +725,19 @@ export function allyVerdictAtHead(pr) {
     };
   }
 
-  const listing = operative.filter((review) => listedFollowUpCount(review?.body) > 0);
+  const earlier = [...operative, ...allyComments].filter((review) => review !== newest);
+  const earlierSuggested = earlier.some((review) => (reportedSuggestionCount(review?.body) ?? 1) > 0);
+  if (earlierSuggested && !SUGGESTIONS_CARRY_FORWARD_RE.test(String(newest.body ?? ""))) {
+    return {
+      verdict: "suggestions-open",
+      review: newest,
+      detail:
+        `an earlier Ally review listed Suggestions, and review ${newest.id} predates the ` +
+        "carry-forward rule, so it did not re-check them; push a commit for a fresh review",
+    };
+  }
+
+  const listing = [...operative, ...allyComments].filter((review) => listedFollowUpCount(review?.body) > 0);
   const listedAt = Math.max(0, ...listing.map((review) => Date.parse(review?.submitted_at ?? "") || 0));
   if (listing.length > 0 && !namesReviewFollowUps(pr, listedAt)) {
     return {
