@@ -1024,6 +1024,23 @@ describe("findPrViolations", () => {
     assert.deepEqual(findPrViolations(pr).filter((v) => /^I4 /.test(v)), []);
   });
 
+  it("I4: a COMMENTED review with open Suggestions is not a clean verdict (owner rule 2026-12-06)", () => {
+    const pr = (suggestions) => ({
+      number: 1726,
+      author: { login: "kkroo", is_bot: false },
+      headSha: HEAD,
+      reviews: [
+        appReview({
+          id: 26,
+          state: "COMMENTED",
+          body: verdictBody({ critical: 0, important: 0, suggestions }, "\n### Suggestions (" + suggestions + ")\n"),
+        }),
+      ],
+    });
+    assert.deepEqual(findPrViolations(pr(2)).filter((v) => /^I4 /.test(v)), []);
+    assert.equal(findPrViolations(pr(0)).filter((v) => /^I4 /.test(v)).length, 1);
+  });
+
   it("I3: catches an App review whose body attests a head other than the recorded commit", () => {
     const pr = {
       number: 870,
