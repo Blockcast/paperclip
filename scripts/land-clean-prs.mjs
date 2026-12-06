@@ -646,15 +646,19 @@ export function attestingAppReviews(reviews, headSha) {
 const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}Review follow-ups:[^\n]*\bBLO-\d+/;
 
 /**
- * Whether the PR body or any PR comment carries a `Review follow-ups:` line.
+ * Whether a PR comment created at or after `since` carries a `Review follow-ups:`
+ * line. An older line cannot cover a later listing, which always names new
+ * items. The PR body is not read: it has no edit time this routine can see.
  * Comments come from the `--paginate`d timeline `fetchOpenPrs` already reads
  * for the ejection rule, so this costs no call of its own.
  */
-function namesReviewFollowUps(pr) {
-  const comments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
-    .filter((event) => event?.event === "commented")
-    .map((event) => event?.body);
-  return [pr?.body, ...comments].some((text) => REVIEW_FOLLOW_UPS_RE.test(String(text ?? "")));
+function namesReviewFollowUps(pr, since) {
+  return (Array.isArray(pr?.timeline) ? pr.timeline : []).some(
+    (event) =>
+      event?.event === "commented" &&
+      (Date.parse(event?.created_at ?? "") || 0) >= since &&
+      REVIEW_FOLLOW_UPS_RE.test(String(event?.body ?? "")),
+  );
 }
 
 /**
@@ -664,8 +668,13 @@ function namesReviewFollowUps(pr) {
  * Missed Earlier item any operative App review listed needs a
  * `Review follow-ups:` line naming its BLO- issue first (`follow-ups-missing`).
  * Ally lists those items once and later only refers back, so every operative
- * review is read, not only the newest. An answered Suggestion moves to
- * `Answered Suggestions (N)`, which is not counted.
+ * review is read, not only the newest. Missed Earlier exists only from round 2,
+ * so a later listing is always new items, and only a comment posted at or after
+ * the newest listing review counts. An answered Suggestion moves to
+ * `Answered Suggestions (N)`, which is not counted. Reading only the newest
+ * review for Suggestions holds only while Ally's live bundle repeats every open
+ * Suggestion each round (the `Answered Suggestions (N)` bundle-anchor in
+ * .planning/ally-agent/AGENTS.md).
  *
  * @returns {{verdict: "clean"|"blocking"|"suggestions-open"|"follow-ups-missing"|"stale-head"|"missing", review: object|null, detail?: string}}
  */
@@ -697,13 +706,14 @@ export function allyVerdictAtHead(pr) {
   }
 
   const listing = operative.filter((review) => listedFollowUpCount(review?.body) > 0);
-  if (listing.length > 0 && !namesReviewFollowUps(pr)) {
+  const listedAt = Math.max(0, ...listing.map((review) => Date.parse(review?.submitted_at ?? "") || 0));
+  if (listing.length > 0 && !namesReviewFollowUps(pr, listedAt)) {
     return {
       verdict: "follow-ups-missing",
       review: newest,
       detail:
         `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")}; ` +
-        "no `Review follow-ups:` line names a BLO- issue",
+        "no PR comment since the newest of them has a `Review follow-ups:` line naming a BLO- issue",
     };
   }
   return { verdict: "clean", review: newest };
@@ -2356,13 +2366,16 @@ const ALLY_RULE_REMEDY = new Map([
   [
     "review:suggestions-open",
     "PRs land only at Ally 0/0/0. Fix each open Suggestion, or answer it on this PR with a " +
-      "reason; Ally re-checks open Suggestions in its next review of this PR.\n\n",
+      "reason, then push a commit (an empty commit is enough). Ally never reviews the same head " +
+      "twice, and a `paperclip:review-request` at an already-reviewed head is dropped, so an " +
+      "answer is re-checked only in Ally's review of a new head.\n\n",
   ],
   [
     "review:follow-ups-missing",
     "An Ally review on this PR lists Pre-existing Issues or Missed Earlier items. File a " +
-      "Paperclip follow-up for each, then post one comment with a line that starts " +
-      "`Review follow-ups:` and names them, for example `Review follow-ups: BLO-<n> (file:line)`.\n\n",
+      "Paperclip follow-up for each, then, after the newest Ally review that lists them, post " +
+      "one comment with a line that starts `Review follow-ups:` and names them, for example " +
+      "`Review follow-ups: BLO-<n> (file:line)`.\n\n",
   ],
 ]);
 
@@ -3124,30 +3137,6 @@ export function fetchOpenPrs(
       codeownerEnforcement,
     };
     if (classifyFromListing(joined)) return joined;
-    // No `--paginate` here, and none is needed: `gh pr view` does not accept
-    // the flag because it paginates the rollup's `contexts` connection
-    // itself. Measured 2026-11-02 on gh 2.102.0 against
-    // Blockcast/penstock-llm-proxy-core#3034 — `contexts.totalCount` 142,
-    // 142 entries returned, `review/ally-complete` among them; 0 of 30 PRs
-    // sampled on that repo came back short, six of them over the 100-context
-    // cap (101-142). The `--paginate` on `reviews` below is load-bearing; its
-    // absence here is not the same omission.
-    //
-    // ⛔ Do not "fix" this into a hand-rolled GraphQL query.
-    // `contexts(first: 100)` is where the cap actually bites, and it bites
-    // silently: a head with more than 100 contexts returns exactly 100 with
-    // nothing marking the read as a prefix. On this fleet
-    // `review/ally-complete` has been observed falling off that end, and it
-    // is REQUIRED. Losing a required context reads as absent and holds a
-    // ready PR; the same truncated read drops a FAILING context just as
-    // silently, and in a routine whose action is `enqueue` that direction
-    // merges.
-    //
-    // `body` rides the same read, for the `Review follow-ups:` line
-    // `allyVerdictAtHead` looks for, rather than costing a call of its own.
-    const view = JSON.parse(
-      run(["pr", "view", String(joined.number), "--repo", repo, "--json", "statusCheckRollup,body"]),
-    );
     return {
       ...joined,
       // Only PRs that survived `classifyFromListing` can still enqueue, so an
@@ -3164,8 +3153,27 @@ export function fetchOpenPrs(
       // Only PRs that actually carry a request can be scoped by ownership, so
       // the extra call is spent only where it can change a verdict.
       files: (joined.reviewRequests ?? []).length > 0 ? fetchPrFiles(repo, joined.number, run) : [],
-      statusCheckRollup: view.statusCheckRollup,
-      body: view.body,
+      // No `--paginate` here, and none is needed: `gh pr view` does not accept
+      // the flag because it paginates the rollup's `contexts` connection
+      // itself. Measured 2026-11-02 on gh 2.102.0 against
+      // Blockcast/penstock-llm-proxy-core#3034 — `contexts.totalCount` 142,
+      // 142 entries returned, `review/ally-complete` among them; 0 of 30 PRs
+      // sampled on that repo came back short, six of them over the 100-context
+      // cap (101-142). The `--paginate` two lines below is load-bearing; its
+      // absence here is not the same omission.
+      //
+      // ⛔ Do not "fix" this into a hand-rolled GraphQL query.
+      // `contexts(first: 100)` is where the cap actually bites, and it bites
+      // silently: a head with more than 100 contexts returns exactly 100 with
+      // nothing marking the read as a prefix. On this fleet
+      // `review/ally-complete` has been observed falling off that end, and it
+      // is REQUIRED. Losing a required context reads as absent and holds a
+      // ready PR; the same truncated read drops a FAILING context just as
+      // silently, and in a routine whose action is `enqueue` that direction
+      // merges.
+      statusCheckRollup: JSON.parse(
+        run(["pr", "view", String(joined.number), "--repo", repo, "--json", "statusCheckRollup"]),
+      ).statusCheckRollup,
       reviews: JSON.parse(run(["api", `repos/${repo}/pulls/${joined.number}/reviews`, "--paginate"])),
       // The merge-queue ejection history, for the `ejected-at-current-head`
       // rule. Spent only on PRs that already survived `classifyFromListing`,

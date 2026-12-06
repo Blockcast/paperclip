@@ -434,16 +434,40 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.equal(row.reason, "review:follow-ups-missing");
     assert.match(row.detail, /Ally review 11/);
     // A line naming no issue is not a follow-up.
-    assert.equal(classify(listedEarlier({ body: "Review follow-ups: none" })).action, "follow-ups-missing");
+    const none = { event: "commented", created_at: "2026-09-13T07:00:00Z", body: "Review follow-ups: none" };
+    assert.equal(classify(listedEarlier({ timeline: [none] })).action, "follow-ups-missing");
     // Missed Earlier needs one too.
     const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `a.mjs:9` — missed"] });
     assert.equal(classify({ reviews: [review({ body: missed })] }).action, "follow-ups-missing");
   });
 
-  it("clears once a PR comment or the PR body carries the follow-up line", () => {
-    const comment = { event: "commented", body: "Filed.\nReview follow-ups: BLO-61272 (lexer.go:238)" };
-    assert.equal(classify(listedEarlier({ timeline: [comment] })).action, "enqueue");
-    assert.equal(classify(listedEarlier({ body: "Done.\r\nReview follow-ups: BLO-61272" })).action, "enqueue");
+  it("clears only on a PR comment posted at or after the newest review that lists items", () => {
+    const comment = (at) => ({
+      event: "commented",
+      created_at: at,
+      body: "Filed.\nReview follow-ups: BLO-61272 (lexer.go:238)",
+    });
+    assert.equal(classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z")] })).action, "enqueue");
+    // The PR body has no edit time to bound it, so a line there never counts.
+    assert.equal(
+      classify(listedEarlier({ body: "Done.\r\nReview follow-ups: BLO-61272" })).action,
+      "follow-ups-missing",
+    );
+    // A line filed for round 1 does not cover items a later review lists.
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (2)", "- `a.mjs:9` — missed", "- `b.mjs:3` — missed"] });
+    const laterListing = (timeline) =>
+      listedEarlier({
+        reviews: [
+          ...listedEarlier().reviews,
+          review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: missed }),
+        ],
+        timeline,
+      });
+    assert.equal(classify(laterListing([comment("2026-09-13T05:00:00Z")])).action, "follow-ups-missing");
+    assert.equal(
+      classify(laterListing([comment("2026-09-13T05:00:00Z"), comment("2026-09-13T07:00:00Z")])).action,
+      "enqueue",
+    );
   });
 
   it("keeps an unreadable verdict block fail-closed", () => {
@@ -476,34 +500,12 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       posted.push(calls[1][6]);
     }
     assert.match(posted[0], /land only at Ally 0\/0\/0/);
+    // An answer at an already-reviewed head is never re-read, so the remedy names the push.
+    assert.match(posted[0], /then push a commit/);
     assert.match(posted[1], /File a Paperclip follow-up for each/);
     // The routine's own comment must not count as the follow-up line it asks for.
-    const self = { event: "commented", body: posted[1] };
+    const self = { event: "commented", created_at: "2026-09-13T07:00:00Z", body: posted[1] };
     assert.equal(classify(listedEarlier({ timeline: [self] })).action, "follow-ups-missing");
-  });
-
-  it("hydrates the PR body from the rollup read, without an extra call", () => {
-    const seen = [];
-    const prs = fetchOpenPrs("a/one", {
-      run: (args) => {
-        seen.push(args);
-        if (args[0] === "pr" && args[1] === "list") {
-          return JSON.stringify([{ number: 7, headRefOid: HEAD, author: { login: "allyblockcast[bot]", is_bot: true }, labels: [], isDraft: false, autoMergeRequest: null, reviewRequests: [] }]);
-        }
-        if (args[0] === "pr" && args[1] === "view") {
-          return JSON.stringify({ statusCheckRollup: [], body: "Review follow-ups: BLO-1" });
-        }
-        if (args[0] === "api") return "[]";
-        throw new Error(`unexpected gh call: ${args.join(" ")}`);
-      },
-      mergeStates: () => new Map([[7, "CLEAN"]]),
-      defaultBranch: () => null,
-      enforcement: () => CODEOWNER_ENFORCEMENT.UNKNOWN,
-    });
-    assert.equal(prs[0].body, "Review follow-ups: BLO-1");
-    assert.deepEqual(prs[0].statusCheckRollup, []);
-    const views = seen.filter((args) => args[0] === "pr" && args[1] === "view");
-    assert.deepEqual(views, [["pr", "view", "7", "--repo", "a/one", "--json", "statusCheckRollup,body"]]);
   });
 });
 
@@ -3771,7 +3773,7 @@ describe("transient 5xx retry in gh() (PEN-5314)", () => {
     it("admits the reads this script actually makes", () => {
       for (const args of [
         READ,
-        ["pr", "view", "3241", "--repo", "o/r", "--json", "statusCheckRollup,body"],
+        ["pr", "view", "3241", "--repo", "o/r", "--json", "statusCheckRollup"],
         ["api", "repos/o/r/issues/1/timeline", "--paginate"],
         ["api", "repos/o/r/contents/CODEOWNERS"],
         ["api", "repos/o/r/pulls/1/files", "--paginate"],

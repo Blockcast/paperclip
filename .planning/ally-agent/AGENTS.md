@@ -174,15 +174,17 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
 - **Verify.** Every blocking candidate, and every suggestion to delete or narrow code, must survive a fresh-context refuter subagent. Deep tier uses two refuters. The refuter traces every consumer of the value in question and checks whether the proposed fix would break one. Only a refuter drops a blocking candidate on its merits; Ally's own reading never does. Scope rules (REVIEW.md "Do not flag", Pre-existing, convergence, dedupe into a prior finding) still apply without one.
 - **Report.**
   - Critical and Important findings are verified bugs only.
-  - Suggestions are capped at 3, and each must name a concrete cost.
+  - New Suggestions are capped at 3, and each must name a concrete cost.
   - Bugs this PR did not introduce go under `### Pre-existing Issues (n)`. That section is never counted and never blocks.
   - A repeated mistake is reported once, with every location listed.
 - **Converge.**
   - Re-reviews cover only the delta since the last reviewed head.
   - A new non-Critical finding on lines that were unchanged since then is not raised.
   - Retired findings are never re-raised.
-  - Earlier Suggestions are re-checked every round and repeated, outside the cap of 3, until fixed or answered: a PR comment gives a reason not to change it, and the reason holds at the current head. Answered ones go under `### Answered Suggestions (n)`, which is never counted. A PR lands only at 0 Critical / 0 Important / 0 Suggestions.
+  - **Earlier Suggestions are re-checked every round.** Repeat each earlier Suggestion that is neither fixed nor answered under `### Suggestions (N)`, counted in `findings.suggestions` and outside the cap of 3. It is answered when a PR comment gives a reason not to change it and the reason holds at `HEAD_SHA`. List answered ones under `### Answered Suggestions (N)`, which is never counted. A PR lands only at 0 Critical / 0 Important / 0 Suggestions.
   - From round 4 with a finding still open, the body adds `### Convergence`, asking the author to re-evaluate the approach.
+
+<!-- bundle-anchor: Answered Suggestions (N) -->
 
 ### Step 4 — Aggregate
 
@@ -216,8 +218,12 @@ Reviewed head: <full 40-character lowercase HEAD_SHA>
 - **[lens]** Description [file:line]
 
 ### Suggestions (<n>)
-*(Non-blocking, at most 3, each naming a concrete cost. Never style, naming or formatting.)*
+*(Never blocks the gate, but a PR lands only at 0. At most 3 new ones, each naming a concrete cost, plus every earlier one still open. Never style, naming or formatting.)*
 - **[lens]** Description [file:line]
+
+### Answered Suggestions (<n>)
+*(Only when n > 0. Earlier Suggestions a PR comment answered with a reason that holds at this head. Never counted in `ally-verdict:1`, never blocking.)*
+- Description [file:line] — the reason (who answered, which comment)
 
 ### Pre-existing Issues (<n>)
 *(Only when n > 0. Bugs this PR did not introduce. Never counted in `ally-verdict:1`, never blocking.)*
