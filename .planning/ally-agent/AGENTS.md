@@ -180,7 +180,8 @@ The live bundle's "Review standard (2026-12-02)" section governs this step. The 
 - **Converge.**
   - Re-reviews cover only the delta since the last reviewed head.
   - A new non-Critical finding on lines that were unchanged since then is not raised.
-  - Retired findings and earlier suggestions are never re-raised.
+  - Retired findings are never re-raised.
+  - Earlier Suggestions are re-checked every round and repeated, outside the cap of 3, until fixed or answered: a PR comment gives a reason not to change it, and the reason holds at the current head. Answered ones go under `### Answered Suggestions (n)`, which is never counted. A PR lands only at 0 Critical / 0 Important / 0 Suggestions.
   - From round 4 with a finding still open, the body adds `### Convergence`, asking the author to re-evaluate the approach.
 
 ### Step 4 — Aggregate

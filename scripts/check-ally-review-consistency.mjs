@@ -363,6 +363,20 @@ const EMITTED_BUCKET_RE = new RegExp(
   "gi",
 );
 
+// The never-blocking headings the landing routine reads for the 0/0/0 rule
+// (2026-12-06), in EMITTED_BUCKET_RE's emitted form. The heading word follows
+// the `#` run directly, so `Answered Suggestions (N)` is not a Suggestions heading.
+const EMITTED_SUGGESTIONS_RE = new RegExp(
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}` +
+    String.raw`Suggestions[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
+  "gi",
+);
+const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(
+  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}` +
+    String.raw`(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
+  "gi",
+);
+
 /**
  * Fenced spans blanked, so a quoted bucket cannot fail a block closed.
  *
@@ -759,6 +773,40 @@ function proseStillPresent(body) {
 
 export function hasDeferredDisposition(body) {
   return TRACKED_DISPOSITION_RE.test(String(body ?? ""));
+}
+
+// Summed over the cross-check reading (an unterminated fence kept as emitted
+// text), so a heading the review did emit is never hidden from a count that holds.
+function emittedHeadingTotal(body, pattern) {
+  let total = 0;
+  for (const [, count] of withoutFencedSpans(reviewText(body), true).matchAll(pattern)) {
+    total += Math.min(Number(count), MAX_VERDICT_FINDING_COUNT);
+  }
+  return total;
+}
+
+/**
+ * The Suggestions a review reports, for the landing routine's 0/0/0 rule: the
+ * block's `findings.suggestions` or the emitted `Suggestions (N)` heading,
+ * whichever is larger, so a review either surface calls open is open. The block
+ * may omit the key (only the blocking counts are required), which leaves the
+ * heading to answer. `null` for an unreadable block, which states no count at
+ * all; the caller fails closed on it. No gate counterpart to mirror: the gate
+ * never blocks on Suggestions, and only scripts/land-clean-prs.mjs reads this.
+ */
+export function reportedSuggestionCount(body) {
+  const block = structuredVerdict(reviewText(body));
+  if (block.kind === "unreadable") return null;
+  const stated = block.kind === "ok" ? (block.counts.get("suggestions") ?? 0) : 0;
+  return Math.max(stated, emittedHeadingTotal(body, EMITTED_SUGGESTIONS_RE));
+}
+
+/**
+ * Items a review lists under `Pre-existing Issues (N)` and `Missed Earlier (N)`.
+ * Ally lists them once and never in the block, so only the prose can say.
+ */
+export function listedFollowUpCount(body) {
+  return emittedHeadingTotal(body, EMITTED_FOLLOW_UP_SECTION_RE);
 }
 
 /**

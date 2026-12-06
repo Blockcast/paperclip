@@ -84,6 +84,8 @@ import {
   hasBlockingFindings,
   hasStillPresentDisposition,
   isAllyAppLogin,
+  listedFollowUpCount,
+  reportedSuggestionCount,
 } from "./check-ally-review-consistency.mjs";
 // The SAME helper the Ally review-consistency guard adopted for this exact
 // failure class (BLO-48423). Shared rather than re-implemented: PEN-5314 asked
@@ -406,7 +408,8 @@ const PASSING_CHECK_STATES = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
  *
  * This removes a duplicate reading, not a gate. `allyVerdictAtHead` still
  * blocks on Critical/Important findings and on a still-present prior
- * disposition, from the newest review that attests the current head.
+ * disposition, from the newest review that attests the current head, and now
+ * also on its open Suggestions and on unfiled review follow-ups (0/0/0 rule).
  */
 const ALLY_VERDICT_STATUS_RE = /^(?:review|gate)\/ally-/i;
 
@@ -637,23 +640,73 @@ export function attestingAppReviews(reviews, headSha) {
 }
 
 /**
- * @returns {{verdict: "clean"|"blocking"|"stale-head"|"missing", review: object|null}}
+ * A line opening `Review follow-ups:` that names at least one BLO- issue. No `m`
+ * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
+ */
+const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}Review follow-ups:[^\n]*\bBLO-\d+/;
+
+/**
+ * Whether the PR body or any PR comment carries a `Review follow-ups:` line.
+ * Comments come from the `--paginate`d timeline `fetchOpenPrs` already reads
+ * for the ejection rule, so this costs no call of its own.
+ */
+function namesReviewFollowUps(pr) {
+  const comments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
+    .filter((event) => event?.event === "commented")
+    .map((event) => event?.body);
+  return [pr?.body, ...comments].some((text) => REVIEW_FOLLOW_UPS_RE.test(String(text ?? "")));
+}
+
+/**
+ * Owner directive 2026-12-06, fleet-wide: land only at Ally 0/0/0. So this
+ * holds on two verdicts the gate does not: the newest attesting review must
+ * report 0 Suggestions too (`suggestions-open`), and every Pre-existing /
+ * Missed Earlier item any operative App review listed needs a
+ * `Review follow-ups:` line naming its BLO- issue first (`follow-ups-missing`).
+ * Ally lists those items once and later only refers back, so every operative
+ * review is read, not only the newest. An answered Suggestion moves to
+ * `Answered Suggestions (N)`, which is not counted.
+ *
+ * @returns {{verdict: "clean"|"blocking"|"suggestions-open"|"follow-ups-missing"|"stale-head"|"missing", review: object|null, detail?: string}}
  */
 export function allyVerdictAtHead(pr) {
+  const operative = (pr?.reviews ?? []).filter(
+    (review) => allyReviewLane(review?.user) === "app" && !isDismissedOrPending(review),
+  );
   const attesting = attestingAppReviews(pr?.reviews, pr?.headRefOid);
   if (attesting.length === 0) {
-    const hasOperativeAppReview = (pr?.reviews ?? []).some(
-      (review) => allyReviewLane(review?.user) === "app" && !isDismissedOrPending(review),
-    );
-    return { verdict: hasOperativeAppReview ? "stale-head" : "missing", review: null };
+    return { verdict: operative.length > 0 ? "stale-head" : "missing", review: null };
   }
 
   const newest = attesting.reduce((a, b) =>
     (Date.parse(b?.submitted_at ?? "") || 0) >= (Date.parse(a?.submitted_at ?? "") || 0) ? b : a,
   );
-  const blocking =
-    hasBlockingFindings(newest.body) || hasStillPresentDisposition(newest.body);
-  return { verdict: blocking ? "blocking" : "clean", review: newest };
+  if (hasBlockingFindings(newest.body) || hasStillPresentDisposition(newest.body)) {
+    return { verdict: "blocking", review: newest };
+  }
+
+  // `null` is an unreadable block: `canonicalReviewHead` already refuses such a
+  // body as an attestation, and it fails closed here too if that ever changes.
+  const suggestions = reportedSuggestionCount(newest.body);
+  if (suggestions !== 0) {
+    return {
+      verdict: "suggestions-open",
+      review: newest,
+      detail: `Suggestions (${suggestions ?? "unreadable"}) in Ally review ${newest.id}`,
+    };
+  }
+
+  const listing = operative.filter((review) => listedFollowUpCount(review?.body) > 0);
+  if (listing.length > 0 && !namesReviewFollowUps(pr)) {
+    return {
+      verdict: "follow-ups-missing",
+      review: newest,
+      detail:
+        `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")}; ` +
+        "no `Review follow-ups:` line names a BLO- issue",
+    };
+  }
+  return { verdict: "clean", review: newest };
 }
 
 /**
@@ -1500,7 +1553,12 @@ export function classifyPr(pr, { now = Date.now(), settleMinutes = CHECK_SETTLE_
   const settlement = checkSettlement(checks, { now, settleMinutes });
   if (!settlement.settled) return row("skip", `checks:${settlement.reason}`, settlement.detail);
 
-  const { verdict } = allyVerdictAtHead(pr);
+  const { verdict, detail } = allyVerdictAtHead(pr);
+  // Their own actions, as `approval-rotted` has, so the receipt tally counts
+  // what the 0/0/0 rule holds instead of burying it among every other `skip`.
+  if (verdict === "suggestions-open" || verdict === "follow-ups-missing") {
+    return row(verdict, `review:${verdict}`, detail);
+  }
   if (verdict !== "clean") return row("skip", `review:${verdict}`);
 
   const owners = unsatisfiedOwners(pr);
@@ -2290,6 +2348,25 @@ export function reviewGateRemedy(detail) {
 }
 
 /**
+ * What clears each 0/0/0 hold, which its reason alone does not say. No line
+ * here may START with `Review follow-ups:`, or this routine's own comment would
+ * satisfy the follow-up check it is asking for.
+ */
+const ALLY_RULE_REMEDY = new Map([
+  [
+    "review:suggestions-open",
+    "PRs land only at Ally 0/0/0. Fix each open Suggestion, or answer it on this PR with a " +
+      "reason; Ally re-checks open Suggestions in its next review of this PR.\n\n",
+  ],
+  [
+    "review:follow-ups-missing",
+    "An Ally review on this PR lists Pre-existing Issues or Missed Earlier items. File a " +
+      "Paperclip follow-up for each, then post one comment with a line that starts " +
+      "`Review follow-ups:` and names them, for example `Review follow-ups: BLO-<n> (file:line)`.\n\n",
+  ],
+]);
+
+/**
  * The sentence a durable hold gets on its own PR.
  *
  * ## Why only the DURABLE holds, when PEN-5263 asked for every decline
@@ -2342,6 +2419,7 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
       `stated here rather than left in the routine's receipt. Clear it, or say on this PR why ` +
       `it stands.\n\n` +
       reviewGateRemedy(detail) +
+      (ALLY_RULE_REMEDY.get(reason) ?? "") +
       `Posted once per reason, not once per fire — the routine will not repeat this.`,
     run,
   );
@@ -3046,6 +3124,30 @@ export function fetchOpenPrs(
       codeownerEnforcement,
     };
     if (classifyFromListing(joined)) return joined;
+    // No `--paginate` here, and none is needed: `gh pr view` does not accept
+    // the flag because it paginates the rollup's `contexts` connection
+    // itself. Measured 2026-11-02 on gh 2.102.0 against
+    // Blockcast/penstock-llm-proxy-core#3034 — `contexts.totalCount` 142,
+    // 142 entries returned, `review/ally-complete` among them; 0 of 30 PRs
+    // sampled on that repo came back short, six of them over the 100-context
+    // cap (101-142). The `--paginate` on `reviews` below is load-bearing; its
+    // absence here is not the same omission.
+    //
+    // ⛔ Do not "fix" this into a hand-rolled GraphQL query.
+    // `contexts(first: 100)` is where the cap actually bites, and it bites
+    // silently: a head with more than 100 contexts returns exactly 100 with
+    // nothing marking the read as a prefix. On this fleet
+    // `review/ally-complete` has been observed falling off that end, and it
+    // is REQUIRED. Losing a required context reads as absent and holds a
+    // ready PR; the same truncated read drops a FAILING context just as
+    // silently, and in a routine whose action is `enqueue` that direction
+    // merges.
+    //
+    // `body` rides the same read, for the `Review follow-ups:` line
+    // `allyVerdictAtHead` looks for, rather than costing a call of its own.
+    const view = JSON.parse(
+      run(["pr", "view", String(joined.number), "--repo", repo, "--json", "statusCheckRollup,body"]),
+    );
     return {
       ...joined,
       // Only PRs that survived `classifyFromListing` can still enqueue, so an
@@ -3062,27 +3164,8 @@ export function fetchOpenPrs(
       // Only PRs that actually carry a request can be scoped by ownership, so
       // the extra call is spent only where it can change a verdict.
       files: (joined.reviewRequests ?? []).length > 0 ? fetchPrFiles(repo, joined.number, run) : [],
-      // No `--paginate` here, and none is needed: `gh pr view` does not accept
-      // the flag because it paginates the rollup's `contexts` connection
-      // itself. Measured 2026-11-02 on gh 2.102.0 against
-      // Blockcast/penstock-llm-proxy-core#3034 — `contexts.totalCount` 142,
-      // 142 entries returned, `review/ally-complete` among them; 0 of 30 PRs
-      // sampled on that repo came back short, six of them over the 100-context
-      // cap (101-142). The `--paginate` two lines below is load-bearing; its
-      // absence here is not the same omission.
-      //
-      // ⛔ Do not "fix" this into a hand-rolled GraphQL query.
-      // `contexts(first: 100)` is where the cap actually bites, and it bites
-      // silently: a head with more than 100 contexts returns exactly 100 with
-      // nothing marking the read as a prefix. On this fleet
-      // `review/ally-complete` has been observed falling off that end, and it
-      // is REQUIRED. Losing a required context reads as absent and holds a
-      // ready PR; the same truncated read drops a FAILING context just as
-      // silently, and in a routine whose action is `enqueue` that direction
-      // merges.
-      statusCheckRollup: JSON.parse(
-        run(["pr", "view", String(joined.number), "--repo", repo, "--json", "statusCheckRollup"]),
-      ).statusCheckRollup,
+      statusCheckRollup: view.statusCheckRollup,
+      body: view.body,
       reviews: JSON.parse(run(["api", `repos/${repo}/pulls/${joined.number}/reviews`, "--paginate"])),
       // The merge-queue ejection history, for the `ejected-at-current-head`
       // rule. Spent only on PRs that already survived `classifyFromListing`,

@@ -363,6 +363,150 @@ describe("Ally verdict selection (BLO-32240)", () => {
   });
 });
 
+// Owner directive 2026-12-06, fleet-wide: land only at Ally 0/0/0, and file a
+// follow-up for every Pre-existing / Missed Earlier item before the PR lands.
+describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
+  /** A canonical body carrying a readable `ally-verdict:1` block, 0 Critical / 0 Important. */
+  const blockBody = (head, { suggestions = 0, extra = [] } = {}) =>
+    [
+      "## Ally — Consolidated PR Review",
+      "",
+      "<!-- ally-verdict:1",
+      JSON.stringify({ head, findings: { critical: 0, important: 0, suggestions } }),
+      "-->",
+      "",
+      `Reviewed head: ${head}`,
+      "",
+      "### Critical Issues (0)",
+      "",
+      "### Important Issues (0)",
+      "",
+      `### Suggestions (${suggestions})`,
+      ...extra,
+    ].join("\n");
+
+  const preExisting = (head) =>
+    blockBody(head, { extra: ["", "### Pre-existing Issues (1)", "- `lexer.go:238` — older bug"] });
+
+  /** An older review listed a Pre-existing item; the newest one, at this head, is 0/0/0. */
+  const listedEarlier = (overrides = {}) => ({
+    reviews: [
+      review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: preExisting(OTHER) }),
+      review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+    ],
+    ...overrides,
+  });
+
+  it("holds a 0/0/1 newest review on its own action, naming the count", () => {
+    const row = classify({ reviews: [review({ body: blockBody(HEAD, { suggestions: 1 }) })] });
+    assert.equal(row.action, "suggestions-open");
+    assert.equal(row.reason, "review:suggestions-open");
+    assert.match(row.detail, /Suggestions \(1\)/);
+  });
+
+  it("falls back to the prose heading when a review carries no block", () => {
+    const row = classify({ reviews: [review({ body: `${body(HEAD)}\n\n### Suggestions (2)` })] });
+    assert.equal(row.action, "suggestions-open");
+  });
+
+  it("enqueues once a newer 0/0/0 review follows an earlier 0/0/1", () => {
+    for (const earlierHead of [OTHER, HEAD]) {
+      const row = classify({
+        reviews: [
+          review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(earlierHead, { suggestions: 1 }) }),
+          review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+      });
+      assert.equal(row.action, "enqueue", `earlier 0/0/1 at ${earlierHead.slice(0, 7)}`);
+    }
+  });
+
+  it("does not count Answered Suggestions as Suggestions", () => {
+    const answered = ["", "### Answered Suggestions (2)", "- `a.mjs:1` — the reason holds (kkroo, comment 1)"];
+    assert.equal(classify({ reviews: [review({ body: blockBody(HEAD, { extra: answered }) })] }).action, "enqueue");
+    const prose = `${body(HEAD)}\n\n### Suggestions (0)\n\n### Answered Suggestions (1)`;
+    assert.equal(classify({ reviews: [review({ body: prose })] }).action, "enqueue");
+  });
+
+  it("holds when an older review listed a Pre-existing item and no follow-up line names a BLO- issue", () => {
+    const row = classify(listedEarlier());
+    assert.equal(row.action, "follow-ups-missing");
+    assert.equal(row.reason, "review:follow-ups-missing");
+    assert.match(row.detail, /Ally review 11/);
+    // A line naming no issue is not a follow-up.
+    assert.equal(classify(listedEarlier({ body: "Review follow-ups: none" })).action, "follow-ups-missing");
+    // Missed Earlier needs one too.
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `a.mjs:9` — missed"] });
+    assert.equal(classify({ reviews: [review({ body: missed })] }).action, "follow-ups-missing");
+  });
+
+  it("clears once a PR comment or the PR body carries the follow-up line", () => {
+    const comment = { event: "commented", body: "Filed.\nReview follow-ups: BLO-61272 (lexer.go:238)" };
+    assert.equal(classify(listedEarlier({ timeline: [comment] })).action, "enqueue");
+    assert.equal(classify(listedEarlier({ body: "Done.\r\nReview follow-ups: BLO-61272" })).action, "enqueue");
+  });
+
+  it("keeps an unreadable verdict block fail-closed", () => {
+    // `canonicalReviewHead` refuses an unreadable block as an attestation, so
+    // the review cannot clear this head even though its prose reads 0/0/0.
+    const unreadable = blockBody(HEAD).replace('"suggestions":0', '"suggestions":"none"');
+    assert.notEqual(unreadable, blockBody(HEAD), "the fixture must actually break the block");
+    const row = classify({ reviews: [review({ body: unreadable })] });
+    assert.equal(row.action, "skip");
+    assert.equal(row.reason, "review:stale-head");
+  });
+
+  it("tallies both holds, ages them, and states the remedy without satisfying itself", () => {
+    const rows = [
+      classify({ reviews: [review({ body: blockBody(HEAD, { suggestions: 2 }) })] }),
+      classify(listedEarlier()),
+    ];
+    assert.match(renderReceipt(rows), /follow-ups-missing: 1 · suggestions-open: 1/);
+    assert.deepEqual(
+      stalledHolds([pr()], rows, { now: NOW, staleHours: 1 }).map((held) => held.reason),
+      ["review:suggestions-open", "review:follow-ups-missing"],
+    );
+
+    const posted = [];
+    for (const reason of ["review:suggestions-open", "review:follow-ups-missing"]) {
+      const calls = [];
+      stateHold("a/one", { number: 1418, reason, ageHours: 20 }, (args) =>
+        (calls.push(args), args[0] === "api" ? JSON.stringify([]) : ""),
+      );
+      posted.push(calls[1][6]);
+    }
+    assert.match(posted[0], /land only at Ally 0\/0\/0/);
+    assert.match(posted[1], /File a Paperclip follow-up for each/);
+    // The routine's own comment must not count as the follow-up line it asks for.
+    const self = { event: "commented", body: posted[1] };
+    assert.equal(classify(listedEarlier({ timeline: [self] })).action, "follow-ups-missing");
+  });
+
+  it("hydrates the PR body from the rollup read, without an extra call", () => {
+    const seen = [];
+    const prs = fetchOpenPrs("a/one", {
+      run: (args) => {
+        seen.push(args);
+        if (args[0] === "pr" && args[1] === "list") {
+          return JSON.stringify([{ number: 7, headRefOid: HEAD, author: { login: "allyblockcast[bot]", is_bot: true }, labels: [], isDraft: false, autoMergeRequest: null, reviewRequests: [] }]);
+        }
+        if (args[0] === "pr" && args[1] === "view") {
+          return JSON.stringify({ statusCheckRollup: [], body: "Review follow-ups: BLO-1" });
+        }
+        if (args[0] === "api") return "[]";
+        throw new Error(`unexpected gh call: ${args.join(" ")}`);
+      },
+      mergeStates: () => new Map([[7, "CLEAN"]]),
+      defaultBranch: () => null,
+      enforcement: () => CODEOWNER_ENFORCEMENT.UNKNOWN,
+    });
+    assert.equal(prs[0].body, "Review follow-ups: BLO-1");
+    assert.deepEqual(prs[0].statusCheckRollup, []);
+    const views = seen.filter((args) => args[0] === "pr" && args[1] === "view");
+    assert.deepEqual(views, [["pr", "view", "7", "--repo", "a/one", "--json", "statusCheckRollup,body"]]);
+  });
+});
+
 describe("per-fire cap", () => {
   it(`enqueues at most ${MAX_ENQUEUES_PER_FIRE} PRs and names the deferred ones`, () => {
     const prs = Array.from({ length: MAX_ENQUEUES_PER_FIRE + 3 }, (_, i) => pr({ number: 100 + i }));
@@ -3627,7 +3771,7 @@ describe("transient 5xx retry in gh() (PEN-5314)", () => {
     it("admits the reads this script actually makes", () => {
       for (const args of [
         READ,
-        ["pr", "view", "3241", "--repo", "o/r", "--json", "statusCheckRollup"],
+        ["pr", "view", "3241", "--repo", "o/r", "--json", "statusCheckRollup,body"],
         ["api", "repos/o/r/issues/1/timeline", "--paginate"],
         ["api", "repos/o/r/contents/CODEOWNERS"],
         ["api", "repos/o/r/pulls/1/files", "--paginate"],
