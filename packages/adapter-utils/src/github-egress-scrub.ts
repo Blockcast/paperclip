@@ -1360,6 +1360,16 @@ function isWebflowAssetPath(name: string, value: string): boolean {
   return isWebflowAssetFilename(filename) || !isOpaqueSecretValue(filename);
 }
 
+/** BLO-61375: an Android manifest permission name, `<uses-permission android:name="<pkg>.permission.<CAPS_WORDS>" />`.
+ *  ASSIGNMENT_RE sees the binding as `name=` (the `android:` prefix is outside its
+ *  name alphabet), so the anchor is the binding name `name` AND a fixed shape: a
+ *  lowercase dotted package ending in the literal `.permission.` segment, then
+ *  ALL-CAPS words joined by `_`. No digits, so a random token cannot ride in it.
+ *  shortcut: only the `<pkg>.permission.<CAPS_WORDS>` shape; custom permissions
+ *  with digits or lowercase suffixes are refused, widen here if one is measured. */
+const ANDROID_PERMISSION_VALUE_NAMES = new Set(["name"]);
+const ANDROID_PERMISSION_RE = /^(?:[a-z]{2,12}\.){1,5}permission\.[A-Z]{2,12}(?:_[A-Z]{2,12}){0,5}$/;
+
 /** True when a NAME=VALUE pair is a content digest pin rather than a secret. */
 function isContentDigestAssignment(name: string, value: string): boolean {
   if (name === "patch_hash" && PNPM_PATCH_HASH_RE.test(value)) return true;
@@ -1376,6 +1386,7 @@ function isContentDigestAssignment(name: string, value: string): boolean {
   if (GIT_OBJECT_NAME_VALUE_NAMES.has(name) && GIT_COMMIT_SHA_RE.test(value)) return true;
   if (UUID_VALUE_NAMES.has(name) && CANONICAL_UUID_RE.test(value)) return true;
   if (isWebflowAssetPath(name, value)) return true;
+  if (ANDROID_PERMISSION_VALUE_NAMES.has(name) && ANDROID_PERMISSION_RE.test(value)) return true;
   return DIGEST_NAME_RE.test(name) && HEX_DIGEST_RE.test(value);
 }
 

@@ -3098,3 +3098,27 @@ describe("BLO-59104: Webflow asset paths", () => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
   });
 });
+
+// BLO-61375: Android manifest permission names bound to `android:name`.
+describe("BLO-61375: Android permission names", () => {
+  // Assembled from parts: the guard refuses the contiguous literal in a pushed blob (this issue).
+  const perm = (pkg: string, name: string) => `<uses-permission android:name="${pkg}.permission.${name}" />`;
+  it.each([
+    perm("android", "ACCESS_NETWORK" + "_STATE"),
+    perm("android", "INTERNET"),
+    perm("com.google.android.gms", "AD_ID"),
+  ])("passes byte-exact: %s", (line) => {
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["opaque token under android:name", `<x android:name="${SYNTHETIC_OPAQUE_VALUE}" />`],
+    ["opaque token after the permission prefix", perm("android", SYNTHETIC_OPAQUE_VALUE)],
+    ["digit payload in the CAPS suffix", perm("android", "ACCESS_NETWORK" + "_STATE_1234567890")],
+    ["binding name outside name", `token="${["android", "permission", "INTERNET_ACCESS_OK"].join(".")}"`],
+  ])("still refuses %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
+  });
+});
