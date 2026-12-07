@@ -35,7 +35,7 @@ These paths get the deep tier (full multi-angle review plus security review) and
 - What CI already fails on: workflow parse errors (actionlint), manual `pnpm-lock.yaml` edits, unlogged vendored-adapter changes, migration-number collisions and new server tests missing from the typecheck allowlist (all in `policy`); a secret gitleaks reports in `Secret scan` (still flag a credential it misses); PR-body and commit-trailer rules (`review`).
 - A red `verify` reading `awaiting-ally-verdict`, or a neutral `ci/ally-head-attested`: schedule states, not findings.
 - Drift the diff did not introduce: a deprecated action input that still works, mutable tags beside SHA pins, composite actions Dependabot does not scan, or a push-only step that PR CI cannot run.
-- A Suggestion already made on an earlier head. Each Dependabot rebase gets a fresh review, and repeating the same note on every head is noise.
+- A Suggestion already made on an earlier head, unless it is still open: an open Suggestion is repeated until it is fixed, answered or waived (`AGENTS.md` section 11). Each Dependabot rebase gets a fresh review, and repeating a note that was already answered on every head is noise.
 - Stale line numbers in `docs/security/**` anchors: `scripts/check-doc-line-anchors.mjs` reports them, and they are non-fatal by design.
 - "Add a boundary test" with no input that fails today.
 
