@@ -652,6 +652,13 @@ export function attestingAppReviews(reviews, headSha) {
 const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
 
 
+/**
+ * Where a follow-ups-missing detail stops naming review ids and starts listing
+ * items. `stateHold` keys its marker on the text before it, so a shrinking list
+ * at the same Ally state is not stated again.
+ */
+const OPEN_ITEMS_LABEL = " with no follow-up: ";
+
 /** Who may post the follow-ups line: the App, or a member/collaborator. The repo is public. */
 const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
@@ -666,7 +673,8 @@ const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"
  * a cover. An item with a file is covered by a segment that names that file,
  * token-bounded. An item with no parseable file (no backticked `path:line`, or
  * counted but not listed as a bullet) needs a segment of its own: one that names
- * no listed file, one per such item.
+ * no listed file, one per such item. When those fall short, every such item is
+ * returned, since which ones the segments meant cannot be told apart.
  */
 function uncoveredFollowUps(pr, since, items) {
   const segments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
@@ -684,9 +692,10 @@ function uncoveredFollowUps(pr, since, items) {
   const names = (segment, file) =>
     new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(segment);
   const spare = segments.filter((segment) => !named.some((item) => names(segment, item.file)));
+  const bare = items.filter((item) => item.file === null);
   return [
     ...named.filter((item) => !segments.some((segment) => names(segment, item.file))),
-    ...items.filter((item) => item.file === null).slice(spare.length),
+    ...(spare.length < bare.length ? bare : []),
   ];
 }
 
@@ -798,14 +807,19 @@ export function allyVerdictAtHead(pr) {
   const items = listing.flatMap((review) => listedFollowUpItems(review?.body));
   const uncovered = uncoveredFollowUps(pr, listedAt, items);
   if (listing.length > 0 && (items.length === 0 || uncovered.length > 0)) {
-    const named = uncovered.slice(0, 5).map((item) => (item.file ? `\`${item.file}\`` : `"${item.text}"`));
+    // Item text is review prose that can echo PR content: no mentions, code spans, markup or table pipes.
+    const plain = (text) => text.replace(/[@`<>|]/g, "");
+    const named = uncovered.slice(0, 5).map((item) => (item.file ? `\`${plain(item.file)}\`` : `"${plain(item.text)}"`));
+    const open =
+      items.length === 0
+        ? "none could be parsed from the listing"
+        : `${named.join(", ")}${uncovered.length > 5 ? ` and ${uncovered.length - 5} more` : ""}`;
     return {
       verdict: "follow-ups-missing",
       review: newest,
       detail:
-        `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")} with no follow-up: ` +
-        `${named.join(", ")}${uncovered.length > 5 ? ` and ${uncovered.length - 5} more` : ""}`.replace(/\|/g, "\\|") +
-        "; name each in a `;` segment beside its BLO- issue or `fixed in <sha>` (an item with no file: a segment of its own)",
+        `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")}${OPEN_ITEMS_LABEL}${open}; ` +
+        "name each in a `;` segment beside its BLO- issue or `fixed in <sha>`, and give each item with no file a segment of its own",
     };
   }
   return { verdict: "clean", review: newest };
@@ -2524,7 +2538,7 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
     number,
     statedHoldMarker(
       ALLY_RULE_REMEDY.has(reason)
-        ? `${reason}-${(String(detail ?? "").match(/\d{6,}/g) ?? []).join("-")}`
+        ? `${reason}-${(String(detail ?? "").split(OPEN_ITEMS_LABEL)[0].match(/\d{6,}/g) ?? []).join("-")}`
         : reason,
     ),
     `The landing routine is not enqueuing this PR: \`${reason}\`.\n\n` +
