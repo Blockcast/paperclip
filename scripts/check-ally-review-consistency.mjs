@@ -368,10 +368,11 @@ const EMITTED_BUCKET_RE = new RegExp(
 // (2026-12-06), in EMITTED_BUCKET_RE's emitted form, one line each. Up to 12
 // non-alphanumeric characters (an emoji, `**`, spaces) may precede the heading
 // word: one bounded, flat class, so a long run of marks or spaces stays linear.
+// It excludes `>`, so a quote anywhere in the prefix (`- > Suggestions (2)`) is not a heading.
 // The word follows them directly, so `Answered Suggestions (N)` is not a
 // Suggestions heading. The count is group 1.
 const countedHeading = (words) =>
-  String.raw`${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[^A-Za-z0-9\n]{0,12}(?:${words})` +
+  String.raw`${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[^A-Za-z0-9>\n]{0,12}(?:${words})` +
   String.raw`[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*`;
 const FOLLOW_UP_WORDS = String.raw`Pre-existing[ \t]+Issues|Missed[ \t]+Earlier`;
 const EMITTED_SUGGESTIONS_RE = new RegExp(String.raw`(?:^|\n)${countedHeading("Suggestions")}(?=\n|$)`, "gi");
@@ -823,10 +824,12 @@ export function hasSuggestionsCarryForward(body) {
  * Every item listed under `Pre-existing Issues (N)` or `Missed Earlier (N)`, as
  * `{file, text}`: `file` is the basename of the item's first backticked
  * `path:line`, or `null` when it has none, and `text` says which item it is.
- * Fenced spans are ignored. Only bullets at the section's first bullet's indent
- * are items; deeper ones (Ally's `  - Scenario:` lines) belong to the item above.
- * A counted item with no bullet is still returned, with a `null` file, so a
- * caller can never see fewer items than the heading declares.
+ * Fenced spans are ignored, with the count's rule for an unterminated fence, so
+ * this reads exactly the sections `listedFollowUpCount` counts. Only bullets at
+ * the section's first bullet's indent are items; deeper ones (Ally's
+ * `  - Scenario:` lines) belong to the item above. A section yields exactly the
+ * items its heading declares: bullets past the count are not items, and a
+ * counted item with no bullet is still returned, with a `null` file.
  */
 export function listedFollowUpItems(body) {
   const items = [];
@@ -843,7 +846,7 @@ export function listedFollowUpItems(body) {
       items.push({ file: null, text: `${heading} item ${parsed + 1}, not listed as a bullet` });
     }
   };
-  for (const line of withoutFencedSpans(reviewText(body)).split("\n")) {
+  for (const line of withoutFencedSpans(reviewText(body), true).split("\n")) {
     const open = line.match(FOLLOW_UP_HEADING_LINE_RE);
     if (open) {
       pad();
@@ -862,7 +865,7 @@ export function listedFollowUpItems(body) {
     const bullet = inSection && line.match(/^( {0,3})(?:[-*+]|\d{1,3}[.)])[ \t]+(.*)$/);
     if (!bullet) continue;
     indent ??= bullet[1].length;
-    if (bullet[1].length > indent) continue;
+    if (bullet[1].length > indent || parsed >= declared) continue;
     const token = bullet[2].match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
     items.push({ file: token?.[1].split("/").pop() || null, text: bullet[2].slice(0, 60).trim() });
     parsed += 1;

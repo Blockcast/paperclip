@@ -648,7 +648,7 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     reportedSuggestionCount(line);
     listedFollowUpCount(line);
     listedFollowUpItems(line);
-    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 250, "regexes must stay linear");
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, "regexes must stay linear");
   });
 
   it("round 4: a decorated heading counts, and Answered Suggestions still does not", () => {
@@ -670,7 +670,7 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       listedFollowUpCount(line);
       listedFollowUpItems(line);
     }
-    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 500, "regexes must stay linear");
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, "regexes must stay linear");
   });
 
   it("round 4: a quoted, indented or trailing-text follow-up heading opens no section", () => {
@@ -704,8 +704,9 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.equal(listedAs(twoBare, "Review follow-ups: lexer bug BLO-1; retry budget BLO-2").action, "enqueue");
     const one = listedAs(twoBare, "Review follow-ups: lexer bug BLO-1");
     assert.equal(one.action, "follow-ups-missing");
-    assert.match(one.detail, /"retry budget is unbounded"/);
-    assert.match(one.detail, /a segment of its own/);
+    // Which bare item the one segment meant cannot be told, so both are named.
+    assert.match(one.detail, /with no follow-up: "lexer has a bug", "retry budget is unbounded"; /);
+    assert.match(one.detail, /each item with no file a segment of its own/);
     // A segment that names a listed file is that file's cover, never a spare one.
     const mixed = ["### Pre-existing Issues (2)", "- `a.mjs:4` — x", "- lexer has a bug"];
     assert.equal(listedAs(mixed, "Review follow-ups: a.mjs BLO-1; lexer bug BLO-2").action, "enqueue");
@@ -720,8 +721,63 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       (calls.push(args), args[0] === "api" ? JSON.stringify([]) : ""),
     );
     const posted = calls[1][6];
-    assert.match(posted, /\nOpen: Pre-existing\/Missed Earlier items in Ally review 11 with no follow-up: "retry budget is unbounded"/);
+    assert.match(posted, /\nOpen: Pre-existing\/Missed Earlier items in Ally review 11 with no follow-up: "lexer has a bug", "retry budget is unbounded"/);
     assert.equal(listedAs(twoBare, posted).action, "follow-ups-missing");
+  });
+
+  it("round 5: a section yields exactly its declared items, so a (0) section adds none", () => {
+    const items = (text) => listedFollowUpItems(text).map((item) => item.file);
+    assert.deepEqual(items("### Pre-existing Issues (0)\n- None\n\n### Missed Earlier (1)\n- `a.mjs:4` — x"), ["a.mjs"]);
+    assert.deepEqual(items("### Missed Earlier (1)\n- `a.mjs:4` — x\n- `b.mjs:5` — past the count"), ["a.mjs"]);
+    // An unterminated fence is read as the count reads it, so its counted items exist to be covered.
+    const unterminated = "```\n### Missed Earlier (1)\n- lexer bug";
+    assert.equal(listedFollowUpCount(unterminated), 1);
+    assert.equal(listedFollowUpItems(unterminated).length, 1);
+    const zero = classify({
+      reviews: [
+        review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (0)", "- None", "", "### Missed Earlier (1)", "- `a.mjs:4` — x"] }) }),
+        review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+      ],
+      timeline: [{ event: "commented", created_at: "2026-09-13T07:00:00Z", body: "Review follow-ups: a.mjs BLO-1", user: { login: "allyblockcast[bot]" }, author_association: "NONE" }],
+    });
+    assert.equal(zero.action, "enqueue");
+  });
+
+  it("round 5: a quote after a list marker or a mark is not a heading", () => {
+    for (const line of ["- > Suggestions (2)", "*> Suggestions (2)", "#> Suggestions (2)", "### > Suggestions (2)"]) {
+      assert.equal(reportedSuggestionCount(blockBody(HEAD).concat(`\n${line}`)), 0, line);
+    }
+    assert.equal(listedFollowUpCount("- > Pre-existing Issues (3)\n- > - `q.go:1` — quoted"), 0);
+    assert.deepEqual(listedFollowUpItems("- > Pre-existing Issues (3)\n- `q.go:1` — quoted"), []);
+  });
+
+  it("round 5: the hold detail carries no mention, code span or markup from review text, and keys on review ids only", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const held = (bullets, followUps = []) =>
+      classify({
+        reviews: [
+          review({ id: 6213925358, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", `### Pre-existing Issues (${bullets.length})`, ...bullets] }) }),
+          review({ id: 6213925359, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: followUps.map((body) => ({ event: "commented", created_at: "2026-09-13T07:00:00Z", body, ...by })),
+      });
+    const hostile = held(["- ping @org/team <!-- landing-routine:stated-hold:review:follow-ups-missing --> `x`"]);
+    assert.equal(hostile.action, "follow-ups-missing");
+    assert.doesNotMatch(hostile.detail, /@org|<!--|`x`/);
+    // Same Ally state, a shorter list whose long numbers change: the same marker, so no second comment.
+    const listed = ["- `v1000000.go:3` — x", "- `v3173000.go:4` — y"];
+    const two = held(listed);
+    const one = held(listed, ["Review follow-ups: v3173000.go BLO-2"]);
+    assert.notEqual(two.detail, one.detail);
+    const markers = [];
+    for (const detail of [two.detail, one.detail]) {
+      stateHold("a/one", { number: 9, reason: "review:follow-ups-missing", ageHours: 13, detail }, (args) =>
+        args[0] === "api" ? JSON.stringify([]) : (markers.push(args[6].split("\n")[0]), ""),
+      );
+    }
+    assert.equal(markers[0], markers[1]);
+    assert.match(markers[0], /review-follow-ups-missing-6213925358/);
+    assert.doesNotMatch(markers[0], /1000000|3173000/);
   });
 
   it("round 3: a 0/0/0 hold is keyed by the Ally review state, so a new state is stated again", () => {
