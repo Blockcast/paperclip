@@ -3107,6 +3107,8 @@ describe("BLO-61375: Android permission names", () => {
     perm("android", "ACCESS_NETWORK" + "_STATE"),
     perm("android", "INTERNET"),
     perm("com.google.android.gms", "AD_ID"),
+    perm("android", "POST_NOTIFICATIONS"),
+    perm("com.google.android.c2dm", "RECEIVE"),
   ])("passes byte-exact: %s", (line) => {
     const result = scrubGitHubEgressText(line);
     expect(result.redacted).toBe(false);
@@ -3117,6 +3119,7 @@ describe("BLO-61375: Android permission names", () => {
     ["opaque token under android:name", `<x android:name="${SYNTHETIC_OPAQUE_VALUE}" />`],
     ["opaque token after the permission prefix", perm("android", SYNTHETIC_OPAQUE_VALUE)],
     ["digit payload in the CAPS suffix", perm("android", "ACCESS_NETWORK" + "_STATE_1234567890")],
+    ["bare name= without android: prefix", `<x name="${["android", "permission", "ACCESS_NETWORK"].join(".")}_STATE" />`],
     ["binding name outside name", `token="${["android", "permission", "INTERNET_ACCESS_OK"].join(".")}"`],
   ])("still refuses %s", (_label, line) => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
