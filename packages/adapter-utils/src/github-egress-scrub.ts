@@ -1364,14 +1364,21 @@ function isWebflowAssetPath(name: string, value: string): boolean {
  *  ASSIGNMENT_RE sees the binding as `name=` (the `android:` prefix is outside its
  *  name alphabet), so the anchor is the binding name `name` AND a fixed shape: a
  *  lowercase dotted package ending in the literal `.permission.` segment, then
- *  ALL-CAPS words joined by `_`. No digits, so a random token cannot ride in it.
- *  Limits: package labels are 2-12 chars of [a-z0-9] (digit-free payload in the
- *  suffix), up to 6 CAPS words of 2-20 letters; the text before `name` must be `android:`.
+ *  ALL-CAPS words joined by `_`. Digits are allowed only in the FINAL package label
+ *  (`c2dm`), so a hex/base36 token cannot ride in an early label or the suffix.
+ *  Limits: up to 4 digit-free labels of 2-12 letters plus a final label of 2-12 [a-z0-9],
+ *  up to 6 CAPS words of 2-20 letters; `android:` must start the text or follow a char
+ *  outside [A-Za-z0-9_.-] (so `evil.android:name=` does not qualify).
  *  shortcut: custom permissions with digits or lowercase suffixes are refused, widen if measured. */
-const ANDROID_PERMISSION_RE = /^(?:[a-z][a-z0-9]{1,11}\.){1,5}permission\.[A-Z]{2,20}(?:_[A-Z]{2,20}){0,5}$/;
+const ANDROID_PERMISSION_RE = /^(?:[a-z]{2,12}\.){0,4}[a-z][a-z0-9]{1,11}\.permission\.[A-Z]{2,20}(?:_[A-Z]{2,20}){0,5}$/;
 /** The bytes immediately before the captured name must be `android:` (offset points at the name). */
 function isAndroidPermissionBinding(name: string, value: string, whole: string, offset: number): boolean {
-  return name === "name" && whole.slice(Math.max(0, offset - 8), offset) === "android:" && ANDROID_PERMISSION_RE.test(value);
+  return (
+    name === "name" &&
+    whole.slice(Math.max(0, offset - 8), offset) === "android:" &&
+    !/[A-Za-z0-9_.-]/.test(whole.charAt(offset - 9)) &&
+    ANDROID_PERMISSION_RE.test(value)
+  );
 }
 
 /** True when a NAME=VALUE pair is a content digest pin rather than a secret. */

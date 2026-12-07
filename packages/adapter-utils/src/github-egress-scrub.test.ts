@@ -3119,6 +3119,8 @@ describe("BLO-61375: Android permission names", () => {
     ["opaque token under android:name", `<x android:name="${SYNTHETIC_OPAQUE_VALUE}" />`],
     ["opaque token after the permission prefix", perm("android", SYNTHETIC_OPAQUE_VALUE)],
     ["digit payload in the CAPS suffix", perm("android", "ACCESS_NETWORK" + "_STATE_1234567890")],
+    ["digit token in an early package label", perm("com." + "a1b2c3d4e5f6" + ".android", "INTERNET")],
+    ["android: with no left boundary", `<x evil.android:name="${["android", "permission", "ACCESS_NETWORK"].join(".")}_STATE" />`],
     ["bare name= without android: prefix", `<x name="${["android", "permission", "ACCESS_NETWORK"].join(".")}_STATE" />`],
     ["binding name outside name", `token="${["android", "permission", "INTERNET_ACCESS_OK"].join(".")}"`],
   ])("still refuses %s", (_label, line) => {
