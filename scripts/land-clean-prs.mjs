@@ -88,7 +88,7 @@ import {
   hasSuggestionsCarryForward,
   isAllyAppLogin,
   listedFollowUpCount,
-  listedFollowUpFiles,
+  listedFollowUpItems,
   reportedSuggestionCount,
 } from "./check-ally-review-consistency.mjs";
 // The SAME helper the Ally review-consistency guard adopted for this exact
@@ -646,7 +646,7 @@ export function attestingAppReviews(reviews, headSha) {
 /**
  * A line opening `Review follow-ups:` that names at least one BLO- issue or a
  * `fixed in <sha>` commit. Each listed item must also be named by file in one of
- * its `;`-separated segments, beside its own issue or commit (namesReviewFollowUps). No `m`
+ * its `;`-separated segments, beside its own issue or commit (uncoveredFollowUps). No `m`
  * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
  */
 const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
@@ -656,14 +656,20 @@ const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}
 const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
- * Whether a PR comment created at or after `since` carries a `Review follow-ups:`
- * line. An older line cannot cover a later listing, which always names new
- * items. The PR body is not read: it has no edit time this routine can see.
- * Comments come from the `--paginate`d timeline `fetchOpenPrs` already reads
- * for the ejection rule, so this costs no call of its own.
+ * The listed items that no `Review follow-ups:` line in a PR comment created at
+ * or after `since` covers. An older line cannot cover a later listing, which
+ * always names new items. The PR body is not read: it has no edit time this
+ * routine can see. Comments come from the `--paginate`d timeline `fetchOpenPrs`
+ * already reads for the ejection rule, so this costs no call of its own.
+ *
+ * Each `;` segment of such a line that names a BLO- issue or `fixed in <sha>` is
+ * a cover. An item with a file is covered by a segment that names that file,
+ * token-bounded. An item with no parseable file (no backticked `path:line`, or
+ * counted but not listed as a bullet) needs a segment of its own: one that names
+ * no listed file, one per such item.
  */
-function namesReviewFollowUps(pr, since, files = []) {
-  const lines = (Array.isArray(pr?.timeline) ? pr.timeline : [])
+function uncoveredFollowUps(pr, since, items) {
+  const segments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
     .filter(
       (event) =>
         event?.event === "commented" &&
@@ -671,17 +677,17 @@ function namesReviewFollowUps(pr, since, files = []) {
         (Date.parse(event?.created_at ?? "") || 0) >= since,
     )
     .flatMap((event) => emittedText(event?.body).split("\n"))
-    .filter((line) => REVIEW_FOLLOW_UPS_RE.test(line) && !/Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line));
-  if (lines.length === 0 || files.length === 0) return false;
-  // Each listed item must be named by file, token-bounded, in a `;` segment that also names its
-  // BLO- issue or fixing commit. An item whose file could not be parsed is never covered.
-  const segments = lines.flatMap((line) => line.replace(/^.*?Review follow-ups:[*_]{0,3}/i, "").split(";"));
-  const ref = /\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b/i;
-  return files.every((file) => {
-    if (file === null) return false;
-    const name = new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
-    return segments.some((segment) => name.test(segment) && ref.test(segment));
-  });
+    .filter((line) => REVIEW_FOLLOW_UPS_RE.test(line) && !/Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line))
+    .flatMap((line) => line.replace(/^.*?Review follow-ups:[*_]{0,3}/i, "").split(";"))
+    .filter((segment) => /\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b/i.test(segment));
+  const named = items.filter((item) => item.file !== null);
+  const names = (segment, file) =>
+    new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(segment);
+  const spare = segments.filter((segment) => !named.some((item) => names(segment, item.file)));
+  return [
+    ...named.filter((item) => !segments.some((segment) => names(segment, item.file))),
+    ...items.filter((item) => item.file === null).slice(spare.length),
+  ];
 }
 
 /**
@@ -732,20 +738,24 @@ export function allyVerdictAtHead(pr) {
   // A concurrent Ally run posts its pass at this head as a `_Supplementary pass`
   // issue comment; its findings count exactly like the review object's.
   const head = lower(pr?.headRefOid);
+  const newestAt = Date.parse(newest?.submitted_at ?? "") || 0;
   // A comment whose attestation is missing or duplicated (`null`) is read too: fail closed.
-  for (const pass of allyComments.filter((comment) => {
-    const attested = canonicalReviewHead(comment.body);
-    return attested === head || attested === null;
-  })) {
+  for (const pass of allyComments) {
+    const attested = canonicalReviewHead(pass.body);
+    if (attested !== head && attested !== null) continue;
+    const where = attested === head ? "at this head" : "with no readable head";
     if (hasBlockingVerdict(pass.body) || hasBlockingFindings(pass.body) || hasStillPresentDisposition(pass.body)) {
-      return { verdict: "blocking", review: newest, detail: `Ally comment ${pass.id} at this head reports a blocking finding` };
+      return { verdict: "blocking", review: newest, detail: `Ally comment ${pass.id} ${where} reports a blocking finding` };
     }
+    // An unattested pass older than the newest review is an earlier pass: the
+    // carry-forward check below reads its Suggestions, and the marker clears them.
+    if (attested === null && (Date.parse(pass.submitted_at ?? "") || 0) < newestAt) continue;
     const passSuggestions = reportedSuggestionCount(pass.body);
     if (passSuggestions !== 0) {
       return {
         verdict: "suggestions-open",
         review: newest,
-        detail: `Suggestions (${passSuggestions ?? "unreadable"}) in Ally comment ${pass.id} at this head`,
+        detail: `Suggestions (${passSuggestions ?? "unreadable"}) in Ally comment ${pass.id} ${where}`,
       };
     }
   }
@@ -761,7 +771,6 @@ export function allyVerdictAtHead(pr) {
     };
   }
 
-  const newestAt = Date.parse(newest?.submitted_at ?? "") || 0;
   const earlier = [...operative, ...allyComments].filter((review) => review !== newest);
   const atOrAfter = (review) => (Date.parse(review?.submitted_at ?? "") || 0) >= newestAt;
   const lists = (review) => (reportedSuggestionCount(review?.body) ?? 1) > 0;
@@ -786,14 +795,17 @@ export function allyVerdictAtHead(pr) {
 
   const listing = [...operative, ...allyComments].filter((review) => listedFollowUpCount(review?.body) > 0);
   const listedAt = Math.max(0, ...listing.map((review) => Date.parse(review?.submitted_at ?? "") || 0));
-  const listedFiles = listing.flatMap((review) => listedFollowUpFiles(review?.body));
-  if (listing.length > 0 && !namesReviewFollowUps(pr, listedAt, listedFiles)) {
+  const items = listing.flatMap((review) => listedFollowUpItems(review?.body));
+  const uncovered = uncoveredFollowUps(pr, listedAt, items);
+  if (listing.length > 0 && (items.length === 0 || uncovered.length > 0)) {
+    const named = uncovered.slice(0, 5).map((item) => (item.file ? `\`${item.file}\`` : `"${item.text}"`));
     return {
       verdict: "follow-ups-missing",
       review: newest,
       detail:
-        `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")}; ` +
-        "no PR comment since the newest of them names every listed file beside its BLO- issue or `fixed in <sha>`",
+        `Pre-existing/Missed Earlier items in Ally review ${listing.map((r) => r.id).join(", ")} with no follow-up: ` +
+        `${named.join(", ")}${uncovered.length > 5 ? ` and ${uncovered.length - 5} more` : ""}`.replace(/\|/g, "\\|") +
+        "; name each in a `;` segment beside its BLO- issue or `fixed in <sha>` (an item with no file: a segment of its own)",
     };
   }
   return { verdict: "clean", review: newest };
@@ -2456,8 +2468,10 @@ const ALLY_RULE_REMEDY = new Map([
     "An Ally review on this PR lists Pre-existing Issues or Missed Earlier items. File a " +
       "Paperclip follow-up for each, then, after the newest Ally review that lists them, post " +
       "one comment with a line that starts `Review follow-ups:` and names each item by file " +
-      "with its issue or fixing commit, for example " +
-      "`Review follow-ups: BLO-<n> (file.go:12); other.go:40 fixed in <sha>`.\n\n",
+      "with its issue or fixing commit, one `;` segment per item, for example " +
+      "`Review follow-ups: BLO-<n> (file.go:12); other.go:40 fixed in <sha>`. An item with no " +
+      "`path:line` gets a segment of its own that names no listed file, for example " +
+      "`; retry budget unbounded BLO-<n>`.\n\n",
   ],
 ]);
 
@@ -2518,6 +2532,7 @@ export function stateHold(repo, { number, reason, ageHours, detail }, run = gh) 
       `stated here rather than left in the routine's receipt. Clear it, or say on this PR why ` +
       `it stands.\n\n` +
       reviewGateRemedy(detail) +
+      (ALLY_RULE_REMEDY.has(reason) && detail ? `Open: ${detail}.\n\n` : "") +
       (ALLY_RULE_REMEDY.get(reason) ?? "") +
       `Posted once per reason, not once per fire — the routine will not repeat this.` +
       (ALLY_RULE_REMEDY.has(reason) ? " A 0/0/0 hold is stated again when the Ally review state behind it changes." : ""),

@@ -365,17 +365,22 @@ const EMITTED_BUCKET_RE = new RegExp(
 );
 
 // The never-blocking headings the landing routine reads for the 0/0/0 rule
-// (2026-12-06), in EMITTED_BUCKET_RE's emitted form. The heading word follows
-// the `#` run directly, so `Answered Suggestions (N)` is not a Suggestions heading.
-const EMITTED_SUGGESTIONS_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?` +
-    String.raw`Suggestions[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
-  "gi",
-);
-const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(
-  String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?` +
-    String.raw`(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
-  "gi",
+// (2026-12-06), in EMITTED_BUCKET_RE's emitted form, one line each. Up to 12
+// non-alphanumeric characters (an emoji, `**`, spaces) may precede the heading
+// word: one bounded, flat class, so a long run of marks or spaces stays linear.
+// The word follows them directly, so `Answered Suggestions (N)` is not a
+// Suggestions heading. The count is group 1.
+const countedHeading = (words) =>
+  String.raw`${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[^A-Za-z0-9\n]{0,12}(?:${words})` +
+  String.raw`[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*`;
+const FOLLOW_UP_WORDS = String.raw`Pre-existing[ \t]+Issues|Missed[ \t]+Earlier`;
+const EMITTED_SUGGESTIONS_RE = new RegExp(String.raw`(?:^|\n)${countedHeading("Suggestions")}(?=\n|$)`, "gi");
+const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(String.raw`(?:^|\n)${countedHeading(FOLLOW_UP_WORDS)}(?=\n|$)`, "gi");
+// One line of the same headings, for the per-line section parser.
+const FOLLOW_UP_HEADING_LINE_RE = new RegExp(`^${countedHeading(FOLLOW_UP_WORDS)}$`, "i");
+const OTHER_COUNTED_HEADING_LINE_RE = new RegExp(
+  `^${countedHeading(String.raw`(?:Critical|Important)[ \t]+Issues|(?:Answered[ \t]+)?Suggestions`)}$`,
+  "i",
 );
 
 /**
@@ -815,44 +820,55 @@ export function hasSuggestionsCarryForward(body) {
 }
 
 /**
- * The `file` of every bullet listed under `Pre-existing Issues (N)` or
- * `Missed Earlier (N)`, read from its first backticked `path:line`. Fenced spans
- * are ignored. An item with no such token is returned as `null`, which callers
- * treat as "cannot be matched", so it fails closed.
+ * Every item listed under `Pre-existing Issues (N)` or `Missed Earlier (N)`, as
+ * `{file, text}`: `file` is the basename of the item's first backticked
+ * `path:line`, or `null` when it has none, and `text` says which item it is.
+ * Fenced spans are ignored. Only bullets at the section's first bullet's indent
+ * are items; deeper ones (Ally's `  - Scenario:` lines) belong to the item above.
+ * A counted item with no bullet is still returned, with a `null` file, so a
+ * caller can never see fewer items than the heading declares.
  */
-export function listedFollowUpFiles(body) {
-  const files = [];
-  // A section opens on a Pre-existing/Missed Earlier heading, with or without `#`
-  // (a bold-only line counts), and closes on the next heading or bold-only line.
-  const OPEN = /^ {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}(?:[^\w\s]{1,8}[ \t]*)?(?:Pre-existing[ \t]+Issues|Missed[ \t]+Earlier)[ \t]*[*_]{0,3}[ \t]*\((\d+)\)/i;
+export function listedFollowUpItems(body) {
+  const items = [];
+  // A section opens on a counted Pre-existing/Missed Earlier heading, with or
+  // without `#`, and closes on the next heading, bold-only line or other counted bucket.
   const CLOSE = /^ {0,3}(?:#{1,6}[ \t]|[*_]{2}[^*_\n]+[*_]{2}[ \t]*$)/;
+  let heading = "";
   let declared = 0;
   let parsed = 0;
+  let indent = null;
   let inSection = false;
   const pad = () => {
-    for (; inSection && parsed < declared; parsed += 1) files.push(null);
+    for (; inSection && parsed < declared; parsed += 1) {
+      items.push({ file: null, text: `${heading} item ${parsed + 1}, not listed as a bullet` });
+    }
   };
   for (const line of withoutFencedSpans(reviewText(body)).split("\n")) {
-    const open = line.match(OPEN);
+    const open = line.match(FOLLOW_UP_HEADING_LINE_RE);
     if (open) {
       pad();
       inSection = true;
+      heading = line.replace(/[^\w() -]/g, "").trim();
       declared = Math.min(Number(open[1]), MAX_VERDICT_FINDING_COUNT);
       parsed = 0;
+      indent = null;
       continue;
     }
-    if (CLOSE.test(line)) {
+    if (CLOSE.test(line) || OTHER_COUNTED_HEADING_LINE_RE.test(line)) {
       pad();
       inSection = false;
       continue;
     }
-    if (!inSection || !/^ {0,3}(?:[-*+]|\d{1,3}[.)])[ \t]/.test(line)) continue;
-    const token = line.match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
-    files.push(token ? token[1].split("/").pop() : null);
+    const bullet = inSection && line.match(/^( {0,3})(?:[-*+]|\d{1,3}[.)])[ \t]+(.*)$/);
+    if (!bullet) continue;
+    indent ??= bullet[1].length;
+    if (bullet[1].length > indent) continue;
+    const token = bullet[2].match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
+    items.push({ file: token?.[1].split("/").pop() || null, text: bullet[2].slice(0, 60).trim() });
     parsed += 1;
   }
   pad();
-  return files;
+  return items;
 }
 
 /** Fence-stripped, CRLF-normalised text of a comment, for line matching. */
