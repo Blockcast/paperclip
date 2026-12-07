@@ -322,7 +322,7 @@ import {
   githubReviewerIdentityMatches,
   type PrRequiredStatusContextLookup,
 } from "./github-app-auth.js";
-import { parseAllyVerdictBlock, type PrReviewNonActionableReason } from "./ally-review-detection.js";
+import { emittedReviewText, parseAllyVerdictBlock, type PrReviewNonActionableReason } from "./ally-review-detection.js";
 import { loadConfig } from "../config.js";
 import { enqueueGithubCommitStatusDelivery } from "./github-status-delivery-outbox.js";
 import { resolveSharedDocSearchBoundaryPath } from "./shared-doc-search-boundary.js";
@@ -14027,75 +14027,95 @@ function resolveThirdPartyPrAuthor(prReview: { prAuthorLogin?: string | null }):
 // the build here.
 const ALLY_FINDINGS_ALL_ZERO_REASON: PrReviewNonActionableReason = "ally_review_findings_all_zero";
 
-// The largest `### <label> (N)` the review emits itself, so a leading "(0)"
-// cannot hide a later tally. Fenced quotes and indented code are skipped. Bounded
-// runs and a four-digit cap: no input makes this slow, and no count too large to
-// be a real tally reaches the directive text.
-// shortcut: a fence line toggles regardless of its character or length, so a
-// nested fence can flip the state; upgrade if one turns up in a real review.
-function countedSectionHeading(body: string, label: string): number {
-  const heading = new RegExp(
-    String.raw`^ {0,3}(?:#{1,6}[ \t]+)?[*_]{0,3}${label}[*_ \t]{0,8}\((\d{1,4})\)`,
-    "i",
-  );
-  let count = 0;
-  let fenced = false;
-  for (const line of body.split("\n")) {
-    if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) fenced = !fenced;
-    else if (!fenced) count = Math.max(count, Number(heading.exec(line)?.[1] ?? 0));
-  }
-  return count;
+// `clampReviewBody` in routes/github-webhook.ts ends a body it cut with this
+// marker. The tests clamp with the real webhook code, so a changed marker fails them.
+const REVIEW_BODY_CUT_MARKER = /\n…\(truncated\)$/;
+
+// The largest number a line-anchored `pattern` captures on any line, so a leading
+// "(0)" cannot hide a later tally. It runs over the review text with its quoted
+// (fenced) spans already removed (`emittedReviewText`, the reader the merge gate
+// uses). The patterns bound their runs and cap a count at four digits: no input
+// makes this slow, and no count too large to be a real tally reaches the text.
+function largestCount(text: string, pattern: RegExp): number {
+  return text.split("\n").reduce((largest, line) => Math.max(largest, Number(pattern.exec(line)?.[1] ?? 0)), 0);
 }
+
+const headingCount = (text: string, label: string): number =>
+  largestCount(text, new RegExp(String.raw`^ {0,3}(?:#{1,6}[ \t]+)?[*_]{0,3}${label}[*_ \t]{0,8}\((\d{1,4})\)`, "i"));
+
+// Ally's Summary line sits right under the verdict block, so it survives a clamp
+// that cuts the sections off. It states the Pre-existing count (`, <p> pre-existing.`
+// or `(<p> pre-existing, not blocking)`) and no Missed Earlier count.
+const SUMMARY_PRE_EXISTING = /^ {0,3}\*\*Summary:\*\*[^\n]*?(\d{1,4})[ \t]{1,4}pre-existing\b/i;
+// A later round writes this line instead of listing a Pre-existing item again.
+const PRE_EXISTING_BACK_REFERENCE = /^ {0,3}Pre-existing issues were listed at\b/i;
 
 /**
  * BLO-61016: what a review lists beyond the Critical/Important findings the
- * classifier counts, read from the body a run receives. Two tallies, because the
- * author owes something different for each:
+ * classifier counts, read from the body a run receives. The author owes something
+ * different for each tally:
  * - `suggestions`: Ally repeats a Suggestion, and counts it in the verdict block,
- *   until a later review shows it fixed or answered or a human waives it. Owed: a
- *   fix or an answer, then a new head.
+ *   until a later review shows it fixed or accepts an answer, or a human waives
+ *   it. Owed: a fix or an answer, then a new head.
  * - `followUps`: Pre-existing and Missed Earlier items. Ally lists them once, under
- *   their own headings, and never counts them. Owed: a Paperclip follow-up and a
- *   `Review follow-ups:` PR comment, with no push.
+ *   their own headings, and never counts them in the block. Owed: a Paperclip
+ *   follow-up and a `Review follow-ups:` PR comment, with no push.
  *
- * That body is clamped (`githubPrReviewBody`) and the head of an Ally review is
- * what the clamp is sure to keep: the verdict block sits above the buckets, while
- * the Suggestions, Pre-existing and Missed Earlier sections come after the
- * Critical and Important ones. So the block's `suggestions` count leads. The
- * heading is read as well, in case the block is unreadable or disagrees, and the
- * larger tally wins. A clipped tail can only under-count, so both are floors. A
- * later round refers back to a listed item instead of listing it again, so only
- * the round that lists it counts it.
+ * That body is clamped (`githubPrReviewBody`). What the clamp is most likely to
+ * keep is the head of an Ally review: the verdict block, then the Summary line.
+ * The sections come after the Critical and Important ones and can be cut. So the
+ * block's `suggestions` count leads, the heading is read in case the block is
+ * unreadable or disagrees, and the larger wins. `followUps` takes the larger of
+ * the two headings and the Summary line's Pre-existing count, and reads the
+ * back-reference a later round is meant to write instead of listing an item
+ * again as at least one (real later rounds often write nothing, which is what the
+ * merge-ready texts' standing reminder is for). Each is a floor. `cutShort` says the body ends at the clamp, so the
+ * sections it lost can hold follow-ups no count above saw (a Missed Earlier item
+ * is on no Summary line).
  */
-export function countPrReviewOpenItems(body: string | null | undefined): { suggestions: number; followUps: number } {
-  if (typeof body !== "string") return { suggestions: 0, followUps: 0 };
+export function countPrReviewOpenItems(body: string | null | undefined): {
+  suggestions: number;
+  followUps: number;
+  cutShort: boolean;
+} {
+  const text = emittedReviewText(body);
+  if (text === null) return { suggestions: 0, followUps: 0, cutShort: false };
   const block = parseAllyVerdictBlock(body);
   const blockSuggestions = block.kind === "ok" ? (block.verdict.findings.get("suggestions") ?? 0) : 0;
   return {
-    suggestions: Math.max(blockSuggestions, countedSectionHeading(body, "Suggestions")),
-    followUps: countedSectionHeading(body, "Pre-existing(?: Issues)?") + countedSectionHeading(body, "Missed Earlier"),
+    suggestions: Math.max(blockSuggestions, headingCount(text, "Suggestions")),
+    followUps: Math.max(
+      headingCount(text, "Pre-existing(?: Issues)?") + headingCount(text, "Missed Earlier"),
+      largestCount(text, SUMMARY_PRE_EXISTING),
+      text.split("\n").some((line) => PRE_EXISTING_BACK_REFERENCE.test(line)) ? 1 : 0,
+    ),
+    cutShort: REVIEW_BODY_CUT_MARKER.test(body ?? ""),
   };
 }
 
 // BLO-61016: what the author is told when a review has no Critical or Important
-// finding and still lists open items. It is the 2026-12-06 amendment in the
-// author bundles' AGENTS.md, cut to what a woken run needs to act on.
-function openReviewItemsDirective(items: { suggestions: number; followUps: number }): string {
+// finding and still lists, or may hide, open items. It is the 2026-12-06 amendment
+// in the author bundles' AGENTS.md, cut to what a woken run needs to act on.
+function openReviewItemsDirective(items: { suggestions: number; followUps: number; cutShort: boolean }): string {
+  const followUpTask =
+    "each needs a Paperclip follow-up before the PR lands (a Missed Earlier item is this PR's own code: fix it here when you can and cite the commit). Post one PR comment that starts with `Review follow-ups:` and names each item with its follow-up or fixing commit. That needs no code change, so do NOT push for it alone.";
   const parts = [
-    "Read the FULL latest review on the PR above, because the body shown here is clamped and can be cut short (use `gh pr view` / `gh api`). It has no Critical or Important findings, so the merge gate is not blocked, but Owner ruling 2026-12-06 is that a PR lands only at Ally 0/0/0, and that overrides any standing guidance to leave Suggestions or pre-existing items alone.",
+    "Read the FULL latest review on the PR above, because the body shown here is clamped and can be cut short (use `gh pr view` / `gh api`). It has no Critical or Important findings, so the merge gate is not blocked, but Owner ruling 2026-12-06 is that a PR lands only at Ally 0/0/0, and that tightens any earlier guidance to leave Suggestions or pre-existing items alone.",
   ];
   if (items.suggestions > 0) {
     parts.push(
-      `It lists at least ${items.suggestions} open Suggestion(s). Ally repeats each one until you fix it, you answer it, or a human waives it. Fix it in code, or answer it in a PR comment that cites \`file:line\` and shows the Suggestion is wrong: the cost it names cannot happen, the change would break a consumer, the code is vendored or generated, or it is only style. A follow-up or "out of scope" is not an answer, and only a human with write access can waive one (\`Waive <file:line>: <reason>\`). Ally reads replies only when it reviews a new head and never reviews the same head twice, so push the next head (an empty commit is enough), then request re-review with a PR comment that starts with the \`<!-- paperclip:review-request -->\` marker and mentions \`@ally\`.`,
+      `It lists at least ${items.suggestions} open Suggestion(s). A Suggestion stays open until a later review shows it fixed or accepts your answer, or a human waives it. Fix it in code, or answer it in a PR comment that cites \`file:line\` and shows the Suggestion is wrong: the cost it names cannot happen, the change would break a consumer, the code is vendored or generated, or it is only style. A follow-up or "out of scope" is not an answer. Ally reads replies only when it reviews a new head and never reviews the same head twice, so push the next head (an empty commit is enough); on a ready PR Ally reviews it by itself, and on a draft you request it with a PR comment that starts with the \`<!-- paperclip:review-request -->\` marker and mentions \`@ally\`. If auto-merge is armed or the PR is queued, disarm or dequeue it first and confirm \`autoMergeRequest\` and \`mergeQueueEntry\` read null, because GitHub merges an armed PR that has open Suggestions. This note is a diagnosis, not an authorisation: before any push, re-read your issue's monitor note and your own last comment on this PR, and if either records a hold on the head, the hold stands. If Ally keeps a Suggestion open after rejecting your answer, do not argue it again at another head: request the human owner on the PR and ask them to waive it (\`Waive <file:line>: <reason>\`) or to confirm it must be fixed, then push the next head after a waiver.`,
     );
   }
   if (items.followUps > 0) {
     parts.push(
-      `It lists at least ${items.followUps} Pre-existing or Missed Earlier item(s). They never block, but each needs a Paperclip follow-up before the PR lands (a Missed Earlier item is this PR's own code: fix it here when you can and cite the commit). Post one PR comment that starts with \`Review follow-ups:\` and names each item with its follow-up or fixing commit. That needs no code change, so do NOT push for it alone.`,
+      `It lists or refers back to at least ${items.followUps} Pre-existing or Missed Earlier item(s). Ally lists each one once and later reviews only refer back to it, so read every Ally review and comment on this PR, not just the newest. They never block, but ${followUpTask}`,
     );
+  } else if (items.cutShort) {
+    parts.push(`The body shown here is cut short, so it may hide Pre-existing or Missed Earlier items. If the full review lists any, ${followUpTask}`);
   }
   parts.push(
-    `Do NOT merge, arm auto-merge, enqueue or hand off until every Ally review at the current head shows 0 critical, 0 important and 0 suggestions and carries the \`_Suggestions carry forward (2026-12-06)._\` line${items.followUps > 0 ? ", and the follow-ups comment is posted" : ""}.`,
+    `Do NOT merge, arm auto-merge, enqueue or hand off for merge until every Ally review at the current head shows 0 critical, 0 important and 0 suggestions${items.followUps > 0 ? ", and the follow-ups comment is posted" : ""}. If any Ally review on this PR has ever listed a Suggestion, the review at the head must also carry the \`_Suggestions carry forward (2026-12-06)._\` line; a review without it predates the rule, so push the next head and wait for a fresh one.`,
   );
   return parts.join(" ");
 }
@@ -14508,11 +14528,11 @@ export function buildPaperclipTaskMarkdown(input: {
       // one of four texts that told the trafficcontrol#3414 author nothing was
       // owed. Keyed on the all-zero reason alone, and not for a PR the woken
       // agent did not write. Classification, wake reasons and gates are untouched.
-      const openItems =
-        !thirdPartyAuthor && declinedReason === ALLY_FINDINGS_ALL_ZERO_REASON
-          ? countPrReviewOpenItems(prReview.reviewBody)
-          : { suggestions: 0, followUps: 0 };
-      const hasOpenItems = openItems.suggestions + openItems.followUps > 0;
+      const allZeroAllyReview = !thirdPartyAuthor && declinedReason === ALLY_FINDINGS_ALL_ZERO_REASON;
+      const openItems = allZeroAllyReview
+        ? countPrReviewOpenItems(prReview.reviewBody)
+        : { suggestions: 0, followUps: 0, cutShort: false };
+      const hasOpenItems = openItems.suggestions + openItems.followUps > 0 || openItems.cutShort;
       if (declinedReason) {
         const predicateSuffix = prReview.reviewFeedbackSuppressionPredicate
           ? `, predicate: ${quoteTaskScalar(prReview.reviewFeedbackSuppressionPredicate)}`
@@ -14542,6 +14562,13 @@ export function buildPaperclipTaskMarkdown(input: {
       const normalizedReviewState = prReview.reviewState?.trim().toLowerCase().replace(/-/g, "_") ?? null;
       const commonClosing =
         "Do NOT close the PR or self-approve. The PR's status is your responsibility this run; don't bounce to inbox-only mode.";
+      // BLO-61016: a later round often says nothing of an item an earlier round
+      // listed (trafficcontrol#3414 round 2 does not), so no count read from this
+      // review can see it, and these two texts are the ones that say "proceed to
+      // merge". They carry the reminder instead.
+      const earlierFollowUpsReminder = allZeroAllyReview
+        ? " If an earlier Ally review on this PR listed Pre-existing or Missed Earlier items, make sure each has its Paperclip follow-up and a `Review follow-ups:` PR comment before you merge: they are owed before the PR lands."
+        : "";
       lines.push(
         "",
         thirdPartyAuthor
@@ -14553,7 +14580,7 @@ export function buildPaperclipTaskMarkdown(input: {
           : hasOpenItems
             ? `${openReviewItemsDirective(openItems)} ${commonClosing}`
             : normalizedReviewState === "approved"
-              ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It APPROVED your PR, so no implementation pass is required: do NOT push a no-op or invented follow-up commit, because any new push invalidates this approval and restarts CI. Act on a note only if it identifies a real defect; otherwise proceed to merge once required checks pass. ${commonClosing}`
+              ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It APPROVED your PR, so no implementation pass is required: do NOT push a no-op or invented follow-up commit, because any new push invalidates this approval and restarts CI. Act on a note only if it identifies a real defect; otherwise proceed to merge once required checks pass.${earlierFollowUpsReminder} ${commonClosing}`
               // BLO-38816: same damage shape as the APPROVED arm above — a run
               // told to "push a follow-up commit addressing them" when there is
               // nothing to address pushes a no-op, which restarts CI and (on a
@@ -14561,7 +14588,7 @@ export function buildPaperclipTaskMarkdown(input: {
               // the load-bearing half; the named reason alone would still ship
               // the contradiction.
               : declinedReason
-                ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It records NO actionable findings, so no implementation pass is required: do NOT push a follow-up or invented commit on the strength of it. If you believe that classification is wrong, reply on the PR with rationale instead of pushing. ${commonClosing}`
+                ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It records NO actionable findings, so no implementation pass is required: do NOT push a follow-up or invented commit on the strength of it. If you believe that classification is wrong, reply on the PR with rationale instead of pushing.${earlierFollowUpsReminder} ${commonClosing}`
                 : `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). If the findings are correct, push a follow-up commit addressing them. If they are wrong or out of scope, reply on the PR with rationale. ${commonClosing}`,
       );
     } else {

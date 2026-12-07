@@ -127,7 +127,7 @@ function reviewBody(body: string | null | undefined): string | null {
 }
 
 /** Review text with quoted (fenced) spans removed, or null for a non-string. */
-function emittedReviewText(body: string | null | undefined): string | null {
+export function emittedReviewText(body: string | null | undefined): string | null {
   const raw = reviewBody(body);
   return raw === null ? null : withoutFencedCodeBlocks(raw);
 }
