@@ -643,13 +643,30 @@ export function attestingAppReviews(reviews, headSha) {
   );
 }
 
+/** A cover's reference: a BLO- issue, or the commit that fixed the item. */
+const FOLLOW_UP_REF_RE = /\bBLO-\d+|\bfixed (?:in|at|by) (?:commit )?[0-9a-f]{7,40}\b/i;
+
 /**
- * A line opening `Review follow-ups:` that names at least one BLO- issue or a
- * `fixed in <sha>` commit. Each listed item must also be named by file in one of
- * its `;`-separated segments, beside its own issue or commit (uncoveredFollowUps). No `m`
- * flag and no `.`, per the line rule check-ally-review-consistency.mjs pins.
+ * The cover segments of one comment, each naming a BLO- issue or a fixing
+ * commit: every `;` part of a line opening `Review follow-ups:`, and of each list
+ * item directly below it (blank lines between items allowed, an indented
+ * continuation line joins its item). A `Review follow-ups: none` line covers nothing.
  */
-const REVIEW_FOLLOW_UPS_RE = /(?:^|\n) {0,3}[*_]{0,3}Review follow-ups:[*_]{0,3}[^\n]*(?:\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b)/i;
+function followUpSegments(body) {
+  const lines = emittedText(body).split("\n");
+  const segments = [];
+  lines.forEach((line, at) => {
+    if (!/^ {0,3}[*_]{0,3}Review follow-ups:/i.test(line) || /Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line)) return;
+    const items = [line.replace(/^.*?Review follow-ups:[*_]{0,3}/i, "")];
+    for (const next of lines.slice(at + 1)) {
+      if (/^ {0,3}(?:[-*+]|\d{1,3}[.)])[ \t]/.test(next)) items.push(next);
+      else if (/^[ \t]+\S/.test(next) && items.length > 1) items[items.length - 1] += ` ${next.trim()}`;
+      else if (next.trim() !== "") break;
+    }
+    segments.push(...items.flatMap((item) => item.split(";")));
+  });
+  return segments.filter((segment) => FOLLOW_UP_REF_RE.test(segment));
+}
 
 
 /**
@@ -669,8 +686,7 @@ const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"
  * routine can see. Comments come from the `--paginate`d timeline `fetchOpenPrs`
  * already reads for the ejection rule, so this costs no call of its own.
  *
- * Each `;` segment of such a line that names a BLO- issue or `fixed in <sha>` is
- * a cover. An item with a file is covered by a segment that names that file,
+ * Each segment `followUpSegments` returns is a cover. An item with a file is covered by a segment that names that file,
  * token-bounded. An item with no parseable file (no backticked `path:line`, or
  * counted but not listed as a bullet) needs a segment of its own: one that names
  * no listed file, one per such item. When those fall short, every such item is
@@ -684,10 +700,7 @@ function uncoveredFollowUps(pr, since, items) {
         (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)) &&
         (Date.parse(event?.created_at ?? "") || 0) >= since,
     )
-    .flatMap((event) => emittedText(event?.body).split("\n"))
-    .filter((line) => REVIEW_FOLLOW_UPS_RE.test(line) && !/Review follow-ups:[*_]{0,3}[ \t]*none\b/i.test(line))
-    .flatMap((line) => line.replace(/^.*?Review follow-ups:[*_]{0,3}/i, "").split(";"))
-    .filter((segment) => /\bBLO-\d+|\bfixed in [0-9a-f]{7,40}\b/i.test(segment));
+    .flatMap((event) => followUpSegments(event?.body));
   const named = items.filter((item) => item.file !== null);
   const names = (segment, file) =>
     new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(segment);
@@ -2482,8 +2495,8 @@ const ALLY_RULE_REMEDY = new Map([
     "An Ally review on this PR lists Pre-existing Issues or Missed Earlier items. File a " +
       "Paperclip follow-up for each, then, after the newest Ally review that lists them, post " +
       "one comment with a line that starts `Review follow-ups:` and names each item by file " +
-      "with its issue or fixing commit, one `;` segment per item, for example " +
-      "`Review follow-ups: BLO-<n> (file.go:12); other.go:40 fixed in <sha>`. An item with no " +
+      "with its issue or fixing commit, one `;` segment or list item below that line per " +
+      "item, for example `Review follow-ups: BLO-<n> (file.go:12); other.go:40 fixed in <sha>`. An item with no " +
       "`path:line` gets a segment of its own that names no listed file, for example " +
       "`; retry budget unbounded BLO-<n>`.\n\n",
   ],

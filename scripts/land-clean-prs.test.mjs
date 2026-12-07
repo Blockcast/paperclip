@@ -780,6 +780,37 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.doesNotMatch(markers[0], /1000000|3173000/);
   });
 
+  it("follow-ups written as a list under the Review follow-ups line cover their items (trafficcontrol#3400)", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const listed = (followUps) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- `blockcast/config/cdni.go:890` — CORS routes apply server-wide"] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [{ event: "commented", created_at: "2026-09-13T07:00:00Z", body: followUps, ...by }],
+      }).action;
+    // The real shape: a heading line, a blank line, then one bullet per item.
+    const real = [
+      "Review follow-ups:",
+      "",
+      "- `lib/go-tc/cdni_metadata.go:224` (round 2 Suggestion): fixed at 2954393.",
+      "- `blockcast/config/cdni.go:890` (round 1 Pre-existing): tracked as [BLO-61286](https://example.invalid/BLO-61286).",
+      "",
+      "Requesting re-review at 2954393.",
+    ].join("\n");
+    assert.equal(listed(real), "enqueue");
+    // An indented continuation line joins its item, so a reference on it counts.
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` CORS scope\n  Tracked as BLO-61286."), "enqueue");
+    // `fixed at` and `fixed by` name the fixing commit too; a bare `fixed` does not.
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed at 2954393"), "enqueue");
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed by commit 2954393"), "enqueue");
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed"), "follow-ups-missing");
+    // A list after a paragraph is not the follow-ups list, and `none` covers nothing.
+    assert.equal(listed("Review follow-ups:\n\nOther notes:\n- `cdni.go:890` BLO-61286"), "follow-ups-missing");
+    assert.equal(listed("Review follow-ups: none\n- `cdni.go:890` BLO-61286"), "follow-ups-missing");
+  });
+
   it("round 3: a 0/0/0 hold is keyed by the Ally review state, so a new state is stated again", () => {
     const markers = [];
     const run = (args) => (args[0] === "api" ? JSON.stringify([]) : (markers.push(args[6].split("\n")[0]), ""));
