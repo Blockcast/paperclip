@@ -496,9 +496,9 @@ describe("buildPaperclipTaskMarkdown", () => {
   // `ally_review_findings_all_zero`, and the author's wake then said "NO
   // actionable findings ... do NOT push a follow-up or invented commit". The
   // classifier counts only Critical/Important, so that sentence is true of the
-  // MERGE GATE and false of the owner's 2026-12-06 ruling that every open item
-  // is owed a response. Classification, wake reasons and gates are unchanged;
-  // what the run is told is not.
+  // MERGE GATE and false of the owner's 2026-12-06 rule that a PR lands only at
+  // Ally 0/0/0. Classification, wake reasons and gates are unchanged; what the
+  // run is told is not.
   describe("BLO-61016: a no-blocking review that still lists open items", () => {
     function authorWake(over: Record<string, unknown>) {
       return derivePaperclipPrReview({
@@ -518,8 +518,8 @@ describe("buildPaperclipTaskMarkdown", () => {
     const render = (over: Record<string, unknown>) =>
       buildPaperclipTaskMarkdown({ issue: null, prReview: authorWake(over) });
 
-    // The live #3414 round-1 shape: block says 1 suggestion, and the old format
-    // lists the Pre-existing item under a heading the block never counts.
+    // The live #3414 round-1 shape: block says 1 suggestion, and the Pre-existing
+    // item sits under a heading the block never counts.
     const round1Body = allyReviewBody({
       block: zeroBlockingBlock(1),
       sections: [...reviewBucket("Suggestions", 1), ...reviewBucket("Pre-existing Issues", 1)],
@@ -538,17 +538,58 @@ describe("buildPaperclipTaskMarkdown", () => {
       expect(markdown).toContain("Do NOT close the PR or self-approve");
     });
 
-    it("states what the author owes: a batched fix or a rebuttal, a re-review request, and no merge until 0/0/0", () => {
+    it("states what the author owes for an open Suggestion: a fix or an answer, a new head, a re-review request", () => {
       const markdown = render({ githubPrReviewBody: round1Body });
       expect(markdown).toContain("Read the FULL latest review");
       expect(markdown).toContain("the merge gate is not blocked");
-      expect(markdown).toContain("at least 2 open item(s)");
       expect(markdown).toContain("Owner ruling 2026-12-06");
-      expect(markdown).toContain("owe each of them a response");
-      expect(markdown).toContain("ONE batched push");
-      expect(markdown).toContain("`file:line` evidence");
+      expect(markdown).toContain("at least 1 open Suggestion(s)");
+      expect(markdown).toContain("Fix it in code, or answer it in a PR comment that cites `file:line`");
+      expect(markdown).toContain('A follow-up or "out of scope" is not an answer');
+      expect(markdown).toContain("`Waive <file:line>: <reason>`");
+      expect(markdown).toContain("never reviews the same head twice, so push the next head (an empty commit is enough)");
       expect(markdown).toContain("<!-- paperclip:review-request -->");
+    });
+
+    it("states what the author owes for a Pre-existing or Missed Earlier item: a follow-up and a comment, not a push", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("at least 1 Pre-existing or Missed Earlier item(s)");
+      expect(markdown).toContain("each needs a Paperclip follow-up before the PR lands");
+      expect(markdown).toContain("starts with `Review follow-ups:`");
+      expect(markdown).toContain("do NOT push for it alone");
+    });
+
+    it("holds the merge until every Ally review at the head reads 0/0/0 with the carry-forward line", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("Do NOT merge, arm auto-merge, enqueue or hand off");
       expect(markdown).toContain("0 critical, 0 important and 0 suggestions");
+      expect(markdown).toContain("`_Suggestions carry forward (2026-12-06)._`");
+      expect(markdown).toContain("and the follow-ups comment is posted");
+    });
+
+    it("asks only for what is open: no follow-ups for Suggestions alone, no push or re-review for follow-ups alone", () => {
+      const suggestionsOnly = render({
+        githubPrReviewBody: allyReviewBody({ block: zeroBlockingBlock(2), sections: reviewBucket("Suggestions", 2) }),
+      });
+      expect(suggestionsOnly).toContain("at least 2 open Suggestion(s)");
+      expect(suggestionsOnly).not.toContain("Pre-existing or Missed Earlier");
+      expect(suggestionsOnly).not.toContain("Review follow-ups:");
+      expect(suggestionsOnly).not.toContain("follow-ups comment is posted");
+
+      const followUpsOnly = render({
+        githubPrReviewBody: allyReviewBody({
+          block: zeroBlockingBlock(0),
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Missed Earlier", 2)],
+        }),
+      });
+      expect(followUpsOnly).toContain("at least 2 Pre-existing or Missed Earlier item(s)");
+      expect(followUpsOnly).toContain("starts with `Review follow-ups:`");
+      expect(followUpsOnly).not.toContain("open Suggestion(s)");
+      expect(followUpsOnly).not.toContain("push the next head");
+      expect(followUpsOnly).not.toContain("<!-- paperclip:review-request -->");
+      // The recorded verdict and the closing line still reach the run.
+      expect(followUpsOnly).toContain("classified as carrying no Critical or Important findings");
+      expect(followUpsOnly).toContain("Do NOT close the PR or self-approve");
     });
 
     it("keeps the existing no-implementation-pass text when the review lists nothing open", () => {
@@ -616,7 +657,7 @@ describe("buildPaperclipTaskMarkdown", () => {
       const markdown = render({
         githubPrReviewBody: allyReviewBody({ sections: reviewBucket("Suggestions", 3) }),
       });
-      expect(markdown).toContain("at least 3 open item(s)");
+      expect(markdown).toContain("at least 3 open Suggestion(s)");
       expect(markdown).toContain("Owner ruling 2026-12-06");
       expect(markdown).not.toContain("do NOT push a follow-up");
     });
@@ -643,7 +684,7 @@ describe("buildPaperclipTaskMarkdown", () => {
         issue: null,
         prReview: derivePaperclipPrReview(snapshot),
       });
-      expect(markdown).toContain("at least 2 open item(s)");
+      expect(markdown).toContain("at least 2 open Suggestion(s)");
       expect(markdown).toContain("Owner ruling 2026-12-06");
       expect(markdown).not.toContain("do NOT push a follow-up");
     });
@@ -1348,15 +1389,20 @@ describe("derivePaperclipPrReview", () => {
   });
 });
 
-// BLO-61016: the tally behind the open-items wake directive. The run receives
+// BLO-61016: the tallies behind the open-items wake directive. The run receives
 // `githubPrReviewBody` clamped, so the verdict block at the top of an Ally
 // review is the one thing guaranteed to survive and the sections below it are
-// not; the old format also kept Pre-existing items under a heading the block
-// never counts. Both formats and the clamp are therefore exercised here.
+// not; Pre-existing and Missed Earlier items sit under headings the block never
+// counts. The block, the headings and the clamp are therefore exercised here.
 describe("countPrReviewOpenItems (BLO-61016)", () => {
-  const count = countPrReviewOpenItems;
+  // The cases below pin the total; the split has its own block.
+  const count = (body: string | null | undefined) => {
+    const tally = countPrReviewOpenItems(body);
+    return tally.suggestions + tally.followUps;
+  };
   const suggestions = (n: number) => reviewBucket("Suggestions", n);
   const preExisting = (n: number) => reviewBucket("Pre-existing Issues", n);
+  const missedEarlier = (n: number) => reviewBucket("Missed Earlier", n);
   const longLead = ["**Summary:** " + "the diff is large and every hunk was read. ".repeat(140)];
 
   describe("verdict block", () => {
@@ -1367,19 +1413,6 @@ describe("countPrReviewOpenItems (BLO-61016)", () => {
 
     it("is zero when the block says zero", () => {
       expect(count(allyReviewBody({ block: zeroBlockingBlock(0), sections: suggestions(0) }))).toBe(0);
-    });
-
-    it("counts a tagged pre-existing item once: the new format lists it inside Suggestions", () => {
-      const body = allyReviewBody({
-        block: zeroBlockingBlock(2),
-        sections: [
-          "### Suggestions (2)",
-          "- **[code-review]** item 1 [src/a.ts:1]",
-          "- **[pre-existing]** rows.Err() is never checked [src/b.ts:88]",
-          "",
-        ],
-      });
-      expect(count(body)).toBe(2);
     });
 
     it("takes the larger tally when the block and the heading disagree", () => {
@@ -1483,7 +1516,7 @@ describe("countPrReviewOpenItems (BLO-61016)", () => {
     });
   });
 
-  describe("old format: Pre-existing Issues under their own heading", () => {
+  describe("Pre-existing and Missed Earlier items under their own headings", () => {
     it("adds the heading to a block that never counts it (the #3414 round-1 shape)", () => {
       const body = allyReviewBody({
         block: zeroBlockingBlock(1),
@@ -1503,6 +1536,46 @@ describe("countPrReviewOpenItems (BLO-61016)", () => {
     it("reads it without a block too", () => {
       expect(count(allyReviewBody({ sections: preExisting(3) }))).toBe(3);
       expect(count(allyReviewBody({ sections: [...suggestions(1), ...preExisting(1)] }))).toBe(2);
+    });
+  });
+
+  describe("the two tallies", () => {
+    it("keeps open Suggestions apart from the items owed a follow-up", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(1),
+        sections: [...suggestions(1), ...preExisting(2), ...missedEarlier(1)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 1, followUps: 3 });
+    });
+
+    it("reports a follow-up alone when no Suggestion is open", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...suggestions(0), ...preExisting(1)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 1 });
+    });
+
+    it("does not read an Answered Suggestions heading as an open Suggestion", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...suggestions(0), ...reviewBucket("Answered Suggestions", 2)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 0 });
+    });
+
+    it("does not count the back-reference a later round writes for an item it listed before", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        lead: ["Pre-existing issues were listed at cc31607."],
+        sections: suggestions(0),
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 0 });
+    });
+
+    it("is zero in both for a body that is missing", () => {
+      expect(countPrReviewOpenItems(null)).toEqual({ suggestions: 0, followUps: 0 });
+      expect(countPrReviewOpenItems(undefined)).toEqual({ suggestions: 0, followUps: 0 });
     });
   });
 

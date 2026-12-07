@@ -14048,30 +14048,56 @@ function countedSectionHeading(body: string, label: string): number {
 }
 
 /**
- * BLO-61016: how many open items a review lists beyond the Critical/Important
- * findings the classifier counts, read from the body a run receives.
+ * BLO-61016: what a review lists beyond the Critical/Important findings the
+ * classifier counts, read from the body a run receives. Two tallies, because the
+ * author owes something different for each:
+ * - `suggestions`: Ally repeats a Suggestion, and counts it in the verdict block,
+ *   until a later review shows it fixed or answered or a human waives it. Owed: a
+ *   fix or an answer, then a new head.
+ * - `followUps`: Pre-existing and Missed Earlier items. Ally lists them once, under
+ *   their own headings, and never counts them. Owed: a Paperclip follow-up and a
+ *   `Review follow-ups:` PR comment, with no push.
  *
  * That body is clamped (`githubPrReviewBody`) and the head of an Ally review is
- * what the clamp is sure to keep: the verdict block sits above the buckets,
- * while `### Suggestions` and `### Pre-existing Issues` come after the Critical
- * and Important ones. So the block's `suggestions` count leads. The heading is
- * read as well, in case the block is unreadable or disagrees, and the larger
- * tally wins: either one above zero means something is open. A clipped tail can
- * only under-count.
- *
- * Both formats are covered. The new one counts every open item, `[pre-existing]`
- * ones included, in `suggestions`, and has no Pre-existing heading. The old one
- * listed Pre-existing items under their own heading, which the block never
- * counted, so that heading is added and nothing is counted twice.
+ * what the clamp is sure to keep: the verdict block sits above the buckets, while
+ * the Suggestions, Pre-existing and Missed Earlier sections come after the
+ * Critical and Important ones. So the block's `suggestions` count leads. The
+ * heading is read as well, in case the block is unreadable or disagrees, and the
+ * larger tally wins. A clipped tail can only under-count, so both are floors. A
+ * later round refers back to a listed item instead of listing it again, so only
+ * the round that lists it counts it.
  */
-export function countPrReviewOpenItems(body: string | null | undefined): number {
-  if (typeof body !== "string") return 0;
+export function countPrReviewOpenItems(body: string | null | undefined): { suggestions: number; followUps: number } {
+  if (typeof body !== "string") return { suggestions: 0, followUps: 0 };
   const block = parseAllyVerdictBlock(body);
   const blockSuggestions = block.kind === "ok" ? (block.verdict.findings.get("suggestions") ?? 0) : 0;
-  return (
-    Math.max(blockSuggestions, countedSectionHeading(body, "Suggestions")) +
-    countedSectionHeading(body, "Pre-existing(?: Issues)?")
+  return {
+    suggestions: Math.max(blockSuggestions, countedSectionHeading(body, "Suggestions")),
+    followUps: countedSectionHeading(body, "Pre-existing(?: Issues)?") + countedSectionHeading(body, "Missed Earlier"),
+  };
+}
+
+// BLO-61016: what the author is told when a review has no Critical or Important
+// finding and still lists open items. It is the 2026-12-06 amendment in the
+// author bundles' AGENTS.md, cut to what a woken run needs to act on.
+function openReviewItemsDirective(items: { suggestions: number; followUps: number }): string {
+  const parts = [
+    "Read the FULL latest review on the PR above, because the body shown here is clamped and can be cut short (use `gh pr view` / `gh api`). It has no Critical or Important findings, so the merge gate is not blocked, but Owner ruling 2026-12-06 is that a PR lands only at Ally 0/0/0, and that overrides any standing guidance to leave Suggestions or pre-existing items alone.",
+  ];
+  if (items.suggestions > 0) {
+    parts.push(
+      `It lists at least ${items.suggestions} open Suggestion(s). Ally repeats each one until you fix it, you answer it, or a human waives it. Fix it in code, or answer it in a PR comment that cites \`file:line\` and shows the Suggestion is wrong: the cost it names cannot happen, the change would break a consumer, the code is vendored or generated, or it is only style. A follow-up or "out of scope" is not an answer, and only a human with write access can waive one (\`Waive <file:line>: <reason>\`). Ally reads replies only when it reviews a new head and never reviews the same head twice, so push the next head (an empty commit is enough), then request re-review with a PR comment that starts with the \`<!-- paperclip:review-request -->\` marker and mentions \`@ally\`.`,
+    );
+  }
+  if (items.followUps > 0) {
+    parts.push(
+      `It lists at least ${items.followUps} Pre-existing or Missed Earlier item(s). They never block, but each needs a Paperclip follow-up before the PR lands (a Missed Earlier item is this PR's own code: fix it here when you can and cite the commit). Post one PR comment that starts with \`Review follow-ups:\` and names each item with its follow-up or fixing commit. That needs no code change, so do NOT push for it alone.`,
+    );
+  }
+  parts.push(
+    `Do NOT merge, arm auto-merge, enqueue or hand off until every Ally review at the current head shows 0 critical, 0 important and 0 suggestions and carries the \`_Suggestions carry forward (2026-12-06)._\` line${items.followUps > 0 ? ", and the follow-ups comment is posted" : ""}.`,
   );
+  return parts.join(" ");
 }
 
 export function buildPaperclipTaskMarkdown(input: {
@@ -14476,15 +14502,17 @@ export function buildPaperclipTaskMarkdown(input: {
       // `heartbeat_runs` row and never reached the run itself.
       const declinedReason = prReview.reviewFeedbackSuppressionReason ?? null;
       // BLO-61016: "NO actionable findings ... do NOT push" is true of the merge
-      // gate and false of the owner's 2026-12-06 ruling that every open
-      // Suggestion and Pre-existing item is owed a response; it was one of four
-      // texts that told the trafficcontrol#3414 author nothing was owed. Keyed
-      // on the all-zero reason alone, and not for a PR the woken agent did not
-      // write. Classification, wake reasons and gates are untouched.
+      // gate and false of the owner's 2026-12-06 rule that a PR lands only at
+      // Ally 0/0/0: every open Suggestion is fixed or answered, and every
+      // Pre-existing or Missed Earlier item gets a Paperclip follow-up. It was
+      // one of four texts that told the trafficcontrol#3414 author nothing was
+      // owed. Keyed on the all-zero reason alone, and not for a PR the woken
+      // agent did not write. Classification, wake reasons and gates are untouched.
       const openItems =
         !thirdPartyAuthor && declinedReason === ALLY_FINDINGS_ALL_ZERO_REASON
           ? countPrReviewOpenItems(prReview.reviewBody)
-          : 0;
+          : { suggestions: 0, followUps: 0 };
+      const hasOpenItems = openItems.suggestions + openItems.followUps > 0;
       if (declinedReason) {
         const predicateSuffix = prReview.reviewFeedbackSuppressionPredicate
           ? `, predicate: ${quoteTaskScalar(prReview.reviewFeedbackSuppressionPredicate)}`
@@ -14492,7 +14520,7 @@ export function buildPaperclipTaskMarkdown(input: {
         const classifiedAs = `(reason: ${quoteTaskScalar(declinedReason)}${predicateSuffix})`;
         lines.push(
           "",
-          openItems > 0
+          hasOpenItems
             ? `This review was classified as carrying no Critical or Important findings ${classifiedAs}. That verdict is recorded, not inferred from an empty body.`
             : `This review was classified as carrying NO actionable findings ${classifiedAs}. That verdict is recorded, not inferred from an empty body.`,
         );
@@ -14520,10 +14548,10 @@ export function buildPaperclipTaskMarkdown(input: {
           ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here) so you know where it leaves your issue. You are not this PR's author: do NOT commit to its branch. Raise anything that needs changing as a PR comment, or act in your own branch. ${commonClosing}`
           // BLO-61016: ahead of the APPROVED arm, whose "do NOT push" and
           // "proceed to merge" tell an author who owes responses the opposite.
-          // The body shown is clamped and the count a floor, so the run is sent
-          // to the full review.
-          : openItems > 0
-            ? `Read the FULL latest review on the PR above, because the body shown here is clamped and can be cut short (use \`gh pr view\` / \`gh api\`). It has no Critical or Important findings, so the merge gate is not blocked, but it still lists at least ${openItems} open item(s): Suggestions, including pre-existing items whether they are tagged \`[pre-existing]\` or listed under \`### Pre-existing Issues\`. Owner ruling 2026-12-06: you, as the author, owe each of them a response, and this overrides any standing guidance to leave Suggestions or pre-existing items alone. Fix every item in ONE batched push, or rebut each one on the PR with \`file:line\` evidence, then request re-review with a PR comment that starts with the \`<!-- paperclip:review-request -->\` marker and mentions \`@ally\`. Do NOT merge or hand off until the newest review at the current head shows 0 critical, 0 important and 0 suggestions. ${commonClosing}`
+          // The body shown is clamped and the counts are floors, so the run is
+          // sent to the full review.
+          : hasOpenItems
+            ? `${openReviewItemsDirective(openItems)} ${commonClosing}`
             : normalizedReviewState === "approved"
               ? `Read the latest review on the PR above (use \`gh pr view\` / \`gh api\` if the body is missing here). It APPROVED your PR, so no implementation pass is required: do NOT push a no-op or invented follow-up commit, because any new push invalidates this approval and restarts CI. Act on a note only if it identifies a real defect; otherwise proceed to merge once required checks pass. ${commonClosing}`
               // BLO-38816: same damage shape as the APPROVED arm above — a run
