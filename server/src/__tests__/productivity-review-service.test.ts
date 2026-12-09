@@ -1434,6 +1434,89 @@ describeEmbeddedPostgres("productivity review service", () => {
         await expectHighChurn(seeded.companyId);
       });
 
+      // BLO-51422 CTO ruling (option 1): a run superseded by a coalescing wake
+      // (`cancelled`, liveness `unknown`, executed turns) carries no conduct.
+      async function supersededRun(
+        seeded: Awaited<ReturnType<typeof seedAssignedIssue>>,
+        extra: { status?: string; livenessState?: string } = {},
+      ) {
+        await insertRuns({
+          companyId: seeded.companyId,
+          agentId: seeded.coderId,
+          issueId: seeded.issueId,
+          count: 1,
+          now,
+          withRunComments: true,
+          status: extra.status ?? "cancelled",
+          livenessState: extra.livenessState ?? "unknown",
+          usageJson: { inputTokens: 1200, outputTokens: 300 },
+        });
+      }
+      // Guard: the cancelled/unknown exclusion from the all-`advanced` test.
+      it("does not generate when the only non-advanced run is a cancelled/unknown one", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded);
+        const result = await reconcile(seeded.companyId);
+        expect(result.created).toBe(0);
+      });
+
+      // Each exclusion arm isolated: `unknown` liveness on a succeeded run, and a
+      // cancelled run with any non-`failed` liveness.
+      it("does not generate when the only non-advanced run has `unknown` liveness", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded, { status: "succeeded", livenessState: "unknown" });
+        expect((await reconcile(seeded.companyId)).created).toBe(0);
+      });
+      it("does not generate when the only non-advanced run is cancelled", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded, { livenessState: "needs_followup" });
+        expect((await reconcile(seeded.companyId)).created).toBe(0);
+      });
+      // A cancelled run classified `failed` is a killed runaway: conduct.
+      it("still fires when a cancelled run is classified `failed`", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded, { livenessState: "failed" });
+        await expectHighChurn(seeded.companyId);
+      });
+
+      // Guard: `blocked` stays disqualifying.
+      it("still fires when a sampled run is `blocked`", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded);
+        await insertRuns({
+          companyId: seeded.companyId,
+          agentId: seeded.coderId,
+          issueId: seeded.issueId,
+          count: 1,
+          now,
+          withRunComments: true,
+          livenessState: "blocked",
+        });
+        await expectHighChurn(seeded.companyId);
+      });
+
+      // Guard: at least one run must still be `advanced` (non-empty reduced set).
+      it("still fires when every sampled run is cancelled/unknown", async () => {
+        const seeded = await freshMergedPr();
+        await insertRuns({
+          companyId: seeded.companyId,
+          agentId: seeded.coderId,
+          issueId: seeded.issueId,
+          count: 10,
+          now,
+          withRunComments: true,
+          status: "cancelled",
+          livenessState: "unknown",
+          usageJson: { inputTokens: 1200, outputTokens: 300 },
+        });
+        await expectHighChurn(seeded.companyId);
+      });
+
       // BLO-58522 ruling (a). A zero-turn run is terminal with a MEASURED zero
       // usage blob. These are dependency-gate cancellations so they stay
       // transparent to both streaks and isolate the ruling's own guards.
