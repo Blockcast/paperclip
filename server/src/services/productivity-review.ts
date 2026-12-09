@@ -5520,16 +5520,15 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // on the reduced count or it fires.
     //
     // BLO-51422 CTO ruling (2026-12-09, option 1): a run superseded by a
-    // coalescing wake (`cancelled`, liveness `unknown`) carries no conduct
-    // either, so it leaves the all-`advanced` test too. `blocked` stays
-    // disqualifying, as does a cancelled run classified `failed` (a runaway
-    // that was killed). At least one run must still be `advanced`, so an
+    // coalescing wake (`cancelled`, liveness null) carries no conduct
+    // either, so it leaves the all-`advanced` test too (superseded runs are
+    // unclassified: `livenessState` null). Any classified run, `blocked` and
+    // `failed` included, stays disqualifying. At least one run must still be `advanced`, so an
     // all-cancelled sample does not suppress.
     const turnExecutingRuns = latestRuns.filter(
       (run) =>
         !isZeroTurnRun(run) &&
-        run.livenessState !== "unknown" &&
-        !(run.status === "cancelled" && run.livenessState !== "failed"),
+        !(run.status === "cancelled" && run.livenessState == null),
     );
     const progressBurst =
       isProgressPullRequest(latestPullRequest) &&
