@@ -1435,10 +1435,10 @@ describeEmbeddedPostgres("productivity review service", () => {
       });
 
       // BLO-51422 CTO ruling (option 1): a run superseded by a coalescing wake
-      // (`cancelled`, liveness `unknown`, executed turns) carries no conduct.
+      // (`cancelled`, liveness null, executed turns) carries no conduct.
       async function supersededRun(
         seeded: Awaited<ReturnType<typeof seedAssignedIssue>>,
-        extra: { status?: string; livenessState?: string } = {},
+        extra: { status?: string; livenessState?: string | null } = {},
       ) {
         await insertRuns({
           companyId: seeded.companyId,
@@ -1448,12 +1448,12 @@ describeEmbeddedPostgres("productivity review service", () => {
           now,
           withRunComments: true,
           status: extra.status ?? "cancelled",
-          livenessState: extra.livenessState ?? "unknown",
+          livenessState: extra.livenessState === undefined ? null : extra.livenessState,
           usageJson: { inputTokens: 1200, outputTokens: 300 },
         });
       }
-      // Guard: the cancelled/unknown exclusion from the all-`advanced` test.
-      it("does not generate when the only non-advanced run is a cancelled/unknown one", async () => {
+      // Guard: the cancelled/unclassified exclusion from the all-`advanced` test.
+      it("does not generate when the only non-advanced run is a cancelled/unclassified one", async () => {
         const seeded = await freshMergedPr();
         await churn(seeded, new Date(now.getTime() - 60 * 1000));
         await supersededRun(seeded);
@@ -1461,27 +1461,22 @@ describeEmbeddedPostgres("productivity review service", () => {
         expect(result.created).toBe(0);
       });
 
-      // Each exclusion arm isolated: `unknown` liveness on a succeeded run, and a
-      // cancelled run with any non-`failed` liveness.
-      it("does not generate when the only non-advanced run has `unknown` liveness", async () => {
+      // A non-cancelled unclassified run is conduct, and so is any classified
+      // cancelled run (a killed runaway is `failed`).
+      it("still fires when a succeeded run is unclassified", async () => {
         const seeded = await freshMergedPr();
         await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded, { status: "succeeded", livenessState: "unknown" });
-        expect((await reconcile(seeded.companyId)).created).toBe(0);
-      });
-      it("does not generate when the only non-advanced run is cancelled", async () => {
-        const seeded = await freshMergedPr();
-        await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded, { livenessState: "needs_followup" });
-        expect((await reconcile(seeded.companyId)).created).toBe(0);
-      });
-      // A cancelled run classified `failed` is a killed runaway: conduct.
-      it("still fires when a cancelled run is classified `failed`", async () => {
-        const seeded = await freshMergedPr();
-        await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded, { livenessState: "failed" });
+        await supersededRun(seeded, { status: "succeeded" });
         await expectHighChurn(seeded.companyId);
       });
+      for (const livenessState of ["failed", "blocked", "needs_followup"]) {
+        it(`still fires when a cancelled run is classified \`${livenessState}\``, async () => {
+          const seeded = await freshMergedPr();
+          await churn(seeded, new Date(now.getTime() - 60 * 1000));
+          await supersededRun(seeded, { livenessState });
+          await expectHighChurn(seeded.companyId);
+        });
+      }
 
       // Guard: `blocked` stays disqualifying.
       it("still fires when a sampled run is `blocked`", async () => {
@@ -1501,7 +1496,7 @@ describeEmbeddedPostgres("productivity review service", () => {
       });
 
       // Guard: at least one run must still be `advanced` (non-empty reduced set).
-      it("still fires when every sampled run is cancelled/unknown", async () => {
+      it("still fires when every sampled run is cancelled/unclassified", async () => {
         const seeded = await freshMergedPr();
         await insertRuns({
           companyId: seeded.companyId,
@@ -1511,7 +1506,7 @@ describeEmbeddedPostgres("productivity review service", () => {
           now,
           withRunComments: true,
           status: "cancelled",
-          livenessState: "unknown",
+          livenessState: null,
           usageJson: { inputTokens: 1200, outputTokens: 300 },
         });
         await expectHighChurn(seeded.companyId);
