@@ -680,35 +680,46 @@ const OPEN_ITEMS_LABEL = " with no follow-up: ";
 const FOLLOW_UP_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
- * The listed items that no `Review follow-ups:` line in a PR comment created at
- * or after `since` covers. An older line cannot cover a later listing, which
- * always names new items. The PR body is not read: it has no edit time this
- * routine can see. Comments come from the `--paginate`d timeline `fetchOpenPrs`
- * already reads for the ejection rule, so this costs no call of its own.
+ * The listed items that no `Review follow-ups:` line covers. A line counts for
+ * an item with a file only when its PR comment was created at or after the
+ * review that listed the item (`item.since`): an older line cannot cover a later
+ * listing, which always names new items, and a later listing leaves the cover
+ * of earlier items with a file as it was. The PR body is not read: it has no
+ * edit time this routine can see. Comments come from the `--paginate`d timeline
+ * `fetchOpenPrs` already reads for the ejection rule, so this costs no call of
+ * its own.
  *
  * Each segment `followUpSegments` returns is a cover. An item with a file is covered by a segment that names that file,
  * token-bounded. An item with no parseable file (no backticked `path:line`, or
  * counted but not listed as a bullet) needs a segment of its own: one that names
- * no listed file, one per such item. When those fall short, every such item is
- * returned, since which ones the segments meant cannot be told apart.
+ * no listed file, one per such item. A segment that names a file any listing
+ * names never counts for these, even one posted before that listing, so a
+ * comment edited to add a later item cannot fill a slot twice. Such items cannot
+ * be told apart, so a segment re-stating an older one's cover could otherwise
+ * count again for a newer one: they all share one cutoff, the newest listing
+ * that has one. When the spare segments posted at or after it fall short, every
+ * such item is returned, since which ones the segments meant cannot be told apart.
  */
-function uncoveredFollowUps(pr, since, items) {
+function uncoveredFollowUps(pr, items) {
   const segments = (Array.isArray(pr?.timeline) ? pr.timeline : [])
     .filter(
       (event) =>
         event?.event === "commented" &&
-        (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)) &&
-        (Date.parse(event?.created_at ?? "") || 0) >= since,
+        (isAllyAppLogin(event?.user?.login) || FOLLOW_UP_AUTHOR_ASSOCIATIONS.has(event?.author_association)),
     )
-    .flatMap((event) => followUpSegments(event?.body));
+    .flatMap((event) => {
+      const at = Date.parse(event?.created_at ?? "") || 0;
+      return followUpSegments(event?.body).map((text) => ({ text, at }));
+    });
   const named = items.filter((item) => item.file !== null);
   const names = (segment, file) =>
-    new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(segment);
+    new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(segment.text);
   const spare = segments.filter((segment) => !named.some((item) => names(segment, item.file)));
   const bare = items.filter((item) => item.file === null);
+  const bareSince = Math.max(0, ...bare.map((item) => item.since));
   return [
-    ...named.filter((item) => !segments.some((segment) => names(segment, item.file))),
-    ...(spare.length < bare.length ? bare : []),
+    ...named.filter((item) => !segments.some((segment) => segment.at >= item.since && names(segment, item.file))),
+    ...(spare.filter((segment) => segment.at >= bareSince).length < bare.length ? bare : []),
   ];
 }
 
@@ -720,8 +731,11 @@ function uncoveredFollowUps(pr, since, items) {
  * `Review follow-ups:` line naming its BLO- issue first (`follow-ups-missing`).
  * Ally lists those items once and later only refers back, so every operative
  * review is read, not only the newest. Missed Earlier exists only from round 2,
- * so a later listing is always new items, and only a comment posted at or after
- * the newest listing review counts. An answered Suggestion moves to
+ * so a later listing is always new items: an item with a file counts as
+ * covered only by a comment posted at or after the review that listed it, and
+ * a later listing does not take that cover away. Items with no file cannot be
+ * told apart, so each needs a cover of its own, naming no listed file and
+ * posted at or after the newest listing that has such an item. An answered Suggestion moves to
  * `Answered Suggestions (N)`, which is not counted. Reading only the newest
  * review for Suggestions holds only while Ally's live bundle repeats every open
  * Suggestion each round (the `Answered Suggestions (N)` bundle-anchor in
@@ -816,9 +830,13 @@ export function allyVerdictAtHead(pr) {
   }
 
   const listing = [...operative, ...allyComments].filter((review) => listedFollowUpCount(review?.body) > 0);
+  // A listing time that does not parse falls back to the newest listing's, the single cutoff this replaced.
   const listedAt = Math.max(0, ...listing.map((review) => Date.parse(review?.submitted_at ?? "") || 0));
-  const items = listing.flatMap((review) => listedFollowUpItems(review?.body));
-  const uncovered = uncoveredFollowUps(pr, listedAt, items);
+  const items = listing.flatMap((review) => {
+    const since = Date.parse(review?.submitted_at ?? "") || listedAt;
+    return listedFollowUpItems(review?.body).map((item) => ({ ...item, since }));
+  });
+  const uncovered = uncoveredFollowUps(pr, items);
   if (listing.length > 0 && (items.length === 0 || uncovered.length > 0)) {
     // Item text is review prose that can echo PR content: no mentions, code spans, markup or table pipes.
     const plain = (text) => text.replace(/[@`<>|]/g, "");
