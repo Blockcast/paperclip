@@ -536,6 +536,35 @@
       "verdict": "not-applicable",
       "reviewBy": "2027-05-01",
       "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth@1.7.14 declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
+    },
+    {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "severity": "moderate",
+      "title": "minimatch: minimatch.escape() output matches more or less than the literal input",
+      "observedVersions": [
+        "9.0.9"
+      ],
+      "patched": ">=11.0.8",
+      "introducedVia": "rimraf@5.0.10 > glob@10.5.0 > minimatch@9.0.9",
+      "verdict": "risk-accept",
+      "reviewBy": "2027-02-02",
+      "reason": "Needs a jump from 9.x to >=11.0.8 (two majors) under glob@10, whose range does not admit it, so an override would force an untested minimatch major under glob. The defect is in minimatch.escape() called on caller-supplied text; the only consumer here is glob@10 via rimraf, a build/cleanup utility that passes fixed paths, not untrusted input. Read from the lockfile and the advisory, not proven by a reachability tool, so this is an acceptance and not a not-applicable."
+    },
+    {
+      "ghsa": "GHSA-c6wh-w8c3-cv3g",
+      "package": "glob",
+      "severity": "moderate",
+      "title": "Glob: Absolute `ignore` pattern silently bypassed when `root`/`cwd` path contains braces",
+      "observedVersions": [
+        "10.5.0",
+        "7.2.3"
+      ],
+      "patched": ">=14.0.6",
+      "introducedVia": "rimraf@5.0.10 > glob@10.5.0; rimraf@3.0.2, cacache@15.3.0, node-gyp@8.4.1 > glob@7.2.3",
+      "verdict": "risk-accept",
+      "reviewBy": "2027-02-02",
+      "reason": "Needs glob >=14.0.6, a 4-7 major jump that changes the API (glob@7 callback form is what cacache, node-gyp and rimraf@3 call), so it cannot be floored by override. The bug needs the `ignore` option with an absolute pattern AND a root/cwd path containing braces; every consumer here is a rimraf/node-gyp/cacache build-time cleanup that does not pass that option. Read from the advisory and the consumers' manifests, not proven by a reachability tool, so this is an acceptance. Revisit when rimraf/node-gyp move off glob<=10."
     }
   ]
 }
