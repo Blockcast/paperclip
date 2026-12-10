@@ -457,7 +457,7 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
     assert.equal(classify({ reviews: [review({ body: missed })] }).action, "follow-ups-missing");
   });
 
-  it("clears only on a PR comment posted at or after the newest review that lists items", () => {
+  it("clears only on a PR comment posted at or after the review that listed the item", () => {
     const comment = (at, who = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" }) => ({
       event: "commented",
       created_at: at,
@@ -496,6 +496,90 @@ describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
       "follow-ups-missing",
     );
     assert.equal(classify(laterListing([all("2026-09-13T07:00:00Z")])).action, "enqueue");
+  });
+
+  const followUp = (at, text) => ({
+    event: "commented",
+    created_at: at,
+    user: { login: "allyblockcast[bot]" },
+    author_association: "NONE",
+    body: `Filed.\nReview follow-ups: ${text}`,
+  });
+
+  it("keeps an earlier follow-up line's cover when a later review lists new items", () => {
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (2)", "- `a.mjs:9` — missed", "- `b.mjs:3` — missed"] });
+    const laterListing = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: missed })],
+        timeline,
+      });
+    const round1 = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238)");
+    const round3 = followUp("2026-09-13T07:00:00Z", "BLO-61300 (a.mjs:9, b.mjs:3)");
+    // Round 3's line names only its own items; round 1's line still covers lexer.go.
+    assert.equal(classify(laterListing([round1, round3])).action, "enqueue");
+    // With round 3 uncovered, the hold names only round 3's items.
+    const row = classify(laterListing([round1]));
+    assert.equal(row.action, "follow-ups-missing");
+    assert.match(row.detail, /a\.mjs/);
+    assert.doesNotMatch(row.detail, /lexer\.go/);
+    // A line still has to come at or after the review that listed the item.
+    const tooEarly = followUp("2026-09-13T03:00:00Z", "BLO-61272 (lexer.go:238)");
+    assert.equal(classify(laterListing([tooEarly, round3])).action, "follow-ups-missing");
+    // That holds for a later listing too: a line before round 3 does not cover round 3's files.
+    const beforeRound3 = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238); BLO-61300 (a.mjs:9, b.mjs:3)");
+    assert.equal(classify(laterListing([beforeRound3])).action, "follow-ups-missing");
+    // Each item keeps its own listing's time, even when an earlier listing names the same file.
+    const sameFile = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `lexer.go:400` — missed"] });
+    const again = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: sameFile })],
+        timeline,
+      });
+    assert.equal(classify(again([round1])).action, "follow-ups-missing");
+    assert.equal(classify(again([round1, followUp("2026-09-13T07:00:00Z", "BLO-61400 (lexer.go:400)")])).action, "enqueue");
+  });
+
+  it("counts file-less items against covers posted at or after the newest listing that has one", () => {
+    const bareOld = blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- an old bug with no file"] });
+    const listings = (newest, timeline) => ({
+      reviews: [
+        review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: bareOld }),
+        review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: blockBody(HEAD, { extra: ["", ...newest] }) }),
+      ],
+      timeline,
+    });
+    const early = followUp("2026-09-13T05:00:00Z", "BLO-1 (the old bug)");
+    // A later listing with no file-less item leaves the earlier file-less cover in place.
+    const named = ["### Missed Earlier (1)", "- `a.mjs:9` — missed"];
+    assert.equal(classify(listings(named, [early, followUp("2026-09-13T07:00:00Z", "BLO-2 (a.mjs:9)")])).action, "enqueue");
+    // A cover that names a file some listing names never counts as a file-less item's own segment,
+    // even when it came before that listing: it holds until a segment naming no listed file arrives.
+    const mentions = followUp("2026-09-13T05:00:00Z", "BLO-1 (the old bug, see a.mjs)");
+    const aCover = followUp("2026-09-13T07:00:00Z", "BLO-2 (a.mjs:9)");
+    assert.equal(classify(listings(named, [mentions, aCover])).action, "follow-ups-missing");
+    assert.equal(classify(listings(named, [mentions, aCover, followUp("2026-09-13T07:30:00Z", "BLO-1 (the old bug)")])).action, "enqueue");
+    // A later file-less item restarts the count: one segment each, all at or after it.
+    const bare = ["### Missed Earlier (1)", "- a missed bug with no file"];
+    const late = followUp("2026-09-13T07:00:00Z", "BLO-2 (the missed bug)");
+    const row = classify(listings(bare, [early, late]));
+    assert.equal(row.action, "follow-ups-missing");
+    assert.match(row.detail, /a missed bug/);
+    assert.equal(classify(listings(bare, [early, late, followUp("2026-09-13T07:30:00Z", "BLO-1 (the old bug)")])).action, "enqueue");
+    // Re-posting the older cover does not file the newer item.
+    assert.equal(classify(listings(bare, [early, followUp("2026-09-13T07:00:00Z", "BLO-1 (the old bug)")])).action, "follow-ups-missing");
+  });
+
+  it("bounds a listing whose time does not parse by the newest listing time", () => {
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `a.mjs:9` — missed"] });
+    const undated = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "not-a-date", body: missed })],
+        timeline,
+      });
+    const lexer = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238)");
+    assert.equal(classify(undated([lexer, followUp("2026-09-13T03:00:00Z", "BLO-9 (a.mjs:9)")])).action, "follow-ups-missing");
+    assert.equal(classify(undated([lexer, followUp("2026-09-13T05:00:00Z", "BLO-9 (a.mjs:9)")])).action, "enqueue");
   });
 
   it("reads Pre-existing items Ally posted as an issue comment (head-advanced or supplementary pass)", () => {
