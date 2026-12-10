@@ -549,7 +549,7 @@
       "introducedVia": "rimraf@5.0.10 > glob@10.5.0 > minimatch@9.0.9",
       "verdict": "risk-accept",
       "reviewBy": "2027-02-02",
-      "reason": "Needs a jump from 9.x to >=11.0.8 (two majors) under glob@10, whose range does not admit it, so an override would force an untested minimatch major under glob. The defect is in minimatch.escape() called on caller-supplied text; the only consumer here is glob@10 via rimraf, a build/cleanup utility that passes fixed paths, not untrusted input. Read from the lockfile and the advisory, not proven by a reachability tool, so this is an acceptance and not a not-applicable."
+      "reason": "Needs a jump from 9.x to >=11.0.8 (two majors) under glob@10, whose range does not admit it, so an override would force an untested minimatch major under glob. The defect is in minimatch.escape() called on caller-supplied text; the only affected copy is minimatch@9.0.9 under glob@10 via rimraf (the advisory range is >=7.4.0 <=11.0.7, so the minimatch@3.1.5 copy under node-gyp > rimraf@3 > glob@7.2.3, see GHSA-g3hv-75wg-m249, is out of range and is not reported by pnpm audit); rimraf is a build/cleanup utility that passes fixed paths, not untrusted input. Read from the lockfile and the advisory, not proven by a reachability tool, so this is an acceptance and not a not-applicable."
     },
     {
       "ghsa": "GHSA-c6wh-w8c3-cv3g",
