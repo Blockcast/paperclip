@@ -249,30 +249,31 @@ function looksSelfRendered(candidate: string): boolean {
  *
  * `current` takes the ROW wherever the caller holds one, so
  * {@link NotesSource.descriptionTruncated} travels with the body and a list
- * row cannot be composed onto by accident (PEN-6796). A bare string is still
- * accepted for the create path, which has no row, and for direct unit cases.
+ * row cannot be composed onto by accident (PEN-6796). The create path passes
+ * `null`; existing bodies are represented as {@link NotesSource}, keeping the
+ * list/get distinction in the type rather than allowing a bare string to
+ * bypass it.
  *
  * @throws {TruncatedBodyError} when `current` is a known prefix of the column.
  */
 export function composeDescription(
   rendered: string,
-  current: string | null | undefined | NotesSource,
+  current: NotesSource | null,
 ): string {
   const head = trimTrailingSpace(rendered);
   return `${head}\n\n${NOTES_BANNER}\n${AGENT_NOTES_MARKER}${preservedNotes(rendered, bodyOf(current))}`;
 }
 
 /**
- * The stored body behind a {@link NotesSource}, or the string itself.
+ * The stored body behind a {@link NotesSource}.
  *
  * ⚠ The refusal is keyed on the flag being EXACTLY `true`, never on the body
  * being absent. A row read that failed leaves `description` undefined, and
- * `undefined` already means "no notes" to `preservedNotes` — which is the
- * documented, tolerated degradation on the resolve path. Only a POSITIVE
+ * `null` means "no existing row" on the create path. Only a POSITIVE
  * "this is a prefix" is an error.
  */
-function bodyOf(current: string | null | undefined | NotesSource): string | null | undefined {
-  if (current == null || typeof current === "string") return current;
+function bodyOf(current: NotesSource | null): string | null | undefined {
+  if (current == null) return null;
   if (current.descriptionTruncated === true) throw new TruncatedBodyError();
   return current.description;
 }

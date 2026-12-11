@@ -317,8 +317,8 @@ async function withCompleteDescription(
     }
   } catch (err) {
     ctx.logger.warn(
-      `paperclip-plugin-alertmanager: could not re-read the full body of issue ${issue.id}; ` +
-        `its description refresh is skipped this sync so the notes below the marker survive: ${String(err)}`,
+        `paperclip-plugin-alertmanager: could not re-read the full body of issue ${issue.id}; ` +
+          `the aggregate attach or rebind is deferred this sync so the notes below the marker survive: ${String(err)}`,
     );
   }
   return { ...issue, description: undefined, descriptionTruncated: true };

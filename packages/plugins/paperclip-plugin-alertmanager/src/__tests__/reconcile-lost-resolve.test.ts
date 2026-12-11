@@ -24,6 +24,23 @@ import type { AlertmanagerPluginConfig, AlertmanagerWebhookPayload } from "../ty
 
 const NAMESPACE = "plugin_alertmanager_184163d1ba";
 const COMPANY_ID = "company-1";
+const HOST_LIST_DESCRIPTION_CAP = 1200;
+
+function projectListDescription<T extends { description?: string | null }>(row: T): T & {
+  description?: string | null;
+  descriptionTruncated: boolean;
+} {
+  const description = row.description ?? "";
+  const points = Array.from(description);
+  return {
+    ...row,
+    description:
+      points.length <= HOST_LIST_DESCRIPTION_CAP
+        ? description
+        : points.slice(0, HOST_LIST_DESCRIPTION_CAP).join(""),
+    descriptionTruncated: points.length > HOST_LIST_DESCRIPTION_CAP,
+  };
+}
 
 let db: PGlite;
 
@@ -52,7 +69,14 @@ function mkCtx() {
   const store = new Map<string, unknown>();
   const issues = new Map<
     string,
-    { id: string; status: string; companyId?: string; originId?: string; originFingerprint?: string }
+    {
+      id: string;
+      status: string;
+      companyId?: string;
+      originId?: string;
+      originFingerprint?: string;
+      description?: string;
+    }
   >();
   let seq = 0;
   const mocks = {
@@ -67,13 +91,18 @@ function mkCtx() {
       // Enough of the host filter for findActiveAggregateIssue to find the live row.
       list: vi.fn(
         async (f: { companyId?: string; originId?: string; originFingerprint?: string; status?: string }) =>
-          [...issues.values()].filter(
-            (i) =>
-              (!f.companyId || i.companyId === f.companyId) &&
-              (!f.originId || i.originId === f.originId) &&
-              (!f.originFingerprint || i.originFingerprint === f.originFingerprint) &&
-              (!f.status || i.status === f.status),
-          ),
+          [...issues.values()]
+            .filter(
+              (i) =>
+                (!f.companyId || i.companyId === f.companyId) &&
+                (!f.originId || i.originId === f.originId) &&
+                (!f.originFingerprint || i.originFingerprint === f.originFingerprint) &&
+                (!f.status || i.status === f.status),
+            )
+            // Match the host's detached list projection: callers receive a
+            // clipped description and an out-of-band tell, while `get`
+            // below returns the stored column whole.
+            .map((i) => projectListDescription(i)),
       ),
       get: vi.fn(async (id: string) =>
         issues.has(id) ? { ...issues.get(id)!, assigneeUserId: null, assigneeAgentId: "agent-fallback" } : null,
@@ -87,6 +116,7 @@ function mkCtx() {
           companyId: input?.companyId,
           originId: input?.originId,
           originFingerprint: input?.originFingerprint,
+          description: "",
         });
         return { id };
       }),
