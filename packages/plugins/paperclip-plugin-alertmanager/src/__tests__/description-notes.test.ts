@@ -368,7 +368,7 @@ describe("PEN-6218 — composing a body around the notes marker", () => {
     const first = composeDescription("**Summary**: old", null);
     const withNote = `${first}\n${AGENT_NOTE}`;
 
-    const next = composeDescription("**Summary**: new", withNote);
+    const next = composeDescription("**Summary**: new", { description: withNote });
 
     expect(next).toContain("**Summary**: new");
     expect(next).not.toContain("**Summary**: old");
@@ -377,10 +377,10 @@ describe("PEN-6218 — composing a body around the notes marker", () => {
 
   it("is a fixed point, so an unchanged alert does not grow the body", () => {
     const once = composeDescription("**Summary**: same", null);
-    expect(composeDescription("**Summary**: same", once)).toBe(once);
+    expect(composeDescription("**Summary**: same", { description: once })).toBe(once);
 
     const withNote = `${once}\n${AGENT_NOTE}`;
-    expect(composeDescription("**Summary**: same", withNote)).toBe(withNote);
+    expect(composeDescription("**Summary**: same", { description: withNote })).toBe(withNote);
   });
 
   it("keeps notes that quote the marker, rather than splitting on their copy", () => {
@@ -847,8 +847,6 @@ describe("PEN-6796 — composeDescription refuses a body it was told is a prefix
     ).toContain(AGENT_NOTE);
     // Flag ABSENT is not flag TRUE. A host that stops sending it must degrade
     // to the pre-PEN-6796 behaviour, never to refusing every write.
-    expect(composeDescription("**Summary**: s", { description: whole })).toContain(AGENT_NOTE);
-    // And a bare string still composes: the create path has no row to pass.
     expect(composeDescription("**Summary**: s", { description: whole })).toContain(AGENT_NOTE);
   });
 
