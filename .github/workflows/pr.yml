@@ -4608,7 +4608,7 @@ jobs:
       # or single-use gh-readonly-queue/* scope that no later run reads.
       - name: Cache Playwright browser
         id: playwright_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
