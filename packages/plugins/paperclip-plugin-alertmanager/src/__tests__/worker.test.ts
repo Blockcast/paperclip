@@ -2445,10 +2445,34 @@ const assigneePatches = (mocks: MockClients) =>
  * answer the *earlier* by-`originId` state-recovery lookup, which silently
  * routes the delivery down the same-fingerprint re-fire path instead.
  */
+const HOST_LIST_DESCRIPTION_CAP = 1200;
+
+function projectListIssue<T extends { description?: string | null }>(issue: T): T & {
+  description?: string | null;
+  descriptionTruncated: boolean;
+} {
+  const description = issue.description ?? "";
+  const points = Array.from(description);
+  return {
+    ...issue,
+    description:
+      points.length <= HOST_LIST_DESCRIPTION_CAP
+        ? description
+        : points.slice(0, HOST_LIST_DESCRIPTION_CAP).join(""),
+    descriptionTruncated: points.length > HOST_LIST_DESCRIPTION_CAP,
+  };
+}
+
 const aggregateWinner =
-  (issue: { id: string; status: string; assigneeAgentId: string | null; assigneeUserId: string | null }) =>
+  (issue: {
+    id: string;
+    status: string;
+    assigneeAgentId: string | null;
+    assigneeUserId: string | null;
+    description?: string | null;
+  }) =>
   async (query: { originFingerprint?: string; status?: string }) =>
-    query.originFingerprint && query.status === issue.status ? [issue] : [];
+    query.originFingerprint && query.status === issue.status ? [projectListIssue(issue)] : [];
 
 describe("BLO-40764 — re-fire retrofits a configured owner onto an agent-null row", () => {
   const refireState: AlertStateRecord = {

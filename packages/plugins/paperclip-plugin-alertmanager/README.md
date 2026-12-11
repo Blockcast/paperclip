@@ -1220,28 +1220,30 @@ marker survives the clip, so the notes are found and returned — truncated at
 
 `findActiveAggregateIssue` now re-reads the full column before returning, so
 every caller composes onto a complete body. If that re-read fails there is no
-complete body to compose onto, and the description refresh is **skipped for
-that sync** rather than publishing the prefix: the rendered half goes stale
-and recovers on the next delivery, while the notes survive. That trade is
-deliberate — a stale projection is visible and self-correcting, a note
+complete body to compose onto, and the **aggregate attach or rebind is deferred
+for that sync** rather than publishing the prefix: no description or state
+mutation is applied, and the retry does the operation in full. That trade is
+deliberate — a stale projection is visible and self-correcting, while a note
 destroyed in another actor's transaction is neither.
 
-⚠️ **Rows written before this deploys.** Nothing is permanently lost: the
+⚠️ **Rows written before the #3854 deploy.** Nothing is permanently lost: the
 destroyed text is intact in `GET /api/issues/:id/field-revisions`, which is
 why this was `high` and not `critical`. A row that lost its notes shows a
 below-marker region of exactly one byte (`"\n"`) — that signature, with a
 machine-authored revision (`createdByAgentId: null`), is the fingerprint of
-this defect rather than of a hand edit.
+this defect rather than of a hand edit. The aggregate attach and rebind paths
+now re-read the full body in the deployed build; keep the revision-recovery
+procedure for historical victims only.
 
 
-⚠️ The rescue is best-effort and one-shot by construction — it runs only
-while a row has no marker, and the row acquires one on its first sync. The two
-ways it can be wrong are deliberately asymmetric: dropping a note that quotes
-one of our own headings costs that one sync, while mistaking a dropped render
-for notes is permanent and re-asserts a cleared alert. `looksSelfRendered` is
-the guard, and it must be kept in step with `issue-mapping.ts` — a section
-added to the renderers and not listed there is not a crash, it is a silent
-return to the permanent failure.
+The rescue is best-effort and one-shot by construction — it runs only while a
+row has no marker, and the row acquires one on its first sync. The two ways it
+can be wrong are deliberately asymmetric: dropping a note that quotes one of
+our own headings costs that one sync, while mistaking a dropped render for
+notes is permanent and re-asserts a cleared alert. `looksSelfRendered` is the
+guard, and it must be kept in step with `issue-mapping.ts` — a section added to
+the renderers and not listed there is not a crash, it is a silent return to the
+permanent failure.
 
 **Not taken: suppressing the write when the body is unchanged.** The churn is
 real — those 69 rewrites re-sent one byte-identical 3,182-char body — and it is
