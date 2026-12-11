@@ -2020,7 +2020,7 @@ jobs:
       # every job consumes the same hash without recomputing.
       - name: Upload regenerated lockfile for downstream jobs
         if: ${{ !cancelled() && steps.regen_lockfile.outputs.regenerated == '1' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pr-lockfile
           path: pnpm-lock.yaml
@@ -3005,7 +3005,7 @@ jobs:
       - name: Upload vitest JSON reports (flake ledger)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vitest-report-${{ matrix.group }}-${{ matrix.shard_count == '' && 'all' || matrix.shard_index }}-${{ github.run_attempt }}
           path: ${{ env.PAPERCLIP_VITEST_REPORT_DIR }}/*.json
