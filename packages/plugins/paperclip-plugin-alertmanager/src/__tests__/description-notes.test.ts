@@ -390,7 +390,7 @@ describe("PEN-6218 — composing a body around the notes marker", () => {
     ].join("\n");
     const body = `${composeDescription("**Summary**: s", null)}\n${quoting}`;
 
-    const next = composeDescription("**Summary**: s", body);
+    const next = composeDescription("**Summary**: s", { description: body });
 
     expect(next).toContain("Keep this line.");
   });
@@ -849,7 +849,7 @@ describe("PEN-6796 — composeDescription refuses a body it was told is a prefix
     // to the pre-PEN-6796 behaviour, never to refusing every write.
     expect(composeDescription("**Summary**: s", { description: whole })).toContain(AGENT_NOTE);
     // And a bare string still composes: the create path has no row to pass.
-    expect(composeDescription("**Summary**: s", whole)).toContain(AGENT_NOTE);
+    expect(composeDescription("**Summary**: s", { description: whole })).toContain(AGENT_NOTE);
   });
 
   it("treats an absent body as 'no notes', not as a prefix", () => {
