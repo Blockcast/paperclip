@@ -29173,9 +29173,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         lastHeartbeatAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(ownershipGuard ? and(eq(agents.id, agentId), ownershipGuard) : eq(agents.id, agentId))
+      // The pause/terminate check is inside the UPDATE: a pause committing after the
+      // read above must not be overwritten by this derived status.
+      .where(
+        and(
+          eq(agents.id, agentId),
+          notInArray(agents.status, ["paused", "terminated"]),
+          ownershipGuard,
+        ),
+      )
       .returning()
       .then((rows) => rows[0] ?? null);
+
+    if (!updated) {
+      const latest = await getAgent(agentId);
+      if (!latest) return { kind: "superseded", reason: "agent_missing" };
+      if (latest.status === "paused" || latest.status === "terminated") {
+        return { kind: "superseded", reason: `agent_${latest.status}` };
+      }
+    }
 
     if (!updated && ownershipGuard) {
       // A newer run owns the agent's derived status. Its own finalization is
@@ -38600,7 +38616,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const runningAgentAtSetup = await db
       .update(agents)
       .set({ status: "running", updatedAt: new Date() })
-      .where(eq(agents.id, agent.id))
+      // Zero rows when paused/terminated: the execution-start gate then cancels the run.
+      .where(and(eq(agents.id, agent.id), notInArray(agents.status, [...DIRECT_NON_INVOKABLE_STATUSES])))
       .returning()
       .then((rows) => rows[0] ?? null);
     if (runningAgentAtSetup) {
