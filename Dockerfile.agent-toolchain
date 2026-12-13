@@ -229,9 +229,13 @@ RUN curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kub
 
 # v3.20.x embeds google.golang.org/grpc v1.72.2 (Critical CVE-2026-33186);
 # v3.22.1 drops grpc entirely and is built with go1.26.9 (BLO-56939).
+# Pin the archive sha256 with the version (upstream: helm-<ver>-linux-amd64.tar.gz.sha256sum).
 ARG HELM_VERSION=v3.22.1
-RUN curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
-  | tar -C /tmp -xzf - \
+ARG HELM_SHA256=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+RUN curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" -o /tmp/helm.tgz \
+  && printf '%s  %s\n' "${HELM_SHA256}" /tmp/helm.tgz | sha256sum -c - \
+  && tar -C /tmp -xzf /tmp/helm.tgz \
+  && rm -f /tmp/helm.tgz \
   && mv /tmp/linux-amd64/helm /usr/local/bin/helm \
   && rm -rf /tmp/linux-amd64 \
   && helm version --short | grep -Fq "${HELM_VERSION}+"
