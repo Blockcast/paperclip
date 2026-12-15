@@ -744,6 +744,20 @@ function writeResponse(
   res.end(body);
 }
 
+/**
+ * The gateway buffers each upstream reply whole (`forward` returns a Buffer), so it never offers the
+ * server-to-client event stream a streamable-HTTP client opens with GET. The MCP transport's answer for
+ * that is 405, which clients take as "no stream" and skip; any other status they log as an error.
+ */
+function writeNoGetStream(res: http.ServerResponse): void {
+  writeResponse(
+    res,
+    gatewayResult(405, buildJsonRpcError(null, -32000, "Method not allowed."), { allow: "POST, DELETE" }),
+    null,
+    null,
+  );
+}
+
 async function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -818,6 +832,10 @@ async function handleRequest(
     ? inboundMessage.params.name
     : undefined;
   logMcpRequest(req, requestId, prefix, logMethod, logTool);
+
+  // Forwarding a GET only waited out the upstream timeout (figma and webflow hold it open), answered 504 and
+  // counted against the breaker. It is answered here instead: after the audit line, ahead of the breaker.
+  if (req.method === "GET") return writeNoGetStream(res);
 
   // PEN-2735: refuse a call to a tool this upstream is not permitted to expose,
   // before it reaches the upstream. Placed after the audit line on purpose — a
@@ -909,6 +927,8 @@ async function handleAggregateRequest(
   const logToolSeparatorIndex = logTool ? logTool.indexOf("__") : -1;
   const logPrefix = logToolSeparatorIndex > 0 ? logTool!.slice(0, logToolSeparatorIndex) : "*";
   logMcpRequest(req, requestId, logPrefix, logMethod, logTool);
+
+  if (req.method === "GET") return writeNoGetStream(res);
 
   if (!message?.method) {
     writeResponse(res, gatewayResult(400, JSON.stringify({ error: "invalid JSON-RPC request" })), null, null);

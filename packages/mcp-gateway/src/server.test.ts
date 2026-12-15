@@ -1897,6 +1897,36 @@ describe("upstream resilience: timeout + circuit breaker", () => {
     }
     expect(gateway.state.breaker.stateOf("k8s-admin")).toBe("closed");
   });
+
+  it("answers a GET stream request with 405, ahead of the breaker and without forwarding it", async () => {
+    // A hung upstream with a threshold of one: a forwarded GET would time out (504) and open the breaker.
+    const hanging = await createHangingUpstream();
+    const gateway = await createGateway(hanging.url, { timeoutMs: 150, failureThreshold: 1 });
+    const get = (url: string) =>
+      fetch(url, {
+        method: "GET",
+        headers: { accept: "text/event-stream, application/json", "mcp-session-id": "client-session" },
+      });
+
+    const res = await get(gateway.url);
+    expect(res.status).toBe(405);
+    expect(res.headers.get("allow")).toBe("POST, DELETE");
+    expect(await res.json()).toMatchObject({ jsonrpc: "2.0", error: { code: -32000 } });
+    expect(gateway.state.breaker.stateOf("k8s-admin")).toBe("closed");
+
+    // With the breaker open, a GET still gets 405 rather than the breaker's 503, so it never takes a probe slot.
+    const post = await fetch(gateway.url, {
+      method: "POST",
+      headers: jsonHeaders(),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(post.status).toBe(504);
+    expect(gateway.state.breaker.stateOf("k8s-admin")).toBe("open");
+    expect((await get(gateway.url)).status).toBe(405);
+
+    // The aggregate route answers the same way.
+    expect((await get(gateway.url.replace(/\/k8s-admin\/mcp$/, "/mcp"))).status).toBe(405);
+  });
 });
 
 /**
