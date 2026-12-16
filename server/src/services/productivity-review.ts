@@ -5518,7 +5518,18 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // check is over the REDUCED set: a sample that is entirely zero-turn must
     // not pass vacuously through `every()`; it either falls under the churn bar
     // on the reduced count or it fires.
-    const turnExecutingRuns = latestRuns.filter((run) => !isZeroTurnRun(run));
+    //
+    // BLO-51422 CTO ruling (2026-12-09, option 1): a run superseded by a
+    // coalescing wake (`cancelled`, liveness null) carries no conduct
+    // either, so it leaves the all-`advanced` test too (superseded runs are
+    // unclassified: `livenessState` null). Any classified run, `blocked` and
+    // `failed` included, stays disqualifying. At least one run must still be `advanced`, so an
+    // all-cancelled sample does not suppress.
+    const turnExecutingRuns = latestRuns.filter(
+      (run) =>
+        !isZeroTurnRun(run) &&
+        !(run.status === "cancelled" && run.livenessState == null),
+    );
     const progressBurst =
       isProgressPullRequest(latestPullRequest) &&
       runtimeFailureStreak === 0 &&

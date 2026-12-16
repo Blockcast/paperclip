@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildIssueParkWakeSnapshotFields,
   buildPaperclipTaskMarkdown,
+  countPrReviewOpenItems,
   derivePaperclipPrReview,
   parkForPrompt,
   triggeredMonitorForPrompt,
@@ -12,12 +13,14 @@ import {
   summarizeHeartbeatRunContextSnapshot,
   summarizeHeartbeatRunListResultJson,
 } from "../services/heartbeat.js";
+import { parseAllyVerdictBlock } from "../services/ally-review-detection.js";
 import {
   recoveryRunWriteClassNotice,
   REFUSED_APPROVAL_OPERATIONS,
   STATUS_ONLY_RESUME_PREAMBLE,
   withRecoveryModelProfileHint,
 } from "../services/recovery/model-profile-hint.js";
+import { __test_resolveEventContext } from "../routes/github-webhook.js";
 
 // PEN-3275: the notice is derived from a real producer snapshot rather than named by class, so
 // these tests exercise the same path the wake does. The status-only lane has TWO reachable texts,
@@ -36,6 +39,107 @@ const PLANNING_ONLY_SNAPSHOT = withRecoveryModelProfileHint({ issueId: "issue-1"
 const STATUS_ONLY_NOTICE = recoveryRunWriteClassNotice(STATUS_ONLY_SNAPSHOT);
 const STATUS_ONLY_NO_SOURCE_NOTICE = recoveryRunWriteClassNotice(STATUS_ONLY_NO_SOURCE_SNAPSHOT);
 const PLANNING_ONLY_NOTICE = recoveryRunWriteClassNotice(PLANNING_ONLY_SNAPSHOT);
+
+// BLO-61016 fixtures: bodies shaped like Ally's consolidated review
+// (.planning/ally-agent/AGENTS.md, Step 4), so the counting runs over the real
+// block-then-buckets layout rather than over a bare heading.
+const ALLY_REVIEW_HEAD = "cc31607e5c0341ca67e83984071b181c2d606166";
+
+function allyVerdictBlock(findings: Record<string, number>): string {
+  const payload = {
+    head: ALLY_REVIEW_HEAD,
+    reviewer: "ally@paperclip.blockcast.net",
+    findings,
+    dispositions: [],
+  };
+  return `<!-- ally-verdict:1\n${JSON.stringify(payload, null, 2)}\n-->`;
+}
+
+const zeroBlockingBlock = (suggestions: number) =>
+  allyVerdictBlock({ critical: 0, important: 0, suggestions });
+
+function reviewBucket(heading: string, count: number): string[] {
+  return [
+    `### ${heading} (${count})`,
+    ...Array.from({ length: count }, (_, i) => `- **[code-review]** item ${i + 1} [src/a.ts:${i + 1}]`),
+    "",
+  ];
+}
+
+function allyReviewBody(
+  parts: {
+    block?: string;
+    critical?: number;
+    lead?: string[];
+    sections?: string[];
+  } = {},
+): string {
+  return [
+    "## Ally — Consolidated PR Review",
+    "",
+    ...(parts.block ? [parts.block, ""] : []),
+    `Reviewed head: ${ALLY_REVIEW_HEAD}`,
+    ...(parts.lead ?? []),
+    "",
+    ...reviewBucket("Critical Issues", parts.critical ?? 0),
+    ...reviewBucket("Important Issues", 0),
+    ...(parts.sections ?? []),
+    "### Strengths",
+    "- Fine.",
+    "",
+    "### Recommended Action",
+    "1. No blocking changes requested.",
+  ].join("\n");
+}
+
+// The wake payload the webhook builds for a formal review, but with the body,
+// state and classification taken from the REAL webhook code: the same clamp and
+// the same classifier the run's `githubPrReviewBody` and suppression reason come
+// from. Hand-built values here would pin a clamp and a classification this file
+// merely assumes.
+function webhookReviewWake(fullBody: string, state = "commented") {
+  const context = __test_resolveEventContext("pull_request_review", {
+    action: "submitted",
+    review: {
+      id: 6206460969,
+      body: fullBody,
+      state,
+      html_url: "https://github.com/Blockcast/trafficcontrol/pull/3414#pullrequestreview-6206460969",
+      user: { login: "allyblockcast[bot]", type: "Bot" },
+      commit_id: ALLY_REVIEW_HEAD,
+    },
+    pull_request: {
+      number: 3414,
+      title: "fix: fixture pull request",
+      body: "Paperclip BLO-61016",
+      html_url: "https://github.com/Blockcast/trafficcontrol/pull/3414",
+      head: { ref: "fix/blo-61016-topology", sha: ALLY_REVIEW_HEAD },
+      user: { login: "allyblockcast[bot]" },
+    },
+    repository: { full_name: "Blockcast/trafficcontrol" },
+  });
+  if (!context) throw new Error("webhook produced no context for the review fixture");
+  const decision = context.reviewActionability;
+  return {
+    context,
+    snapshot: {
+      wakeReason: "github_pr_review_submitted",
+      githubPrNumber: 3414,
+      githubRepoFullName: "Blockcast/trafficcontrol",
+      githubEvent: "pull_request_review",
+      prRole: "author",
+      githubPrReviewBody: context.reviewBody,
+      githubPrReviewState: context.reviewState,
+      githubPrReviewAuthorLogin: context.reviewAuthorLogin,
+      ...(decision && !decision.actionable
+        ? {
+            githubReviewFeedbackSuppressionReason: decision.reason,
+            githubReviewFeedbackSuppressionPredicate: decision.predicate,
+          }
+        : {}),
+    },
+  };
+}
 
 describe("buildPaperclipTaskMarkdown", () => {
   it("adds planning directives for assignment and comment task context", () => {
@@ -385,6 +489,361 @@ describe("buildPaperclipTaskMarkdown", () => {
     // ... and the directive agrees with it rather than asking for a no-op push.
     expect(authorMarkdown).toContain("no implementation pass is required");
     expect(authorMarkdown).not.toContain("If the findings are correct");
+  });
+
+  // BLO-61016 (trafficcontrol#3414): Ally's 0 Critical / 0 Important / 1
+  // Suggestion + 1 Pre-existing review was declined as
+  // `ally_review_findings_all_zero`, and the author's wake then said "NO
+  // actionable findings ... do NOT push a follow-up or invented commit". The
+  // classifier counts only Critical/Important, so that sentence is true of the
+  // MERGE GATE and false of the owner's 2026-12-06 rule that a PR lands only at
+  // Ally 0/0/0. Classification, wake reasons and gates are unchanged; what the
+  // run is told is not.
+  describe("BLO-61016: a no-blocking review that still lists open items", () => {
+    function authorWake(over: Record<string, unknown>) {
+      return derivePaperclipPrReview({
+        wakeReason: "github_pr_review_submitted",
+        githubPrNumber: 3414,
+        githubRepoFullName: "Blockcast/trafficcontrol",
+        githubEvent: "pull_request_review",
+        prRole: "author",
+        githubPrReviewState: "commented",
+        githubPrReviewAuthorLogin: "allyblockcast[bot]",
+        githubReviewFeedbackSuppressionReason: "ally_review_findings_all_zero",
+        githubReviewFeedbackSuppressionPredicate:
+          "allyVerdictBlock parsed && every blocking-severity count === 0 && no blocking ledger entry",
+        ...over,
+      });
+    }
+    const render = (over: Record<string, unknown>) =>
+      buildPaperclipTaskMarkdown({ issue: null, prReview: authorWake(over) });
+
+    // The live #3414 round-1 shape: block says 1 suggestion, and the Pre-existing
+    // item sits under a heading the block never counts.
+    const round1Body = allyReviewBody({
+      block: zeroBlockingBlock(1),
+      sections: [...reviewBucket("Suggestions", 1), ...reviewBucket("Pre-existing Issues", 1)],
+    });
+
+    // The failure mode is the sentences the owner named, not the new wording, so
+    // these pin the phrases that told the author nothing was owed.
+    it("no longer tells the author nothing is owed", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).not.toContain("do NOT push a follow-up");
+      expect(markdown).not.toContain("no implementation pass is required");
+      expect(markdown).not.toContain("NO actionable findings");
+      expect(markdown).not.toContain("If the findings are correct");
+      // The recorded verdict still reaches the run.
+      expect(markdown).toContain("ally_review_findings_all_zero");
+      expect(markdown).toContain("Do NOT close the PR or self-approve");
+    });
+
+    it("states what the author owes for an open Suggestion: a fix or an answer, a new head, a re-review request", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("Read the FULL latest review");
+      expect(markdown).toContain("the merge gate is not blocked");
+      expect(markdown).toContain("Owner ruling 2026-12-06");
+      expect(markdown).toContain("at least 1 open Suggestion(s)");
+      expect(markdown).toContain("stays open until a later review shows it fixed or accepts your answer, or a human waives it");
+      expect(markdown).toContain("Fix it in code, or answer it in a PR comment that cites `file:line`");
+      expect(markdown).toContain('A follow-up or "out of scope" is not an answer');
+      expect(markdown).toContain("never reviews the same head twice, so push the next head (an empty commit is enough)");
+      // A push already wakes Ally on a ready PR (head-scoped); the marker comment is for a draft.
+      expect(markdown).toContain("on a ready PR Ally reviews it by itself, and on a draft you request it");
+      expect(markdown).toContain("<!-- paperclip:review-request -->");
+    });
+
+    it("tells the author to disarm or dequeue before pushing, since GitHub merges an armed PR that has open Suggestions", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("If auto-merge is armed or the PR is queued, disarm or dequeue it first");
+      expect(markdown).toContain("`autoMergeRequest` and `mergeQueueEntry` read null");
+    });
+
+    it("is a diagnosis, not an authorisation: a standing hold on the head stands (PEN-5119)", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("This note is a diagnosis, not an authorisation");
+      expect(markdown).toContain("re-read your issue's monitor note and your own last comment on this PR");
+      expect(markdown).toContain("the hold stands");
+    });
+
+    it("gives the way out when Ally keeps a Suggestion open after rejecting the answer", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("rejecting your answer, do not argue it again at another head");
+      expect(markdown).toContain("request the human owner on the PR and ask them to waive it (`Waive <file:line>: <reason>`)");
+      expect(markdown).toContain("push the next head after a waiver");
+    });
+
+    it("states what the author owes for a Pre-existing or Missed Earlier item: a follow-up and a comment, not a push", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("It lists or refers back to at least 1 Pre-existing or Missed Earlier item(s)");
+      // A later round only refers back, so the items are in an earlier review.
+      expect(markdown).toContain("later reviews only refer back to it, so read every Ally review and comment on this PR, not just the newest");
+      expect(markdown).toContain("each needs a Paperclip follow-up before the PR lands");
+      expect(markdown).toContain("starts with `Review follow-ups:`");
+      expect(markdown).toContain("do NOT push for it alone");
+    });
+
+    it("holds the merge until every Ally review at the head reads 0/0/0 with the carry-forward line", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("Do NOT merge, arm auto-merge, enqueue or hand off for merge");
+      expect(markdown).toContain("0 critical, 0 important and 0 suggestions");
+      expect(markdown).toContain("`_Suggestions carry forward (2026-12-06)._`");
+      expect(markdown).toContain("and the follow-ups comment is posted");
+    });
+
+    // A review that never listed a Suggestion needs no carry-forward line (the
+    // amendment says so), so the line is conditional: demanding it of a
+    // follow-ups-only review would leave an author unable to meet the gate or to
+    // push, since Ally never reviews a head twice.
+    it("asks for the carry-forward line only where an Ally review has listed a Suggestion", () => {
+      for (const body of [
+        round1Body,
+        allyReviewBody({
+          block: zeroBlockingBlock(0),
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Pre-existing Issues", 1)],
+        }),
+      ]) {
+        const markdown = render({ githubPrReviewBody: body });
+        expect(markdown).toContain("If any Ally review on this PR has ever listed a Suggestion");
+        expect(markdown).toContain("a review without it predates the rule, so push the next head and wait for a fresh one");
+        expect(markdown).not.toContain("0 suggestions and carries the");
+      }
+    });
+
+    it("asks only for what is open: no follow-ups for Suggestions alone, no push or re-review for follow-ups alone", () => {
+      const suggestionsOnly = render({
+        githubPrReviewBody: allyReviewBody({ block: zeroBlockingBlock(2), sections: reviewBucket("Suggestions", 2) }),
+      });
+      expect(suggestionsOnly).toContain("at least 2 open Suggestion(s)");
+      expect(suggestionsOnly).not.toContain("Pre-existing or Missed Earlier");
+      expect(suggestionsOnly).not.toContain("Review follow-ups:");
+      expect(suggestionsOnly).not.toContain("follow-ups comment is posted");
+
+      const followUpsOnly = render({
+        githubPrReviewBody: allyReviewBody({
+          block: zeroBlockingBlock(0),
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Missed Earlier", 2)],
+        }),
+      });
+      expect(followUpsOnly).toContain("at least 2 Pre-existing or Missed Earlier item(s)");
+      expect(followUpsOnly).toContain("starts with `Review follow-ups:`");
+      expect(followUpsOnly).not.toContain("open Suggestion(s)");
+      expect(followUpsOnly).not.toContain("push the next head (an empty commit is enough)");
+      expect(followUpsOnly).not.toContain("<!-- paperclip:review-request -->");
+      expect(followUpsOnly).not.toContain("If auto-merge is armed");
+      // The recorded verdict and the closing line still reach the run.
+      expect(followUpsOnly).toContain("classified as carrying no Critical or Important findings");
+      expect(followUpsOnly).toContain("Do NOT close the PR or self-approve");
+    });
+
+    // The text that says "proceed to merge" is the one an author reads last, and
+    // a later round may say nothing of what an earlier round listed.
+    it("reminds the author of earlier follow-ups where the text says there is nothing to push", () => {
+      const clean = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Pre-existing Issues", 0)],
+      });
+      for (const state of ["commented", "approved"]) {
+        const markdown = render({ githubPrReviewBody: clean, githubPrReviewState: state });
+        expect(markdown, state).toContain(
+          "If an earlier Ally review on this PR listed Pre-existing or Missed Earlier items, make sure each has its Paperclip follow-up and a `Review follow-ups:` PR comment before you merge",
+        );
+        expect(markdown, state).not.toContain("Owner ruling");
+      }
+      expect(render({ githubPrReviewBody: clean })).toContain("do NOT push a follow-up or invented commit");
+      expect(render({ githubPrReviewBody: clean, githubPrReviewState: "approved" })).toContain("do NOT push a no-op or invented follow-up commit");
+    });
+
+    it("keeps the reminder to Ally's all-zero review of the author's own PR", () => {
+      const clean = allyReviewBody({ block: zeroBlockingBlock(0), sections: reviewBucket("Suggestions", 0) });
+      const reminder = "If an earlier Ally review on this PR listed";
+      expect(
+        render({
+          githubPrReviewBody: clean,
+          githubReviewFeedbackSuppressionReason: "review_no_blocking_feedback",
+          githubReviewFeedbackSuppressionPredicate: "!carriesBlockingFeedback(rawBody | strippedBody)",
+        }),
+      ).not.toContain(reminder);
+      expect(render({ githubPrReviewBody: clean, githubPrAuthorLogin: "kkroo" })).not.toContain(reminder);
+      expect(render({ githubPrReviewBody: clean, githubReviewFeedbackSuppressionReason: null, githubReviewFeedbackActionable: true })).not.toContain(reminder);
+    });
+
+    it("keeps the existing no-implementation-pass text when the review lists nothing open", () => {
+      const markdown = render({
+        githubPrReviewBody: allyReviewBody({
+          block: zeroBlockingBlock(0),
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Pre-existing Issues", 0)],
+        }),
+      });
+      expect(markdown).toContain("classified as carrying NO actionable findings");
+      expect(markdown).toContain("no implementation pass is required: do NOT push a follow-up or invented commit");
+      expect(markdown).not.toContain("Owner ruling");
+      expect(markdown).not.toContain("Read the FULL latest review");
+    });
+
+    it("keeps the existing no-implementation-pass text when the run carries no review body", () => {
+      const markdown = render({});
+      expect(markdown).toContain("do NOT push a follow-up or invented commit");
+      expect(markdown).not.toContain("Owner ruling");
+    });
+
+    it("does not touch an actionable review that also lists Suggestions", () => {
+      const markdown = render({
+        githubPrReviewBody: allyReviewBody({
+          block: allyVerdictBlock({ critical: 1, important: 0, suggestions: 2 }),
+          critical: 1,
+          sections: reviewBucket("Suggestions", 2),
+        }),
+        githubReviewFeedbackActionable: true,
+        githubReviewFeedbackSuppressionReason: null,
+        githubReviewFeedbackSuppressionPredicate: null,
+      });
+      expect(markdown).toContain("classified as carrying actionable findings");
+      expect(markdown).toContain("If the findings are correct, push a follow-up commit addressing them");
+      expect(markdown).not.toContain("Owner ruling");
+      expect(markdown).not.toContain("do NOT push a follow-up");
+    });
+
+    it("leaves the wake of a third-party-authored PR alone: the woken agent did not write it", () => {
+      const markdown = render({ githubPrReviewBody: round1Body, githubPrAuthorLogin: "kkroo" });
+      expect(markdown).toContain('authored by "kkroo", NOT by you');
+      expect(markdown).toContain("classified as carrying NO actionable findings");
+      expect(markdown).toContain("do NOT commit to its branch");
+      expect(markdown).not.toContain("Owner ruling");
+    });
+
+    it("overrides the APPROVED-review arm, whose 'proceed to merge' is the same wrong message", () => {
+      const markdown = render({ githubPrReviewBody: round1Body, githubPrReviewState: "approved" });
+      expect(markdown).toContain("Owner ruling 2026-12-06");
+      expect(markdown).not.toContain("It APPROVED your PR");
+      expect(markdown).not.toContain("proceed to merge once required checks pass");
+    });
+
+    // Ally approves a human PR only at 0/0/0, so an APPROVED review that still
+    // owes anything owes follow-ups, never a Suggestion. Pushing for them would
+    // void the approval it just earned.
+    it("overrides the APPROVED arm for the shape Ally actually approves: follow-ups only, nothing to push for", () => {
+      const markdown = render({
+        githubPrReviewBody: allyReviewBody({
+          block: zeroBlockingBlock(0),
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Pre-existing Issues", 1)],
+        }),
+        githubPrReviewState: "approved",
+      });
+      expect(markdown).toContain("It lists or refers back to at least 1 Pre-existing or Missed Earlier item(s)");
+      expect(markdown).toContain("do NOT push for it alone");
+      expect(markdown).not.toContain("open Suggestion(s)");
+      expect(markdown).not.toContain("It APPROVED your PR");
+      expect(markdown).not.toContain("proceed to merge once required checks pass");
+    });
+
+    it("applies only to the all-zero classification, not to every declined review", () => {
+      const markdown = render({
+        githubPrReviewBody: round1Body,
+        githubReviewFeedbackSuppressionReason: "review_no_blocking_feedback",
+        githubReviewFeedbackSuppressionPredicate: "!carriesBlockingFeedback(rawBody | strippedBody)",
+      });
+      expect(markdown).toContain("do NOT push a follow-up or invented commit");
+      expect(markdown).not.toContain("Owner ruling");
+    });
+
+    it("reads the headings when the body carries no verdict block", () => {
+      const markdown = render({
+        githubPrReviewBody: allyReviewBody({ sections: reviewBucket("Suggestions", 3) }),
+      });
+      expect(markdown).toContain("at least 3 open Suggestion(s)");
+      expect(markdown).toContain("Owner ruling 2026-12-06");
+      expect(markdown).not.toContain("do NOT push a follow-up");
+    });
+
+    // A review long enough to be clamped can lose its Pre-existing and Missed
+    // Earlier sections with no count left to show for them (frr#61 had its
+    // headings at bytes 4248/4273). The run must not read "proceed to merge" off
+    // a body it knows was cut.
+    it("sends a clamped review with nothing counted to the full review: the cut sections can hide follow-ups", () => {
+      for (const state of ["commented", "approved"]) {
+        const { context, snapshot } = webhookReviewWake(
+          allyReviewBody({
+            block: zeroBlockingBlock(0),
+            lead: ["**Summary:** " + "the diff is large and every hunk was read. ".repeat(140)],
+            sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Missed Earlier", 1)],
+          }),
+          state,
+        );
+        expect(context.reviewActionability).toMatchObject({ actionable: false, reason: "ally_review_findings_all_zero" });
+        expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+        expect(context.reviewBody).not.toContain("Missed Earlier");
+        const markdown = buildPaperclipTaskMarkdown({ issue: null, prReview: derivePaperclipPrReview(snapshot) });
+        expect(markdown, state).toContain("The body shown here is cut short, so it may hide Pre-existing or Missed Earlier items");
+        expect(markdown, state).toContain("starts with `Review follow-ups:`");
+        expect(markdown, state).toContain("classified as carrying no Critical or Important findings");
+        expect(markdown, state).not.toContain("open Suggestion(s)");
+        expect(markdown, state).not.toContain("NO actionable findings");
+        expect(markdown, state).not.toContain("It APPROVED your PR");
+      }
+    });
+
+    it("keeps the Summary line's count through the real clamp, and renders it as owed follow-ups", () => {
+      const { snapshot } = webhookReviewWake(
+        allyReviewBody({
+          block: zeroBlockingBlock(0),
+          lead: [
+            "**Summary:** No issues found in this change (2 pre-existing, not blocking). Tier: Standard. Round 1.",
+            "the diff is large and every hunk was read. ".repeat(140),
+          ],
+          sections: [...reviewBucket("Suggestions", 0), ...reviewBucket("Pre-existing Issues", 2)],
+        }),
+      );
+      const markdown = buildPaperclipTaskMarkdown({ issue: null, prReview: derivePaperclipPrReview(snapshot) });
+      expect(markdown).toContain("It lists or refers back to at least 2 Pre-existing or Missed Earlier item(s)");
+      expect(markdown).not.toContain("The body shown here is cut short");
+    });
+
+    it("reads the back-reference of a later round as an owed follow-up, so the approving wake does not say 'proceed to merge'", () => {
+      const markdown = render({
+        githubPrReviewBody: allyReviewBody({
+          block: zeroBlockingBlock(0),
+          lead: ["Pre-existing issues were listed at cc31607."],
+          sections: reviewBucket("Suggestions", 0),
+        }),
+        githubPrReviewState: "approved",
+      });
+      expect(markdown).toContain("It lists or refers back to at least 1 Pre-existing or Missed Earlier item(s)");
+      expect(markdown).not.toContain("proceed to merge once required checks pass");
+    });
+
+    it("tightens, and does not override, the earlier guidance", () => {
+      const markdown = render({ githubPrReviewBody: round1Body });
+      expect(markdown).toContain("that tightens any earlier guidance to leave Suggestions or pre-existing items alone");
+      expect(markdown).not.toContain("overrides");
+    });
+
+    // The whole path from a real webhook delivery: the classifier decides on the
+    // raw body, the clamp then cuts the run's copy BEFORE the Suggestions
+    // section, so only the verdict block at the top can still say what is open.
+    it("still names the open items when the clamp cuts the Suggestions section off", () => {
+      const { context, snapshot } = webhookReviewWake(
+        allyReviewBody({
+          block: zeroBlockingBlock(2),
+          lead: ["**Summary:** " + "the diff is large and every hunk was read. ".repeat(140)],
+          sections: reviewBucket("Suggestions", 2),
+        }),
+      );
+      expect(context.reviewActionability).toMatchObject({
+        actionable: false,
+        reason: "ally_review_findings_all_zero",
+      });
+      expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+      expect(context.reviewBody).not.toContain("### Suggestions");
+
+      const markdown = buildPaperclipTaskMarkdown({
+        issue: null,
+        prReview: derivePaperclipPrReview(snapshot),
+      });
+      expect(markdown).toContain("at least 2 open Suggestion(s)");
+      expect(markdown).toContain("Owner ruling 2026-12-06");
+      expect(markdown).not.toContain("do NOT push a follow-up");
+    });
   });
 
   it("falls back to a generic author-facing directive when reviewer login / state / body are missing", () => {
@@ -1083,6 +1542,294 @@ describe("derivePaperclipPrReview", () => {
         githubRepoFullName: "Blockcast/paperclip",
       })?.wakeReason,
     ).toBe("github_pull_request");
+  });
+});
+
+// BLO-61016: the tallies behind the open-items wake directive. The run receives
+// `githubPrReviewBody` clamped, so the verdict block at the top of an Ally
+// review is the one thing guaranteed to survive and the sections below it are
+// not; Pre-existing and Missed Earlier items sit under headings the block never
+// counts. The block, the headings and the clamp are therefore exercised here.
+describe("countPrReviewOpenItems (BLO-61016)", () => {
+  // The cases below pin the total; the split has its own block.
+  const count = (body: string | null | undefined) => {
+    const tally = countPrReviewOpenItems(body);
+    return tally.suggestions + tally.followUps;
+  };
+  const suggestions = (n: number) => reviewBucket("Suggestions", n);
+  const preExisting = (n: number) => reviewBucket("Pre-existing Issues", n);
+  const missedEarlier = (n: number) => reviewBucket("Missed Earlier", n);
+  const longLead = ["**Summary:** " + "the diff is large and every hunk was read. ".repeat(140)];
+
+  describe("verdict block", () => {
+    it("reads the count from a readable block, whether or not the Suggestions heading is in view", () => {
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(2) }))).toBe(2);
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(2), sections: suggestions(2) }))).toBe(2);
+    });
+
+    it("is zero when the block says zero", () => {
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(0), sections: suggestions(0) }))).toBe(0);
+    });
+
+    it("takes the larger tally when the block and the heading disagree", () => {
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(0), sections: suggestions(2) }))).toBe(2);
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(3), sections: suggestions(1) }))).toBe(3);
+    });
+
+    it("falls back to the heading when the block omits the suggestions count", () => {
+      const block = allyVerdictBlock({ critical: 0, important: 0 });
+      expect(count(allyReviewBody({ block, sections: suggestions(2) }))).toBe(2);
+    });
+
+    it("counts Suggestions on a blocking review too: blocking items are the classifier's business, not this tally's", () => {
+      const body = allyReviewBody({
+        block: allyVerdictBlock({ critical: 1, important: 0, suggestions: 2 }),
+        critical: 1,
+        sections: suggestions(2),
+      });
+      expect(count(body)).toBe(2);
+    });
+  });
+
+  describe("unreadable verdict block", () => {
+    const malformed: Array<[string, string]> = [
+      ["invalid JSON", '<!-- ally-verdict:1\n{ "head": \n-->'],
+      ["unsupported version", zeroBlockingBlock(0).replace("ally-verdict:1", "ally-verdict:2")],
+      ["no terminator", '<!-- ally-verdict:1 { "head":'],
+      ["incomplete head", zeroBlockingBlock(0).replace(ALLY_REVIEW_HEAD, "cc31607")],
+    ];
+
+    for (const [label, block] of malformed) {
+      it(`falls back to the headings: ${label}`, () => {
+        const body = allyReviewBody({ block, sections: suggestions(3) });
+        // The fixture must really be unreadable, or this exercises the block path.
+        expect(parseAllyVerdictBlock(body).kind).toBe("unreadable");
+        expect(count(body)).toBe(3);
+        expect(count(allyReviewBody({ block }))).toBe(0);
+      });
+    }
+  });
+
+  describe("no verdict block", () => {
+    it("reads the Suggestions heading", () => {
+      for (const heading of [
+        "### Suggestions (2)",
+        "## Suggestions (2)",
+        "**Suggestions (2)**",
+        "### suggestions (2)",
+        "  ### Suggestions (2)",
+      ]) {
+        expect(count(allyReviewBody({ sections: [heading, "- item", ""] })), heading).toBe(2);
+      }
+    });
+
+    it("does not read prose that merely mentions the words", () => {
+      const body = allyReviewBody({
+        lead: ["**Summary:** 0 critical, 0 important, 1 suggestions, 0 pre-existing. Tier: Standard."],
+        sections: ["See Suggestions (2) below.", "    ### Suggestions (2)", ""],
+      });
+      expect(count(body)).toBe(0);
+    });
+
+    it("skips a heading quoted inside a code fence", () => {
+      for (const fence of ["```", "~~~"]) {
+        const body = allyReviewBody({
+          sections: ["Example of the bucket this review would have raised:", `${fence}md`, "### Suggestions (2)", fence, ""],
+        });
+        expect(count(body), fence).toBe(0);
+      }
+      // ... and reads the real heading that follows the closed fence.
+      const mixed = allyReviewBody({
+        sections: ["```md", "### Suggestions (9)", "```", "", ...suggestions(1)],
+      });
+      expect(count(mixed)).toBe(1);
+    });
+
+    it("reads a CRLF body", () => {
+      const sections = [...suggestions(2), ...preExisting(1)];
+      expect(count(allyReviewBody({ sections }).replace(/\n/g, "\r\n"))).toBe(3);
+      expect(count(allyReviewBody({ block: zeroBlockingBlock(2) }).replace(/\n/g, "\r\n"))).toBe(2);
+    });
+
+    it("takes the larger tally when a heading repeats, so a leading (0) cannot hide a later one", () => {
+      expect(count(allyReviewBody({ sections: [...suggestions(0), ...suggestions(2)] }))).toBe(2);
+      expect(count(allyReviewBody({ sections: [...suggestions(1), ...suggestions(3)] }))).toBe(3);
+    });
+
+    it("parses the number out of '(0)' instead of treating the heading as present", () => {
+      expect(count(allyReviewBody({ sections: [...suggestions(0), ...preExisting(0)] }))).toBe(0);
+    });
+
+    it("ignores a count too large to be a real tally", () => {
+      expect(count(allyReviewBody({ sections: ["### Suggestions (99999)", ""] }))).toBe(0);
+    });
+
+    it("is zero for a body that is missing, empty or lists nothing", () => {
+      expect(count(null)).toBe(0);
+      expect(count(undefined)).toBe(0);
+      expect(count("")).toBe(0);
+      expect(count(allyReviewBody())).toBe(0);
+    });
+  });
+
+  describe("Pre-existing and Missed Earlier items under their own headings", () => {
+    it("adds the heading to a block that never counts it (the #3414 round-1 shape)", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(1),
+        sections: [...suggestions(1), ...preExisting(1)],
+      });
+      expect(count(body)).toBe(2);
+    });
+
+    it("counts a Pre-existing item that stands alone", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...suggestions(0), ...preExisting(2)],
+      });
+      expect(count(body)).toBe(2);
+    });
+
+    it("reads it without a block too", () => {
+      expect(count(allyReviewBody({ sections: preExisting(3) }))).toBe(3);
+      expect(count(allyReviewBody({ sections: [...suggestions(1), ...preExisting(1)] }))).toBe(2);
+    });
+  });
+
+  describe("the two tallies", () => {
+    it("keeps open Suggestions apart from the items owed a follow-up", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(1),
+        sections: [...suggestions(1), ...preExisting(2), ...missedEarlier(1)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 1, followUps: 3, cutShort: false });
+    });
+
+    it("reports a follow-up alone when no Suggestion is open", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...suggestions(0), ...preExisting(1)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 1, cutShort: false });
+    });
+
+    it("does not read an Answered Suggestions heading as an open Suggestion", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        sections: [...suggestions(0), ...reviewBucket("Answered Suggestions", 2)],
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 0, cutShort: false });
+    });
+
+    it("reads the back-reference a later round writes for an item it listed before as at least one follow-up", () => {
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        lead: ["Pre-existing issues were listed at cc31607."],
+        sections: suggestions(0),
+      });
+      expect(countPrReviewOpenItems(body)).toEqual({ suggestions: 0, followUps: 1, cutShort: false });
+    });
+
+    // The charter's Summary forms. The line sits under the verdict block, so it
+    // is what still reaches the run when the clamp has cut the sections off.
+    it("reads the Pre-existing count off the Summary line, in the forms the charter defines", () => {
+      const withSummary = (summary: string) => allyReviewBody({ block: zeroBlockingBlock(0), lead: [summary] });
+      expect(countPrReviewOpenItems(withSummary("**Summary:** 0 critical, 0 important, 1 suggestions, 2 pre-existing. Tier: Standard. Round 1.")).followUps).toBe(2);
+      expect(countPrReviewOpenItems(withSummary("**Summary:** No issues found in this change (3 pre-existing, not blocking). Tier: Standard. Round 1.")).followUps).toBe(3);
+      expect(countPrReviewOpenItems(withSummary("**Summary:** 0 critical, 0 important, 0 suggestions, 0 pre-existing. Tier: Standard. Round 1.")).followUps).toBe(0);
+      expect(countPrReviewOpenItems(withSummary("**Summary:** No issues found in this change. Tier: Standard. Round 1.")).followUps).toBe(0);
+      expect(countPrReviewOpenItems(withSummary("**Summary:** No blocking findings; 0 suggestions, 0 tracked (accepted, unfixed), 0 unverified. Tier: Deep. Round 2.")).followUps).toBe(0);
+    });
+
+    it("does not read a Summary line quoted in a fence or written as prose", () => {
+      const quoted = allyReviewBody({ block: zeroBlockingBlock(0), sections: ["```", "**Summary:** 1 pre-existing", "```", ""] });
+      expect(countPrReviewOpenItems(quoted).followUps).toBe(0);
+      expect(countPrReviewOpenItems(allyReviewBody({ lead: ["The earlier Summary said 4 pre-existing."] })).followUps).toBe(0);
+    });
+
+    it("takes the larger of the headings and the Summary line, without adding them", () => {
+      const summary = "**Summary:** 0 critical, 0 important, 0 suggestions, 2 pre-existing. Tier: Standard. Round 1.";
+      const body = allyReviewBody({
+        block: zeroBlockingBlock(0),
+        lead: [summary],
+        sections: [...suggestions(0), ...preExisting(2), ...missedEarlier(1)],
+      });
+      expect(countPrReviewOpenItems(body).followUps).toBe(3);
+      expect(countPrReviewOpenItems(allyReviewBody({ block: zeroBlockingBlock(0), lead: [summary], sections: preExisting(2) })).followUps).toBe(2);
+    });
+
+    // The shared reader is CommonMark-aware: fence character and length, and an
+    // info string that carries a backtick is not an opener.
+    it("reads fences the way the merge gate does", () => {
+      const heading = "### Suggestions (2)";
+      const read = (sections: string[]) => countPrReviewOpenItems(allyReviewBody({ sections })).suggestions;
+      expect(read(["```sh", "ls", "~~~", "```", heading, ""])).toBe(2);
+      expect(read(["```foo``` is the helper name", heading, ""])).toBe(2);
+      expect(read(["````md", "```", heading, "```", "````", ""])).toBe(0);
+      expect(read(["~~~md", heading, "~~~", ""])).toBe(0);
+      // An unterminated fence swallows the rest of the body, as GitHub renders it.
+      expect(read(["```md", heading, ""])).toBe(0);
+    });
+
+    it("says the body was cut only when the clamp's marker ends it", () => {
+      expect(countPrReviewOpenItems("## Ally\n…(truncated)").cutShort).toBe(true);
+      expect(countPrReviewOpenItems("## Ally\n…(truncated)\nmore").cutShort).toBe(false);
+      expect(countPrReviewOpenItems(allyReviewBody({ block: zeroBlockingBlock(0) })).cutShort).toBe(false);
+    });
+
+    it("is zero in both for a body that is missing", () => {
+      expect(countPrReviewOpenItems(null)).toEqual({ suggestions: 0, followUps: 0, cutShort: false });
+      expect(countPrReviewOpenItems(undefined)).toEqual({ suggestions: 0, followUps: 0, cutShort: false });
+      expect(countPrReviewOpenItems("")).toEqual({ suggestions: 0, followUps: 0, cutShort: false });
+    });
+  });
+
+  describe("clamped body", () => {
+    it("keeps the block's count when the clamp cuts the sections off", () => {
+      const { context } = webhookReviewWake(
+        allyReviewBody({
+          block: zeroBlockingBlock(2),
+          lead: longLead,
+          sections: [...suggestions(2), ...preExisting(1)],
+        }),
+      );
+      expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+      expect(context.reviewBody).not.toContain("### Suggestions");
+      // The Pre-existing item past the cut cannot be counted; `cutShort` is how
+      // the run is told the body may hide one.
+      expect(countPrReviewOpenItems(context.reviewBody)).toEqual({ suggestions: 2, followUps: 0, cutShort: true });
+    });
+
+    it("keeps the Summary line's Pre-existing count when the clamp cuts the section off", () => {
+      const { context } = webhookReviewWake(
+        allyReviewBody({
+          block: zeroBlockingBlock(0),
+          lead: ["**Summary:** No issues found in this change (2 pre-existing, not blocking). Tier: Standard. Round 1.", ...longLead],
+          sections: [...suggestions(0), ...preExisting(2)],
+        }),
+      );
+      expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+      expect(context.reviewBody).not.toContain("### Pre-existing Issues");
+      expect(countPrReviewOpenItems(context.reviewBody)).toEqual({ suggestions: 0, followUps: 2, cutShort: true });
+    });
+
+    it("reports only what is visible when there is no block and the heading is cut off", () => {
+      const { context } = webhookReviewWake(allyReviewBody({ lead: longLead, sections: suggestions(2) }));
+      expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+      expect(context.reviewBody).not.toContain("### Suggestions");
+      expect(countPrReviewOpenItems(context.reviewBody)).toEqual({ suggestions: 0, followUps: 0, cutShort: true });
+    });
+
+    it("still counts a heading that survives the clamp", () => {
+      const { context } = webhookReviewWake(
+        allyReviewBody({
+          lead: ["**Summary:** " + "the diff is large and every hunk was read. ".repeat(40)],
+          sections: [...suggestions(2), "### Strengths", "- " + "well done. ".repeat(500)],
+        }),
+      );
+      expect(context.reviewBody).toMatch(/…\(truncated\)$/);
+      expect(context.reviewBody).toContain("### Suggestions (2)");
+      expect(countPrReviewOpenItems(context.reviewBody)).toEqual({ suggestions: 2, followUps: 0, cutShort: true });
+    });
   });
 });
 

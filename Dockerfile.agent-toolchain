@@ -59,14 +59,12 @@ RUN apt-get update \
 # Languages
 # ---------------------------------------------------------------------------
 
-# Go — pinned to the 1.25 line to match what CI workflows use (e.g.
-# ciab-data-plane-uat.yml, multicast's `setup-go` / GO_VERSION) and what
-# multicast's toolchain requires. Keeping the image behind that version made
-# agents self-install go1.25.6 into /paperclip/bin (PVC home) on every run and
-# shadow the image binary — wasteful and lost on workspace reset. Baking the
-# right version here stops the self-install. Patch level tracks the latest 1.25
-# release: 1.25.6 carried Critical CVE-2025-68121 into every image (BLO-56939).
-ARG GO_VERSION=1.25.14
+# Go — baked so agents do not self-install into /paperclip/bin (PVC home) on
+# every run and shadow the image binary. 1.25.6 carried Critical CVE-2025-68121
+# (BLO-56939); 1.25.14 carried stdlib CVE-2026-111943, fixed only in 1.26.10 /
+# 1.27.3 (BLO-62463), so the line moved to 1.26 (go.mod `go` lines <= 1.26 still
+# build; GOTOOLCHAIN handles newer ones).
+ARG GO_VERSION=1.26.12
 RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
   | tar -C /usr/local -xzf - \
   && ln -s /usr/local/go/bin/go /usr/local/bin/go \
@@ -230,10 +228,14 @@ RUN curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kub
   && kubectl version --client=true -o json | grep -Fq "${KUBECTL_VERSION}"
 
 # v3.20.x embeds google.golang.org/grpc v1.72.2 (Critical CVE-2026-33186);
-# v3.22.1 drops grpc entirely and is built with go1.26.9 (BLO-56939).
-ARG HELM_VERSION=v3.22.1
-RUN curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
-  | tar -C /tmp -xzf - \
+# v3.22.1 drops grpc entirely and is built with go1.26.9 (BLO-56939); v3.22.2 is built with go1.26.11, past stdlib CVE-2026-111943 (fixed in 1.26.10, BLO-62463).
+# Pin the archive sha256 with the version (upstream: helm-<ver>-linux-amd64.tar.gz.sha256sum).
+ARG HELM_VERSION=v3.22.2
+ARG HELM_SHA256=ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
+RUN curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" -o /tmp/helm.tgz \
+  && printf '%s  %s\n' "${HELM_SHA256}" /tmp/helm.tgz | sha256sum -c - \
+  && tar -C /tmp -xzf /tmp/helm.tgz \
+  && rm -f /tmp/helm.tgz \
   && mv /tmp/linux-amd64/helm /usr/local/bin/helm \
   && rm -rf /tmp/linux-amd64 \
   && helm version --short | grep -Fq "${HELM_VERSION}+"

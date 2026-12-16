@@ -668,6 +668,14 @@ When creating a pull request (via `gh pr create` or any other method), you **mus
 - **Model Used** — the AI model that produced or assisted with the change (provider, exact model ID, context window, capabilities). Write "None — human-authored" if no AI was used.
 - **Checklist** — all items checked
 
+### Landing bar: Ally 0/0/0 (owner rule 2026-12-06, BLO-61288)
+
+A PR lands only at Ally 0/0/0, in every repo. The merge gate counts only Critical and Important findings, so this bar is yours to keep:
+
+- **Suggestions.** Fix each one in code, or answer it in a PR comment that cites `file:line` and shows the Suggestion is wrong: the cost it names cannot happen, the change would break a consumer, the code is vendored or generated, or it is style. "Out of scope" and "follow-up filed" are not answers. Ally repeats an open Suggestion in every review until a later review shows it fixed or answered, or a human with write access waives it (`Waive <file:line>: <reason>`). Ally never reviews the same head twice, so an answer is read only after you push the next head (an empty commit is enough).
+- **Pre-existing and Missed Earlier items.** Each gets a Paperclip follow-up before the PR lands, and one PR comment that starts `Review follow-ups:` names each item with its follow-up. A Missed Earlier item is a bug in code this PR added before the last reviewed head that earlier rounds missed, so you may fix it here instead and cite the commit.
+- **Merging.** Do not merge, arm auto-merge or enqueue until every Ally review at the head shows 0 critical, 0 important and 0 suggestions and carries the `_Suggestions carry forward (2026-12-06)._` line.
+
 The review gate also publishes a `ci/ally-head-attested` check-run on every PR. It is a schedule signal for heavy CI (`success` when an Ally comment attests this exact head and nothing blocks it, even where `gate/ally-comment-findings` is deliberately `neutral`), not review evidence and not a finding when `neutral`. Never add it to required contexts.
 
 ### "It merged" is not review evidence on `master` (PEN-5362)

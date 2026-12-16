@@ -60,7 +60,8 @@
  *       against, unless a later App review has since attested that head and
  *       superseded it (`supersedingAttestation`, and "On I3's mechanism"
  *       below).
- *   I4  A clean App verdict is a formal `APPROVED` review. The sole exception
+ *   I4  A clean App verdict (0 Critical / 0 Important / 0 Suggestions since the
+ *       2026-12-06 owner rule) is a formal `APPROVED` review. The sole exception
  *       is an App-authored PR: GitHub prevents the App from approving its own
  *       PR, so its clean canonical self-review is necessarily `COMMENTED`. A
  *       clean App `COMMENTED` review cannot satisfy the App lane for any
@@ -361,6 +362,26 @@ const EMITTED_BUCKET_RE = new RegExp(
   String.raw`(?:^|\n)${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[*_]{0,3}` +
     String.raw`(Critical|Important)[ \t]+Issues[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*(?=\n|$)`,
   "gi",
+);
+
+// The never-blocking headings the landing routine reads for the 0/0/0 rule
+// (2026-12-06), in EMITTED_BUCKET_RE's emitted form, one line each. Up to 12
+// non-alphanumeric characters (an emoji, `**`, spaces) may precede the heading
+// word: one bounded, flat class, so a long run of marks or spaces stays linear.
+// It excludes `>`, so a quote anywhere in the prefix (`- > Suggestions (2)`) is not a heading.
+// The word follows them directly, so `Answered Suggestions (N)` is not a
+// Suggestions heading. The count is group 1.
+const countedHeading = (words) =>
+  String.raw`${NOT_INDENTED_CODE}(?![ \t]*>) {0,3}(?:#{1,6}[ \t]*)?[^A-Za-z0-9>\n]{0,12}(?:${words})` +
+  String.raw`[ \t]*[*_]{0,3}[ \t]*\((\d+)\)[*_]{0,3}[ \t]*`;
+const FOLLOW_UP_WORDS = String.raw`Pre-existing[ \t]+Issues|Missed[ \t]+Earlier`;
+const EMITTED_SUGGESTIONS_RE = new RegExp(String.raw`(?:^|\n)${countedHeading("Suggestions")}(?=\n|$)`, "gi");
+const EMITTED_FOLLOW_UP_SECTION_RE = new RegExp(String.raw`(?:^|\n)${countedHeading(FOLLOW_UP_WORDS)}(?=\n|$)`, "gi");
+// One line of the same headings, for the per-line section parser.
+const FOLLOW_UP_HEADING_LINE_RE = new RegExp(`^${countedHeading(FOLLOW_UP_WORDS)}$`, "i");
+const OTHER_COUNTED_HEADING_LINE_RE = new RegExp(
+  `^${countedHeading(String.raw`(?:Critical|Important)[ \t]+Issues|(?:Answered[ \t]+)?Suggestions`)}$`,
+  "i",
 );
 
 /**
@@ -759,6 +780,107 @@ function proseStillPresent(body) {
 
 export function hasDeferredDisposition(body) {
   return TRACKED_DISPOSITION_RE.test(String(body ?? ""));
+}
+
+// Summed over the cross-check reading (an unterminated fence kept as emitted
+// text), so a heading the review did emit is never hidden from a count that holds.
+function emittedHeadingTotal(body, pattern) {
+  let total = 0;
+  for (const [, count] of withoutFencedSpans(reviewText(body), true).matchAll(pattern)) {
+    total += Math.min(Number(count), MAX_VERDICT_FINDING_COUNT);
+  }
+  return total;
+}
+
+/**
+ * The Suggestions a review reports, for the landing routine's 0/0/0 rule: the
+ * block's `findings.suggestions` or the emitted `Suggestions (N)` heading,
+ * whichever is larger, so a review either surface calls open is open. The block
+ * may omit the key (only the blocking counts are required), which leaves the
+ * heading to answer. `null` for an unreadable block, which states no count at
+ * all; the caller fails closed on it. No gate counterpart to mirror: the gate
+ * never blocks on Suggestions, and only scripts/land-clean-prs.mjs reads this.
+ */
+export function reportedSuggestionCount(body) {
+  const block = structuredVerdict(reviewText(body));
+  if (block.kind === "unreadable") return null;
+  const stated = block.kind === "ok" ? (block.counts.get("suggestions") ?? 0) : 0;
+  return Math.max(stated, emittedHeadingTotal(body, EMITTED_SUGGESTIONS_RE));
+}
+
+/**
+ * Items a review lists under `Pre-existing Issues (N)` and `Missed Earlier (N)`.
+ * Ally lists them once and never in the block, so only the prose can say.
+ */
+/** Ally's carry-forward marker (live charter, 2026-12-06), read like the other emitted lines. */
+const CARRY_FORWARD_LINE_RE = /(?:^|\n)[ \t]{0,3}_Suggestions carry forward \(2026-12-06\)\._[ \t]*(?=\n|$)/;
+
+/** Whether a review carries the marker outside any fenced block, after CRLF normalisation. */
+export function hasSuggestionsCarryForward(body) {
+  return CARRY_FORWARD_LINE_RE.test(withoutFencedSpans(reviewText(body)));
+}
+
+/**
+ * Every item listed under `Pre-existing Issues (N)` or `Missed Earlier (N)`, as
+ * `{file, text}`: `file` is the basename of the item's first backticked
+ * `path:line`, or `null` when it has none, and `text` says which item it is.
+ * Fenced spans are ignored, with the count's rule for an unterminated fence, so
+ * this reads exactly the sections `listedFollowUpCount` counts. Only bullets at
+ * the section's first bullet's indent are items; deeper ones (Ally's
+ * `  - Scenario:` lines) belong to the item above. A section yields exactly the
+ * items its heading declares: bullets past the count are not items, and a
+ * counted item with no bullet is still returned, with a `null` file.
+ */
+export function listedFollowUpItems(body) {
+  const items = [];
+  // A section opens on a counted Pre-existing/Missed Earlier heading, with or
+  // without `#`, and closes on the next heading, bold-only line or other counted bucket.
+  const CLOSE = /^ {0,3}(?:#{1,6}[ \t]|[*_]{2}[^*_\n]+[*_]{2}[ \t]*$)/;
+  let heading = "";
+  let declared = 0;
+  let parsed = 0;
+  let indent = null;
+  let inSection = false;
+  const pad = () => {
+    for (; inSection && parsed < declared; parsed += 1) {
+      items.push({ file: null, text: `${heading} item ${parsed + 1}, not listed as a bullet` });
+    }
+  };
+  for (const line of withoutFencedSpans(reviewText(body), true).split("\n")) {
+    const open = line.match(FOLLOW_UP_HEADING_LINE_RE);
+    if (open) {
+      pad();
+      inSection = true;
+      heading = line.replace(/[^\w() -]/g, "").trim();
+      declared = Math.min(Number(open[1]), MAX_VERDICT_FINDING_COUNT);
+      parsed = 0;
+      indent = null;
+      continue;
+    }
+    if (CLOSE.test(line) || OTHER_COUNTED_HEADING_LINE_RE.test(line)) {
+      pad();
+      inSection = false;
+      continue;
+    }
+    const bullet = inSection && line.match(/^( {0,3})(?:[-*+]|\d{1,3}[.)])[ \t]+(.*)$/);
+    if (!bullet) continue;
+    indent ??= bullet[1].length;
+    if (bullet[1].length > indent || parsed >= declared) continue;
+    const token = bullet[2].match(/`([^`\s]+?):\d+(?:[-–]\d+)?`/);
+    items.push({ file: token?.[1].split("/").pop() || null, text: bullet[2].slice(0, 60).trim() });
+    parsed += 1;
+  }
+  pad();
+  return items;
+}
+
+/** Fence-stripped, CRLF-normalised text of a comment, for line matching. */
+export function emittedText(body) {
+  return withoutFencedSpans(reviewText(body));
+}
+
+export function listedFollowUpCount(body) {
+  return emittedHeadingTotal(body, EMITTED_FOLLOW_UP_SECTION_RE);
 }
 
 /**
@@ -1160,7 +1282,10 @@ export function findPrViolations(pr) {
       // This is an exemption, so its predicate takes the gate's strict
       // `prior:` grammar, not the loose one the trigger predicates use.
       const deferred = hasDeferredDisposition(review.body);
-      if (!isApproved(review) && !blocking && !deferred && !isCleanAppSelfReview(pr, review)) {
+      // Since 2026-12-06 Ally approves only at 0/0/0, so a review with open
+      // Suggestions is COMMENTED by design and is not a clean verdict.
+      const openSuggestions = (reportedSuggestionCount(review.body) ?? 0) > 0;
+      if (!isApproved(review) && !blocking && !deferred && !openSuggestions && !isCleanAppSelfReview(pr, review)) {
         violations.push(
           `I4 PR #${pr.number} @${short}: ${label} review ${review.id} is ${reviewState(review)} but clean App evidence must be APPROVED`,
         );

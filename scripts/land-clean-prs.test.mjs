@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { listedFollowUpCount, listedFollowUpItems, reportedSuggestionCount } from "./check-ally-review-consistency.mjs";
 import { describe, it } from "node:test";
 
 import {
@@ -360,6 +361,586 @@ describe("Ally verdict selection (BLO-32240)", () => {
   it("ignores reviews from identities that are not the Ally App", () => {
     const seat = review({ user: { login: "allyblockcast", id: 296676656, type: "User" } });
     assert.equal(classify({ reviews: [seat] }).reason, "review:missing");
+  });
+});
+
+// Owner directive 2026-12-06, fleet-wide: land only at Ally 0/0/0, and file a
+// follow-up for every Pre-existing / Missed Earlier item before the PR lands.
+describe("Ally 0/0/0 and review follow-ups (fleet rule 2026-12-06)", () => {
+  /** A canonical body carrying a readable `ally-verdict:1` block, 0 Critical / 0 Important. */
+  const blockBody = (head, { suggestions = 0, extra = [] } = {}) =>
+    [
+      "## Ally — Consolidated PR Review",
+      "",
+      "<!-- ally-verdict:1",
+      JSON.stringify({ head, findings: { critical: 0, important: 0, suggestions } }),
+      "-->",
+      "",
+      `Reviewed head: ${head}`,
+      "",
+      "### Critical Issues (0)",
+      "",
+      "### Important Issues (0)",
+      "",
+      `### Suggestions (${suggestions})`,
+      ...extra,
+    ].join("\n");
+
+  const preExisting = (head) =>
+    blockBody(head, { extra: ["", "### Pre-existing Issues (1)", "- `lexer.go:238` — older bug"] });
+
+  /** An older review listed a Pre-existing item; the newest one, at this head, is 0/0/0. */
+  const listedEarlier = (overrides = {}) => ({
+    reviews: [
+      review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: preExisting(OTHER) }),
+      review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+    ],
+    ...overrides,
+  });
+
+  it("holds a 0/0/1 newest review on its own action, naming the count", () => {
+    const row = classify({ reviews: [review({ body: blockBody(HEAD, { suggestions: 1 }) })] });
+    assert.equal(row.action, "suggestions-open");
+    assert.equal(row.reason, "review:suggestions-open");
+    assert.match(row.detail, /Suggestions \(1\)/);
+  });
+
+  it("falls back to the prose heading when a review carries no block", () => {
+    const row = classify({ reviews: [review({ body: `${body(HEAD)}\n\n### Suggestions (2)` })] });
+    assert.equal(row.action, "suggestions-open");
+  });
+
+  it("enqueues once a newer 0/0/0 review that carries earlier Suggestions forward follows an earlier 0/0/1", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    for (const earlierHead of [OTHER, HEAD]) {
+      const row = classify({
+        reviews: [
+          review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(earlierHead, { suggestions: 1 }) }),
+          review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried }),
+        ],
+      });
+      assert.equal(row.action, "enqueue", `earlier 0/0/1 at ${earlierHead.slice(0, 7)}`);
+    }
+  });
+
+  it("holds a newer 0/0/0 review that predates the carry-forward rule when an earlier review listed Suggestions", () => {
+    // Before 2026-12-06 Ally said each Suggestion once, so a later 0 does not mean it was handled.
+    const row = classify({
+      reviews: [
+        review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(OTHER, { suggestions: 2 }) }),
+        review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+      ],
+    });
+    assert.equal(row.action, "suggestions-open");
+    assert.match(row.detail ?? "", /carry-forward/);
+    // Without any earlier Suggestion, the marker is not needed.
+    assert.equal(classify({ reviews: [review({ body: blockBody(HEAD) })] }).action, "enqueue");
+  });
+
+  it("does not count Answered Suggestions as Suggestions", () => {
+    const answered = ["", "### Answered Suggestions (2)", "- `a.mjs:1` — the reason holds (kkroo, comment 1)"];
+    assert.equal(classify({ reviews: [review({ body: blockBody(HEAD, { extra: answered }) })] }).action, "enqueue");
+    const prose = `${body(HEAD)}\n\n### Suggestions (0)\n\n### Answered Suggestions (1)`;
+    assert.equal(classify({ reviews: [review({ body: prose })] }).action, "enqueue");
+  });
+
+  it("holds when an older review listed a Pre-existing item and no follow-up line names a BLO- issue", () => {
+    const row = classify(listedEarlier());
+    assert.equal(row.action, "follow-ups-missing");
+    assert.equal(row.reason, "review:follow-ups-missing");
+    assert.match(row.detail, /Ally review 11/);
+    // A line naming no issue is not a follow-up.
+    const none = { event: "commented", created_at: "2026-09-13T07:00:00Z", body: "Review follow-ups: none" };
+    assert.equal(classify(listedEarlier({ timeline: [none] })).action, "follow-ups-missing");
+    // Missed Earlier needs one too.
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `a.mjs:9` — missed"] });
+    assert.equal(classify({ reviews: [review({ body: missed })] }).action, "follow-ups-missing");
+  });
+
+  it("clears only on a PR comment posted at or after the review that listed the item", () => {
+    const comment = (at, who = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" }) => ({
+      event: "commented",
+      created_at: at,
+      body: "Filed.\nReview follow-ups: BLO-61272 (lexer.go:238)",
+      ...who,
+    });
+    // The repo is public: a line from an outside account never clears the hold.
+    const outsider = { user: { login: "someone-random" }, author_association: "NONE" };
+    assert.equal(
+      classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z", outsider)] })).action,
+      "follow-ups-missing",
+    );
+    const member = { user: { login: "kkroo" }, author_association: "MEMBER" };
+    assert.equal(classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z", member)] })).action, "enqueue");
+    assert.equal(classify(listedEarlier({ timeline: [comment("2026-09-13T07:00:00Z")] })).action, "enqueue");
+    // The PR body has no edit time to bound it, so a line there never counts.
+    assert.equal(
+      classify(listedEarlier({ body: "Done.\r\nReview follow-ups: BLO-61272" })).action,
+      "follow-ups-missing",
+    );
+    // A line filed for round 1 does not cover items a later review lists.
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (2)", "- `a.mjs:9` — missed", "- `b.mjs:3` — missed"] });
+    const laterListing = (timeline) =>
+      listedEarlier({
+        reviews: [
+          ...listedEarlier().reviews,
+          review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: missed }),
+        ],
+        timeline,
+      });
+    assert.equal(classify(laterListing([comment("2026-09-13T05:00:00Z")])).action, "follow-ups-missing");
+    const all = (at) => ({ ...comment(at), body: "Review follow-ups: BLO-61272 (lexer.go:238); BLO-61300 (a.mjs:9, b.mjs:3)" });
+    // The 07:00 line names only lexer.go, so the two later items are still uncovered.
+    assert.equal(
+      classify(laterListing([comment("2026-09-13T05:00:00Z"), comment("2026-09-13T07:00:00Z")])).action,
+      "follow-ups-missing",
+    );
+    assert.equal(classify(laterListing([all("2026-09-13T07:00:00Z")])).action, "enqueue");
+  });
+
+  const followUp = (at, text) => ({
+    event: "commented",
+    created_at: at,
+    user: { login: "allyblockcast[bot]" },
+    author_association: "NONE",
+    body: `Filed.\nReview follow-ups: ${text}`,
+  });
+
+  it("keeps an earlier follow-up line's cover when a later review lists new items", () => {
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (2)", "- `a.mjs:9` — missed", "- `b.mjs:3` — missed"] });
+    const laterListing = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: missed })],
+        timeline,
+      });
+    const round1 = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238)");
+    const round3 = followUp("2026-09-13T07:00:00Z", "BLO-61300 (a.mjs:9, b.mjs:3)");
+    // Round 3's line names only its own items; round 1's line still covers lexer.go.
+    assert.equal(classify(laterListing([round1, round3])).action, "enqueue");
+    // With round 3 uncovered, the hold names only round 3's items.
+    const row = classify(laterListing([round1]));
+    assert.equal(row.action, "follow-ups-missing");
+    assert.match(row.detail, /a\.mjs/);
+    assert.doesNotMatch(row.detail, /lexer\.go/);
+    // A line still has to come at or after the review that listed the item.
+    const tooEarly = followUp("2026-09-13T03:00:00Z", "BLO-61272 (lexer.go:238)");
+    assert.equal(classify(laterListing([tooEarly, round3])).action, "follow-ups-missing");
+    // That holds for a later listing too: a line before round 3 does not cover round 3's files.
+    const beforeRound3 = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238); BLO-61300 (a.mjs:9, b.mjs:3)");
+    assert.equal(classify(laterListing([beforeRound3])).action, "follow-ups-missing");
+    // Each item keeps its own listing's time, even when an earlier listing names the same file.
+    const sameFile = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `lexer.go:400` — missed"] });
+    const again = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: sameFile })],
+        timeline,
+      });
+    assert.equal(classify(again([round1])).action, "follow-ups-missing");
+    assert.equal(classify(again([round1, followUp("2026-09-13T07:00:00Z", "BLO-61400 (lexer.go:400)")])).action, "enqueue");
+  });
+
+  it("counts file-less items against covers posted at or after the newest listing that has one", () => {
+    const bareOld = blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- an old bug with no file"] });
+    const listings = (newest, timeline) => ({
+      reviews: [
+        review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: bareOld }),
+        review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        review({ id: 13, submitted_at: "2026-09-13T06:30:00Z", body: blockBody(HEAD, { extra: ["", ...newest] }) }),
+      ],
+      timeline,
+    });
+    const early = followUp("2026-09-13T05:00:00Z", "BLO-1 (the old bug)");
+    // A later listing with no file-less item leaves the earlier file-less cover in place.
+    const named = ["### Missed Earlier (1)", "- `a.mjs:9` — missed"];
+    assert.equal(classify(listings(named, [early, followUp("2026-09-13T07:00:00Z", "BLO-2 (a.mjs:9)")])).action, "enqueue");
+    // A cover that names a file some listing names never counts as a file-less item's own segment,
+    // even when it came before that listing: it holds until a segment naming no listed file arrives.
+    const mentions = followUp("2026-09-13T05:00:00Z", "BLO-1 (the old bug, see a.mjs)");
+    const aCover = followUp("2026-09-13T07:00:00Z", "BLO-2 (a.mjs:9)");
+    assert.equal(classify(listings(named, [mentions, aCover])).action, "follow-ups-missing");
+    assert.equal(classify(listings(named, [mentions, aCover, followUp("2026-09-13T07:30:00Z", "BLO-1 (the old bug)")])).action, "enqueue");
+    // A later file-less item restarts the count: one segment each, all at or after it.
+    const bare = ["### Missed Earlier (1)", "- a missed bug with no file"];
+    const late = followUp("2026-09-13T07:00:00Z", "BLO-2 (the missed bug)");
+    const row = classify(listings(bare, [early, late]));
+    assert.equal(row.action, "follow-ups-missing");
+    assert.match(row.detail, /a missed bug/);
+    assert.equal(classify(listings(bare, [early, late, followUp("2026-09-13T07:30:00Z", "BLO-1 (the old bug)")])).action, "enqueue");
+    // Re-posting the older cover does not file the newer item.
+    assert.equal(classify(listings(bare, [early, followUp("2026-09-13T07:00:00Z", "BLO-1 (the old bug)")])).action, "follow-ups-missing");
+  });
+
+  it("bounds a listing whose time does not parse by the newest listing time", () => {
+    const missed = blockBody(HEAD, { extra: ["", "### Missed Earlier (1)", "- `a.mjs:9` — missed"] });
+    const undated = (timeline) =>
+      listedEarlier({
+        reviews: [...listedEarlier().reviews, review({ id: 13, submitted_at: "not-a-date", body: missed })],
+        timeline,
+      });
+    const lexer = followUp("2026-09-13T05:00:00Z", "BLO-61272 (lexer.go:238)");
+    assert.equal(classify(undated([lexer, followUp("2026-09-13T03:00:00Z", "BLO-9 (a.mjs:9)")])).action, "follow-ups-missing");
+    assert.equal(classify(undated([lexer, followUp("2026-09-13T05:00:00Z", "BLO-9 (a.mjs:9)")])).action, "enqueue");
+  });
+
+  it("reads Pre-existing items Ally posted as an issue comment (head-advanced or supplementary pass)", () => {
+    const allyComment = {
+      event: "commented",
+      created_at: "2026-09-13T05:30:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `${blockBody(OTHER)}\n\n### Pre-existing Issues (1)\n- \`x.go:1\` — old bug`,
+    };
+    const row = classify({ reviews: [review({ body: blockBody(HEAD) })], timeline: [allyComment] });
+    assert.equal(row.action, "follow-ups-missing");
+  });
+
+  it("blocks when the verdict block reports a Critical that the prose heading omits", () => {
+    const hidden = blockBody(HEAD).replace('"critical":0', '"critical":1');
+    assert.notEqual(hidden, blockBody(HEAD), "the fixture must change the block");
+    const row = classify({ reviews: [review({ body: hidden })] });
+    assert.notEqual(row.action, "enqueue");
+  });
+
+  it("holds on Suggestions a concurrent Ally run posted as a supplementary comment at this head", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const supplementary = {
+      event: "commented",
+      created_at: "2026-09-13T06:10:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `_Supplementary pass_\n\n${blockBody(HEAD, { suggestions: 1 })}`,
+    };
+    const row = classify({ reviews: [review({ body: carried })], timeline: [supplementary] });
+    assert.equal(row.action, "suggestions-open");
+  });
+
+  it("accepts a follow-ups line that cites only fixing commits", () => {
+    const fixedOnly = {
+      event: "commented",
+      created_at: "2026-09-13T07:00:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: "Review follow-ups: lexer.go:238 fixed in 3bf13ef6",
+    };
+    assert.equal(classify(listedEarlier({ timeline: [fixedOnly] })).action, "enqueue");
+  });
+
+  it("does not clear a follow-up hold on a line that names no listed file, opens with none, or sits in a fence", () => {
+    const at = "2026-09-13T07:00:00Z";
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    for (const body of [
+      "Review follow-ups: BLO-1",
+      "Review follow-ups: none, unrelated to BLO-1 (lexer.go:238)",
+      "```\nReview follow-ups: BLO-61272 (lexer.go:238)\n```",
+    ]) {
+      const row = classify(listedEarlier({ timeline: [{ event: "commented", created_at: at, body, ...by }] }));
+      assert.equal(row.action, "follow-ups-missing", body);
+    }
+  });
+
+  it("reads a decorated Suggestions heading and a CRLF carry-forward marker", () => {
+    const decorated = blockBody(HEAD).replace('"suggestions":0', '"suggestions":0').concat("\n\n### 💡 Suggestions (2)\n- `x.go:1` — y");
+    assert.equal(classify({ reviews: [review({ body: decorated })] }).action, "suggestions-open");
+    const crlf = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] }).replace(/\n/g, "\r\n");
+    const row = classify({
+      reviews: [
+        review({ id: 1, submitted_at: "2026-09-13T05:00:00Z", body: blockBody(OTHER, { suggestions: 1 }) }),
+        review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: crlf }),
+      ],
+    });
+    assert.equal(row.action, "enqueue");
+  });
+
+  it("holds when an Ally pass posted after the newest review lists Suggestions, marker or not", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const laterPass = {
+      event: "commented",
+      created_at: "2026-09-13T06:30:00Z",
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body: `Head advanced during this review.\n\n${blockBody(OTHER, { suggestions: 2 })}`,
+    };
+    const row = classify({
+      reviews: [review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried })],
+      timeline: [laterPass],
+    });
+    assert.equal(row.action, "suggestions-open");
+  });
+
+  it("round 3: per-item follow-ups fail closed and match whole file tokens beside their own reference", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const at = (body) => ({ event: "commented", created_at: "2026-09-13T07:00:00Z", body, ...by });
+    const listedAs = (section) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", ...section] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [at("Review follow-ups: BLO-1 (lexer.go:238)")],
+      }).action;
+    // Unparseable items (no backticked path) and a count with no bullets both hold.
+    assert.equal(listedAs(["### Pre-existing Issues (2)", "- lexer has a bug", "- another"]), "follow-ups-missing");
+    assert.equal(listedAs(["### Pre-existing Issues (2)"]), "follow-ups-missing");
+    // A bold heading and a numbered list still parse.
+    assert.equal(listedAs(["**Pre-existing Issues (1)**", "1. `lexer.go:238` — old bug"]), "enqueue");
+    // `data.mjs` does not cover `a.mjs`, and a file must sit in the segment that names its own reference.
+    const item = (ref) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- `src/a.mjs:4` — x"] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [at(ref)],
+      }).action;
+    assert.equal(item("Review follow-ups: BLO-9 (data.mjs:3)"), "follow-ups-missing");
+    assert.equal(item("Review follow-ups: BLO-9 (x.go:1); a.mjs:4"), "follow-ups-missing");
+    assert.equal(item("Review follow-ups: BLO-9 (x.go:1); a.mjs:4 fixed in 3bf13ef6"), "enqueue");
+  });
+
+  it("round 3: Ally comment passes at this head or with no readable head are read; a clean one does not hold", () => {
+    const carried = blockBody(HEAD, { extra: ["", "_Suggestions carry forward (2026-12-06)._"] });
+    const pass = (body, created_at = "2026-09-13T05:50:00Z") => ({
+      event: "commented",
+      created_at,
+      user: { login: "allyblockcast[bot]" },
+      author_association: "NONE",
+      body,
+    });
+    const run = (body, created_at) =>
+      classify({
+        reviews: [review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: carried })],
+        timeline: [pass(body, created_at)],
+      });
+    assert.equal(run(`_Supplementary pass_\n\n${blockBody(HEAD)}`).action, "enqueue");
+    const noHead = `## Ally — Consolidated PR Review\n\n### Critical Issues (0)\n### Important Issues (0)\n### Suggestions (1)\n- \`x.go:1\` — y`;
+    // Round 4: an unattested pass older than the newest review is an earlier pass, so the
+    // newest review's carry-forward marker clears its Suggestions; a later one still holds.
+    assert.equal(run(noHead).action, "enqueue");
+    assert.equal(run(noHead, "2026-09-13T06:10:00Z").action, "suggestions-open");
+    const unmarked = { reviews: [review({ id: 2, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) })], timeline: [pass(noHead)] };
+    assert.equal(classify(unmarked).action, "suggestions-open");
+    // Its blocking findings still hold at any age: dropping them would loosen the gate.
+    const oldImportant = noHead.replace("### Important Issues (0)", "### Important Issues (1)\n- `x.go:2` — z");
+    assert.notEqual(run(oldImportant).action, "enqueue");
+    const blocking = blockBody(HEAD).replace('"important":0', '"important":1').concat("\n### Important Issues (1)\n- `x.go:2` — z");
+    assert.notEqual(run(`_Supplementary pass_\n\n${blocking}`).action, "enqueue");
+  });
+
+  it("round 3: a heading line of tens of thousands of spaces does not backtrack", () => {
+    const line = "#" + " ".repeat(60000) + "x";
+    const started = process.hrtime.bigint();
+    reportedSuggestionCount(line);
+    listedFollowUpCount(line);
+    listedFollowUpItems(line);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, "regexes must stay linear");
+  });
+
+  it("round 4: a decorated heading counts, and Answered Suggestions still does not", () => {
+    const noKey = (lines) =>
+      ["## Ally — Consolidated PR Review", "", "<!-- ally-verdict:1", JSON.stringify({ head: HEAD, findings: { critical: 0, important: 0 } }), "-->", "", ...lines].join("\n");
+    assert.equal(reportedSuggestionCount(noKey(["### 🟡 **Suggestions (2)**"])), 2);
+    assert.equal(reportedSuggestionCount(noKey(["**💡 Suggestions (1)**"])), 1);
+    assert.equal(reportedSuggestionCount(noKey(["### Answered Suggestions (2)"])), 0);
+    assert.equal(listedFollowUpCount("### 🟡 **Pre-existing Issues (1)**\n- `a.mjs:4` — x"), 1);
+    assert.deepEqual(listedFollowUpItems("### 🟡 **Pre-existing Issues (1)**\n- `a.mjs:4` — x").map((item) => item.file), ["a.mjs"]);
+    const decorated = blockBody(HEAD).replace("### Suggestions (0)", "### 🟡 **Suggestions (2)**");
+    assert.equal(classify({ reviews: [review({ body: decorated.replace(',"suggestions":0', "") })] }).action, "suggestions-open");
+  });
+
+  it("round 4: the decorated heading prefix stays linear on long runs of marks", () => {
+    const started = process.hrtime.bigint();
+    for (const line of ["#" + " ".repeat(60000) + "x", "#" + "*".repeat(60000), "### " + "🟡".repeat(30000), ("### " + "*".repeat(11) + " \n").repeat(20000)]) {
+      reportedSuggestionCount(line);
+      listedFollowUpCount(line);
+      listedFollowUpItems(line);
+    }
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, "regexes must stay linear");
+  });
+
+  it("round 4: a quoted, indented or trailing-text follow-up heading opens no section", () => {
+    const files = (text) => listedFollowUpItems(text).map((item) => item.file);
+    const real = "### Pre-existing Issues (1)\n- `a.mjs:4` — x";
+    assert.deepEqual(files(`${real}\n\n> ### Pre-existing Issues (3)\n> - \`q.go:1\` — quoted`), ["a.mjs"]);
+    assert.deepEqual(files(`${real}\n\n> Pre-existing Issues (3)`), ["a.mjs"]);
+    assert.deepEqual(files("    ### Pre-existing Issues (2)\n- `b.go:1` — code"), []);
+    assert.deepEqual(files("### Pre-existing Issues (2) were all fixed\n- `b.go:1` — prose"), []);
+  });
+
+  it("round 4: sub-bullets belong to their item, and a plain counted heading closes the section", () => {
+    const files = (text) => listedFollowUpItems(text).map((item) => item.file);
+    assert.deepEqual(files("### Pre-existing Issues (1)\n- `a.mjs:4` — x\n  - Scenario: `b.mjs:9` y\n  - Recommendation: z"), ["a.mjs"]);
+    assert.deepEqual(files("### Missed Earlier (1)\n- `a.mjs:4` — x\nSuggestions (1)\n- `b.mjs:2` — s"), ["a.mjs"]);
+    assert.deepEqual(files("### Missed Earlier (1)\n- `dir/:12` — a directory, no file"), [null]);
+  });
+
+  it("round 4: an item with no file needs a follow-up segment of its own, and the hold names it", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const at = (body) => ({ event: "commented", created_at: "2026-09-13T07:00:00Z", body, ...by });
+    const listedAs = (section, followUps) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", ...section] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: followUps === undefined ? [] : [at(followUps)],
+      });
+    const twoBare = ["### Pre-existing Issues (2)", "- lexer has a bug", "- retry budget is unbounded"];
+    assert.equal(listedAs(twoBare, "Review follow-ups: lexer bug BLO-1; retry budget BLO-2").action, "enqueue");
+    const one = listedAs(twoBare, "Review follow-ups: lexer bug BLO-1");
+    assert.equal(one.action, "follow-ups-missing");
+    // Which bare item the one segment meant cannot be told, so both are named.
+    assert.match(one.detail, /with no follow-up: "lexer has a bug", "retry budget is unbounded"; /);
+    assert.match(one.detail, /each item with no file a segment of its own/);
+    // A segment that names a listed file is that file's cover, never a spare one.
+    const mixed = ["### Pre-existing Issues (2)", "- `a.mjs:4` — x", "- lexer has a bug"];
+    assert.equal(listedAs(mixed, "Review follow-ups: a.mjs BLO-1; lexer bug BLO-2").action, "enqueue");
+    assert.equal(listedAs(mixed, "Review follow-ups: a.mjs BLO-1, lexer bug BLO-2").action, "follow-ups-missing");
+    // A count with no bullets still needs one segment per counted item.
+    assert.equal(listedAs(["### Missed Earlier (2)"], "Review follow-ups: first BLO-1").action, "follow-ups-missing");
+    assert.equal(listedAs(["### Missed Earlier (2)"], "Review follow-ups: first BLO-1; second BLO-2").action, "enqueue");
+
+    // The hold comment carries the detail, and still cannot satisfy itself.
+    const calls = [];
+    stateHold("a/one", { number: 1418, reason: "review:follow-ups-missing", ageHours: 20, detail: one.detail }, (args) =>
+      (calls.push(args), args[0] === "api" ? JSON.stringify([]) : ""),
+    );
+    const posted = calls[1][6];
+    assert.match(posted, /\nOpen: Pre-existing\/Missed Earlier items in Ally review 11 with no follow-up: "lexer has a bug", "retry budget is unbounded"/);
+    assert.equal(listedAs(twoBare, posted).action, "follow-ups-missing");
+  });
+
+  it("round 5: a section yields exactly its declared items, so a (0) section adds none", () => {
+    const items = (text) => listedFollowUpItems(text).map((item) => item.file);
+    assert.deepEqual(items("### Pre-existing Issues (0)\n- None\n\n### Missed Earlier (1)\n- `a.mjs:4` — x"), ["a.mjs"]);
+    assert.deepEqual(items("### Missed Earlier (1)\n- `a.mjs:4` — x\n- `b.mjs:5` — past the count"), ["a.mjs"]);
+    // An unterminated fence is read as the count reads it, so its counted items exist to be covered.
+    const unterminated = "```\n### Missed Earlier (1)\n- lexer bug";
+    assert.equal(listedFollowUpCount(unterminated), 1);
+    assert.equal(listedFollowUpItems(unterminated).length, 1);
+    const zero = classify({
+      reviews: [
+        review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (0)", "- None", "", "### Missed Earlier (1)", "- `a.mjs:4` — x"] }) }),
+        review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+      ],
+      timeline: [{ event: "commented", created_at: "2026-09-13T07:00:00Z", body: "Review follow-ups: a.mjs BLO-1", user: { login: "allyblockcast[bot]" }, author_association: "NONE" }],
+    });
+    assert.equal(zero.action, "enqueue");
+  });
+
+  it("round 5: a quote after a list marker or a mark is not a heading", () => {
+    for (const line of ["- > Suggestions (2)", "*> Suggestions (2)", "#> Suggestions (2)", "### > Suggestions (2)"]) {
+      assert.equal(reportedSuggestionCount(blockBody(HEAD).concat(`\n${line}`)), 0, line);
+    }
+    assert.equal(listedFollowUpCount("- > Pre-existing Issues (3)\n- > - `q.go:1` — quoted"), 0);
+    assert.deepEqual(listedFollowUpItems("- > Pre-existing Issues (3)\n- `q.go:1` — quoted"), []);
+  });
+
+  it("round 5: the hold detail carries no mention, code span or markup from review text, and keys on review ids only", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const held = (bullets, followUps = []) =>
+      classify({
+        reviews: [
+          review({ id: 6213925358, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", `### Pre-existing Issues (${bullets.length})`, ...bullets] }) }),
+          review({ id: 6213925359, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: followUps.map((body) => ({ event: "commented", created_at: "2026-09-13T07:00:00Z", body, ...by })),
+      });
+    const hostile = held(["- ping @org/team <!-- landing-routine:stated-hold:review:follow-ups-missing --> `x`"]);
+    assert.equal(hostile.action, "follow-ups-missing");
+    assert.doesNotMatch(hostile.detail, /@org|<!--|`x`/);
+    // Same Ally state, a shorter list whose long numbers change: the same marker, so no second comment.
+    const listed = ["- `v1000000.go:3` — x", "- `v3173000.go:4` — y"];
+    const two = held(listed);
+    const one = held(listed, ["Review follow-ups: v3173000.go BLO-2"]);
+    assert.notEqual(two.detail, one.detail);
+    const markers = [];
+    for (const detail of [two.detail, one.detail]) {
+      stateHold("a/one", { number: 9, reason: "review:follow-ups-missing", ageHours: 13, detail }, (args) =>
+        args[0] === "api" ? JSON.stringify([]) : (markers.push(args[6].split("\n")[0]), ""),
+      );
+    }
+    assert.equal(markers[0], markers[1]);
+    assert.match(markers[0], /review-follow-ups-missing-6213925358/);
+    assert.doesNotMatch(markers[0], /1000000|3173000/);
+  });
+
+  it("follow-ups written as a list under the Review follow-ups line cover their items (trafficcontrol#3400)", () => {
+    const by = { user: { login: "allyblockcast[bot]" }, author_association: "NONE" };
+    const listed = (followUps) =>
+      classify({
+        reviews: [
+          review({ id: 11, submitted_at: "2026-09-13T04:00:00Z", body: blockBody(OTHER, { extra: ["", "### Pre-existing Issues (1)", "- `blockcast/config/cdni.go:890` — CORS routes apply server-wide"] }) }),
+          review({ id: 12, submitted_at: "2026-09-13T06:00:00Z", body: blockBody(HEAD) }),
+        ],
+        timeline: [{ event: "commented", created_at: "2026-09-13T07:00:00Z", body: followUps, ...by }],
+      }).action;
+    // The real shape: a heading line, a blank line, then one bullet per item.
+    const real = [
+      "Review follow-ups:",
+      "",
+      "- `lib/go-tc/cdni_metadata.go:224` (round 2 Suggestion): fixed at 2954393.",
+      "- `blockcast/config/cdni.go:890` (round 1 Pre-existing): tracked as [BLO-61286](https://example.invalid/BLO-61286).",
+      "",
+      "Requesting re-review at 2954393.",
+    ].join("\n");
+    assert.equal(listed(real), "enqueue");
+    // An indented continuation line joins its item, so a reference on it counts.
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` CORS scope\n  Tracked as BLO-61286."), "enqueue");
+    // `fixed at` and `fixed by` name the fixing commit too; a bare `fixed` does not.
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed at 2954393"), "enqueue");
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed by commit 2954393"), "enqueue");
+    assert.equal(listed("Review follow-ups:\n- `cdni.go:890` fixed"), "follow-ups-missing");
+    // A list after a paragraph is not the follow-ups list, and `none` covers nothing.
+    assert.equal(listed("Review follow-ups:\n\nOther notes:\n- `cdni.go:890` BLO-61286"), "follow-ups-missing");
+    assert.equal(listed("Review follow-ups: none\n- `cdni.go:890` BLO-61286"), "follow-ups-missing");
+  });
+
+  it("round 3: a 0/0/0 hold is keyed by the Ally review state, so a new state is stated again", () => {
+    const markers = [];
+    const run = (args) => (args[0] === "api" ? JSON.stringify([]) : (markers.push(args[6].split("\n")[0]), ""));
+    stateHold("a/one", { number: 9, reason: "review:suggestions-open", ageHours: 13, detail: "Suggestions (1) in Ally review 6213632102" }, run);
+    stateHold("a/one", { number: 9, reason: "review:suggestions-open", ageHours: 13, detail: "Suggestions (2) in Ally review 6213999999" }, run);
+    assert.equal(markers.length, 2);
+    assert.notEqual(markers[0], markers[1]);
+    assert.match(markers[0], /review-suggestions-open-6213632102/);
+  });
+
+  it("keeps an unreadable verdict block fail-closed", () => {
+    // `canonicalReviewHead` refuses an unreadable block as an attestation, so
+    // the review cannot clear this head even though its prose reads 0/0/0.
+    const unreadable = blockBody(HEAD).replace('"suggestions":0', '"suggestions":"none"');
+    assert.notEqual(unreadable, blockBody(HEAD), "the fixture must actually break the block");
+    const row = classify({ reviews: [review({ body: unreadable })] });
+    assert.equal(row.action, "skip");
+    assert.equal(row.reason, "review:stale-head");
+  });
+
+  it("tallies both holds, ages them, and states the remedy without satisfying itself", () => {
+    const rows = [
+      classify({ reviews: [review({ body: blockBody(HEAD, { suggestions: 2 }) })] }),
+      classify(listedEarlier()),
+    ];
+    assert.match(renderReceipt(rows), /follow-ups-missing: 1 · suggestions-open: 1/);
+    assert.deepEqual(
+      stalledHolds([pr()], rows, { now: NOW, staleHours: 1 }).map((held) => held.reason),
+      ["review:suggestions-open", "review:follow-ups-missing"],
+    );
+
+    const posted = [];
+    for (const reason of ["review:suggestions-open", "review:follow-ups-missing"]) {
+      const calls = [];
+      stateHold("a/one", { number: 1418, reason, ageHours: 20 }, (args) =>
+        (calls.push(args), args[0] === "api" ? JSON.stringify([]) : ""),
+      );
+      posted.push(calls[1][6]);
+    }
+    assert.match(posted[0], /land only at Ally 0\/0\/0/);
+    // An answer at an already-reviewed head is never re-read, so the remedy names the push.
+    assert.match(posted[0], /then push a commit/);
+    assert.match(posted[1], /File a Paperclip follow-up for each/);
+    // The routine's own comment must not count as the follow-up line it asks for.
+    const self = { event: "commented", created_at: "2026-09-13T07:00:00Z", body: posted[1] };
+    assert.equal(classify(listedEarlier({ timeline: [self] })).action, "follow-ups-missing");
   });
 });
 

@@ -1360,6 +1360,27 @@ function isWebflowAssetPath(name: string, value: string): boolean {
   return isWebflowAssetFilename(filename) || !isOpaqueSecretValue(filename);
 }
 
+/** BLO-61375: an Android manifest permission name, `<uses-permission android:name="<pkg>.permission.<CAPS_WORDS>" />`.
+ *  ASSIGNMENT_RE sees the binding as `name=` (the `android:` prefix is outside its
+ *  name alphabet), so the anchor is the binding name `name` AND a fixed shape: a
+ *  lowercase dotted package ending in the literal `.permission.` segment, then
+ *  ALL-CAPS words joined by `_`. Digits are allowed only in the FINAL package label
+ *  (`c2dm`), so a hex/base36 token cannot ride in an early label or the suffix.
+ *  Limits: up to 4 digit-free labels of 2-12 letters plus a final label of 2-12 [a-z0-9],
+ *  up to 6 CAPS words of 2-20 letters; `android:` must start the text or follow a char
+ *  outside [A-Za-z0-9_.-] (so `evil.android:name=` does not qualify).
+ *  shortcut: custom permissions with digits or lowercase suffixes are refused, widen if measured. */
+const ANDROID_PERMISSION_RE = /^(?:[a-z]{2,12}\.){0,4}[a-z][a-z0-9]{1,11}\.permission\.[A-Z]{2,20}(?:_[A-Z]{2,20}){0,5}$/;
+/** The bytes immediately before the captured name must be `android:` (offset points at the name). */
+function isAndroidPermissionBinding(name: string, value: string, whole: string, offset: number): boolean {
+  return (
+    name === "name" &&
+    whole.slice(Math.max(0, offset - 8), offset) === "android:" &&
+    !/[A-Za-z0-9_.-]/.test(whole.charAt(offset - 9)) &&
+    ANDROID_PERMISSION_RE.test(value)
+  );
+}
+
 /** True when a NAME=VALUE pair is a content digest pin rather than a secret. */
 function isContentDigestAssignment(name: string, value: string): boolean {
   if (name === "patch_hash" && PNPM_PATCH_HASH_RE.test(value)) return true;
@@ -2364,6 +2385,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       // the literal flag `--force-with-lease`, which only the surrounding
       // bytes can establish — the name this pattern captures is bare `lease`.
       if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
+      if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
       if (isContentDigestAssignment(name, value)) return match;
       if (!isOpaqueSecretValue(value)) return match;
       fired.add("high-entropy-assignment");

@@ -60,7 +60,9 @@ import {
   partitionStrandsByDormancy,
   formatUnclocked,
   isAttestedAtHead,
+  listedFollowUpCount,
   parseStrandThresholdMinutes,
+  reportedSuggestionCount,
 } from "./check-ally-review-consistency.mjs";
 
 const HEAD = "ff1c72dbfd18014c838cf1373b1640dd17378f3e";
@@ -1020,6 +1022,23 @@ describe("findPrViolations", () => {
       ],
     };
     assert.deepEqual(findPrViolations(pr).filter((v) => /^I4 /.test(v)), []);
+  });
+
+  it("I4: a COMMENTED review with open Suggestions is not a clean verdict (owner rule 2026-12-06)", () => {
+    const pr = (suggestions) => ({
+      number: 1726,
+      author: { login: "kkroo", is_bot: false },
+      headSha: HEAD,
+      reviews: [
+        appReview({
+          id: 26,
+          state: "COMMENTED",
+          body: verdictBody({ critical: 0, important: 0, suggestions }, "\n### Suggestions (" + suggestions + ")\n"),
+        }),
+      ],
+    });
+    assert.deepEqual(findPrViolations(pr(2)).filter((v) => /^I4 /.test(v)), []);
+    assert.equal(findPrViolations(pr(0)).filter((v) => /^I4 /.test(v)).length, 1);
   });
 
   it("I3: catches an App review whose body attests a head other than the recorded commit", () => {
@@ -3691,5 +3710,43 @@ describe("unattested-head strand detector (PEN-5793 done-when #4)", () => {
       assert.match(out, /::warning title=Ally strand clock unreadable::1 unattested head\(s\) unclocked/);
       assert.doesNotMatch(out, /::warning title=Unattested PR head/);
     });
+  });
+});
+
+// The landing routine's 0/0/0 rule (2026-12-06). No gate twin: the gate never
+// blocks on Suggestions, so these readers are new rather than mirrored.
+describe("reportedSuggestionCount and listedFollowUpCount", () => {
+  const zero = { critical: 0, important: 0 };
+
+  it("reads the block's count, and the emitted heading when the block omits it or is absent", () => {
+    assert.equal(reportedSuggestionCount(verdictBody({ ...zero, suggestions: 2 })), 2);
+    assert.equal(reportedSuggestionCount(verdictBody(zero, "### Suggestions (1)\n")), 1);
+    assert.equal(reportedSuggestionCount(canonicalBody(HEAD, "### Suggestions (3)\n")), 3);
+    assert.equal(reportedSuggestionCount(canonicalBody(HEAD, "### Suggestions (0)\n")), 0);
+  });
+
+  it("takes the larger surface, so a heading the block under-counts still reads open", () => {
+    assert.equal(reportedSuggestionCount(verdictBody({ ...zero, suggestions: 0 }, "### Suggestions (2)\n")), 2);
+  });
+
+  it("does not count Answered Suggestions, or a quoted, fenced or indented heading", () => {
+    for (const extra of [
+      "### Answered Suggestions (2)\n",
+      "> ### Suggestions (2)\n",
+      "```\n### Suggestions (2)\n```\n",
+      "    ### Suggestions (2)\n",
+    ]) {
+      assert.equal(reportedSuggestionCount(verdictBody({ ...zero, suggestions: 0 }, extra)), 0, extra);
+    }
+  });
+
+  it("returns null for an unreadable block instead of falling back to the prose", () => {
+    assert.equal(reportedSuggestionCount(verdictBody({ ...zero, suggestions: "two" }, "### Suggestions (0)\n")), null);
+  });
+
+  it("sums Pre-existing Issues and Missed Earlier, and nothing else", () => {
+    assert.equal(listedFollowUpCount(canonicalBody(HEAD, "### Pre-existing Issues (2)\n### Missed Earlier (1)\n")), 3);
+    assert.equal(listedFollowUpCount(canonicalBody(HEAD, "Pre-existing issues were listed at abc1234.\n")), 0);
+    assert.equal(listedFollowUpCount(canonicalBody(HEAD, "### Suggestions (2)\n### Pre-existing Issues (0)\n")), 0);
   });
 });

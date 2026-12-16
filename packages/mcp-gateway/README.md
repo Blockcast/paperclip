@@ -34,6 +34,13 @@ and readable, tool names are rewritten as `<prefix>__<toolName>` (for example
 the matching upstream. The old `/<prefix>/mcp` endpoints remain available for
 compatibility and migration.
 
+The gateway buffers each upstream reply whole, so it does not relay the
+server-to-client event stream a streamable-HTTP client opens with `GET`. A
+`GET` on `/mcp` or on any upstream route (`/<prefix>/...`) is answered `405`
+(`Allow: POST, DELETE`), which MCP clients take as "no stream"; requests and
+their results travel on `POST` as usual. Forwarding it only waited out the
+upstream timeout and answered `504`.
+
 ## Configuration
 
 Production routing is identity-synced from penstock state:

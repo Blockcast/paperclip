@@ -1600,7 +1600,7 @@ async function detectGitWorktreeInProgressOperation(
   ).then((stdout) => stdout.split("\n")).catch(() => null);
   if (!markerPaths || markerPaths.length !== GIT_IN_PROGRESS_OPERATION_MARKERS.length) return null;
   for (const [index, { operation }] of GIT_IN_PROGRESS_OPERATION_MARKERS.entries()) {
-    if (existsSync(path.resolve(worktreePath, markerPaths[index]))) return operation;
+    if (await pathExists(path.resolve(worktreePath, markerPaths[index]))) return operation;
   }
   return null;
 }
@@ -5067,7 +5067,12 @@ function quoteShellArg(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function resolveRepoManagedWorkspaceCommand(command: string, repoRoot: string) {
+// BLO-59765: async so an MDS stall on /paperclip does not block the event loop (sync access(2)).
+async function pathExists(p: string) {
+  return fs.access(p).then(() => true, () => false);
+}
+
+async function resolveRepoManagedWorkspaceCommand(command: string, repoRoot: string) {
   const patterns = [
     /^(?<prefix>(?:bash|sh|zsh)\s+)(?<quote>["']?)(?<relative>\.\/[^"'\s]+)\k<quote>(?<suffix>(?:\s.*)?)$/s,
     /^(?<quote>["']?)(?<relative>\.\/[^"'\s]+)\k<quote>(?<suffix>(?:\s.*)?)$/s,
@@ -5079,7 +5084,7 @@ function resolveRepoManagedWorkspaceCommand(command: string, repoRoot: string) {
 
     const relativePath = match.groups.relative;
     const repoManagedPath = path.join(repoRoot, relativePath.slice(2));
-    if (!existsSync(repoManagedPath)) continue;
+    if (!(await pathExists(repoManagedPath))) continue;
 
     const prefix = match.groups.prefix ?? "";
     const suffix = match.groups.suffix ?? "";
@@ -5318,7 +5323,7 @@ async function provisionExecutionWorktree(input: {
 
   const provisionCommand = asString(input.strategy.provisionCommand, "").trim();
   if (!provisionCommand) return warnings;
-  const resolvedProvisionCommand = resolveRepoManagedWorkspaceCommand(provisionCommand, input.repoRoot);
+  const resolvedProvisionCommand = await resolveRepoManagedWorkspaceCommand(provisionCommand, input.repoRoot);
 
   await recordWorkspaceCommandOperation(input.recorder, {
     phase: "workspace_provision",
@@ -6472,7 +6477,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
   for (const command of cleanupCommands) {
     try {
       const resolvedCommand = repoRoot
-        ? resolveRepoManagedWorkspaceCommand(command, repoRoot)
+        ? await resolveRepoManagedWorkspaceCommand(command, repoRoot)
         : command;
       await recordWorkspaceCommandOperation(input.recorder, {
         phase: "workspace_teardown",
