@@ -58,7 +58,7 @@ jobs:
 
       - name: Restore pnpm store
         id: pnpm-cache-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.pnpm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ steps.pnpm-cache.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
@@ -68,7 +68,7 @@ jobs:
 
       - name: Save populated pnpm store
         if: success() && steps.pnpm-cache-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.pnpm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ steps.pnpm-cache.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
