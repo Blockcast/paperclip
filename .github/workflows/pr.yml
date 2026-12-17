@@ -2026,6 +2026,9 @@ jobs:
           path: pnpm-lock.yaml
           retention-days: 1
           if-no-files-found: error
+          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
+          # unless the earlier attempt's artifact is replaced.
+          overwrite: true
 
       # BLO-32682: when a step above is killed by its `timeout-minutes`, GitHub
       # emits only `##[error]The action '<step>' has timed out after 1 minutes.`
@@ -4686,3 +4689,6 @@ jobs:
             tests/e2e/playwright-report/
             tests/e2e/test-results/
           retention-days: 1
+          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
+          # unless the earlier attempt's artifact is replaced.
+          overwrite: true
