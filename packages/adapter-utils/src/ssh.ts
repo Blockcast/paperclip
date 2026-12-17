@@ -198,11 +198,42 @@ export function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 
+// Runs on the remote host before the caller's script, in both branches of
+// `encodeRemoteScript`. nvm installs into ~/.bashrc, which a non-interactive
+// `bash -l` never reads, so load it explicitly. Without bash nothing reads a
+// login profile at all, so the POSIX fallback also sources .profile/.zprofile
+// (never under bash: .zprofile is zsh syntax). `command .` matters: a bare
+// `. file || true` still kills a POSIX shell when the file has a syntax error.
+const REMOTE_PROFILE_PRELUDE = [
+  'if [ -z "${BASH_VERSION:-}" ]; then',
+  '  if [ -f "$HOME/.profile" ]; then command . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
+  '  if [ -f "$HOME/.zprofile" ]; then command . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
+  "fi",
+  'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
+  '[ -s "$NVM_DIR/nvm.sh" ] && command . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true',
+].join("\n");
+
+// ssh hands this string to the remote account's login shell, which may be fish
+// or csh, so it must be one simple command every shell parses the same way:
+// `sh -c '<fixed script>'`. The user's script travels as base64 inside that
+// fixed script and never reaches the login shell's parser.
 function encodeRemoteScript(script: string): string {
-  const encoded = Buffer.from(script, "utf8").toString("base64");
-  // Bash is the only shell that may load the user's login profile safely. A
-  // POSIX fallback avoids sending Bash-only profile syntax through `sh`.
-  return `if command -v bash >/dev/null 2>&1; then bash -lc "$(printf %s ${encoded} | base64 -d)"; else sh -c "$(printf %s ${encoded} | base64 -d)"; fi`;
+  const encoded = Buffer.from(`${REMOTE_PROFILE_PRELUDE}\n${script}`, "utf8").toString("base64");
+  const wrapper = [
+    `e=${encoded}`,
+    // `base64 -D` is the older BSD/macOS spelling of `-d`.
+    's=$(printf %s "$e" | base64 -d 2>/dev/null || printf %s "$e" | base64 -D 2>/dev/null)',
+    // An empty decode would make `bash -lc ""` exit 0 and report success for
+    // a command that never ran.
+    '[ -n "$s" ] || { echo "paperclip: cannot decode remote script (base64 -d/-D failed)" >&2; exit 127; }',
+    // `bash -l` sources /etc/profile and the user's profile before our script
+    // starts; their banners would land in remote stdout/stderr. Park the real
+    // fds on 3/4, silence startup, and restore them as the script's first act.
+    "if command -v bash >/dev/null 2>&1; then " +
+      'exec bash -lc "exec 1>&3 2>&4 3>&- 4>&-; $s" 3>&1 4>&2 >/dev/null 2>&1; ' +
+      'else exec sh -c "$s"; fi',
+  ].join("; ");
+  return `sh -c ${shellQuote(wrapper)}`;
 }
 
 function isValidShellEnvKey(value: string) {
@@ -1615,10 +1646,11 @@ export async function runSshCommand(
       }
     }
 
-    // Mirror buildSshSpawnTarget: source login profiles first, then run
-    // `env KEY=VAL cmd` so user-supplied identity overrides win over anything
-    // a profile re-exports. Without this, a remote profile that resets HOME
-    // / NVM_DIR / etc. would silently undo the explicit env passed in here.
+    // The login shell (and the nvm/profile prelude from `encodeRemoteScript`)
+    // loads the remote profile first, then these `export`s run, so
+    // user-supplied identity overrides still win over anything a profile
+    // re-exports. Without this, a remote profile that resets HOME / NVM_DIR /
+    // etc. would silently undo the explicit env passed in here.
     const envArgs = envEntries.map(([key, value]) => `export ${key}=${shellQuote(value)}`);
     const remoteScript = [...envArgs, remoteCommand].join(" && ");
 
@@ -1667,7 +1699,8 @@ export async function buildSshSpawnTarget(input: {
       if (key === "PATH") {
         // Pod-injected PATH gets prepended so paperclip-specific bins still win
         // for name collisions, but the host's PATH (with NVM bins, ~/.local/bin,
-        // etc. just sourced from .profile/.bash_profile/nvm.sh above) is
+        // etc., loaded by the remote login shell and the nvm prelude in
+        // `encodeRemoteScript` before this script runs) is
         // preserved by suffixing $PATH. Without this, `env PATH=…` clobbered
         // the freshly-sourced login-shell PATH and any host-installed binary
         // (claude, codex, opencode) became unreachable — surfaced as

@@ -20,6 +20,12 @@ import {
 import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
 
 const SSH_FIXTURE_TEST_TIMEOUT_MS = 30_000;
+
+// The SSH wrapper is `sh -c '<fixed script>'`; the caller's script travels as
+// base64 in the fixed script's `e=` assignment, behind the nvm/profile prelude.
+function decodeRemoteScript(remoteCmd: string): string {
+  return Buffer.from(remoteCmd.match(/(?:^|[\s;'])e=([A-Za-z0-9+/=]+)/)![1]!, "base64").toString();
+}
 let sshEnvLabUnsupportedReason: string | null = null;
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -218,12 +224,10 @@ describe("ssh env-lab fixture", () => {
       },
     });
 
-    // Last arg is the `sh -lc 'remoteScript'` body. The whole inner script is
-    // single-quote-wrapped, so any single quotes inside are escape-replaced as
-    // `'"'"'`. Test for substrings that either survive that quoting unchanged
-    // or for the post-quoted form explicitly.
+    // Last arg is `sh -c '<fixed wrapper>'`; the caller's script rides inside it
+    // as base64 (after the nvm/profile prelude), so decode it before asserting.
     const remoteCmd = target.args[target.args.length - 1];
-    const remoteScript = Buffer.from(remoteCmd!.match(/printf %s ([A-Za-z0-9+/=]+)/)![1]!, "base64").toString();
+    const remoteScript = decodeRemoteScript(remoteCmd!);
 
     // The pod-injected PATH value appears as a literal substring (no singles
     // in `/paperclip/bin:/usr/local/bin` so quoting is a no-op).
@@ -260,7 +264,7 @@ describe("ssh env-lab fixture", () => {
     });
 
     const remoteCmd = target.args[target.args.length - 1];
-    const remoteScript = Buffer.from(remoteCmd!.match(/printf %s ([A-Za-z0-9+/=]+)/)![1]!, "base64").toString();
+    const remoteScript = decodeRemoteScript(remoteCmd!);
     expect(remoteScript).not.toContain("PATH=");
     expect(remoteScript).toContain(`'claude'`);
   });
