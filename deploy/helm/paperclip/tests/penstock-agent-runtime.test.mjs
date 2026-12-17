@@ -117,7 +117,7 @@ test("the Docker workflow keeps launcher credentials separate from vendor creden
   assert.doesNotMatch(dockerWorkflow, /secrets\.PAPERCLIP_BOARD_TOKEN/);
   assert.match(
     dockerWorkflow,
-    /uses: actions\/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3\.3\.0/,
+    /uses: actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3\.4\.0/,
   );
   assert.match(dockerWorkflow, /app-id: \$\{\{ vars\.COMMITPERCLIP_APP_ID \}\}/);
   assert.match(
