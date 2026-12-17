@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildSshSpawnTarget } from "./ssh.js";
+import { encodeRemoteScript } from "./ssh.js";
 
 // These run the exact string ssh would hand to the remote login shell, locally,
 // under a throwaway HOME. They cover what the mocked-ssh tests cannot: how real
@@ -38,23 +38,20 @@ async function makeHome(files: Record<string, string>): Promise<string> {
   return home;
 }
 
-async function wrapped(home: string, script: string): Promise<string> {
-  const target = await buildSshSpawnTarget({
-    spec: {
-      host: "ssh.example.test",
-      port: 22,
-      username: "ssh-user",
-      remoteCwd: home,
-      remoteWorkspacePath: home,
-      privateKey: null,
-      knownHosts: null,
-      strictHostKeyChecking: false,
-    },
-    command: "sh",
-    args: ["-c", script],
-    env: {},
-  });
-  return target.args[target.args.length - 1]!;
+// A PATH holding only `sh` and `base64` makes `command -v bash` fail, which is
+// how the wrapper picks its no-bash branch.
+async function makeNoBashPath(home: string): Promise<string> {
+  const bin = path.join(home, "bin");
+  await mkdir(bin);
+  await symlink(which("sh")!, path.join(bin, "sh"));
+  await symlink(which("base64")!, path.join(bin, "base64"));
+  return bin;
+}
+
+// `script` runs in the wrapper's own shell, as `runSshCommand`'s does (the spawn
+// path `exec`s its command, which would hide anything a profile leaks).
+function wrapped(script: string): string {
+  return encodeRemoteScript(script);
 }
 
 function runRemote(remoteCmd: string, home: string, pathValue = process.env.PATH ?? "") {
@@ -67,8 +64,7 @@ function runRemote(remoteCmd: string, home: string, pathValue = process.env.PATH
 
 describe("SSH remote command wrapper", () => {
   it("is one simple command, so fish and csh login shells parse it like sh does", async () => {
-    const home = await makeHome({});
-    const remoteCmd = await wrapped(home, "true");
+    const remoteCmd = wrapped("true");
     // `sh -c '<fixed script>'` and nothing else: no top-level `if`, `;` or `$(`.
     expect(remoteCmd).toMatch(/^sh -c '(?:[^']|'"'"')*'$/);
   });
@@ -81,10 +77,7 @@ describe("SSH remote command wrapper", () => {
         ".zprofile": "export FROM_ZPROFILE=zprofile-should-not-load\n",
         ".nvm/nvm.sh": "export NVM_LOADED=nvm-ok\n",
       });
-      const remoteCmd = await wrapped(
-        home,
-        'printf "%s|%s|%s" "$FROM_PROFILE" "$NVM_LOADED" "${FROM_ZPROFILE:-}"',
-      );
+      const remoteCmd = wrapped('printf "%s|%s|%s" "$FROM_PROFILE" "$NVM_LOADED" "${FROM_ZPROFILE:-}"');
 
       const result = runRemote(remoteCmd, home);
 
@@ -103,17 +96,55 @@ describe("SSH remote command wrapper", () => {
         ".zprofile": "cat <(echo hi)\n",
         ".nvm/nvm.sh": "export NVM_LOADED=nvm-ok\n",
       });
-      // A PATH holding only `sh` and `base64` makes `command -v bash` fail.
-      const bin = path.join(home, "bin");
-      await mkdir(bin);
-      await symlink(which("sh")!, path.join(bin, "sh"));
-      await symlink(which("base64")!, path.join(bin, "base64"));
-      const remoteCmd = await wrapped(home, 'printf "%s|%s" "$FROM_PROFILE" "$NVM_LOADED"');
+      const bin = await makeNoBashPath(home);
+      const remoteCmd = wrapped('printf "%s|%s" "$FROM_PROFILE" "$NVM_LOADED"');
 
       const result = runRemote(remoteCmd, home, bin);
 
       expect(result.status).toBe(0);
       expect(result.stdout).toBe("profile-ok|nvm-ok");
+    },
+  );
+
+  it.skipIf(!hasBase64)(
+    "without bash, a profile that calls exit cannot stop the command from running",
+    async () => {
+      const home = await makeHome({ ".profile": "exit 0\n" });
+      const bin = await makeNoBashPath(home);
+      const remoteCmd = wrapped('printf "%s" ran');
+
+      const result = runRemote(remoteCmd, home, bin);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe("ran");
+    },
+  );
+
+  it.skipIf(!hasBase64)(
+    "without bash, a profile's exports reach the command but its set -eu and traps do not",
+    async () => {
+      const home = await makeHome({
+        ".profile": [
+          "set -eu",
+          "trap 'echo trap-leaked' EXIT",
+          "export FROM_PROFILE=profile-ok",
+          // Quote, space, dollar and newline must survive the export -p round trip.
+          `TRICKY=$(printf "a'b c \\$x\\nline2"); export TRICKY`,
+          "",
+        ].join("\n"),
+      });
+      const bin = await makeNoBashPath(home);
+      // `$-` lists the shell's option flags; neither e nor u may be set.
+      const remoteCmd = wrapped('printf "%s|%s|%s" "$FROM_PROFILE" "$-" "$TRICKY"');
+
+      const result = runRemote(remoteCmd, home, bin);
+
+      expect(result.status).toBe(0);
+      const [fromProfile, flags, tricky] = result.stdout.split("|");
+      expect(fromProfile).toBe("profile-ok");
+      expect(flags).not.toMatch(/[eu]/);
+      expect(tricky).toBe("a'b c $x\nline2");
+      expect(result.stdout).not.toContain("trap-leaked");
     },
   );
 
@@ -125,7 +156,7 @@ describe("SSH remote command wrapper", () => {
     // A `base64` that rejects both -d and -D, ahead of the real one.
     await writeFile(path.join(bin, "base64"), "#!/bin/sh\nexit 1\n", "utf8");
     await chmod(path.join(bin, "base64"), 0o755);
-    const remoteCmd = await wrapped(home, `touch ${marker}`);
+    const remoteCmd = wrapped(`touch ${marker}`);
 
     const result = runRemote(remoteCmd, home, `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
 
