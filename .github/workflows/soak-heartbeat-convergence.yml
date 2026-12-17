@@ -103,10 +103,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: soak-summary
-          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
-          # unless the earlier attempt's artifact is replaced.
-          overwrite: true
+          # Diagnostics: the name carries github.run_attempt so a rerun keeps the failing attempt's report (see
+          # the vitest ledger upload; overwrite: true would replace attempt 1 instead).
+          name: soak-summary-${{ github.run_attempt }}
           path: |
             soak-out/summary.txt
             soak-out/iter-*.log

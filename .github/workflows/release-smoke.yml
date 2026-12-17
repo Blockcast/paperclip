@@ -138,15 +138,22 @@ jobs:
       # artifact_name is free text from the dispatch form, and upload-artifact refuses names with characters
       # such as / : " < > | * ? \ or a newline, which would fail this diagnostics step. Keep letters, digits,
       # dot, underscore and hyphen (passed through env, never interpolated into the script), and fall back to
-      # the input's default when nothing usable is left.
+      # the input's default when nothing usable is left. A rerun appends -attempt-<n> so the failing attempt's
+      # diagnostics stay. The notice names the artifact actually uploaded; it prints only the resolved name,
+      # never the raw input, which could otherwise inject a workflow command.
       - name: Resolve diagnostics artifact name
         id: diag_name
         if: always()
         env:
           RAW_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          name=$(printf '%s' "$RAW_ARTIFACT_NAME" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-200)
+          name=$(printf '%s' "$RAW_ARTIFACT_NAME" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-180)
           [ -n "$(printf '%s' "$name" | tr -d '.-')" ] || name=release-smoke
+          changed=""
+          [ "$name" = "$RAW_ARTIFACT_NAME" ] || changed=" (sanitized from the requested artifact_name)"
+          [ "$RUN_ATTEMPT" -gt 1 ] && name="${name}-attempt-${RUN_ATTEMPT}"
+          echo "::notice title=Diagnostics artifact::uploaded as ${name}${changed}"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload diagnostics
@@ -160,9 +167,6 @@ jobs:
             tests/release-smoke/playwright-report/
             tests/release-smoke/test-results/
           retention-days: 1
-          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
-          # unless the earlier attempt's artifact is replaced.
-          overwrite: true
 
       - name: Stop Docker smoke container
         if: always()
