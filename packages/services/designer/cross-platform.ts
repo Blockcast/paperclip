@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn, spawnSync as crossSpawnSync } from 'cross-spawn';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
@@ -18,7 +18,7 @@ export const IS_MAC = process.platform === 'darwin';
 //
 // On macOS/Linux it's a passthrough to `child_process` — no behavior change.
 export const xspawn = crossSpawn;
-export const xspawnSync = crossSpawn.sync;
+export const xspawnSync = crossSpawnSync;
 
 // Returns the `which` / `where` command name for the current OS.
 export const WHICH = IS_WIN ? 'where' : 'which';

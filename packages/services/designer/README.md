@@ -18,7 +18,7 @@ Human describes intent → agent surveys codebase and prompts Claude Design → 
 
 ### Prerequisites
 
-- macOS, Node 20+, Google Chrome at `/Applications/Google Chrome.app`.
+- macOS, Node 22.13+, Google Chrome at `/Applications/Google Chrome.app`.
 - `agent-browser` on PATH: `npm i -g agent-browser` (or `brew install agent-browser`).
 
 ### Three paths
