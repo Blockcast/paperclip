@@ -117,6 +117,9 @@ jobs:
           path: /tmp/shard-${{ matrix.shard_index }}.json
           retention-days: 1
           if-no-files-found: error
+          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
+          # unless the earlier attempt's artifact is replaced.
+          overwrite: true
 
   refresh:
     needs: [measure]

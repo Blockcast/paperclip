@@ -135,17 +135,34 @@ jobs:
             } >"$RUNNER_TEMP/docker-onboard-smoke.log"
           fi
 
+      # artifact_name is free text from the dispatch form, and upload-artifact refuses names with characters
+      # such as / : " < > | * ? \ or a newline, which would fail this diagnostics step. Keep letters, digits,
+      # dot, underscore and hyphen (passed through env, never interpolated into the script), and fall back to
+      # the input's default when nothing usable is left.
+      - name: Resolve diagnostics artifact name
+        id: diag_name
+        if: always()
+        env:
+          RAW_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          name=$(printf '%s' "$RAW_ARTIFACT_NAME" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-200)
+          [ -n "$(printf '%s' "$name" | tr -d '.-')" ] || name=release-smoke
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.artifact_name }}
+          name: ${{ steps.diag_name.outputs.name }}
           path: |
             ${{ runner.temp }}/docker-onboard-smoke.log
             ${{ env.SMOKE_METADATA_FILE }}
             tests/release-smoke/playwright-report/
             tests/release-smoke/test-results/
           retention-days: 1
+          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
+          # unless the earlier attempt's artifact is replaced.
+          overwrite: true
 
       - name: Stop Docker smoke container
         if: always()
