@@ -2026,8 +2026,9 @@ jobs:
           path: pnpm-lock.yaml
           retention-days: 1
           if-no-files-found: error
-          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
-          # unless the earlier attempt's artifact is replaced.
+          # Downstream jobs download this exact name, so it cannot carry github.run_attempt. A rerun of this job
+          # submits the same name again, and the v4+ artifact API answers 409 unless the earlier attempt's copy is
+          # replaced. Replacing it is right here: it is regenerated input, not a diagnostic.
           overwrite: true
 
       # BLO-32682: when a step above is killed by its `timeout-minutes`, GitHub
@@ -4684,11 +4685,10 @@ jobs:
         if: always()
         continue-on-error: true
         with:
-          name: playwright-report
+          # Diagnostics: the name carries github.run_attempt so a rerun keeps the failing attempt's report (see
+          # the vitest ledger upload; overwrite: true would replace attempt 1 instead).
+          name: playwright-report-${{ github.run_attempt }}
           path: |
             tests/e2e/playwright-report/
             tests/e2e/test-results/
           retention-days: 1
-          # A rerun of this job in the same run submits the same name again; the v4+ artifact API answers 409
-          # unless the earlier attempt's artifact is replaced.
-          overwrite: true
