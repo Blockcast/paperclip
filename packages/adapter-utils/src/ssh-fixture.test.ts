@@ -483,6 +483,8 @@ describe("ssh env-lab fixture", () => {
     await git(localRepo, ["config", "user.email", "test@paperclip.dev"]);
     await writeFile(path.join(localRepo, "tracked.txt"), "base\n", "utf8");
     await writeFile(path.join(localRepo, "._tracked.txt"), "should stay local only\n", "utf8");
+    await mkdir(path.join(localRepo, ".paperclip", "worktrees"), { recursive: true });
+    await writeFile(path.join(localRepo, ".paperclip", "worktrees", "local.txt"), "local metadata\n", "utf8");
     await git(localRepo, ["add", "tracked.txt"]);
     await git(localRepo, ["commit", "-m", "initial"]);
     const originalHead = await git(localRepo, ["rev-parse", "HEAD"]);
@@ -510,6 +512,11 @@ describe("ssh env-lab fixture", () => {
     expect(remoteStatus.stdout).toContain("M tracked.txt");
     expect(remoteStatus.stdout).toContain("?? untracked.txt");
     expect(remoteStatus.stdout).not.toContain("._tracked.txt");
+    const remotePaperclip = await runSshCommand(
+      config,
+      `if [ -e ${JSON.stringify(path.posix.join(started.workspaceDir, ".paperclip", "worktrees", "local.txt"))} ]; then echo paperclip-present; fi`,
+    );
+    expect(remotePaperclip.stdout).not.toContain("paperclip-present");
 
     await runSshCommand(
       config,
@@ -528,6 +535,7 @@ describe("ssh env-lab fixture", () => {
     expect(await git(localRepo, ["log", "-1", "--pretty=%s"])).toBe("remote update");
     expect(await git(localRepo, ["status", "--short"])).toContain("M tracked.txt");
     expect(await git(localRepo, ["status", "--short"])).not.toContain("._tracked.txt");
+    await expect(readFile(path.join(localRepo, ".paperclip", "worktrees", "local.txt"), "utf8")).resolves.toBe("local metadata\n");
   });
 
   // BLO-1497: stale files at incoming paths used to crash the import with

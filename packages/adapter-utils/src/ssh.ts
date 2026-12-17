@@ -1992,7 +1992,7 @@ export async function prepareWorkspaceForSshExecution(input: {
       spec: input.spec,
       localDir: input.localDir,
       remoteDir,
-      exclude: [".git", ".paperclip-runtime"],
+      exclude: [".git", ".paperclip", ".paperclip-runtime"],
       onProgress: input.onProgress,
       progressLabel: "workspace",
     });
@@ -2013,7 +2013,7 @@ export async function prepareWorkspaceForSshExecution(input: {
     spec: input.spec,
     localDir: input.localDir,
     remoteDir,
-    exclude: [".paperclip-runtime"],
+    exclude: [".paperclip", ".paperclip-runtime"],
     onProgress: input.onProgress,
     progressLabel: "workspace",
   });
@@ -2092,8 +2092,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
       spec: input.spec,
       remoteDir,
       localDir: input.localDir,
-      exclude: [".git", ".paperclip-runtime"],
-      preserveLocalEntries: [".git"],
+      exclude: [".git", ".paperclip", ".paperclip-runtime"],
+      preserveLocalEntries: [".git", ".paperclip"],
       onProgress: input.onProgress,
       progressLabel: "workspace",
     });
@@ -2104,7 +2104,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
     spec: input.spec,
     remoteDir,
     localDir: input.localDir,
-    exclude: [".paperclip-runtime"],
+    exclude: [".paperclip", ".paperclip-runtime"],
     onProgress: input.onProgress,
     progressLabel: "workspace",
   });

@@ -17,7 +17,9 @@ export interface GitWorkspaceSnapshot {
   ignoredPaths: string[];
 }
 
-export const GIT_ARCHIVE_EXCLUDES = [".git", ".git/*"] as const;
+// Paperclip's local worktree metadata can contain many nested checkouts. It is
+// runtime state, not project source, and must not be copied into remote runs.
+export const GIT_ARCHIVE_EXCLUDES = [".git", ".git/*", ".paperclip", ".paperclip/*"] as const;
 
 function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\"'\"'`)}'`;
