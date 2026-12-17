@@ -57,7 +57,7 @@ async function testEnvironmentOverSsh(
   try {
     const cmdResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'command -v ${shellQuoteArg(command)} 2>/dev/null || true'`,
+      `command -v ${shellQuoteArg(command)} 2>/dev/null || true`,
       { timeoutMs: 10_000 },
     );
     const resolved = cmdResult.stdout.trim();
@@ -87,7 +87,7 @@ async function testEnvironmentOverSsh(
   try {
     const credResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'if [ -f "$HOME/.claude/.credentials.json" ]; then echo "present"; else echo "missing"; fi'`,
+      `if [ -f "$HOME/.claude/.credentials.json" ]; then echo "present"; else echo "missing"; fi`,
       { timeoutMs: 8_000 },
     );
     const out = credResult.stdout.trim();
@@ -116,7 +116,7 @@ async function testEnvironmentOverSsh(
   try {
     const rotResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'if command -v ccrotate >/dev/null 2>&1; then CCROTATE_TARGET=claude ccrotate when 2>&1 | head -20; else echo "not-installed"; fi'`,
+      `if command -v ccrotate >/dev/null 2>&1; then CCROTATE_TARGET=claude ccrotate when 2>&1 | head -20; else echo "not-installed"; fi`,
       { timeoutMs: 10_000 },
     );
     const out = rotResult.stdout.trim();

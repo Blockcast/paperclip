@@ -198,6 +198,13 @@ export function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 
+function encodeRemoteScript(script: string): string {
+  const encoded = Buffer.from(script, "utf8").toString("base64");
+  // Bash is the only shell that may load the user's login profile safely. A
+  // POSIX fallback avoids sending Bash-only profile syntax through `sh`.
+  return `if command -v bash >/dev/null 2>&1; then bash -lc "$(printf %s ${encoded} | base64 -d)"; else sh -c "$(printf %s ${encoded} | base64 -d)"; fi`;
+}
+
 function isValidShellEnvKey(value: string) {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
 }
@@ -420,7 +427,7 @@ async function runSingleProbe(input: {
   try {
     const result = await runSshCommand(
       input.config,
-      `sh -lc ${shellQuote(remote)}`,
+      remote,
       { timeoutMs: input.timeoutMs },
     );
     const durationMs = Date.now() - startedAt;
@@ -1612,21 +1619,14 @@ export async function runSshCommand(
     // `env KEY=VAL cmd` so user-supplied identity overrides win over anything
     // a profile re-exports. Without this, a remote profile that resets HOME
     // / NVM_DIR / etc. would silently undo the explicit env passed in here.
-    const envArgs = envEntries.map(([key, value]) => `${key}=${shellQuote(value)}`);
-    const remoteScript = [
-      'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
-      envArgs.length > 0
-        ? `exec env ${envArgs.join(" ")} sh -c ${shellQuote(remoteCommand)}`
-        : `exec sh -c ${shellQuote(remoteCommand)}`,
-    ].join(" && ");
+    const envArgs = envEntries.map(([key, value]) => `export ${key}=${shellQuote(value)}`);
+    const remoteScript = [...envArgs, remoteCommand].join(" && ");
 
     sshArgs.push(
       "-p",
       String(config.port),
       `${config.username}@${config.host}`,
-      `sh -c ${shellQuote(remoteScript)}`,
+      encodeRemoteScript(remoteScript),
     );
 
     return options.stdin != null
@@ -1682,11 +1682,6 @@ export async function buildSshSpawnTarget(input: {
     });
   const remoteCommandParts = [shellQuote(input.command), ...input.args.map((arg) => shellQuote(arg))].join(" ");
   const remoteScript = [
-    'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
-    'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; fi',
-    'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
-    'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
-    '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true',
     `cd ${shellQuote(input.spec.remoteCwd)}`,
     envArgs.length > 0
       ? `exec env ${envArgs.join(" ")} ${remoteCommandParts}`
@@ -1697,7 +1692,7 @@ export async function buildSshSpawnTarget(input: {
     "-p",
     String(input.spec.port),
     `${input.spec.username}@${input.spec.host}`,
-    `sh -c ${shellQuote(remoteScript)}`,
+    encodeRemoteScript(remoteScript),
   );
 
   return {

@@ -223,19 +223,20 @@ describe("ssh env-lab fixture", () => {
     // `'"'"'`. Test for substrings that either survive that quoting unchanged
     // or for the post-quoted form explicitly.
     const remoteCmd = target.args[target.args.length - 1];
+    const remoteScript = Buffer.from(remoteCmd!.match(/printf %s ([A-Za-z0-9+/=]+)/)![1]!, "base64").toString();
 
     // The pod-injected PATH value appears as a literal substring (no singles
     // in `/paperclip/bin:/usr/local/bin` so quoting is a no-op).
-    expect(remoteCmd).toContain(`/paperclip/bin:/usr/local/bin`);
+    expect(remoteScript).toContain(`/paperclip/bin:/usr/local/bin`);
     // The host $PATH is preserved via the merge marker `:"$PATH"` — colon is
     // outside double quotes so it's literal, "$PATH" expands at remote
     // evaluation time (after .profile / nvm.sh have been sourced).
-    expect(remoteCmd).toContain(`:"$PATH"`);
+    expect(remoteScript).toContain(`:"$PATH"`);
     // Command + args are present.
-    expect(remoteCmd).toContain(`claude`);
-    expect(remoteCmd).toContain(`--version`);
+    expect(remoteScript).toContain(`claude`);
+    expect(remoteScript).toContain(`--version`);
     // Single PATH= assignment — no double-emit, no leftover override.
-    expect(remoteCmd.match(/PATH=/g)?.length).toBe(1);
+    expect(remoteScript.match(/PATH=/g)?.length).toBe(1);
   });
 
   it("preserves host PATH with no env override", async () => {
@@ -259,8 +260,9 @@ describe("ssh env-lab fixture", () => {
     });
 
     const remoteCmd = target.args[target.args.length - 1];
-    expect(remoteCmd).not.toContain("PATH=");
-    expect(remoteCmd).toContain(`'claude'`);
+    const remoteScript = Buffer.from(remoteCmd!.match(/printf %s ([A-Za-z0-9+/=]+)/)![1]!, "base64").toString();
+    expect(remoteScript).not.toContain("PATH=");
+    expect(remoteScript).toContain(`'claude'`);
   });
 
   it("syncs a local directory into the remote fixture workspace", async () => {
@@ -581,7 +583,7 @@ describe("ssh env-lab fixture", () => {
 
     const result = await runSshCommand(
       config,
-      `sh -lc 'cat ${JSON.stringify(path.posix.join(remoteDir, "tracked.txt"))} && cat ${JSON.stringify(path.posix.join(remoteDir, "release-eng-tmp/magma-blo-1475/orc8r/cloud/go/serde/doc.go"))}'`,
+      `cat ${JSON.stringify(path.posix.join(remoteDir, "tracked.txt"))} && cat ${JSON.stringify(path.posix.join(remoteDir, "release-eng-tmp/magma-blo-1475/orc8r/cloud/go/serde/doc.go"))}`,
     );
     expect(result.stdout).toContain("second run");
     expect(result.stdout).toContain("// second run");
@@ -621,7 +623,7 @@ describe("ssh env-lab fixture", () => {
     const remoteConflictDir = path.posix.join(remoteDir, "conflict");
     await runSshCommand(
       config,
-      `sh -lc 'mkdir -p ${JSON.stringify(path.posix.join(remoteConflictDir, "child"))} && printf "blocker\\n" > ${JSON.stringify(path.posix.join(remoteConflictDir, "child", "leftover.txt"))}'`,
+      `mkdir -p ${JSON.stringify(path.posix.join(remoteConflictDir, "child"))} && printf "blocker\\n" > ${JSON.stringify(path.posix.join(remoteConflictDir, "child", "leftover.txt"))}`,
     );
 
     let caught: unknown;
