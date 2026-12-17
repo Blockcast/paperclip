@@ -200,14 +200,20 @@ export function shellQuote(value: string) {
 
 // Runs on the remote host before the caller's script, in both branches of
 // `encodeRemoteScript`. nvm installs into ~/.bashrc, which a non-interactive
-// `bash -l` never reads, so load it explicitly. Without bash nothing reads a
-// login profile at all, so the POSIX fallback also sources .profile/.zprofile
-// (never under bash: .zprofile is zsh syntax). `command .` matters: a bare
-// `. file || true` still kills a POSIX shell when the file has a syntax error.
+// `bash -l` never reads, so load it explicitly (`command .` keeps a syntax error
+// in nvm.sh from killing a POSIX shell; a bare `. file || true` does not).
+// Without bash nothing reads a login profile at all, so the POSIX fallback also
+// loads .profile/.zprofile (never under bash: .zprofile is zsh syntax). Those
+// run in a child `sh` and only their exports are imported (`export -p`), so a
+// profile that calls `exit`, or leaks `set -e`/`set -u`/`trap`, cannot skip or
+// reshape the caller's command. Anything it exits before exporting is dropped.
 const REMOTE_PROFILE_PRELUDE = [
   'if [ -z "${BASH_VERSION:-}" ]; then',
-  '  if [ -f "$HOME/.profile" ]; then command . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
-  '  if [ -f "$HOME/.zprofile" ]; then command . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
+  '  for _pf in "$HOME/.profile" "$HOME/.zprofile"; do',
+  '    [ -f "$_pf" ] || continue',
+  `    _pe=$(_pf="$_pf" sh -c '. "$_pf" >/dev/null 2>&1; export -p' 2>/dev/null) && command eval "$_pe" >/dev/null 2>&1 || true`,
+  "  done",
+  "  unset _pf _pe",
   "fi",
   'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
   '[ -s "$NVM_DIR/nvm.sh" ] && command . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true',
@@ -217,7 +223,8 @@ const REMOTE_PROFILE_PRELUDE = [
 // or csh, so it must be one simple command every shell parses the same way:
 // `sh -c '<fixed script>'`. The user's script travels as base64 inside that
 // fixed script and never reaches the login shell's parser.
-function encodeRemoteScript(script: string): string {
+// Exported for ssh-remote-wrapper.test.ts, which runs the result under real shells.
+export function encodeRemoteScript(script: string): string {
   const encoded = Buffer.from(`${REMOTE_PROFILE_PRELUDE}\n${script}`, "utf8").toString("base64");
   const wrapper = [
     `e=${encoded}`,
