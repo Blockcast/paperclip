@@ -249,7 +249,7 @@ ARG KIND_VERSION=v0.33.0
 # (go1.26.6) carry Go stdlib Highs fixed only in 1.26.9+/1.27.2+, and the image's
 # own Go (1.25.x) has no fix at all. So build both from source on a pinned newer
 # toolchain; GOTOOLCHAIN downloads are checksum-verified via sum.golang.org (BLO-57664).
-ARG GO_TOOL_BUILD_TOOLCHAIN=go1.27.4
+ARG GO_TOOL_BUILD_TOOLCHAIN=go1.27.5
 RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/usr/local/bin /usr/local/go/bin/go install \
        sigs.k8s.io/kind@${KIND_VERSION} \
   && rm -rf /root/go /root/.cache \
