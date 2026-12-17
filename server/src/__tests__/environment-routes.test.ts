@@ -1455,6 +1455,30 @@ describe("environment routes", () => {
     expect(JSON.stringify(mockLogActivity.mock.calls[0][1].details)).not.toContain("do-not-log");
   });
 
+  it("accepts and persists environment variables in PATCH payloads", async () => {
+    const environment = createEnvironment();
+    const envVars = { BUILD_CACHE: "shared" };
+    mockEnvironmentService.getById.mockResolvedValue(environment);
+    mockEnvironmentService.update.mockResolvedValue({ ...environment, envVars });
+    const app = createApp({
+      type: "board",
+      userId: "user-1",
+      source: "local_implicit",
+    });
+
+    const res = await request(app)
+      .patch(`/api/environments/${environment.id}?companyId=company-1`)
+      .send({ envVars });
+
+    expect(res.status).toBe(200);
+    expect(mockEnvironmentService.update).toHaveBeenCalledWith(environment.id, { envVars });
+    expect(mockSecretService.syncEnvBindingsForTarget).toHaveBeenCalledWith(
+      "company-1",
+      { targetType: "environment", targetId: environment.id },
+      envVars,
+    );
+  });
+
   it("resets config instead of inheriting SSH secrets when switching to local without an explicit config", async () => {
     const environment = {
       ...createEnvironment(),

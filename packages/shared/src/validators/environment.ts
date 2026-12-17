@@ -118,6 +118,7 @@ export const updateEnvironmentSchema = z
     driver: environmentDriverSchema.optional(),
     status: environmentStatusSchema.optional(),
     config: z.record(z.string(), z.unknown()).optional(),
+    envVars: envConfigSchema.optional(),
     metadata: z.record(z.string(), z.unknown()).optional().nullable(),
   })
   .strict()
@@ -132,6 +133,7 @@ export const probeEnvironmentConfigSchema = z
     description: z.string().optional().nullable(),
     driver: environmentDriverSchema,
     config: z.record(z.string(), z.unknown()).prefault({}),
+    envVars: envConfigSchema.prefault({}),
     metadata: z.record(z.string(), z.unknown()).optional().nullable(),
   })
   .strict()
