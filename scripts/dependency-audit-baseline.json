@@ -508,21 +508,6 @@
       "reason": "In a shipped dependency path. Clearing it needs only a within-major `pnpm.overrides` floor bump; measured 2026-11-02 on a scratch resolve of 6ce2ed8f0 (hono ^4.13.11, qs ^6.16.1, ip-address ^10.7.4, fast-copy ^4.1.0, postcss-selector-parser ^6.1.5, ui mermaid ^11.16.1): 27 advisories cleared, 0 new, 122 lockfile lines changed. Held out of the detector PR because resolution is not behaviour and the bump needs the full suite. Tracked for remediation, not accepted."
     },
     {
-      "ghsa": "GHSA-8g5g-mxqh-grgj",
-      "package": "vite",
-      "severity": "moderate",
-      "cve": "CVE-2026-118662",
-      "title": "Vite: `server.fs.deny` bypassed with queries",
-      "observedVersions": [
-        "6.4.4"
-      ],
-      "patched": ">=6.4.5",
-      "introducedVia": null,
-      "verdict": "not-applicable",
-      "reviewBy": "2027-05-01",
-      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth@1.7.14 declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for. Note vite@6.4.4 is reached the same way (better-auth > vitest > vite) and the repo's `vitest>vite: ^7.3.7` override is NOT taking effect — vite still resolves 6.4.4 on master. That stale override pre-dates this row and is untouched by it; it is recorded here because GHSA-8g5g-mxqh-grgj pins exactly =6.4.4."
-    },
-    {
       "ghsa": "GHSA-82fw-gwwq-j7x9",
       "package": "vitest",
       "severity": "moderate",
