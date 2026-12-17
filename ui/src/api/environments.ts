@@ -69,6 +69,7 @@ export const environmentsApi = {
     description?: string | null;
     driver: EnvironmentDriver;
     config?: Record<string, unknown>;
+    envVars?: Record<string, unknown>;
     metadata?: Record<string, unknown> | null;
   }) => api.post<Environment>(`/companies/${companyId}/environments`, body),
   update: (environmentId: string, body: {
@@ -77,6 +78,7 @@ export const environmentsApi = {
     driver?: EnvironmentDriver;
     status?: "active" | "archived";
     config?: Record<string, unknown>;
+    envVars?: Record<string, unknown>;
     metadata?: Record<string, unknown> | null;
   }) => api.patch<EnvironmentUpdateResult>(`/environments/${environmentId}`, body),
   probe: (environmentId: string, companyId?: string | null) =>
@@ -91,6 +93,7 @@ export const environmentsApi = {
     driver: EnvironmentDriver;
     description?: string | null;
     config?: Record<string, unknown>;
+    envVars?: Record<string, unknown>;
     metadata?: Record<string, unknown> | null;
   }) => api.post<EnvironmentProbeResult>(`/companies/${companyId}/environments/probe-config`, body),
   customImageTemplate: (environmentId: string, companyId: string) =>

@@ -131,6 +131,13 @@ describe("createEnvironmentSchema — k8s variant", () => {
 });
 
 describe("updateEnvironmentSchema — k8s variant", () => {
+  it("accepts environment variables in PATCH payloads", () => {
+    const result = updateEnvironmentSchema.safeParse({
+      envVars: { BUILD_CACHE: "shared" },
+    });
+    expect(result.success).toBe(true);
+  });
+
   it("validates k8s config when driver=k8s in PATCH", () => {
     const ok = updateEnvironmentSchema.safeParse({
       driver: "k8s",
