@@ -45,7 +45,7 @@ async function testEnvironmentOverSsh(
   try {
     const cmdResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'command -v ${shellQuoteArg(command)} 2>/dev/null || true'`,
+      `command -v ${shellQuoteArg(command)} 2>/dev/null || true`,
       { timeoutMs: 10_000 },
     );
     const resolved = cmdResult.stdout.trim();
@@ -75,11 +75,11 @@ async function testEnvironmentOverSsh(
   try {
     const authResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'if [ -f "$HOME/.codex/auth.json" ]; then ` +
+      `if [ -f "$HOME/.codex/auth.json" ]; then ` +
         `if command -v jq >/dev/null 2>&1; then ` +
           `jq -r ".tokens.id_token // empty" "$HOME/.codex/auth.json" 2>/dev/null | awk -F. "{print \\$2}" | base64 -d 2>/dev/null | jq -r ".email // empty" 2>/dev/null; ` +
         `else echo "auth-present"; fi; ` +
-      `else echo "missing"; fi'`,
+      `else echo "missing"; fi`,
       { timeoutMs: 8_000 },
     );
     const out = authResult.stdout.trim();
@@ -115,7 +115,7 @@ async function testEnvironmentOverSsh(
   try {
     const rotResult = await runSshCommand(
       sshConfig,
-      `sh -lc 'if command -v ccrotate >/dev/null 2>&1; then CCROTATE_TARGET=codex ccrotate when 2>&1 | head -20; else echo "not-installed"; fi'`,
+      `if command -v ccrotate >/dev/null 2>&1; then CCROTATE_TARGET=codex ccrotate when 2>&1 | head -20; else echo "not-installed"; fi`,
       { timeoutMs: 10_000 },
     );
     const out = rotResult.stdout.trim();
