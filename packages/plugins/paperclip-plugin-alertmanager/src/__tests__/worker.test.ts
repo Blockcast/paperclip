@@ -687,6 +687,21 @@ describe("handleWebhook — delivery timing (BLO-37485)", () => {
     // SECONDS, not milliseconds — the host metric carries the unit.
     expect(observations.every(([, seconds]) => seconds === 0.25)).toBe(true);
 
+    const phaseObservations = mocks.metrics.observe.mock.calls.filter(([name]) =>
+      String(name).startsWith("alertmanager.webhook.alert_phase_"),
+    );
+    expect(phaseObservations.map(([name]) => name).sort()).toEqual([
+      "alertmanager.webhook.alert_phase_db",
+      "alertmanager.webhook.alert_phase_issues",
+      "alertmanager.webhook.alert_phase_metrics",
+      "alertmanager.webhook.alert_phase_state",
+      "alertmanager.webhook.alert_phase_db",
+      "alertmanager.webhook.alert_phase_issues",
+      "alertmanager.webhook.alert_phase_metrics",
+      "alertmanager.webhook.alert_phase_state",
+    ].sort());
+    expect(phaseObservations.every(([, seconds]) => seconds >= 0)).toBe(true);
+
     // The delivery never came near the 60s slow mark, so the pre-existing
     // log-line observable saw nothing. That contrast IS the regression this
     // metric fixes.

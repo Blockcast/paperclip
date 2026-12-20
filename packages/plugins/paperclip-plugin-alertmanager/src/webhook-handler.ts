@@ -4491,6 +4491,61 @@ const SLOW_DELIVERY_MARKS_MS = [SLOW_DELIVERY_WARN_MS, WORKER_PROXY_DEADLINE_MS]
  */
 const ALERT_DURATION_METRIC = "alertmanager.webhook.alert_duration";
 
+const ALERT_PHASE_METRICS = {
+  db: "alertmanager.webhook.alert_phase_db",
+  issues: "alertmanager.webhook.alert_phase_issues",
+  metrics: "alertmanager.webhook.alert_phase_metrics",
+  state: "alertmanager.webhook.alert_phase_state",
+} as const;
+
+type AlertPhase = keyof typeof ALERT_PHASE_METRICS;
+
+/**
+ * Measure time spent in the four external subsystems used by one alert.
+ *
+ * The phase metrics deliberately use separate metric names rather than a
+ * `phase` tag: the plugin metric bridge already reserves the promoted-label
+ * budget for alert identity and aggregate keys. The proxy is scoped to one
+ * alert, so each phase observation is a sum of the calls made while handling
+ * that alert and is not affected by the next alert in the batch.
+ */
+function phaseContext(
+  ctx: PluginContext,
+  durations: Record<AlertPhase, number>,
+): PluginContext {
+  const wrap = <T extends object>(client: T, phase: AlertPhase): T =>
+    new Proxy(client, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const startedAt = performance.now();
+          try {
+            const result = Reflect.apply(value, target, args);
+            if (result && typeof result.then === "function") {
+              return Promise.resolve(result).finally(() => {
+                durations[phase] += performance.now() - startedAt;
+              });
+            }
+            durations[phase] += performance.now() - startedAt;
+            return result;
+          } catch (error) {
+            durations[phase] += performance.now() - startedAt;
+            throw error;
+          }
+        };
+      },
+    });
+
+  return {
+    ...ctx,
+    db: wrap(ctx.db, "db"),
+    issues: wrap(ctx.issues, "issues"),
+    metrics: wrap(ctx.metrics, "metrics"),
+    state: wrap(ctx.state, "state"),
+  } as PluginContext;
+}
+
 /**
  * Top-level webhook handler. Pure-ish: takes ctx + config + an authentication
  * verdict + input, returns the delivery's disposition. Throws
@@ -4654,6 +4709,26 @@ export async function handleWebhook(
     }
   };
 
+  const reportAlertPhases = (
+    durations: Record<AlertPhase, number>,
+  ): void => {
+    const observe = (ctx.metrics as Partial<typeof ctx.metrics>).observe;
+    if (typeof observe !== "function") {
+      noteAlertCostMetricFailure(`host client does not implement metrics.observe`);
+      return;
+    }
+    for (const phase of Object.keys(ALERT_PHASE_METRICS) as AlertPhase[]) {
+      const seconds = durations[phase] / 1000;
+      try {
+        void observe
+          .call(ctx.metrics, ALERT_PHASE_METRICS[phase], seconds)
+          .catch(noteAlertCostMetricFailure);
+      } catch (metricErr) {
+        noteAlertCostMetricFailure(metricErr);
+      }
+    }
+  };
+
   const reportIfSlow = (finished: NonNullable<typeof inFlight>): void => {
     const finishedAt = performance.now();
     // Rounded once here: `performance.now()` is fractional, and both values
@@ -4719,6 +4794,13 @@ export async function handleWebhook(
 
     const status = effectiveAlertStatus(alert, body);
     const alertname = alert.labels.alertname ?? "unknown";
+    const phaseDurations: Record<AlertPhase, number> = {
+      db: 0,
+      issues: 0,
+      metrics: 0,
+      state: 0,
+    };
+    const alertCtx = phaseContext(ctx, phaseDurations);
     try {
       // These policy values govern issue creation only. They are evaluated
       // before firing work, but must not prevent a resolved delivery from
@@ -4743,7 +4825,7 @@ export async function handleWebhook(
             `paperclip-plugin-alertmanager: dropping alert ${alert.fingerprint} because paperclip_issue must be a string when provided`,
           );
           try {
-            await ctx.metrics.write("alertmanager.alert.malformed", 1, {
+            await alertCtx.metrics.write("alertmanager.alert.malformed", 1, {
               alertname,
               label: "paperclip_issue",
             });
@@ -4759,7 +4841,7 @@ export async function handleWebhook(
             `Alertmanager: ${alertname} opted out via paperclip_issue=false`,
           );
           try {
-            await ctx.metrics.write("alertmanager.webhook.issue_opt_out", 1, {
+            await alertCtx.metrics.write("alertmanager.webhook.issue_opt_out", 1, {
               alertname,
             });
           } catch (metricErr) {
@@ -4777,7 +4859,7 @@ export async function handleWebhook(
           continue;
         }
         await handleFiring(
-          ctx,
+          alertCtx,
           config,
           alert,
           rosterMemo,
@@ -4815,7 +4897,7 @@ export async function handleWebhook(
         // row, and handleResolved drops an unknown fingerprint without touching
         // anything.
         await handleResolved(
-          ctx,
+          alertCtx,
           config,
           alert,
           fenceWaitPolicy,
@@ -4878,6 +4960,8 @@ export async function handleWebhook(
           `paperclip-plugin-alertmanager: failed to record alert error metric for ${alert.fingerprint}: ${String(metricErr)}`,
         );
       }
+    } finally {
+      reportAlertPhases(phaseDurations);
     }
   }
 
