@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -510,9 +510,10 @@ describe("buildJobManifest", () => {
       // Paths are shell-quoted because they are operator-configurable
       // (`config.workspaceMountPath` / `config.homeRoot`) and land in the init
       // container's `sh -c`, which runs before the PreToolUse guard exists.
-      expect(cmd).toContain("[ -L '/paperclip/.config/google-chrome/BrowserMetrics' ]");
       expect(cmd).toContain(
-        "ln -sfn '/runtime-cache/chrome-browser-metrics' '/paperclip/.config/google-chrome/BrowserMetrics'",
+        `[ "$(readlink '/paperclip/.config/google-chrome/BrowserMetrics')" = '/runtime-cache/chrome-browser-metrics' ]` +
+          " || { rm -rf '/paperclip/.config/google-chrome/BrowserMetrics';" +
+          " ln -sfn '/runtime-cache/chrome-browser-metrics' '/paperclip/.config/google-chrome/BrowserMetrics'; }",
       );
     });
 
@@ -1716,9 +1717,53 @@ describe("buildJobManifest", () => {
       const env = new Map(container?.env?.map((entry) => [entry.name, entry.value]));
       expect(container?.workingDir).toBe("/paperclip/shared-workspace");
       // BLO-47526: shared runs keep the handed checkout but get agent-scoped roots.
-      expect(env.get("HOME")).toBe("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/home");
-      expect(env.get("CLAUDE_CONFIG_DIR")).toBe("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/home/.claude");
-      expect(env.get("TMPDIR")).toBe("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/tmp");
+      const root = "/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc";
+      expect(env.get("HOME")).toBe(`${root}/home`);
+      expect(env.get("CLAUDE_CONFIG_DIR")).toBe(`${root}/home/.claude`);
+      expect(env.get("XDG_CONFIG_HOME")).toBe(`${root}/home/.config`);
+      // Build caches and TMPDIR stay on the per-pod emptyDir: on the PVC cache/
+      // and tmp/ grew about 24 GB/day unpruned and filled cephfs_data on 2026-12-20.
+      expect(env.get("TMPDIR")).toBe("/runtime-cache/tmp");
+      expect(env.get("TMP")).toBe("/runtime-cache/tmp");
+      expect(env.get("TEMP")).toBe("/runtime-cache/tmp");
+      for (const [key, value] of Object.entries({
+        XDG_CACHE_HOME: "/runtime-cache/xdg",
+        GOCACHE: "/runtime-cache/go-build",
+        GOMODCACHE: "/runtime-cache/gomod",
+        npm_config_cache: "/runtime-cache/npm",
+        BUN_INSTALL_CACHE: "/runtime-cache/bun",
+        PIP_CACHE_DIR: "/runtime-cache/pip",
+        PLAYWRIGHT_BROWSERS_PATH: "/runtime-cache/ms-playwright",
+        CARGO_HOME: "/runtime-cache/cargo",
+        CARGO_TARGET_DIR: "/runtime-cache/cargo-target",
+      })) {
+        expect(env.get(key), key).toBe(value);
+      }
+      for (const [key, value] of env) {
+        if (value?.startsWith(`${root}/`)) expect(value, key).toMatch(new RegExp(`^${root}/(home|prompt-cache)(/|$)`));
+      }
+      const cmd = job.spec?.template?.spec?.initContainers?.find((c) => c.name === "write-prompt")?.command?.[2] ?? "";
+      // The init step is the only thing that creates TMPDIR.
+      const mkdir = cmd.split("; ").find((part) => part.startsWith(`mkdir -p '${root}/home'`));
+      expect(mkdir?.split(" ")).toContain("'/runtime-cache/tmp'");
+      // A home linked to the old `${root}/cache/chrome-browser-metrics` is re-pointed, not kept.
+      const link = `${root}/home/.config/google-chrome/BrowserMetrics`;
+      const step = `[ "$(readlink '${link}')" = '/runtime-cache/chrome-browser-metrics' ] || { rm -rf '${link}'; ln -sfn '/runtime-cache/chrome-browser-metrics' '${link}'; }`;
+      expect(cmd).toContain(step);
+      const sandbox = mkdtempSync(join(tmpdir(), "browser-metrics-"));
+      try {
+        const local = (p: string) => `${sandbox}${p}`;
+        mkdirSync(local(`${root}/home/.config/google-chrome`), { recursive: true });
+        symlinkSync(`${root}/cache/chrome-browser-metrics`, local(link));
+        const run = () =>
+          spawnSync("sh", ["-c", step.replaceAll(`'${root}/`, `'${sandbox}${root}/`)], { encoding: "utf8" });
+        expect(run().status).toBe(0);
+        expect(readlinkSync(local(link))).toBe("/runtime-cache/chrome-browser-metrics");
+        expect(run().status).toBe(0);
+        expect(readlinkSync(local(link))).toBe("/runtime-cache/chrome-browser-metrics");
+      } finally {
+        rmSync(sandbox, { recursive: true, force: true });
+      }
       expect(job.metadata?.labels?.["paperclip.io/isolation-mode"]).toBe("shared");
       expect(job.metadata?.labels?.["paperclip.io/isolation-key"]).toBe("agent-sharedagent-abc");
     });
@@ -6266,6 +6311,10 @@ describe("scoped writable mounts (BLO-32734)", () => {
     expect(container?.workingDir).toBe("/paperclip/instances/default/projects/co1/p1/_default");
     expect(rw).toContain("/paperclip/instances/default/projects/co1/p1/_default");
     expect(rw).toContain("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/home");
+    expect(rw).toContain("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/prompt-cache");
+    // Caches and tmp are on the /runtime-cache emptyDir, not persistent PVC trees.
+    expect(rw).not.toContain("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/cache");
+    expect(rw).not.toContain("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/tmp");
     // ...and nothing re-opens the data root, its `.mcp.json`, or a foreign bundle.
     for (const mountPath of rw) {
       expect(mountPath).not.toBe("/paperclip");

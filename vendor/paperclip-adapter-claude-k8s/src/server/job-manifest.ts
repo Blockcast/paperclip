@@ -1341,11 +1341,12 @@ export function resolveJobIsolation(
       // server-read `/paperclip/.mcp.json` and every company's instruction
       // bundles were writable from it. The server's default exit for any run
       // without an isolated workspace is this branch, so it is the common case,
-      // not an edge. Give it agent-scoped persistent roots (same layout as the
-      // config-isolated path below) so `narrowWritableSurface` holds. The key
-      // is already agent-scoped (`agent-shared:<agentId>`), so warm state stays
-      // per agent. The checkout is NOT moved: a shared run keeps working in
-      // the shared workspace it was handed, which becomes one of its rw mounts.
+      // not an edge. Give it agent-scoped persistent roots for HOME, session and
+      // prompt-cache so `narrowWritableSurface` holds; unlike the config-isolated
+      // path below, caches and TMPDIR stay on /runtime-cache. The key is already
+      // agent-scoped (`agent-shared:<agentId>`), so HOME and session state stay
+      // per agent. The checkout is NOT moved: a shared run keeps working in the
+      // shared workspace it was handed, which becomes one of its rw mounts.
       const dataMountPath = resolveDataMountPath(config);
       const companyId = sanitizeForK8sPath(ctx.agent.companyId);
       const agentId = sanitizeForK8sPath(ctx.agent.id);
@@ -1368,10 +1369,15 @@ export function resolveJobIsolation(
         homeRoot: `${root}/home`,
         sessionRoot: `${root}/home`,
         workspaceRoot,
-        cacheRoot: `${root}/cache`,
-        tmpRoot: `${root}/tmp`,
+        // Build caches stay on the per-pod emptyDir as before BLO-47526 and as
+        // in run mode; TMPDIR joins them, as in opencode_k8s shared mode. Under
+        // `${root}` nothing pruned cache/ and tmp/: about 24 GB/day on CephFS,
+        // mostly go-build/gomod/cargo-target, filled cephfs_data on 2026-12-20
+        // (prod DNS outage).
+        cacheRoot: RUNTIME_CACHE_MOUNT_PATH,
+        tmpRoot: `${RUNTIME_CACHE_MOUNT_PATH}/tmp`,
         promptCacheRoot: `${root}/prompt-cache`,
-        storage: { ...SHARED_JOB_ISOLATION.storage },
+        storage: { ...SHARED_JOB_ISOLATION.storage, cache: "ephemeral" },
       };
     }
     if (mode !== "run" && mode !== "workspace") {
@@ -5458,10 +5464,12 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // walling the whole agent fleet at workspace setup with EDQUOT (BLO-10699).
   // Only BrowserMetrics is redirected — the rest of the profile (claude.ai
   // /design auth + cookies) stays persistent on the data PVC. Idempotent:
-  // skip when it is already a symlink (the shared HOME may have been converted
-  // by an earlier pod). The runtime-cache emptyDir is shared with the main
-  // container, so Chrome there writes through the symlink to ephemeral storage
-  // that dies with the pod.
+  // skip when it already points at this target (the shared HOME may have been
+  // converted by an earlier pod), and re-point a link an older layout aimed
+  // elsewhere, e.g. a shared-isolation home still linked to the PVC
+  // `${root}/cache/chrome-browser-metrics`. The runtime-cache emptyDir is
+  // shared with the main container, so Chrome there writes through the
+  // symlink to ephemeral storage that dies with the pod.
   const browserHome = isolation.enabled ? isolation.homeRoot : dataMountPath;
   const browserMetricsTarget = isolation.enabled ? `${isolation.cacheRoot}/chrome-browser-metrics` : `${RUNTIME_CACHE_MOUNT_PATH}/chrome-browser-metrics`;
   // Every path below is operator-configurable (`config.workspaceMountPath` →
@@ -5482,7 +5490,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
           .join(" ")}`]
       : []),
     `mkdir -p ${browserChromeDir} ${browserMetricsTargetQ}`,
-    `[ -L ${browserMetricsLink} ] || { rm -rf ${browserMetricsLink}; ln -sfn ${browserMetricsTargetQ} ${browserMetricsLink}; }`,
+    `[ "$(readlink ${browserMetricsLink})" = ${browserMetricsTargetQ} ] || { rm -rf ${browserMetricsLink}; ln -sfn ${browserMetricsTargetQ} ${browserMetricsLink}; }`,
   );
   // BLO-34477: install the tool-child RLIMIT_DATA cap onto the runtime-cache
   // emptyDir. Both containers mount it at RUNTIME_CACHE_MOUNT_PATH (see
