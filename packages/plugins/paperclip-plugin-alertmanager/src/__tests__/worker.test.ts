@@ -701,6 +701,16 @@ describe("handleWebhook — delivery timing (BLO-37485)", () => {
       "alertmanager.webhook.alert_phase_state",
     ].sort());
     expect(phaseObservations.every(([, seconds]) => seconds >= 0)).toBe(true);
+    expect(
+      phaseObservations
+        .filter(([name]) => name === "alertmanager.webhook.alert_phase_issues")
+        .map(([, seconds]) => seconds),
+    ).toEqual([0.25, 0.25]);
+    expect(
+      phaseObservations
+        .filter(([name]) => name !== "alertmanager.webhook.alert_phase_issues")
+        .every(([, seconds]) => seconds === 0),
+    ).toBe(true);
 
     // The delivery never came near the 60s slow mark, so the pre-existing
     // log-line observable saw nothing. That contrast IS the regression this
@@ -709,6 +719,33 @@ describe("handleWebhook — delivery timing (BLO-37485)", () => {
       mocks.logger.warn.mock.calls.some((call) =>
         String(call[0]).includes("slow delivery")),
     ).toBe(false);
+  });
+
+  it("does not report phase samples for malformed or opted-out alerts", async () => {
+    const { ctx, mocks } = mkCtx();
+
+    await handleWebhook(ctx, baseConfig(), true, baseInput({
+      parsedBody: baseEnvelope({
+        alerts: [
+          baseAlert({
+            fingerprint: "fp-malformed",
+            labels: { alertname: "Malformed", severity: "warning" },
+            annotations: { paperclip_issue: true as unknown as string },
+          }),
+          baseAlert({
+            fingerprint: "fp-opted-out",
+            labels: { alertname: "OptedOut", severity: "warning" },
+            annotations: { paperclip_issue: "false" },
+          }),
+        ],
+      }),
+    }));
+
+    expect(
+      mocks.metrics.observe.mock.calls.filter(([name]) =>
+        String(name).startsWith("alertmanager.webhook.alert_phase_"),
+      ),
+    ).toEqual([]);
   });
 
   it("does NOT observe an alert the label filter dropped", async () => {

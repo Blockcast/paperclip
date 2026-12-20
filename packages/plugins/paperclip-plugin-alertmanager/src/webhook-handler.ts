@@ -2467,12 +2467,21 @@ function companyRosterLoader(
  * remembers to add.
  */
 const firingReplayCommitsByCtx = new WeakMap<object, Map<string, number>>();
+// Phase instrumentation derives a fresh context per alert, but replay state is
+// delivery-scoped. Keep the derived context connected to the original worker
+// context so a retry can see markers written by the previous delivery.
+const replayCacheOwnerByCtx = new WeakMap<object, object>();
+
+function replayCacheOwner(ctx: PluginContext): object {
+  return replayCacheOwnerByCtx.get(ctx) ?? ctx;
+}
 
 function firingReplayCommits(ctx: PluginContext): Map<string, number> {
-  let cache = firingReplayCommitsByCtx.get(ctx);
+  const owner = replayCacheOwner(ctx);
+  let cache = firingReplayCommitsByCtx.get(owner);
   if (!cache) {
     cache = new Map<string, number>();
-    firingReplayCommitsByCtx.set(ctx, cache);
+    firingReplayCommitsByCtx.set(owner, cache);
   }
   return cache;
 }
@@ -4630,13 +4639,15 @@ function phaseContext(
       },
     });
 
-  return {
+  const alertCtx = {
     ...ctx,
     db: wrap(ctx.db, "db"),
     issues: wrap(ctx.issues, "issues"),
     metrics: wrap(ctx.metrics, "metrics"),
     state: wrap(ctx.state, "state"),
   } as PluginContext;
+  replayCacheOwnerByCtx.set(alertCtx, replayCacheOwner(ctx));
+  return alertCtx;
 }
 
 /**
@@ -4894,6 +4905,7 @@ export async function handleWebhook(
       state: 0,
     };
     const alertCtx = phaseContext(ctx, phaseDurations);
+    let phaseWorkStarted = false;
     try {
       // These policy values govern issue creation only. They are evaluated
       // before firing work, but must not prevent a resolved delivery from
@@ -4951,6 +4963,7 @@ export async function handleWebhook(
           accepted += 1;
           continue;
         }
+        phaseWorkStarted = true;
         await handleFiring(
           alertCtx,
           config,
@@ -4989,6 +5002,7 @@ export async function handleWebhook(
         // opted out from the start: with no issue ever filed there is no state
         // row, and handleResolved drops an unknown fingerprint without touching
         // anything.
+        phaseWorkStarted = true;
         await handleResolved(
           alertCtx,
           config,
@@ -5054,7 +5068,7 @@ export async function handleWebhook(
         );
       }
     } finally {
-      reportAlertPhases(phaseDurations);
+      if (phaseWorkStarted) reportAlertPhases(phaseDurations);
     }
   }
 
