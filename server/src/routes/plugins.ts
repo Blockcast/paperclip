@@ -639,7 +639,7 @@ export function ragHealthZeroHours(hourly: RagHealthHour[] | undefined, snapshot
   };
 }
 
-async function refreshRagHealthBuckets(
+export async function refreshRagHealthBuckets(
   db: Db,
   companyId: string,
   since: Date,
@@ -648,6 +648,8 @@ async function refreshRagHealthBuckets(
   const entry = ragHealthBucketCache.get(cacheKey);
   if (entry?.loading) return;
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
+  // Snapshot time = when the reads began, so an hour in flight at start is never judged complete.
+  const startedAt = Date.now();
   try {
     const rows = await db.transaction(async (tx) => {
       // SET LOCAL overrides the role-level 30 s statement_timeout for this
@@ -691,7 +693,7 @@ async function refreshRagHealthBuckets(
     ragHealthBucketCache.set(cacheKey, {
       result: [...totals].sort(([a], [b]) => (a < b ? -1 : 1)).map(([status, count]): RagHealthGbrainBucket => ({ status, count })),
       hourly: [...hours.values()].sort((a, b) => (a.hour < b.hour ? -1 : 1)),
-      ts: Date.now(),
+      ts: startedAt,
       loading: false,
     });
   } catch {
