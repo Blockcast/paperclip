@@ -47,6 +47,13 @@ describe("computeOpenAICompatibleCost", () => {
     ).toBeCloseTo(30.5, 6);
   });
 
+  it.each([
+    ["anthropic/claude-opus-5-6", { input: 4.0, cachedInput: 0.2, output: 20.0 }],
+    ["anthropic/claude-sonnet-5-6", { input: 2.0, cachedInput: 0.1, output: 10.0 }],
+  ])("prices %s by Anthropic list rates", (model, rates) => {
+    expect(OPENAI_PRICING_USD_PER_MTOK[model]).toEqual(rates);
+  });
+
   it("prices GPT-5.6 Codex variants by their public tiers", () => {
     expect(OPENAI_PRICING_USD_PER_MTOK["openai/gpt-5.6-sol"]).toEqual({
       input: 5.0,
