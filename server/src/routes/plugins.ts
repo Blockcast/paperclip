@@ -305,8 +305,11 @@ export function webhookDisposition(result: unknown): { accepted?: number; reject
 export const WEBHOOK_TERMINAL_PLUGIN_STATUSES = new Set<PluginStatus>(["uninstalled"]);
 const MEMORY_PLUGIN_KEYWORDS = ["gbrain", "hindsight", "memory", "plugin-secrets"] as const;
 
+type RagHealthHour = { hour: string; runs: number; stateRows: number; succeeded: number };
 type RagHealthBucketCacheEntry = {
   result: RagHealthGbrainBucket[];
+  /** Per-hour coverage (check 3b), driven from heartbeat_runs so zero-row hours appear. */
+  hourly?: RagHealthHour[];
   ts: number;
   loading: boolean;
 };
@@ -641,8 +644,13 @@ async function refreshRagHealthBuckets(
       // on large datasets; 180 s gives comfortable headroom.
       await tx.execute(sql`SET LOCAL statement_timeout = '180s'`);
       const gbrainStatus = sql<string>`coalesce(${pluginState.valueJson}->>'status', 'missing')`;
-      return tx
-        .select({ status: gbrainStatus, count: sql<number>`count(*)::int` })
+      const hour = sql<string>`to_char(${pluginState.updatedAt} at time zone 'UTC', 'YYYY-MM-DD HH24')`;
+      const runsPerHour = await tx.execute(sql`
+        select to_char(started_at at time zone 'UTC', 'YYYY-MM-DD HH24') as hr, count(*)::int as runs
+        from heartbeat_runs where company_id = ${companyId} and started_at >= ${since.toISOString()}::timestamptz
+        group by 1`);
+      const statusRows = await tx
+        .select({ hour, status: gbrainStatus, count: sql<number>`count(*)::int` })
         .from(pluginState)
         .innerJoin(heartbeatRuns, and(
           eq(pluginState.scopeKind, "run"),
@@ -653,11 +661,25 @@ async function refreshRagHealthBuckets(
           eq(heartbeatRuns.companyId, companyId),
           gte(pluginState.updatedAt, since),
         ))
-        .groupBy(gbrainStatus)
-        .orderBy(gbrainStatus);
+        .groupBy(hour, gbrainStatus)
+        .orderBy(hour, gbrainStatus);
+      return { statusRows, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
     });
+    const totals = new Map<string, number>();
+    const hours = new Map<string, RagHealthHour>();
+    // Union of both sides: an hour with runs but zero state rows must still appear.
+    for (const r of rows.runsPerHour) hours.set(r.hr, { hour: r.hr, runs: Number(r.runs), stateRows: 0, succeeded: 0 });
+    for (const r of rows.statusRows) {
+      const status = String(r.status);
+      totals.set(status, (totals.get(status) ?? 0) + Number(r.count));
+      const h = hours.get(r.hour) ?? { hour: r.hour, runs: 0, stateRows: 0, succeeded: 0 };
+      h.stateRows += Number(r.count);
+      if (status === "ok" || status === "empty" || status === "island") h.succeeded += Number(r.count);
+      hours.set(r.hour, h);
+    }
     ragHealthBucketCache.set(cacheKey, {
-      result: rows.map((r): RagHealthGbrainBucket => ({ status: String(r.status), count: Number(r.count) })),
+      result: [...totals].sort(([a], [b]) => (a < b ? -1 : 1)).map(([status, count]): RagHealthGbrainBucket => ({ status, count })),
+      hourly: [...hours.values()].sort((a, b) => (a.hour < b.hour ? -1 : 1)),
       ts: Date.now(),
       loading: false,
     });
@@ -1291,6 +1313,12 @@ export function pluginRoutes(
         updatedAt: plugin.updatedAt.toISOString(),
       })),
       gbrainContextBuckets,
+      // Check 3b. zeroSuccessHours excludes the in-flight partial hour (BLO-37478).
+      // zeroCoverageHours: runs>0 with no gbrain-context rows (prefetch never ran).
+      // zeroSuccessHours: rows>0 but none ok/empty/island.
+      gbrainHourlyCoverage: cached?.hourly ?? null,
+      zeroCoverageHours: cached?.hourly?.filter((h) => h.runs > 0 && h.stateRows === 0).map((h) => h.hour) ?? null,
+      zeroSuccessHours: cached?.hourly?.filter((h) => h.hour !== checkedAt.slice(0, 13).replace("T", " ") && h.stateRows > 0 && h.succeeded === 0).map((h) => h.hour) ?? null,
     });
   });
 

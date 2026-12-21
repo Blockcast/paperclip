@@ -292,6 +292,11 @@ describe.sequential("plugin install and upgrade authz", () => {
     // firing the background refresh (which uses db.transaction, not db.select).
     ragHealthBucketCache.set(`${companyA}:7`, {
       result: [{ status: "ok", count: 3 }, { status: "island", count: 2 }],
+      hourly: [
+        { hour: "2026-01-01 00", runs: 5, stateRows: 0, succeeded: 0 },
+        { hour: "2026-01-01 01", runs: 5, stateRows: 2, succeeded: 0 },
+        { hour: "2026-01-01 02", runs: 5, stateRows: 2, succeeded: 2 },
+      ],
       ts: Date.now(),
       loading: false,
     });
@@ -316,6 +321,8 @@ describe.sequential("plugin install and upgrade authz", () => {
         { status: "ok", count: 3 },
         { status: "island", count: 2 },
       ],
+      zeroCoverageHours: ["2026-01-01 00"],
+      zeroSuccessHours: ["2026-01-01 01"],
     });
     expect(db.select).toHaveBeenCalledTimes(1);
     expect(db.pluginWhere).toHaveBeenCalledOnce();
