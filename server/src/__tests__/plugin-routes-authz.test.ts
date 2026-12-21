@@ -373,8 +373,12 @@ describe.sequential("plugin install and upgrade authz", () => {
     const hourly = [
       { hour: "2026-01-01 01", runs: 5, stateRows: 0, succeeded: 0 },
       { hour: "2026-01-01 02", runs: 5, stateRows: 0, succeeded: 0 },
+      { hour: "2026-01-01 00", runs: 2, stateRows: 2, succeeded: 0 },
     ];
-    expect(ragHealthZeroHours(hourly, ts)).toEqual({ zeroCoverageHours: ["2026-01-01 01"], zeroSuccessHours: [] });
+    expect(ragHealthZeroHours(hourly, ts)).toEqual({
+      zeroCoverageHours: ["2026-01-01 01"],
+      zeroSuccessHours: ["2026-01-01 00"],
+    });
     expect(ragHealthZeroHours(undefined, ts)).toEqual({ zeroCoverageHours: null, zeroSuccessHours: null });
   });
 
