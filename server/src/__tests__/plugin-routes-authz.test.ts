@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ragHealthBucketCache, ragHealthZeroHours } from "../routes/plugins.js";
+import { ragHealthBucketCache, ragHealthZeroHours, refreshRagHealthBuckets } from "../routes/plugins.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -327,6 +327,46 @@ describe.sequential("plugin install and upgrade authz", () => {
     expect(db.select).toHaveBeenCalledTimes(1);
     expect(db.pluginWhere).toHaveBeenCalledOnce();
   }, 20_000);
+
+  it("refreshRagHealthBuckets unions hours, counts ok/empty/island as success, and stamps ts at refresh start", async () => {
+    const t0 = Date.parse("2026-01-01T01:59:50Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+    try {
+      const statusRows = [
+        { hour: "2026-01-01 00", status: "ok", count: 2 },
+        { hour: "2026-01-01 00", status: "error", count: 1 },
+        { hour: "2026-01-01 01", status: "empty", count: 4 },
+      ];
+      const chain: any = { from: () => chain, innerJoin: () => chain, where: () => chain, groupBy: () => chain, orderBy: async () => statusRows };
+      const tx = {
+        select: () => chain,
+        execute: vi.fn(async () => {
+          // the runs query is the one that advances the clock like a slow transaction
+          vi.setSystemTime(t0 + 115_000);
+          return [{ hr: "2026-01-01 00", runs: 3 }, { hr: "2026-01-01 01", runs: 4 }, { hr: "2026-01-01 03", runs: 6 }];
+        }),
+      };
+      const db = { transaction: async (fn: (t: unknown) => unknown) => fn(tx) } as any;
+      await refreshRagHealthBuckets(db, companyA, new Date(t0 - 86_400_000), "k");
+      const entry = ragHealthBucketCache.get("k")!;
+      expect(entry.ts).toBe(t0);
+      expect(entry.result).toEqual([{ status: "empty", count: 4 }, { status: "error", count: 1 }, { status: "ok", count: 2 }]);
+      expect(entry.hourly).toEqual([
+        { hour: "2026-01-01 00", runs: 3, stateRows: 3, succeeded: 2 },
+        { hour: "2026-01-01 01", runs: 4, stateRows: 4, succeeded: 4 },
+        { hour: "2026-01-01 03", runs: 6, stateRows: 0, succeeded: 0 },
+      ]);
+      // hour 01 was in flight at snapshot start; hour 03 is complete relative to a later view
+      expect(ragHealthZeroHours(entry.hourly, entry.ts)).toEqual({ zeroCoverageHours: [], zeroSuccessHours: [] });
+      expect(ragHealthZeroHours(entry.hourly, Date.parse("2026-01-01T04:00:00Z"))).toEqual({
+        zeroCoverageHours: ["2026-01-01 03"],
+        zeroSuccessHours: [],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
     const ts = Date.parse("2026-01-01T02:30:00Z");
