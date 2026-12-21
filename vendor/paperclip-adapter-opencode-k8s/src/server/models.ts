@@ -20,6 +20,8 @@ export const STATIC_MODELS: AdapterModel[] = [
   { id: "openai/gpt-5.6-terra", label: "openai/gpt-5.6-terra" },
   { id: "openai/gpt-5.6-luna", label: "openai/gpt-5.6-luna" },
   { id: "openai/gpt-5.5", label: "openai/gpt-5.5" },
+  { id: "anthropic/claude-opus-5-6", label: "anthropic/claude-opus-5-6" },
+  { id: "anthropic/claude-sonnet-5-6", label: "anthropic/claude-sonnet-5-6" },
   { id: "anthropic/claude-opus-5-5", label: "anthropic/claude-opus-5-5" },
   { id: "anthropic/claude-sonnet-5-5", label: "anthropic/claude-sonnet-5-5" },
   { id: "anthropic/claude-opus-5", label: "anthropic/claude-opus-5" },

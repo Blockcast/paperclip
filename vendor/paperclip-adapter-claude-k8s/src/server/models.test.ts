@@ -32,6 +32,8 @@ describe("listK8sModels", () => {
     expect(models.some((m) => m.id === "claude-fable-5-2[1m]")).toBe(true);
     expect(models.some((m) => m.id === "claude-mythos-5-2[1m]")).toBe(true);
     expect(models.some((m) => m.id === "claude-fable-5-1[1m]")).toBe(true);
+    expect(models.some((m) => m.id === "claude-opus-5-6[1m]")).toBe(true);
+    expect(models.some((m) => m.id === "claude-sonnet-5-6[1m]")).toBe(true);
     expect(models.some((m) => m.id === "claude-opus-5-5[1m]")).toBe(true);
     expect(models.some((m) => m.id === "claude-sonnet-5-5[1m]")).toBe(true);
     expect(models.some((m) => m.id === "claude-opus-4-8[1m]")).toBe(true);
