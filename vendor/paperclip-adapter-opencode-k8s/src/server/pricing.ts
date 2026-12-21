@@ -20,6 +20,9 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   { input: number; cachedInput: number; output: number }
 > = {
   "anthropic/claude-opus-5": { input: 5.0, cachedInput: 0.5, output: 25.0 },
+  // 5.6 list rates, cache read 0.05x input (platform.claude.com pricing, 2026-12-21).
+  "anthropic/claude-opus-5-6": { input: 4.0, cachedInput: 0.2, output: 20.0 },
+  "anthropic/claude-sonnet-5-6": { input: 2.0, cachedInput: 0.1, output: 10.0 },
   // GPT-6 family, standard API rates as published at launch (GPT-6 Sol/Luna
   // 2026-09-22, GPT-6.1 Sol 2026-09-29; see openai.com/index/introducing-gpt-6-1-sol).
   // Not modelled: the long-context surcharge (requests above 272K input
