@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ragHealthBucketCache } from "../routes/plugins.js";
+import { ragHealthBucketCache, ragHealthZeroHours } from "../routes/plugins.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -327,6 +327,16 @@ describe.sequential("plugin install and upgrade authz", () => {
     expect(db.select).toHaveBeenCalledTimes(1);
     expect(db.pluginWhere).toHaveBeenCalledOnce();
   }, 20_000);
+
+  it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
+    const ts = Date.parse("2026-01-01T02:30:00Z");
+    const hourly = [
+      { hour: "2026-01-01 01", runs: 5, stateRows: 0, succeeded: 0 },
+      { hour: "2026-01-01 02", runs: 5, stateRows: 0, succeeded: 0 },
+    ];
+    expect(ragHealthZeroHours(hourly, ts)).toEqual({ zeroCoverageHours: ["2026-01-01 01"], zeroSuccessHours: [] });
+    expect(ragHealthZeroHours(undefined, ts)).toEqual({ zeroCoverageHours: null, zeroSuccessHours: null });
+  });
 
   it("ignores agent query overrides for the RAG health company scope", async () => {
     const db = createRagHealthDb([], []);

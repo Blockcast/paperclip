@@ -628,6 +628,17 @@ interface PluginToolExecuteRequest {
   runContext?: unknown;
 }
 
+/** Both lists exclude the hour the snapshot was taken in: it was partial then (BLO-37478), and runs bucket by started_at while state rows bucket by updated_at. */
+export function ragHealthZeroHours(hourly: RagHealthHour[] | undefined, snapshotTs: number) {
+  if (!hourly) return { zeroCoverageHours: null, zeroSuccessHours: null };
+  const inflight = new Date(snapshotTs).toISOString().slice(0, 13).replace("T", " ");
+  const done = hourly.filter((h) => h.hour < inflight);
+  return {
+    zeroCoverageHours: done.filter((h) => h.runs > 0 && h.stateRows === 0).map((h) => h.hour),
+    zeroSuccessHours: done.filter((h) => h.stateRows > 0 && h.succeeded === 0).map((h) => h.hour),
+  };
+}
+
 async function refreshRagHealthBuckets(
   db: Db,
   companyId: string,
@@ -636,7 +647,7 @@ async function refreshRagHealthBuckets(
 ): Promise<void> {
   const entry = ragHealthBucketCache.get(cacheKey);
   if (entry?.loading) return;
-  ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], ts: entry?.ts ?? 0, loading: true });
+  ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
   try {
     const rows = await db.transaction(async (tx) => {
       // SET LOCAL overrides the role-level 30 s statement_timeout for this
@@ -1317,8 +1328,7 @@ export function pluginRoutes(
       // zeroCoverageHours: runs>0 with no gbrain-context rows (prefetch never ran).
       // zeroSuccessHours: rows>0 but none ok/empty/island.
       gbrainHourlyCoverage: cached?.hourly ?? null,
-      zeroCoverageHours: cached?.hourly?.filter((h) => h.runs > 0 && h.stateRows === 0).map((h) => h.hour) ?? null,
-      zeroSuccessHours: cached?.hourly?.filter((h) => h.hour !== checkedAt.slice(0, 13).replace("T", " ") && h.stateRows > 0 && h.succeeded === 0).map((h) => h.hour) ?? null,
+      ...ragHealthZeroHours(cached?.hourly, cached?.ts ?? 0),
     });
   });
 
