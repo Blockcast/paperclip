@@ -49,7 +49,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.9.13",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
   "overrides": {
