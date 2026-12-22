@@ -1476,16 +1476,23 @@ describeEmbeddedPostgres("productivity review service", () => {
         await expectHighChurn(seeded.companyId);
       });
 
-      it("does not generate when the only non-advanced run yielded on an external wait", async () => {
-        const seeded = await freshMergedPr();
-        await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded, { startedAt: now, errorCode: "external_wait_yield" });
-        const result = await reconcile(seeded.companyId);
-        expect(result.created).toBe(0);
-      });
+      for (const errorCode of [
+        "routine_execution_duplicate_suppressed",
+        "issue_execution_lock_not_acquired",
+        "agent_not_invokable",
+        "external_wait_yield",
+      ]) {
+        it(`does not generate when the only non-advanced run is a started \`${errorCode}\` cancel`, async () => {
+          const seeded = await freshMergedPr();
+          await churn(seeded, new Date(now.getTime() - 60 * 1000));
+          await supersededRun(seeded, { startedAt: now, errorCode });
+          const result = await reconcile(seeded.companyId);
+          expect(result.created).toBe(0);
+        });
+      }
 
       // A non-cancelled unclassified run is conduct, and so is any classified
-      // cancelled run (a killed runaway is `failed`).
+      // cancelled run.
       it("still fires when a succeeded run is unclassified", async () => {
         const seeded = await freshMergedPr();
         await churn(seeded, new Date(now.getTime() - 60 * 1000));
