@@ -5979,7 +5979,15 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   const repoRoot = await runGit(["rev-parse", "--show-toplevel"], input.base.baseCwd);
   const recordedBaseRefSha = readRecordedBaseRefSha(input.workspace.metadata);
   if (await directoryExists(cwd)) {
-    const reuseBaseRef = input.workspace.baseRef ?? input.base.repoRef ?? null;
+    // A recorded `HEAD` means "detect" (BLO-64470): literal `HEAD` is never fetched, and the worktree's
+    // own `HEAD` makes a drift check against it meaningless.
+    const redetected = input.workspace.baseRef === "HEAD"
+      ? await resolveAuthoritativeBaseRef(repoRoot, null)
+      : null;
+    if (redetected) realized.repoRef = redetected.baseRef;
+    const reuseBaseRef = redetected
+      ? (redetected.baseRef === "HEAD" ? null : redetected.baseRef)
+      : input.workspace.baseRef ?? input.base.repoRef ?? null;
     const reuseWorktreePath = realized.worktreePath ?? cwd;
     const repairWarnings: string[] = [];
     if (await isGitCheckout(reuseWorktreePath)) {
@@ -6024,9 +6032,11 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         },
       );
     }
-    const baseRefreshWarnings = reuseBaseRef
-      ? await refreshRemoteTrackingBaseRef(repoRoot, reuseBaseRef)
-      : [];
+    const baseRefreshWarnings = redetected
+      ? redetected.warnings
+      : reuseBaseRef
+        ? await refreshRemoteTrackingBaseRef(repoRoot, reuseBaseRef)
+        : [];
     const currentBaseRefSha = reuseBaseRef ? await resolveBaseRefSha(repoRoot, reuseBaseRef) : null;
     const refresh = reuseBaseRef && currentBaseRefSha
       ? await refreshUnstartedWorktreeToBase({
@@ -6097,7 +6107,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
 
   let created = false;
   let recreatedBaseRefSha: string | null = null;
-  // Set when a recorded `HEAD` was detected again: that ref, not `HEAD`, is what the branch was cut from.
+  // Set when no usable base was recorded: the ref the branch was actually cut from.
   let redetectedBaseRef: string | null = null;
   try {
     await recordGitOperation(input.recorder, {
@@ -6124,16 +6134,23 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     ) {
       throw error;
     }
-    // A recorded `HEAD` means "detect", as it does for a fresh worktree.
-    const recordedBaseRef = input.workspace.baseRef === "HEAD" ? null : input.workspace.baseRef;
-    const baseRef = recordedBaseRef ?? await detectDefaultBranch(repoRoot) ?? "HEAD";
-    // Fetch a detected ref with counting on, unless the restore fetch above already covered it (BLO-64231).
-    if (!recordedBaseRef && (baseRef === "HEAD" || originRefOfDetected(baseRef) !== restoreBaseRef)) {
-      restoreRefreshWarnings.push(...await refreshDetectedBaseRef(repoRoot, baseRef));
+    let baseRef = input.workspace.baseRef;
+    if (!baseRef || baseRef === "HEAD") {
+      // As for a fresh worktree: the workspace's ref, and detection when that is unset or `HEAD`.
+      let resolved = await resolveAuthoritativeBaseRef(repoRoot, baseRef ?? input.base.repoRef);
+      restoreRefreshWarnings.push(...resolved.warnings);
+      if (!await resolveBaseRefSha(repoRoot, resolved.baseRef)) {
+        const missingRef = resolved.baseRef;
+        resolved = await resolveAuthoritativeBaseRef(repoRoot, null);
+        restoreRefreshWarnings.push(
+          ...resolved.warnings,
+          `Base ref "${missingRef}" does not resolve in ${repoRoot}; recreating from "${resolved.baseRef}" instead.`,
+        );
+      }
+      baseRef = redetectedBaseRef = resolved.baseRef;
     }
-    if (input.workspace.baseRef === "HEAD") redetectedBaseRef = baseRef;
-    if (redetectedBaseRef && redetectedBaseRef !== "HEAD") {
-      await input.onRecordedHeadRedetected?.(redetectedBaseRef);
+    if (input.workspace.baseRef === "HEAD" && baseRef !== "HEAD") {
+      await input.onRecordedHeadRedetected?.(baseRef);
     }
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {

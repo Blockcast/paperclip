@@ -1822,6 +1822,21 @@ describe("mergeExecutionWorkspaceMetadataForPersistence", () => {
     });
   });
 
+  it.each([
+    [true, "new-sha"],
+    [false, "old-sha"],
+  ])("replaces a recorded base SHA only for a recreated worktree, created %s (BLO-64470)", (created, expected) => {
+    expect(mergeExecutionWorkspaceMetadataForPersistence({
+      existingMetadata: { baseRefSnapshot: { baseRef: "origin/master", resolvedSha: "old-sha" } },
+      source: "task_session",
+      createdByRuntime: created,
+      configSnapshot: null,
+      shouldReuseExisting: true,
+      baseRef: "origin/master",
+      baseRefSha: "new-sha",
+    }).baseRefSnapshot).toEqual({ baseRef: "origin/master", resolvedSha: expected });
+  });
+
   it("records the resolved base ref SHA for newly realized workspaces", () => {
     expect(mergeExecutionWorkspaceMetadataForPersistence({
       existingMetadata: null,

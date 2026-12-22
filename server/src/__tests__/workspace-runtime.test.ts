@@ -962,6 +962,38 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
+  function restoreRecordedBase(
+    repoRoot: string,
+    workspace: { cwd: string; branchName: string | null },
+    recorded: { baseRef: string | null; repoRef?: string | null; metadata?: Record<string, unknown> },
+  ) {
+    return ensurePersistedExecutionWorkspaceAvailable({
+      base: {
+        baseCwd: repoRoot,
+        source: "task_session",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: recorded.repoRef ?? null,
+      },
+      workspace: {
+        id: "execution-workspace-1",
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: workspace.cwd,
+        providerRef: workspace.cwd,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: recorded.baseRef,
+        branchName: workspace.branchName,
+        metadata: recorded.metadata ?? null,
+      },
+      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+  }
+
   it("warns and counts when no default branch is left and the base falls back to HEAD (BLO-64339)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote("develop");
     // Leave no branch upstream: createTempRepo also keeps git's initial branch.
@@ -976,36 +1008,21 @@ describe("realizeExecutionWorkspace", () => {
     expect(workspace.warnings).toEqual([expect.stringContaining("Could not refresh base ref HEAD")]);
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
 
-    // Recreating that workspace, which recorded `HEAD` as its base, is counted again.
+    const restoreHeadBased = () => restoreRecordedBase(repoRoot, workspace, { baseRef: "HEAD" });
+
+    // Reusing that workspace, which recorded `HEAD` as its base, is counted again (BLO-64470).
+    await runGit(workspace.cwd, ["commit", "--allow-empty", "-m", "task work"]);
+    const reused = await restoreHeadBased();
+    expect(reused?.warnings).toEqual([expect.stringContaining("Could not refresh base ref HEAD")]);
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(2);
+
+    // So is recreating it.
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
     await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
-    const restored = await ensurePersistedExecutionWorkspaceAvailable({
-      base: {
-        baseCwd: repoRoot,
-        source: "task_session",
-        projectId: "project-1",
-        workspaceId: "workspace-1",
-        repoUrl: null,
-        repoRef: null,
-      },
-      workspace: {
-        id: "execution-workspace-1",
-        mode: "isolated_workspace",
-        strategyType: "git_worktree",
-        cwd: workspace.cwd,
-        providerRef: workspace.cwd,
-        projectId: "project-1",
-        projectWorkspaceId: "workspace-1",
-        repoUrl: null,
-        baseRef: "HEAD",
-        branchName: workspace.branchName,
-      },
-      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
-      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
-    });
+    const restored = await restoreHeadBased();
 
     expect(restored?.warnings).toContainEqual(expect.stringContaining("Could not refresh base ref HEAD"));
-    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(2);
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(3);
   });
 
   it("does not count a HEAD base in a clone with no origin to refresh from (BLO-64339)", async () => {
@@ -1019,53 +1036,52 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBeUndefined();
   });
 
+  it("does not warn a reused worktree with a recorded HEAD base about the clone's HEAD (BLO-64470)", async () => {
+    const { repoRoot } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, null);
+    await runGit(workspace.cwd, ["commit", "--allow-empty", "-m", "task work"]);
+    const taskSha = await readGit(workspace.cwd, ["rev-parse", "HEAD"]);
+
+    const reused = await restoreRecordedBase(repoRoot, workspace, { baseRef: "HEAD" });
+
+    expect(reused?.repoRef).toBe("origin/master");
+    expect(reused?.warnings).toEqual([]);
+    expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(taskSha);
+  });
+
   it.each([
-    [null, false],
-    [null, true],
-    ["HEAD", false],
-  ])("reports the commit a recreated worktree was cut from, recorded base %s, SHA %s (BLO-64339)", async (recordedBaseRef, hasRecordedSha) => {
+    [null, null, "origin/master", false],
+    [null, "release", "origin/release", false],
+    [null, "release", "origin/release", true],
+    [null, "gone", "origin/master", false],
+    ["HEAD", "release", "origin/master", false],
+  ])("recreates a lost worktree with recorded base %s and repoRef %s from %s, recorded SHA %s (BLO-64470)", async (
+    baseRef,
+    repoRef,
+    cutFromRef,
+    hasRecordedSha,
+  ) => {
     const { repoRoot } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, null);
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
     await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
     await runGit(repoRoot, ["switch", "-c", "release"]);
     await runGit(repoRoot, ["commit", "--allow-empty", "-m", "release only"]);
-    const releaseSha = await readGit(repoRoot, ["rev-parse", "HEAD"]);
+    await runGit(repoRoot, ["push", "origin", "release"]);
 
-    const restored = await ensurePersistedExecutionWorkspaceAvailable({
-      base: {
-        baseCwd: repoRoot,
-        source: "task_session",
-        projectId: "project-1",
-        workspaceId: "workspace-1",
-        repoUrl: null,
-        repoRef: "release",
-      },
-      workspace: {
-        id: "execution-workspace-1",
-        mode: "isolated_workspace",
-        strategyType: "git_worktree",
-        cwd: workspace.cwd,
-        providerRef: workspace.cwd,
-        projectId: "project-1",
-        projectWorkspaceId: "workspace-1",
-        repoUrl: null,
-        baseRef: recordedBaseRef,
-        branchName: workspace.branchName,
-        metadata: hasRecordedSha ? { baseRefSnapshot: { resolvedSha: releaseSha } } : null,
-      },
-      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
-      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    const restored = await restoreRecordedBase(repoRoot, workspace, {
+      baseRef,
+      repoRef,
+      metadata: hasRecordedSha ? { baseRefSnapshot: { resolvedSha: "0".repeat(40) } } : undefined,
     });
 
     const cutFrom = await readGit(workspace.cwd, ["rev-parse", "HEAD"]);
-    expect(cutFrom).not.toBe(releaseSha);
+    expect(cutFrom).toBe(await readGit(repoRoot, ["rev-parse", cutFromRef]));
     expect(restored?.baseRefSha).toBe(cutFrom);
-    if (recordedBaseRef === "HEAD") {
-      // The detected ref replaces `HEAD`, so the new branch is not reported behind the clone's HEAD.
-      expect(restored?.repoRef).toBe("origin/master");
-      expect(restored?.warnings).toEqual([]);
-    }
+    expect(restored?.repoRef).toBe(cutFromRef);
+    expect(restored?.warnings).toEqual(
+      repoRef === "gone" ? [expect.stringContaining('Base ref "gone" does not resolve')] : [],
+    );
   });
 
   it.each(["provisioning", "recorder", "store"])("keeps a recreated HEAD base consistent when %s fails (BLO-64339)", async (failing) => {
