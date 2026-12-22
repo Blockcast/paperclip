@@ -881,6 +881,36 @@ describe("resolveExecutionRunAdapterConfig codex_local credential pre-dispatch g
     return { root, managedAgentHome };
   }
 
+  it("skips the credential gate only for an SSH run in the remote user's Codex home", async () => {
+    const { managedAgentHome } = await stubManagedCodexEnv({ seedSharedAuth: false });
+    const env = { CODEX_HOME: managedAgentHome, OPENAI_API_KEY: "" };
+    vi.stubEnv("PAPERCLIP_CODEX_USE_HOST_HOME", "true");
+    const run = (environmentDriver: string, agentEnv: Record<string, string> = env) =>
+      resolveExecutionRunAdapterConfig({
+        companyId: "company-1",
+        agentId: "agent-1",
+        adapterType: "codex_local",
+        environmentDriver,
+        executionRunConfig: { command: "codex", env: agentEnv },
+        projectEnv: null,
+        secretsSvc: {
+          resolveAdapterConfigForRuntime: vi.fn().mockResolvedValue({
+            config: { command: "codex", env: agentEnv },
+            secretKeys: new Set<string>(),
+            manifest: [],
+          }),
+          resolveEnvBindings: vi.fn(),
+          collectMissingRuntimeBindings: vi.fn().mockResolvedValue([]),
+        } as any,
+      });
+
+    await expect(run("ssh")).resolves.toBeDefined();
+    await expect(run("local")).rejects.toMatchObject({ code: "configuration_incomplete" });
+    await expect(run("ssh", { ...env, PAPERCLIP_CODEX_USE_HOST_HOME: "false" })).rejects.toMatchObject({
+      code: "configuration_incomplete",
+    });
+  });
+
   it("surfaces a configuration-incomplete blocker when a managed home has no auth and OPENAI_API_KEY is empty", async () => {
     const { managedAgentHome } = await stubManagedCodexEnv({ seedSharedAuth: false });
     const resolveAdapterConfigForRuntime = vi.fn().mockResolvedValue({

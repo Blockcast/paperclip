@@ -379,8 +379,11 @@ describe("codex remote execution", () => {
       config: {
         command: "codex",
         env: { PAPERCLIP_CODEX_USE_HOST_HOME: "true", OPENAI_API_KEY: "org-key", OPENAI_BASE_URL: "https://gateway" },
-        paperclipRuntimeSkills: [{ key: "my-skill", runtimeName: "my-skill", source: skillDir }],
-        paperclipSkillSync: { desiredSkills: ["my-skill"] },
+        paperclipRuntimeSkills: [
+          { key: "my-skill", runtimeName: "my-skill", source: skillDir },
+          { key: "gone", runtimeName: "gone", source: path.join(rootDir, "no-such-dir"), sourceStatus: "missing" },
+        ],
+        paperclipSkillSync: { desiredSkills: ["my-skill", "gone"] },
       },
       context: {
         paperclipWorkspace: { cwd: workspaceDir, source: "project_primary" },
@@ -424,6 +427,8 @@ describe("codex remote execution", () => {
     expect(synced).toEqual(["/remote/workspace/.paperclip-runtime/runs/run-shared/workspace/.paperclip-runtime/codex/skills"]);
     expect(metas[0]?.prompt).toContain("/.paperclip-runtime/codex/skills/my-skill/SKILL.md");
     expect(result.usageBasis).toBe("session_cumulative");
+    expect([result.billingType, result.biller]).toEqual(["unknown", "openai"]);
+    expect(metas[0]?.prompt).not.toContain("skills/gone");
   });
 
   it("lets an agent opt out of a server-wide shared Codex home", async () => {
