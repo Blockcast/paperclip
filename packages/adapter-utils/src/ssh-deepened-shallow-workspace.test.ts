@@ -14,7 +14,8 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
   afterEach(async () => {
     process.env.PATH = originalPath;
     vi.unstubAllEnvs();
-    if (root) await rm(root, { recursive: true, force: true });
+    // git may still be running background maintenance here after a fetch.
+    if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const git = (cwd: string, ...args: string[]) =>
