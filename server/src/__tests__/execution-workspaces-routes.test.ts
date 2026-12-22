@@ -12,6 +12,7 @@ const mockExecutionWorkspaceService = vi.hoisted(() => ({
   getCloseReadiness: vi.fn(),
   reconcileExecutionWorkspaceBranch: vi.fn(),
   update: vi.fn(),
+  replaceRecordedHeadBaseRef: vi.fn(),
 }));
 
 const mockWorkspaceOperationService = vi.hoisted(() => ({
@@ -448,11 +449,7 @@ describe.sequential("execution workspace routes", () => {
     expect(mockExecutionWorkspaceService.update).toHaveBeenCalled();
   });
 
-  it.each([
-    ["HEAD", "origin/trunk", [["workspace-1", { baseRef: "origin/trunk" }]]],
-    ["HEAD", "HEAD", []],
-    ["origin/main", "origin/main", []],
-  ])("stores the ref a recorded %s was recreated from (%s)", async (baseRef, repoRef, updates) => {
+  it.each([true, false])("stores and logs a re-detected HEAD base only when the row still says HEAD (%s)", async (stillHead) => {
     mockExecutionWorkspaceService.getById.mockResolvedValue({
       id: "workspace-1",
       companyId: "company-1",
@@ -460,13 +457,17 @@ describe.sequential("execution workspace routes", () => {
       mode: "isolated_workspace",
       status: "active",
       cwd: "/tmp/workspace-1",
-      baseRef,
+      baseRef: "HEAD",
       config: { workspaceRuntime: { commands: [{ id: "build", name: "build", kind: "job", command: "true" }] } },
     });
+    mockExecutionWorkspaceService.replaceRecordedHeadBaseRef.mockResolvedValue(stillHead);
     mockWorkspaceOperationService.createRecorder.mockReturnValue({
       recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
     });
-    mockEnsureWorkspace.mockResolvedValue({ repoRef });
+    mockEnsureWorkspace.mockImplementation(async ({ onRecordedHeadRedetected }) => {
+      await onRecordedHeadRedetected("origin/trunk");
+      return { repoRef: "origin/trunk" };
+    });
 
     const res = await request(createApp())
       .post("/api/execution-workspaces/workspace-1/runtime-commands/run")
@@ -474,6 +475,10 @@ describe.sequential("execution workspace routes", () => {
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockRunJob).toHaveBeenCalled();
-    expect(mockExecutionWorkspaceService.update.mock.calls).toEqual(updates);
+    expect(mockExecutionWorkspaceService.replaceRecordedHeadBaseRef).toHaveBeenCalledWith("workspace-1", "origin/trunk");
+    expect(mockExecutionWorkspaceService.update).not.toHaveBeenCalled();
+    expect(
+      mockLogActivity.mock.calls.filter((call: unknown[]) => (call[1] as { action: string }).action === "execution_workspace.updated"),
+    ).toHaveLength(stillHead ? 1 : 0);
   });
 });
