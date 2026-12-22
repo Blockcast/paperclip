@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import {
   closeSync,
+  constants,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -26,7 +27,11 @@ import {
   scrubGitHubCliInvocation,
 } from "./github-cli-egress-shim.js";
 import { GITHUB_EGRESS_REGION_CLASSES } from "./github-egress-scrub.js";
-import { brokerSocketPath, runPublishBrokerClient } from "./github-publish-broker-client.js";
+import {
+  brokerSocketPath,
+  isBrokerServerProcess,
+  runPublishBrokerClient,
+} from "./github-publish-broker-client.js";
 import {
   type CommitReachability,
   evaluateReviewSubmission,
@@ -69,7 +74,8 @@ const defaultIo: GitHubCliEgressRuntimeIo = {
     publishNoticeToContainerStderr(message);
   },
   countCall: (message) => {
-    appendToContainerStderr(message);
+    // Leading newline: an unterminated line on PID 1's stderr would otherwise swallow the marker.
+    appendToContainerStderr(`\n${message}`);
   },
 };
 
@@ -447,12 +453,16 @@ function publishNoticeToContainerStderr(message: string): void {
   appendToContainerStderr(message);
 }
 
-function appendToContainerStderr(message: string): void {
+export function appendToContainerStderr(
+  message: string,
+  filePath: string = CONTAINER_STDERR_PATH,
+): void {
   let fd: number | null = null;
   try {
     // Append, never truncate. PID 1's stderr is a pipe under the container
     // runtime but may be a regular file elsewhere, and "w" would empty it.
-    fd = openSync(CONTAINER_STDERR_PATH, "a");
+    // Non-blocking: every call writes here, so an undrained pipe must throw, not hang `gh`.
+    fd = openSync(filePath, constants.O_WRONLY | constants.O_APPEND | constants.O_NONBLOCK);
     // One short line in a single write: below PIPE_BUF it cannot interleave
     // with PID 1's own output.
     writeSync(fd, `${message}\n`);
@@ -518,7 +528,8 @@ export async function runGitHubCliEgressRuntime(
   }
 
   const invocation = prepareGitHubCliInvocation(options);
-  io.countCall?.(CALL_NOTICE);
+  // The broker's client already counted this call, and the broker's log is read by the soak queries.
+  if (!isBrokerServerProcess()) io.countCall?.(CALL_NOTICE);
   // PEN-6243: tee STDERR so a rate-limit refusal can be counted, and ONLY
   // stderr. stdout stays inherited because seats pipe `gh api` payloads into
   // `jq`; moving it off `inherit` would change buffering, TTY detection and
