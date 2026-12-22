@@ -373,7 +373,7 @@ export type GitHubCliRefusalReason = "rate_limit" | "secondary_rate_limit";
 // refusals, which is the right direction for a signal whose whole purpose is
 // to establish that blocked work exists.
 const SECONDARY_RATE_LIMIT_PATTERN = /exceeded a secondary rate limit/i;
-const PRIMARY_RATE_LIMIT_PATTERN = /API rate limit exceeded/i;
+const PRIMARY_RATE_LIMIT_PATTERN = /API rate limit (?:already )?exceeded/i;
 const INSTALLATION_ID_PATTERN = /installation ID (\d{1,20})/i;
 
 /** Stable leader, so a Loki stage can match this without parsing prose —
@@ -553,7 +553,7 @@ export async function runGitHubCliEgressRuntime(
     const child = spawn(options.target, invocation.argv, {
       stdio: teeStderr ? ["inherit", "inherit", "pipe"] : "inherit",
     });
-    let refusalNotified = false;
+    let refusalNotice: string | null = null;
     let refusalScanTail = "";
     if (teeStderr && child.stderr) {
       child.stderr.on("data", (chunk: Buffer) => {
@@ -563,20 +563,14 @@ export async function runGitHubCliEgressRuntime(
         // decodes to a replacement character here and cannot corrupt what was
         // already written.
         process.stderr.write(chunk);
-        if (refusalNotified) return;
+        if (refusalNotice) return;
         const scanned = refusalScanTail + chunk.toString("utf8");
         const reason = classifyGitHubCliRefusal(scanned);
         if (reason) {
           // Once per invocation: `gh` can print the same refusal on each of
           // its internal retries, and this line is counted.
-          refusalNotified = true;
           refusalScanTail = "";
-          const notice = formatGitHubCliRefusalNotice(reason, scanned);
-          io.notify(notice);
-          // PEN-6243: and the collected copy, which is the one that is
-          // counted. Guarded by `?.` so an injected io without it is a no-op
-          // rather than a crash on the path every seat's `gh` takes.
-          io.publishToCollectedStream?.(notice);
+          refusalNotice = formatGitHubCliRefusalNotice(reason, scanned);
           return;
         }
         refusalScanTail =
@@ -617,6 +611,14 @@ export async function runGitHubCliEgressRuntime(
       if (settled) return;
       settled = true;
       cleanup();
+      // Only a failed call was refused: a successful one can echo the phrase in caller text.
+      if (refusalNotice && code !== 0) {
+        io.notify(refusalNotice);
+        // PEN-6243: and the collected copy, which is the one that is
+        // counted. Guarded by `?.` so an injected io without it is a no-op
+        // rather than a crash on the path every seat's `gh` takes.
+        io.publishToCollectedStream?.(refusalNotice);
+      }
       if (code !== null) {
         resolve(code);
         return;
