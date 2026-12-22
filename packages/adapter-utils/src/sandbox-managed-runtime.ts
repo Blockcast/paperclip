@@ -14,6 +14,7 @@ import {
   integrateImportedGitHead,
   readGitWorkspaceSnapshot,
   resetLocalGitIndexToHead,
+  runLocalGit,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
@@ -718,8 +719,11 @@ export async function prepareSandboxManagedRuntime(input: {
               baseSha: gitSnapshot.headCommit,
               listRemoteShallowBoundaries: async () => {
                 const listPath = path.posix.join(runtimeRootDir, "shallow-boundaries.txt");
-                // The depth=1 sandbox clone makes the base commit a boundary, and the host already has it.
-                const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)} | grep -vxF ${shellQuote(gitSnapshot.headCommit)} > ${shellQuote(listPath)} || true`;
+                // The depth=1 sandbox clone makes the base commit a boundary. Skip it unless the host lost it.
+                const hostHasBase = await runLocalGit(input.workspaceLocalDir, ["cat-file", "-e", `${gitSnapshot.headCommit}^{commit}`])
+                  .then(() => true, () => false);
+                const skipBase = hostHasBase ? ` | grep -vxF ${shellQuote(gitSnapshot.headCommit)}` : "";
+                const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)}${skipBase} > ${shellQuote(listPath)} || true`;
                 await input.client.run(`sh -c ${shellQuote(script)}`, { timeoutMs: input.spec.timeoutMs });
                 const listing = toBuffer(await input.client.readFile(listPath)).toString("utf8");
                 await input.client.remove(listPath).catch(() => undefined);
