@@ -13,6 +13,7 @@ const mockExecutionWorkspaceService = vi.hoisted(() => ({
   reconcileExecutionWorkspaceBranch: vi.fn(),
   update: vi.fn(),
   replaceRecordedBaseRef: vi.fn(),
+  recordBaseRefSnapshot: vi.fn(),
 }));
 
 const mockWorkspaceOperationService = vi.hoisted(() => ({
@@ -31,11 +32,13 @@ const mockLogActivity = vi.hoisted(() => vi.fn(async () => undefined));
 
 const mockEnsureWorkspace = vi.hoisted(() => vi.fn());
 const mockRunJob = vi.hoisted(() => vi.fn(async () => null));
+const mockStartServices = vi.hoisted(() => vi.fn(async () => []));
 
 vi.mock("../services/workspace-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/workspace-runtime.js")>()),
   ensurePersistedExecutionWorkspaceAvailable: mockEnsureWorkspace,
   runWorkspaceJobForControl: mockRunJob,
+  startRuntimeServicesForWorkspaceControl: mockStartServices,
 }));
 
 vi.mock("../services/index.js", () => ({
@@ -480,6 +483,43 @@ describe.sequential("execution workspace routes", () => {
     expect(
       mockLogActivity.mock.calls.filter((call: unknown[]) => (call[1] as { action: string }).action === "execution_workspace.updated"),
     ).toHaveLength(stillHead ? 1 : 0);
+  });
+
+  it("keeps the base recorded by a restore when it then saves the runtime state (BLO-64822)", async () => {
+    const stored = {
+      id: "workspace-1",
+      companyId: "company-1",
+      name: "Alpha",
+      mode: "isolated_workspace",
+      status: "active",
+      cwd: "/tmp/workspace-1",
+      baseRef: "origin/master",
+      metadata: { baseRefSnapshot: { baseRef: "origin/master", resolvedSha: "0".repeat(40) } },
+      config: { workspaceRuntime: { services: [{ name: "web", command: "true" }] } },
+    };
+    const snapshot = { baseRef: "origin/master", resolvedSha: "a".repeat(40) };
+    mockExecutionWorkspaceService.getById.mockImplementation(async () => structuredClone(stored));
+    mockExecutionWorkspaceService.recordBaseRefSnapshot.mockImplementation(async (_id, next) => {
+      stored.metadata.baseRefSnapshot = next;
+    });
+    mockWorkspaceOperationService.createRecorder.mockReturnValue({
+      recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
+    });
+    mockEnsureWorkspace.mockImplementation(async ({ onBranchRecreated }) => {
+      await onBranchRecreated(snapshot);
+      return { cwd: "/tmp/workspace-1" };
+    });
+
+    const res = await request(createApp())
+      .post("/api/execution-workspaces/workspace-1/runtime-services/start")
+      .send({});
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(mockExecutionWorkspaceService.recordBaseRefSnapshot).toHaveBeenCalledWith("workspace-1", snapshot);
+    expect(mockExecutionWorkspaceService.update).toHaveBeenCalledWith(
+      "workspace-1",
+      { metadata: expect.objectContaining({ baseRefSnapshot: snapshot }) },
+    );
   });
 
   it.each([null, "gone"])("passes the project workspace's ref to a restore with recorded base %s (BLO-64470)", async (baseRef) => {

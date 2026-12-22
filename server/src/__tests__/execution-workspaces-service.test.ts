@@ -454,6 +454,39 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect(await svc.replaceRecordedBaseRef(id, "origin/filled", null)).toBe(true);
   });
 
+  it("records a recreated branch's base without dropping other metadata (BLO-64822)", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const id = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: "PAP",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Workspaces", status: "in_progress" });
+    await db.insert(executionWorkspaces).values({
+      id,
+      companyId,
+      projectId,
+      mode: "isolated_workspace",
+      strategyType: "git_worktree",
+      name: "Recreated",
+      status: "active",
+      providerType: "git_worktree",
+    });
+    const snapshot = { baseRef: "origin/master", resolvedSha: "a".repeat(40) };
+
+    await svc.recordBaseRefSnapshot(id, snapshot);
+    expect((await svc.getById(id))?.metadata).toEqual({ baseRefSnapshot: snapshot });
+
+    await db.update(executionWorkspaces)
+      .set({ metadata: { source: "task_session", baseRefSnapshot: { resolvedSha: "0".repeat(40) } } })
+      .where(eq(executionWorkspaces.id, id));
+    await svc.recordBaseRefSnapshot(id, snapshot);
+    expect((await svc.getById(id))?.metadata).toEqual({ source: "task_session", baseRefSnapshot: snapshot });
+  });
+
   it("limits reusable summaries to open non-shared execution workspaces", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();

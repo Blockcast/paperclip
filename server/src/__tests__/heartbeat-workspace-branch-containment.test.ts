@@ -1489,4 +1489,32 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     const [workspace] = await db.select({ baseRef: executionWorkspaces.baseRef }).from(executionWorkspaces).where(row);
     expect(workspace?.baseRef).toBe("release-x");
   }, 90_000);
+
+  it("records a recreated worktree's base when the run fails before saving the workspace (BLO-64822)", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const seeded = await seedBranchContainmentRun(db, repoRoot, "persisted_restore", {
+      enableWorkspaceBranchReconcileForward: true,
+    });
+    await runGit(repoRoot, ["worktree", "remove", "--force", seeded.worktreePath]);
+    await runGit(repoRoot, ["branch", "-D", seeded.expectedBranch]);
+    const row = eq(executionWorkspaces.id, seeded.sourceExecutionWorkspaceId);
+    await db.update(executionWorkspaces)
+      .set({ metadata: { baseRefSnapshot: { resolvedSha: "0".repeat(40) } } })
+      .where(row);
+    duringRestore.run = async () => {
+      throw new Error("failed before saving the workspace");
+    };
+
+    const heartbeat = createHeartbeat();
+    await heartbeat.resumeQueuedRuns();
+    const run = await waitForRunToFinish(heartbeat, seeded.runId, 45_000);
+    duringRestore.run = null;
+
+    expect(run?.status).toBe("failed");
+    const [workspace] = await db.select({ metadata: executionWorkspaces.metadata }).from(executionWorkspaces).where(row);
+    expect(asRecord(workspace?.metadata).baseRefSnapshot).toMatchObject({
+      resolvedSha: await readGit(seeded.worktreePath, ["rev-parse", "HEAD"]),
+    });
+  }, 90_000);
 });

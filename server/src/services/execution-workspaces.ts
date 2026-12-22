@@ -1720,6 +1720,17 @@ export function executionWorkspaceService(db: Db) {
       return rows.length > 0;
     },
 
+    // Merged in the database, so other `metadata` keys written meanwhile are kept.
+    recordBaseRefSnapshot: async (id: string, snapshot: { baseRef: string | null; resolvedSha: string }) => {
+      await db
+        .update(executionWorkspaces)
+        .set({
+          metadata: sql`coalesce(${executionWorkspaces.metadata}, '{}'::jsonb) || ${JSON.stringify({ baseRefSnapshot: snapshot })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(eq(executionWorkspaces.id, id));
+    },
+
     reconcileExecutionWorkspaceBranch: async (
       id: string,
       input: {
