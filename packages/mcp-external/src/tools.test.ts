@@ -376,8 +376,8 @@ describe("update_issue", () => {
 // option (b): checkout_issue resolves the agent server-side (the external
 // surface is a USER bearer with no agent identity). Rule: re-checkout the
 // issue's current assignee; if unassigned, use the sole company agent; otherwise
-// return an actionable isError (no arbitrary fleet pick). release_issue is left
-// bodyless — its backend route has no schema and accepts a user actor.
+// return an actionable isError (no arbitrary fleet pick). release_issue needs no
+// agentId (its route accepts a user actor) and sends only `{ unassign }`.
 const CHECKOUT_STATUSES = ["todo", "backlog", "blocked", "in_review"];
 describe("checkout_issue (server-side agent resolution, option b)", () => {
   it("checks out as the issue's current assignee with default expectedStatuses", async () => {
