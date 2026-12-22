@@ -117,6 +117,7 @@ describe("git workspace sync", () => {
           exportRef,
           importedRef,
           baseSha: baseHead,
+          listRemoteShallowBoundaries: async () => "",
         });
         expect(importedHead).toBe(remoteHead);
         expect(await git(repo, ["rev-list", "--count", importedRef, "--not", baseHead])).toBe("1");
