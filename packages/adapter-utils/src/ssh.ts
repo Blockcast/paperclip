@@ -211,12 +211,12 @@ const REMOTE_PROFILE_PRELUDE = [
   'if [ -z "${BASH_VERSION:-}" ]; then',
   '  for _pf in "$HOME/.profile" "$HOME/.zprofile"; do',
   '    [ -f "$_pf" ] || continue',
-  `    _pe=$(_pf="$_pf" sh -c '. "$_pf" >/dev/null 2>&1; export -p' 2>/dev/null) && command eval "$_pe" >/dev/null 2>&1 || true`,
+  `    _pe=$(_pf="$_pf" sh -c '. "$_pf" >/dev/null 2>&1; export -p' 2>/dev/null </dev/null) && command eval "$_pe" >/dev/null 2>&1 || true`,
   "  done",
   "  unset _pf _pe",
   "fi",
   'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
-  '[ -s "$NVM_DIR/nvm.sh" ] && command . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true',
+  '[ -s "$NVM_DIR/nvm.sh" ] && command . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 </dev/null || true',
 ].join("\n");
 
 // ssh hands this string to the remote account's login shell, which may be fish
@@ -236,8 +236,9 @@ export function encodeRemoteScript(script: string): string {
     // `bash -l` sources /etc/profile and the user's profile before our script
     // starts; their banners would land in remote stdout/stderr. Park the real
     // fds on 3/4, silence startup, and restore them as the script's first act.
+    // Stdin is parked on 5 too, so a profile cannot eat the caller's input.
     "if command -v bash >/dev/null 2>&1; then " +
-      'exec bash -lc "exec 1>&3 2>&4 3>&- 4>&-; $s" 3>&1 4>&2 >/dev/null 2>&1; ' +
+      'exec bash -lc "exec 0<&5 1>&3 2>&4 3>&- 4>&- 5<&-; $s" 5<&0 3>&1 4>&2 </dev/null >/dev/null 2>&1; ' +
       'else exec sh -c "$s"; fi',
   ].join("; ");
   return `sh -c ${shellQuote(wrapper)}`;
@@ -791,6 +792,10 @@ async function spawnText(
       clearTimers();
       if (settled) return;
       settled = true;
+      // Another child's exit can reap this one before its EPIPE is raised.
+      if (code === 0 && options.stdin != null && child.stdin && !child.stdin.writableFinished) {
+        stdinError ??= new Error("process exited before reading it all");
+      }
       if (code === 0 && !stdinError) {
         resolve({ stdout, stderr });
         return;

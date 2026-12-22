@@ -54,8 +54,9 @@ function wrapped(script: string): string {
   return encodeRemoteScript(script);
 }
 
-function runRemote(remoteCmd: string, home: string, pathValue = process.env.PATH ?? "") {
+function runRemote(remoteCmd: string, home: string, pathValue = process.env.PATH ?? "", input?: string) {
   return spawnSync("sh", ["-c", remoteCmd], {
+    input,
     env: { HOME: home, PATH: pathValue },
     encoding: "utf8",
     timeout: 20_000,
@@ -147,6 +148,23 @@ describe("SSH remote command wrapper", () => {
       expect(result.stdout).not.toContain("trap-leaked");
     },
   );
+
+  it.skipIf(!hasBase64).each(
+    [false, true].flatMap((bash) =>
+      ["read -r _eaten", "exec 0<&-"].flatMap((theft) =>
+        [".profile", ".nvm/nvm.sh"].map((file) => ({ bash, theft, file })),
+      ),
+    ),
+  )("delivers all of stdin when $file runs `$theft` (bash: $bash)", async ({ bash, theft, file }) => {
+    const home = await makeHome({ [file]: `${theft}\n` });
+    const pathValue = bash ? process.env.PATH : await makeNoBashPath(home);
+    const remoteCmd = wrapped('while IFS= read -r line; do printf "%s," "$line"; done');
+
+    const result = runRemote(remoteCmd, home, pathValue, "one\ntwo\n");
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("one,two,");
+  });
 
   it.skipIf(!hasBash)("fails with 127 and runs nothing when the remote cannot decode the script", async () => {
     const home = await makeHome({});
