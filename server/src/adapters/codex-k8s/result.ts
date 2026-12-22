@@ -125,7 +125,7 @@ export function interpretCodexRun(input: {
     ? `Pod exited: ${input.podTerminatedReason} (exit ${exitCode ?? -1})`
     : "";
   // The kubelet's reason beats a stray warning line when it killed the pod.
-  const killed = /^(OOMKilled|Evicted)$/.test(input.podTerminatedReason ?? "") ? podExit : "";
+  const killed = input.podTerminatedReason === "OOMKilled" ? podExit : "";
   return {
     ...base,
     errorMessage:

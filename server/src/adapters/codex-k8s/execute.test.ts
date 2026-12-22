@@ -1,4 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
+import { PassThrough } from "node:stream";
 import { dirname } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
@@ -46,7 +47,7 @@ vi.mock("./k8s-client.js", () => ({
   getLogApi: () => ({ log: api.log }),
 }));
 
-import { execute } from "./execute.js";
+import { execute, tailPodContainerLogs, waitForJobCompletion } from "./execute.js";
 import { testEnvironment } from "./test.js";
 
 const output = [
@@ -186,6 +187,65 @@ describe("codex_k8s execute", () => {
     expect(api.log.mock.calls[1]![4]).toMatchObject({ sinceTime: "2026-01-01T00:00:00Z", timestamps: true });
     expect((result.resultJson as { stdout: string }).stdout).toBe(output);
   }, 20_000);
+
+  it("reopens a follow whose response stream fails", async () => {
+    const stopSignal = { stopped: false };
+    let call = 0;
+    api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
+      call += 1;
+      if (call === 1) {
+        const source = new PassThrough();
+        source.pipe(stream);
+        source.write(stamped.split("\n")[0] + "\n");
+        setImmediate(() => source.destroy(new Error("reset")));
+      } else {
+        stopSignal.stopped = true;
+        stream.end(stamped);
+      }
+      return new AbortController();
+    });
+
+    const stdout = await tailPodContainerLogs("ns", "pod-1", "codex", { onLog: async () => {}, stopSignal });
+
+    expect(stdout).toBe(output);
+    expect(call).toBeGreaterThan(1);
+  }, 20_000);
+
+  it("retries a final log read that is cut short, and says so if it never completes", async () => {
+    const warnings: string[] = [];
+    api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
+      const source = new PassThrough();
+      source.pipe(stream);
+      source.write(stamped.split("\n")[0] + "\n");
+      setImmediate(() => source.destroy(new Error("reset")));
+      return new AbortController();
+    });
+
+    const stdout = await tailPodContainerLogs("ns", "pod-1", "codex", {
+      onLog: async (_stream, chunk) => void warnings.push(chunk),
+      stopSignal: { stopped: true },
+    });
+
+    expect(api.log).toHaveBeenCalledTimes(3);
+    expect(stdout).toBe(output.split("\n")[0] + "\n");
+    expect(warnings.join("")).toContain("may be missing");
+  }, 20_000);
+
+  it("keeps polling an unreadable Job, and gives up only after a sustained outage", async () => {
+    vi.useFakeTimers();
+    try {
+      api.batch.readNamespacedJob.mockRejectedValue(new Error("down"));
+      let settled = false;
+      const outcome = waitForJobCompletion("ns", "job", 0).catch((err: Error) => err.message);
+      void outcome.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(await outcome).toBe("down");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("tests the environment's namespace and claim, as a run would use them", async () => {
     api.review.mockResolvedValue({ status: { allowed: true } });

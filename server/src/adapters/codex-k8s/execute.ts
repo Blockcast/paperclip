@@ -33,7 +33,8 @@ const skillRoots = [path.resolve(moduleDir, "../../../../skills")];
 const sweepRunSecrets = createSweepGate();
 // How many consecutive transient (non-404) job-status read failures to tolerate
 // before giving up the completion wait (BLO-10448).
-const MAX_CONSECUTIVE_READ_ERRORS = 5;
+/** How long a run with no deadline tolerates an unreadable Job before giving up. */
+const JOB_STATUS_OUTAGE_CAP_MS = 10 * 60_000;
 const KEEPALIVE_INTERVAL_MS = 15_000;
 const K8S_CONCURRENCY_GUARD_TIMEOUT_MS = 15_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
@@ -360,7 +361,7 @@ export async function waitForJobCompletion(
 ): Promise<JobCompletionResult> {
   const batchApi = getBatchApi(kubeconfigPath);
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
-  let consecutiveReadErrors = 0;
+  let outageStartedAt = 0;
 
   while (true) {
     if (deadline > 0 && Date.now() >= deadline) {
@@ -369,18 +370,16 @@ export async function waitForJobCompletion(
     let job: Awaited<ReturnType<typeof batchApi.readNamespacedJob>>;
     try {
       job = await batchApi.readNamespacedJob({ name: jobName, namespace });
-      consecutiveReadErrors = 0;
+      outageStartedAt = 0;
     } catch (err) {
       if (isK8s404(err)) return { succeeded: false, timedOut: false, jobGone: true };
-      // Tolerate transient k8s API read errors (500s, connection resets under
-      // apiserver load). A single failed status poll must NOT abort the wait:
-      // the rejection used to bubble up to completionWithGrace, which mislabeled
-      // it as a deadline — surfacing as the bogus "Timed out after 0s" and
-      // discarding an otherwise-successful run (BLO-10448). Only give up after
-      // sustained failures, then let the caller adjudicate via the pod exit code.
-      consecutiveReadErrors++;
-      if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) throw err;
-      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+      // A failed status read says nothing about the Job, so keep polling with
+      // backoff. A run with a deadline ends at it (checked above); one without
+      // gives up after a sustained outage (BLO-10448).
+      outageStartedAt ||= Date.now();
+      const outageMs = Date.now() - outageStartedAt;
+      if (timeoutMs <= 0 && outageMs >= JOB_STATUS_OUTAGE_CAP_MS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, Math.max(POLL_INTERVAL_MS, outageMs / 4))));
       continue;
     }
     const conditions = job.status?.conditions ?? [];
@@ -472,9 +471,10 @@ interface TailOptions {
  * the shared volume goes stale across CephFS clients, and would leave an
  * unredacted transcript there.
  *
- * A follow can end, or fail to open, while the container is still running, so it
- * is reopened from the last kubelet timestamp until `stopSignal` says the Job is
- * terminal. One last non-follow read then collects anything still missing.
+ * A follow can end, reset, or fail to open while the container is still running,
+ * so it is reopened from the last kubelet timestamp until `stopSignal` says the
+ * Job is terminal. A non-follow read, retried if cut short, then collects
+ * anything still missing.
  * `sinceTime` has one-second granularity, so lines already taken in that second
  * are counted and skipped when they come back.
  */
@@ -487,7 +487,9 @@ export async function tailPodContainerLogs(
   const { onLog, stopSignal, kubeconfigPath } = opts;
   const STOP_POLL_MS = 250;
   const DRAIN_AFTER_STOP_MS = 1000;
-  const FINAL_READ_DEADLINE_MS = 10_000;
+  const FINAL_READ_IDLE_MS = 10_000;
+  const FINAL_READ_CAP_MS = 60_000;
+  const FINAL_READ_ATTEMPTS = 3;
   const MAX_BACKOFF_MS = 10_000;
 
   const logApi = getLogApi(kubeconfigPath);
@@ -495,6 +497,7 @@ export async function tailPodContainerLogs(
   let sinceSecond: string | undefined;
   let takenInSecond = new Map<string, number>();
   let failures = 0;
+  let finalAttempts = 0;
 
   for (;;) {
     const final = stopSignal.stopped;
@@ -502,23 +505,29 @@ export async function tailPodContainerLogs(
     const before = accumulator.length;
     let pending = "";
     let ended = false;
+    let complete = false;
+    let lastDataAt = Date.now();
 
     const accept = (raw: string) => {
       const stamped = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S*Z (.*)$/s.exec(raw);
       const line = stamped ? stamped[2]! : raw;
       if (stamped) {
         const second = `${stamped[1]}Z`;
-        if (second !== sinceSecond) {
+        // stdout and stderr are stamped separately, so a late line can step
+        // back a second: only a forward step resets the replay counts.
+        if (!sinceSecond || second > sinceSecond) {
           sinceSecond = second;
           takenInSecond = new Map();
           replayed.clear();
         }
-        const owed = replayed.get(line) ?? 0;
-        if (owed > 0) {
-          replayed.set(line, owed - 1);
-          return;
+        if (second === sinceSecond) {
+          const owed = replayed.get(line) ?? 0;
+          if (owed > 0) {
+            replayed.set(line, owed - 1);
+            return;
+          }
+          takenInSecond.set(line, (takenInSecond.get(line) ?? 0) + 1);
         }
-        takenInSecond.set(line, (takenInSecond.get(line) ?? 0) + 1);
       }
       accumulator.push(line + "\n");
       void onLog("stdout", line + "\n").catch(() => undefined);
@@ -527,12 +536,21 @@ export async function tailPodContainerLogs(
     const stream = new PassThrough();
     stream.setEncoding("utf-8");
     stream.on("data", (chunk: string) => {
+      lastDataAt = Date.now();
       const lineParts = (pending + chunk).split("\n");
       pending = lineParts.pop() ?? "";
       lineParts.forEach(accept);
     });
     stream.on("end", () => {
       ended = true;
+      complete = true;
+    });
+    // The client pipes the response into this sink, and `pipe` forwards neither
+    // `end` nor `error` when the source fails.
+    stream.on("pipe", (source: NodeJS.ReadableStream) => {
+      source.once("error", () => {
+        ended = true;
+      });
     });
 
     let abortController: AbortController | undefined;
@@ -555,7 +573,7 @@ export async function tailPodContainerLogs(
     let stoppedAt = 0;
     while (!ended) {
       if (final) {
-        if (Date.now() - openedAt >= FINAL_READ_DEADLINE_MS) break;
+        if (Date.now() - lastDataAt >= FINAL_READ_IDLE_MS || Date.now() - openedAt >= FINAL_READ_CAP_MS) break;
       } else if (stopSignal.stopped) {
         // Give kubelet a moment to flush the tail of the buffer.
         stoppedAt ||= Date.now();
@@ -571,6 +589,14 @@ export async function tailPodContainerLogs(
     stream.removeAllListeners("data");
 
     if (final) {
+      if (!complete) {
+        if (++finalAttempts < FINAL_READ_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, 500 * finalAttempts));
+          continue;
+        }
+        void onLog("stderr", `[paperclip] Could not finish reading the log of ${podName}; its last lines may be missing.\n`)
+          .catch(() => undefined);
+      }
       if (pending) accept(pending);
       return accumulator.join("");
     }
@@ -780,7 +806,11 @@ async function streamAndAwaitJob(
     // healthy finite-timeout run as timed out after 30 seconds while still
     // preserving the pod's eventual exit code 0 (BLO-22922).
     const completionPromise = waitForJobCompletion(namespace, jobName, completionTimeoutMs, kubeconfigPath)
-      .then((r) => { stopSignal.stopped = true; return r; });
+      .then(
+        (r) => { stopSignal.stopped = true; return r; },
+        // The log follow reconnects until told to stop, so a failed wait must stop it too.
+        (err) => { stopSignal.stopped = true; throw err; },
+      );
     const tailPromise = tailPodContainerLogs(namespace, podName, "codex", {
       onLog: wrappedOnLog,
       stopSignal,
