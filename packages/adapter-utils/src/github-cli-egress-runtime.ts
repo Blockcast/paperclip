@@ -26,6 +26,7 @@ import {
   type GitHubCliContentRefusal,
   type GitHubCliRewrite,
   hasGitHubCliAttachment,
+  GitHubCliInputRefusal,
   hasGitHubCliStdinTextFile,
   scrubGitHubCliInvocation,
 } from "./github-cli-egress-shim.js";
@@ -673,7 +674,8 @@ export async function runGitHubCliEgressRuntime(
 
 function reportRuntimeError(error: unknown): void {
   const message = error instanceof Error ? error.message : "unexpected preparation failure";
-  const exitCode = error instanceof GitHubCliEgressRuntimeError ? error.exitCode : 1;
+  const exitCode =
+    error instanceof GitHubCliEgressRuntimeError ? error.exitCode : error instanceof GitHubCliInputRefusal ? 64 : 1;
   console.error(`paperclip-github-egress: ${message}`);
   process.exitCode = exitCode;
 }
