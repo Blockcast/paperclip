@@ -4341,11 +4341,11 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
 
       await partialHeartbeat.resumeQueuedRuns();
 
-      // Wait for the run BEYOND the cursor to be dispatched. Deliberately not
-      // waitForRunToSettle: that drains in-flight executions, and the held run
-      // is in-flight by construction.
+      // Wait for both adapter calls: their order is not guaranteed. Deliberately
+      // not waitForRunToSettle: that drains in-flight executions, and the held
+      // run is in-flight by construction.
       const deadline = Date.now() + 60_000;
-      while (Date.now() < deadline && !dispatchedRunIds.includes(beyondRunId)) {
+      while (Date.now() < deadline && !(dispatchedRunIds.includes(holdRunId) && dispatchedRunIds.includes(beyondRunId))) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
 
