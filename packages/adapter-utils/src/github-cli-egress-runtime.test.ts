@@ -908,6 +908,19 @@ describe("gh argv spellings (BLO-64621)", () => {
     },
   );
 
+  it.each(["secret set X -b", "secret set X --body=", "variable set X -b", "variable set X --body "])(
+    "refuses a value it would have to rewrite: gh %s",
+    (command) => {
+      const args = `${command}${syntheticCredential}`.split(" ");
+      const result = run(() => args);
+
+      expect(result.stderr).toMatch(/refusing to rewrite/);
+      expect(result.stderr).not.toContain(syntheticCredential);
+      expect(result.status).not.toBe(0);
+      expect(result.seen).toBeNull();
+    },
+  );
+
   // Letters inside another flag's value are not flags.
   it.each([
     ["issue", "close", "5", "-cFixed in #3"],

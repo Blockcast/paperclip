@@ -262,6 +262,14 @@ describe("file-argument confinement", () => {
     expect(admit(["issue", "comment", "--body-file", "notes.md"])).not.toThrow();
   });
 
+  it("does not read a trailing slash in attached prose as the root directory", () => {
+    // The fake tree has no `/`; the real filesystem always does.
+    const rooted = { ...confinement, realpath: (p: string) => (p === "/" ? p : realpath(p)) };
+    expect(() => admitCallerFilePaths(["pr", "comment", "1", "-bDone/"], rooted)).not.toThrow();
+    expectRefusal(admit(["pr", "comment", "1", `-${"c".repeat(9000)}F/etc/paperclip/secrets/github-token/token`]), /outside the shared workspace/);
+    expect(filePathCandidates(`-${"a".repeat(100_000)}`).length).toBeLessThan(5000);
+  });
+
   it("refuses an absolute path to the credential, which cwd confinement does not reach", () => {
     // The hazard Ally's review named: `cwd` is confined to the workspace, and
     // an absolute path does not care what the working directory is.
