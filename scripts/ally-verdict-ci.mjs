@@ -483,7 +483,7 @@ export function attestationLagFindings(
       // at this head -- reported rather than dropped, so absent evidence reads
       // as absent rather than as "released".
       lock,
-      // A `do-not-merge` head cannot land, so nobody can be asked to release it: report, never alarm.
+      // `do-not-merge` is a deliberate hold: report the head, never alarm on it.
       held: (pr.labels?.nodes ?? []).some((label) => label?.name === "do-not-merge"),
     });
   }
@@ -741,9 +741,10 @@ async function attestationLag() {
     const hold = f.lock === null
       ? `no '${LOCK_JOB_NAME}' lock was visible at this head`
       : `'${LOCK_JOB_NAME}' concluded ${f.lock}`;
+    const heldNote = f.held ? "; held by `do-not-merge`, so do not release it while the label is on" : "";
     console.log(
       `::warning title=ally attestation lag::PR #${f.number} head ${f.head.slice(0, 9)}: Ally reviewed at ` +
-        `${f.reviewedAt}, ${published}. Stranded ${f.strandedSeconds}s; ${hold}. The heavy lanes stay held at this ` +
+        `${f.reviewedAt}, ${published}. Stranded ${f.strandedSeconds}s; ${hold}${heldNote}. The heavy lanes stay held at this ` +
         `head and no verdict event is coming. TO RELEASE THEM -- a human comments '/test' on the PR; the PR's own ` +
         `author cannot ('/test' requires a User who is not allyblockcast, so every App seat is refused) and ` +
         `instead re-fires the review natively: DELETE then POST ` +
@@ -763,7 +764,7 @@ async function attestationLag() {
   await summary(
     `Ally attestation-lag: ${nodes.length} open PR(s) read; **${findings.length}** head(s) carry an Ally review ` +
       `with no attestation behind it. Worst: #${worst.number} at ${worst.head.slice(0, 9)}, stranded ` +
-      `${worst.strandedSeconds}s. ${over.length} at or past the ${alarm}s alarm.` +
+      `${worst.strandedSeconds}s. ${over.length} alarming (at or past ${alarm}s and not held).` +
       (held.length > 0 ? ` Past it but held by \`do-not-merge\`, so not alarming: ${held.join(", ")}.` : ""),
   );
   // AC4, the same escalation review-gate-sweep.yml's sweep job uses: a stranded

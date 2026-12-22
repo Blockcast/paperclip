@@ -152,7 +152,8 @@ changes without notice, and nothing updates this paragraph when it does.
 
 Two of those are machine-owned and neither describes what a PR is about.
 `do-not-merge` is in `SKIP_LABELS` (`scripts/land-clean-prs.mjs`), so applying
-it makes the automated lander skip the PR. `production-deploy-stall` is applied
+it makes the automated lander skip the PR; it also stops the sweep's
+attestation-lag job failing for that PR. `production-deploy-stall` is applied
 by `.github/scripts/deploy-stall-record.mjs` to the stall record it opens. Do
 not reach for either as a description.
 
