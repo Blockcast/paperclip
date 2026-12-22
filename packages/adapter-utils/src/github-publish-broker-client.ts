@@ -13,10 +13,12 @@
 // is precisely the outcome PEN-3183 §5 asks for. Do not add integrity checks
 // here (§8 prohibits them, and §3 says why they cannot work).
 
+import { spawnSync } from "node:child_process";
 import net from "node:net";
 import type { Readable, Writable } from "node:stream";
 
 import {
+  BROKER_REPO_PATTERN,
   ClientFrameKind,
   createFrameReader,
   encodeFrame,
@@ -69,11 +71,41 @@ export function brokerSocketPath(env: NodeJS.ProcessEnv = process.env): string |
   return value && value.length > 0 ? value : null;
 }
 
+const GITHUB_REMOTE_URL =
+  /^(?:(?:https?|ssh):\/\/(?:[^@/]*@)?|(?:[^@/:]*@)?)github\.com(?::\d+\/|[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i;
+
+/**
+ * The repository `gh` would pick for this checkout: `GH_REPO`, else a
+ * `gh-resolved` remote, else `upstream`, `github`, `origin`, then the rest.
+ * Resolved on the agent side so the broker never has to open the checkout.
+ */
+export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const usable = (repo: string | undefined) => (repo && BROKER_REPO_PATTERN.test(repo) ? repo : undefined);
+  // An unusable `GH_REPO` is not replaced by the checkout's: a write could land in the wrong repository.
+  if (env.GH_REPO) return usable(env.GH_REPO.replace(/^github\.com\//i, ""));
+  const git = (...args: string[]) =>
+    (spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 }).stdout ?? "").split("\n");
+
+  const remotes = new Map<string, string>();
+  for (const line of git("remote", "-v")) {
+    const [, name, url] = /^(\S+)\t(\S+) \(fetch\)/.exec(line) ?? [];
+    const repo = url ? GITHUB_REMOTE_URL.exec(url)?.[1] : undefined;
+    if (name && repo) remotes.set(name, repo);
+  }
+  for (const line of git("config", "--get-regexp", "^remote\\..*\\.gh-resolved$")) {
+    const [key = "", value] = line.split(" ");
+    const resolved = remotes.get(key.slice("remote.".length, -".gh-resolved".length));
+    if (resolved) return value === "base" ? resolved : usable(value);
+  }
+  return ["upstream", "github", "origin", ...remotes.keys()].map((name) => remotes.get(name)).find(Boolean);
+}
+
 export interface PublishBrokerClientOptions {
   socketPath: string;
   tool: BrokeredTool;
   argv: string[];
   cwd: string;
+  repo?: string;
   stdin?: Readable;
   stdout?: Writable;
   stderr?: Writable;
@@ -121,7 +153,7 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
     });
 
     socket.on("connect", () => {
-      socket.write(encodePublishBrokerRequest({ tool: options.tool, argv: options.argv, cwd: options.cwd }));
+      socket.write(encodePublishBrokerRequest({ tool: options.tool, argv: options.argv, cwd: options.cwd, repo: options.repo }));
       // Chunked against the frame cap rather than written whole: stdin on the
       // MCP door is an unbounded relay, and on `gh --body-file` it can be a
       // large file. The cap is a per-frame memory bound on the far side, not a

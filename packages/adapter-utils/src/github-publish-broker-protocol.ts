@@ -94,7 +94,12 @@ export interface PublishBrokerRequest {
   argv: string[];
   /** Absolute working directory. Validated against the workspace root by the broker. */
   cwd: string;
+  /** `owner/name` for `gh` to act on when argv names none. */
+  repo?: string;
 }
+
+/** Exactly `owner/name`: a host part would send `gh`, and the token, somewhere else. */
+export const BROKER_REPO_PATTERN = /^[\w-][\w.-]*\/[\w.-]+$/;
 
 export interface PublishBrokerExit {
   /** Process exit code, or 128+n for a signal, matching the runtimes' own convention. */
@@ -205,11 +210,16 @@ export function parsePublishBrokerRequest(payload: Buffer): PublishBrokerRequest
   if (typeof candidate.cwd !== "string" || candidate.cwd.length === 0 || candidate.cwd.includes("\0")) {
     throw new PublishBrokerProtocolError("cwd must be a non-empty NUL-free string");
   }
+  const { repo } = candidate;
+  if (repo !== undefined && (typeof repo !== "string" || !BROKER_REPO_PATTERN.test(repo))) {
+    throw new PublishBrokerProtocolError("repo must be `owner/name`");
+  }
   return {
     v: PUBLISH_BROKER_PROTOCOL_VERSION,
     tool: candidate.tool,
     argv: candidate.argv as string[],
     cwd: candidate.cwd,
+    ...(repo === undefined ? {} : { repo }),
   };
 }
 

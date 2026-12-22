@@ -250,6 +250,8 @@ export function prepareBrokeredInvocation(options: {
       });
     const configDir = makeTempDir();
     extraEnv.GH_CONFIG_DIR = configDir;
+    // `gh` would otherwise run git in a checkout this uid does not own, and be refused.
+    if (options.request.repo) extraEnv.GH_REPO = options.request.repo;
     cleanup = () => rmSync(configDir, { recursive: true, force: true });
   }
 
