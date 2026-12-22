@@ -1144,3 +1144,8 @@ describe("gh api field names and nested file bytes (BLO-65153)", () => {
     expectRefused([...api, "-f", field]);
   });
 });
+
+// `node` rejects `--env-file -` before the runtime starts, but the publish broker passes argv without it.
+it.each(["--env-file=-", "--env-file -"])("reads `variable set %s` as stdin", (flag) => {
+  expect(hasGitHubCliStdinTextFile(["variable", "set", ...flag.split(" ")])).toBe(true);
+});

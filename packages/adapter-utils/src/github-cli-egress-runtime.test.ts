@@ -1219,6 +1219,66 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
+  it.each([
+    "variable set NAME",
+    "variable set NAME --env prod",
+    "variable set NAME --body=",
+    "variable set -f -",
+  ])("refuses stdin variable values: gh %s", (command) => {
+    const result = run(() => command.split(" "), { input: syntheticCredential });
+
+    expect(result.stderr).toMatch(/stdin-backed/);
+    expect(result.status).toBe(64);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["-f file", (d) => ["variable", "set", "-f", body(d)]],
+    ["-ffile", (d) => ["variable", "set", `-f${body(d)}`]],
+    ["--env-file file", (d) => ["variable", "set", "--env-file", body(d)]],
+    ["--env-file=file", (d) => ["variable", "set", `--env-file=${body(d)}`]],
+    ["after --env", (d) => ["variable", "set", "--env", "prod", "-f", body(d)]],
+  ])("refuses a credential in a variable env file: %s", (_name, args) => {
+    const result = run(args, { file: `NAME=${syntheticCredential}` });
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  it("refuses a piped variable env file", () => {
+    const result = run(() => ["variable", "set", "-f", "/dev/stdin"], { piped: "A=1" });
+
+    expect(result.stderr).toMatch(/regular files/);
+    expect(result.seen).toBeNull();
+  });
+
+  it("refuses a run of assignments and says how to set them", () => {
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file: "AA1=1\nBB1=2\nCC1=3\nDD1=4\nEE1=5" });
+
+    expect(result.stderr).toMatch(/environment-dump[\s\S]*one at a time with --body/);
+    expect(result.seen).toBeNull();
+  });
+
+  it("passes a clean variable env file through untouched", () => {
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file: "A=1\nB=two" });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("A=1");
+  });
+
+  // Secret values are encrypted before they leave gh.
+  it.each<[string, (directory: string) => string[]]>([
+    ["-f", (d) => ["secret", "set", "-f", body(d)]],
+    ["stdin", () => ["secret", "set", "NAME"]],
+  ])("leaves secret set input alone: %s", (_name, args) => {
+    const result = run(args, { file: `NAME=${syntheticCredential}`, input: syntheticCredential });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).not.toBeNull();
+  });
+
   it.each<[string, (directory: string) => string[]]>([
     ["release upload", (d) => ["release", "upload", "v1", body(d)]],
     ["release upload, labelled", (d) => ["release", "upload", "v1", `${body(d)}#Notes`]],
