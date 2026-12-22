@@ -1039,8 +1039,9 @@ function resolvePrCommentReviewGateWebhookTrigger(
     // fact that their review set changed, nothing about *this* review's body.
     //
     // `dismissed` is included because `githubListPrReviewsWithTimestamps`
-    // (github-app-auth.ts:688) drops `DISMISSED` reviews before the evaluator
-    // sees them. Dismissing a blocking review therefore does change the
+    // (github-app-auth.ts) stops returning a `DISMISSED` review as a verdict (the
+    // stale-approval sweep's own stay readable as carried-finding history only).
+    // Dismissing a blocking review therefore does change the
     // verdict, and excluding it here would strand the old `failure` on the PR
     // indefinitely. An earlier revision of this branch excluded `dismissed` on
     // the reasoning that "dismissal leaves the body untouched" — true, and

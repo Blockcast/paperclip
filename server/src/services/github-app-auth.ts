@@ -2370,7 +2370,8 @@ export async function githubListIssueCommentsWithTimestamps(input: {
  *
  * `includeSweepDismissed` adds back, flagged, the approvals that
  * {@link githubDismissStaleReviewerApprovals} dismissed. They are not operative
- * verdicts; only the gate's carried-finding history may read them.
+ * verdicts; only the gate's carried-finding history may read them. GitHub cannot
+ * dismiss a review twice, so to retract what one of these records, edit its body.
  *
  * Returns null on any unreadable page so callers leave the prior status
  * untouched rather than publishing a verdict from partial history.
@@ -3121,8 +3122,9 @@ export async function ghGraphQlPullRequestFields(input: {
  * as a FAILURE, and every caller maps that onto the value it already used for
  * an unreadable REST response.
  */
-// shortcut: only the newest 100 dismissals are read; an older sweep dismissal
-// stops being credited, which can only make the gate redder.
+// shortcut: only the newest 100 dismissals are read, so an older sweep dismissal
+// stops being credited: its retirements are lost (gate redder), and so is any
+// finding only it carried (gate greener). Paginate if a PR nears 100 dismissals.
 const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -3138,7 +3140,14 @@ const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $numb
         }
       }
       dismissals: timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], last: 100) {
-        nodes { ... on ReviewDismissedEvent { dismissalMessage review { fullDatabaseId } } }
+        nodes {
+          ... on ReviewDismissedEvent {
+            dismissalMessage
+            previousReviewState
+            actor { login __typename }
+            review { fullDatabaseId }
+          }
+        }
       }
     }
   }
@@ -3176,7 +3185,12 @@ type PullRequestReviewsResponse = {
     pullRequest?: {
       reviews?: PullRequestReviewsConnection | null;
       dismissals?: {
-        nodes?: Array<{ dismissalMessage?: unknown; review?: { fullDatabaseId?: unknown } | null } | null> | null;
+        nodes?: Array<{
+          dismissalMessage?: unknown;
+          previousReviewState?: unknown;
+          actor?: { login?: unknown; __typename?: unknown } | null;
+          review?: { fullDatabaseId?: unknown } | null;
+        } | null> | null;
       } | null;
     } | null;
   } | null;
@@ -3287,18 +3301,23 @@ export async function ghGraphQlPullRequestReviews(input: {
       return { ok: false, reason: "pull_request_absent" };
     }
     if (!Array.isArray(connection.nodes)) return { ok: false, reason: "payload_malformed" };
-    const swept = new Set<unknown>(
+    // The sweep is an App dismissing its own approval; anyone can copy its message.
+    const swept = new Map<unknown, string>(
       (result.data.repository?.pullRequest?.dismissals?.nodes ?? []).flatMap((event) =>
         typeof event?.dismissalMessage === "string" &&
-        event.dismissalMessage.startsWith(STALE_APPROVAL_DISMISSAL_PREFIX)
-          ? [event.review?.fullDatabaseId]
+        event.dismissalMessage.startsWith(STALE_APPROVAL_DISMISSAL_PREFIX) &&
+        event.previousReviewState === "APPROVED" &&
+        event.actor?.__typename === "Bot" &&
+        typeof event.actor.login === "string"
+          ? [[event.review?.fullDatabaseId, withBotLoginSuffix(event.actor.login)] as const]
           : [],
       ),
     );
     for (const node of connection.nodes) {
       if (!node || typeof node !== "object") continue;
       const review = readGraphQlPullRequestReview(node as PullRequestReviewNode);
-      const sweepDismissed = review.state === "DISMISSED" && review.id !== null && swept.has(review.id);
+      const sweepDismissed =
+        review.state === "DISMISSED" && review.id !== null && swept.get(review.id) === review.login;
       reviews.push(sweepDismissed ? { ...review, sweepDismissed: true } : review);
     }
 

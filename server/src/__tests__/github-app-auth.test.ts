@@ -3249,15 +3249,27 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
         message = JSON.parse(String(init?.body)).message;
         return jsonResponse({});
       }
-      // First call: one live approval to sweep. After the sweep: it, and one a person retracted.
+      // First call: one live approval to sweep. After the sweep: it, and ones retracted otherwise.
       const envelope = graphQlReviewsEnvelope(
-        message ? [row(1, "DISMISSED", OLD), row(2, "DISMISSED", OLD)] : [row(1, "APPROVED", OLD)],
+        message ? [1, 2, 3, 4, 5].map((id) => row(id, "DISMISSED", OLD)) : [row(1, "APPROVED", OLD)],
       );
+      const app = { login: "allyblockcast", __typename: "Bot" };
+      const event = (id: number, over: object = {}) => ({
+        dismissalMessage: message,
+        previousReviewState: "APPROVED",
+        actor: app,
+        review: { fullDatabaseId: String(id) },
+        ...over,
+      });
       Object.assign(envelope.data.repository.pullRequest, {
         dismissals: {
           nodes: [
-            { dismissalMessage: message, review: { fullDatabaseId: "1" } },
-            { dismissalMessage: "Withdrawn by hand", review: { fullDatabaseId: "2" } },
+            event(1),
+            event(2, { dismissalMessage: "Withdrawn by hand" }),
+            // The message copied by a person, by another App, and onto a non-approval.
+            event(3, { actor: { login: "kkroo", __typename: "User" } }),
+            event(4, { actor: { login: "other-app", __typename: "Bot" } }),
+            event(5, { previousReviewState: "CHANGES_REQUESTED" }),
           ],
         },
       });
