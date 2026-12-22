@@ -176,6 +176,13 @@ export const OUTCOME_VERBS = ["exit", "spawn-failed", "refused"];
  */
 export const OUTCOME_NO_TOOL = "-";
 
+/**
+ * Mirrors REFUSAL_NOTICE_PREFIX in github-cli-egress-runtime.ts. The broker's
+ * `gh` child appends this line, unprefixed, to the broker's own stderr when
+ * GitHub rate-limits it. It is the only record of a brokered rate-limit refusal.
+ */
+export const RATE_LIMIT_NOTICE_PREFIX = "[paperclip] github-egress-refusal";
+
 export const SELF_LISTEN = "listening on";
 export const SELF_WORKSPACE_UNSET = "PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT is unset";
 
@@ -254,13 +261,13 @@ export const BROKER_QUERIES = [
     observable: true,
     // runtime.ts:55 writes a raw `error.message` for anything createPublishBrokerServer
     // throws (EADDRINUSE on a stale socket, mkdir failure, ...). Those are Node
-    // messages and carry no prefix, and refusals are the only other unprefixed
-    // lines -- hence both exclusions. Both are ANCHORED and case-SENSITIVE so
-    // this matcher mirrors classifyBrokerLine's startsWith exactly; an
-    // unanchored `!=` excluded a line merely CONTAINING the prefix, which the
+    // messages and carry no prefix. The other unprefixed lines are refusals and
+    // the `gh` child's rate-limit notice -- hence the exclusions. All are
+    // ANCHORED and case-SENSITIVE so this matcher mirrors classifyBrokerLine's
+    // startsWith exactly; an unanchored `!=` excluded a line merely CONTAINING the prefix, which the
     // classifier counts here.
-    logql: `${BROKER_STREAM} !~ \`^${escapeForLogqlRegex(SELF_PREFIX)}\` !~ \`^(${REFUSAL_OPENINGS.map(escapeForLogqlRegex).join("|")})\``,
-    note: "runtime.ts:55. Residual bucket: unprefixed and not a refusal ⇒ an unnamed startup error.",
+    logql: `${BROKER_STREAM} !~ \`^${escapeForLogqlRegex(SELF_PREFIX)}\` !~ \`^(${REFUSAL_OPENINGS.map(escapeForLogqlRegex).join("|")})\` !~ \`^${escapeForLogqlRegex(RATE_LIMIT_NOTICE_PREFIX)} \``,
+    note: "runtime.ts:55. Residual bucket: unprefixed, not a refusal, not a rate-limit notice ⇒ an unnamed startup error.",
   },
   {
     id: "policy_refusal",
@@ -348,6 +355,16 @@ export const BROKER_QUERIES = [
       "The tool RAN and failed. `code` is the child's own status (or 128+n for a signal). " +
       "⛔ The child's stderr explaining WHY is socket-only and must stay that way — it can carry " +
       "a push URL with an embedded token. Read the agent's run log for the reason.",
+  },
+  {
+    id: "github_rate_limit_refusal",
+    category: "c",
+    label: "GitHub rate-limit refusals (`gh` child)",
+    observable: true,
+    logql: `${BROKER_STREAM} |~ \`^${escapeForLogqlRegex(RATE_LIMIT_NOTICE_PREFIX)} \``,
+    note:
+      "One per brokered `gh` call GitHub rate-limited, with `reason=` and `installation=`. " +
+      "Extra to that call's `exit` line, so it is not part of the accept/outcome sum.",
   },
   {
     id: "spawn_failed",
@@ -438,7 +455,8 @@ export function classifyBrokerLine(line) {
     // outcome. Genuinely novel, and counted rather than dropped.
     return "request_error_other";
   }
-  // Unprefixed. Refusals are NOT unprefixed — PublishBrokerRefusal prefixes
+  if (text.startsWith(`${RATE_LIMIT_NOTICE_PREFIX} `)) return "github_rate_limit_refusal";
+  // Otherwise unprefixed. Refusals are NOT unprefixed — PublishBrokerRefusal prefixes
   // them and they now travel inside `detail=` — so this is a raw Node error
   // from the runtime's startup catch. The exclusion below is vestigial and
   // kept deliberately: it costs one comparison and it fails safe if a refusal

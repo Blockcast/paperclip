@@ -12,6 +12,7 @@ import {
   OUTCOME_VERBS,
   POLICY_REFUSAL_OPENINGS,
   PROTOCOL_REFUSAL_OPENINGS,
+  RATE_LIMIT_NOTICE_PREFIX,
   REFUSAL_OPENINGS,
   SELF_LISTEN,
   SELF_PREFIX,
@@ -121,6 +122,8 @@ const LINES = {
   exitFailGh: outcomeLine({ outcome: "exit", tool: "gh", code: 7 }),
   exitFailSignal: outcomeLine({ outcome: "exit", tool: "git", code: 143 }),
   spawnFailed: outcomeLine({ outcome: "spawn-failed", tool: "gh", code: 1, detail: "ENOENT" }),
+  // Written by the broker's `gh` child, not the broker, so it has no self prefix.
+  rateLimited: `${RATE_LIMIT_NOTICE_PREFIX} reason=rate_limit installation=138085375`,
 
   // ⚠ Adversarial: the refusal reason ECHOES CALLER TEXT. `unknown tool
   // ${JSON.stringify(candidate.tool)}` reflects whatever JSON arrived, so a
@@ -326,6 +329,12 @@ describe("classifyBrokerLine", () => {
       assert.equal(classifyBrokerLine(`${SELF_PREFIX}exit ${tool} code=0`), "child_exit_ok");
       assert.equal(classifyBrokerLine(`${SELF_PREFIX}exit ${tool} code=3`), "child_nonzero_exit");
     }
+  });
+
+  it("does not count the `gh` child's rate-limit notice as a startup failure", () => {
+    const runtime = readFileSync(join(SRC, "github-cli-egress-runtime.ts"), "utf8");
+    assert.ok(runtime.includes(`REFUSAL_NOTICE_PREFIX = "${RATE_LIMIT_NOTICE_PREFIX}"`));
+    assert.equal(classifyBrokerLine(LINES.rateLimited), "github_rate_limit_refusal");
   });
 
   it("does not mistake a self-prefixed novelty for a startup failure", () => {
