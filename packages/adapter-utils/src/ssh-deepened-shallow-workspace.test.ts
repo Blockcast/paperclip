@@ -122,7 +122,7 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
     vi.stubEnv("GIT_ALLOW_PROTOCOL", "file:ssh");
 
     await expect(restoreWorkspaceFromSshExecution({ spec, localDir: local })).rejects.toThrow(
-      /did not send all necessary objects[\s\S]*recovery failed[\s\S]*'https' not allowed/,
+      /did not send all necessary objects[\s\S]*recovery failed[\s\S]*'https' not allowed[\s\S]*Retried bundle fetch failed/,
     );
   });
 });
