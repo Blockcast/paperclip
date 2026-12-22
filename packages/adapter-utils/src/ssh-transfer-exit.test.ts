@@ -4,7 +4,12 @@ import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { restoreWorkspaceFromSshExecution, syncDirectoryFromSsh, syncDirectoryToSsh } from "./ssh.js";
+import {
+  restoreWorkspaceFromSshExecution,
+  runSshCommand,
+  syncDirectoryFromSsh,
+  syncDirectoryToSsh,
+} from "./ssh.js";
 
 // A fake `ssh` on PATH that dies mid-transfer; no sshd needed (BLO-58597).
 describe.skipIf(process.platform === "win32")("ssh directory sync when one side dies", () => {
@@ -47,6 +52,12 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
   ])("upload settles with a failure when ssh %s", async (_name, script, message) => {
     await fakeBin("ssh", script);
     await expect(syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })).rejects.toThrow(message);
+  });
+
+  it("command with stdin settles with a failure when ssh exits without reading it", async () => {
+    await fakeBin("ssh", "exit 3");
+    const stdin = "x".repeat(8 * 1024 * 1024);
+    await expect(runSshCommand(spec, "true", { stdin })).rejects.toThrow(/code 3/);
   });
 
   it("upload reports a tar failure that arrives after ssh already succeeded", async () => {
