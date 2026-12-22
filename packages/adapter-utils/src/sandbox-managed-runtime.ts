@@ -718,7 +718,8 @@ export async function prepareSandboxManagedRuntime(input: {
               baseSha: gitSnapshot.headCommit,
               listRemoteShallowBoundaries: async () => {
                 const listPath = path.posix.join(runtimeRootDir, "shallow-boundaries.txt");
-                const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)} > ${shellQuote(listPath)} || true`;
+                // The depth=1 sandbox clone makes the base commit a boundary, and the host already has it.
+                const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)} | grep -vxF ${shellQuote(gitSnapshot.headCommit)} > ${shellQuote(listPath)} || true`;
                 await input.client.run(`sh -c ${shellQuote(script)}`, { timeoutMs: input.spec.timeoutMs });
                 const listing = toBuffer(await input.client.readFile(listPath)).toString("utf8");
                 await input.client.remove(listPath).catch(() => undefined);
