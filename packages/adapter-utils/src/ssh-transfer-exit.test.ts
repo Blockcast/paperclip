@@ -72,6 +72,14 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
     expect(await readdir(localDir)).toEqual(["big.bin"]);
   });
 
+  it("restore leads with ssh's reason when ssh fails first", async () => {
+    await fakeBin("ssh", "echo 'Permission denied' >&2; exit 255");
+    await fakeBin("tar", "cat >/dev/null; echo 'tar: empty' >&2; exit 2");
+    await expect(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })).rejects.toThrow(
+      /^Permission denied\ntar: empty$/,
+    );
+  });
+
   it("git history export fails when ssh is killed", async () => {
     const git = (...args: string[]) =>
       execFileSync("git", ["-C", localDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args]);

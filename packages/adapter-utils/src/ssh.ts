@@ -1972,9 +1972,11 @@ export async function syncDirectoryFromSsh(input: {
         if (settled || !sshExited || !tarExited) return;
         settled = true;
         if ((sshExitCode ?? 0) !== 0) {
-          // A failing tar gets ssh killed, so tar's reason must survive ssh's exit code.
+          // Either side can be the cause, so keep both; ssh leads only when it said something.
           const sshReason = sshStderr.trim() || `ssh exited with code ${sshExitCode}`;
-          reject(new Error([tarExitCode !== 0 ? tarStderr.trim() : "", sshReason].filter(Boolean).join("\n")));
+          const tarReason = tarExitCode !== 0 ? tarStderr.trim() : "";
+          const reasons = sshStderr.trim() ? [sshReason, tarReason] : [tarReason, sshReason];
+          reject(new Error(reasons.filter(Boolean).join("\n")));
           return;
         }
         if ((tarExitCode ?? 0) !== 0) {
