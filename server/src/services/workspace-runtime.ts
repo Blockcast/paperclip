@@ -6129,7 +6129,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
 
   let created = false;
   let recreatedBaseRefSha: string | null = null;
-  // Set when no usable base was recorded: the ref to record from now on.
+  // Set when the base is chosen here: the ref the row holds from now on.
   let redetectedBaseRef: string | null = null;
   try {
     await recordGitOperation(input.recorder, {
@@ -6156,11 +6156,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     ) {
       throw error;
     }
-    let baseRef = input.workspace.baseRef;
-    if (!baseRef || baseRef === "HEAD") {
+    const stored = input.workspace.baseRef;
+    const recorded = stored && stored !== "HEAD" ? stored : null;
+    let baseRef = recorded;
+    if (!baseRef || !restoreCurrentBaseRefSha) {
       // A recorded `HEAD` means "detect", as on reuse. An unset base is chosen as for a fresh worktree.
-      const workspaceRef = baseRef ? null : input.base.repoRef?.trim() || null;
-      const configured = baseRef ?? (input.strategyBaseRef || workspaceRef);
+      // A recorded ref that no longer resolves takes the same fallback.
+      const workspaceRef = stored ? null : input.base.repoRef?.trim() || null;
+      const configured = stored ?? (input.strategyBaseRef || workspaceRef);
       let resolved = await resolveConfiguredBaseRef(repoRoot, configured, workspaceRef, restoreBaseRef);
       restoreRefreshWarnings.push(...resolved.warnings);
       let record = resolved.baseRef;
@@ -6183,9 +6186,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         }
       }
       baseRef = resolved.baseRef;
-      redetectedBaseRef = record;
-      if (record !== input.workspace.baseRef) {
-        await input.onBaseRefRedetected?.(record, input.workspace.baseRef ?? null);
+      // A recorded ref is never rewritten, so a later fetch can still find it.
+      redetectedBaseRef = recorded ?? record;
+      if (redetectedBaseRef !== input.workspace.baseRef) {
+        await input.onBaseRefRedetected?.(redetectedBaseRef, input.workspace.baseRef ?? null);
       }
     }
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
