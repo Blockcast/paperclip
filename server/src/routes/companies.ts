@@ -361,6 +361,7 @@ export function companyRoutes(db: Db, storage?: StorageService) {
     const result = await portability.importBundle(body, req.actor.type === "board" ? req.actor.userId : null, {
       mode: "agent_safe",
       sourceCompanyId: companyId,
+      agentActor: req.actor.type === "agent",
     });
     await logActivity(db, {
       companyId: result.company.id,

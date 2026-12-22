@@ -83,6 +83,7 @@ import {
   readPortableCatalogProvenance,
 } from "./catalog-provenance.js";
 import { readBuiltInAgentMarker } from "./built-in-agent-metadata.js";
+import { agentActorUnwritableConfigKeys } from "./agent-config-key-pins.js";
 import { normalizePortablePath } from "./portable-path.js";
 import { redactAgentConfigPayload, REDACTED_EVENT_VALUE } from "../redaction.js";
 
@@ -726,6 +727,8 @@ type ImportMode = "board_full" | "agent_safe";
 type ImportBehaviorOptions = {
   mode?: ImportMode;
   sourceCompanyId?: string | null;
+  /** The caller is an agent: board-only adapter config keys are refused. */
+  agentActor?: boolean;
 };
 
 type AgentLike = {
@@ -3362,8 +3365,17 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     adapterConfig: Record<string, unknown>,
     desiredSkills: string[],
     mode: ImportMode,
+    agentActor = false,
   ) {
     const effectiveAdapterType = assertKnownImportAdapterType(adapterType);
+    if (agentActor) {
+      const pinned = [...agentActorUnwritableConfigKeys(adapterConfig)].filter((key) => adapterConfig[key] !== undefined);
+      if (pinned.length > 0) {
+        throw forbidden(
+          `Agent-authenticated callers cannot import adapter configuration keys that are pinned to agent scope (${pinned.join(", ")})`,
+        );
+      }
+    }
     if (mode === "agent_safe" && IMPORT_FORBIDDEN_ADAPTER_TYPES.has(effectiveAdapterType)) {
       throw forbidden(`Adapter type "${effectiveAdapterType}" is not allowed in safe imports`);
     }
@@ -5014,6 +5026,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             baseAdapterConfig,
             desiredSkills,
             mode,
+            options?.agentActor === true,
           );
           const patch = {
             name: planAgent.plannedName,
