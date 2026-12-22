@@ -99,6 +99,26 @@ describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox
     expect(git(local, "log", "--pretty=%s")).toContain("local only");
   });
 
+  it("fetches the starting commit back when the host lost it during the run", async () => {
+    const { local, remote, prepared } = await deepenedSandbox((dir) => {
+      git(path.join(dir, "..", "source"), "commit", "--allow-empty", "-m", "later");
+      git(dir, "pull", "--ff-only");
+    });
+    const base = git(local, "rev-parse", "HEAD");
+    git(remote, "commit", "--allow-empty", "-m", "from sandbox");
+    git(local, "reset", "--hard", "HEAD~1");
+    git(local, "update-ref", "-d", "ORIG_HEAD");
+    git(local, "remote", "remove", "origin");
+    git(local, "reflog", "expire", "--expire=now", "--all");
+    git(local, "gc", "--prune=now", "--quiet");
+    git(local, "remote", "add", "origin", pathToFileURL(path.join(local, "..", "source")).href);
+    expect(() => git(local, "cat-file", "-e", base)).toThrow();
+
+    await prepared.restoreWorkspace();
+
+    expect(git(local, "log", "--pretty=%s")).toBe("from sandbox\nlater\none");
+  });
+
   it("does not blame shallow history for a bundle that fails for another reason", async () => {
     const { remote, prepared } = await deepenedSandbox();
     git(remote, "commit", "--allow-empty", "-m", "from sandbox");
