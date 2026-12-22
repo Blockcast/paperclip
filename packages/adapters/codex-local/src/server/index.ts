@@ -10,6 +10,7 @@ export {
 } from "./auth-precedence.js";
 export * from "./acp.js";
 export { getConfigSchema } from "./config-schema.js";
+export { resolveUseHostCodexHome } from "./shared-home.js";
 export {
   reconcileManagedCodexHome,
   isManagedCodexHomePath,

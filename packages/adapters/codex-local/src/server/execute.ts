@@ -517,6 +517,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       envConfig.PAPERCLIP_CODEX_USE_HOST_HOME,
       process.env.PAPERCLIP_CODEX_USE_HOST_HOME,
     );
+  // SSH hosts only: what shared mode changes beyond skipping the home sync.
+  // Sandbox targets with the switch keep their previous behaviour.
+  const sharedSshHome =
+    useHostNativeCodexHome && executionTarget?.kind === "remote" && executionTarget.transport === "ssh";
   const configuredCodexHome =
     typeof envConfig.CODEX_HOME === "string" && envConfig.CODEX_HOME.trim().length > 0
       ? path.resolve(envConfig.CODEX_HOME.trim())
@@ -566,7 +570,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     configuredApiKey: configuredOpenAiApiKey,
   });
   // In shared-home mode the remote user's own login is used, not this home.
-  if (!useHostNativeCodexHome && credentialReadiness.managed && !credentialReadiness.ready) {
+  if (!sharedSshHome && credentialReadiness.managed && !credentialReadiness.ready) {
     throw new Error(
       `no Codex credentials provisioned for managed home "${effectiveCodexHome}" ` +
         `(no usable auth.json and OPENAI_API_KEY is empty). ` +
@@ -601,7 +605,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       runtimeMcpGateways,
       managedMcpGatewaysFromContext(context),
     );
-    const sharedHomeMcp = useHostNativeCodexHome
+    if (sharedSshHome) {
+      await onLog(
+        "stderr",
+        "[paperclip] Shared Codex home: MCP servers in the host user's config.toml stay active and are not covered by Paperclip's gateway policy.\n",
+      );
+    }
+    const sharedHomeMcp = sharedSshHome
       ? buildSharedHomeMcpOverrides({
           gateways: managedMcpGateways,
           apiBaseUrl: paperclipBaseEnv.PAPERCLIP_API_URL,
@@ -640,8 +650,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     );
     const graceSec = asNumber(config.graceSec, 20);
     let effectiveExecutionCwd = adapterExecutionTargetRemoteCwd(executionTarget, cwd);
-    const sharedHomeSkills = useHostNativeCodexHome
-      ? codexSkillEntries.filter((entry) => desiredSkillNames.includes(entry.key))
+    const sharedHomeSkills = sharedSshHome
+      // A "missing" entry has no directory: uploading it would fail the run.
+      ? codexSkillEntries.filter((entry) => desiredSkillNames.includes(entry.key) && entry.sourceStatus !== "missing")
       : [];
     const sharedHomeSkillsDir = sharedHomeSkills.length > 0
       ? await stageSharedHomeSkills(sharedHomeSkills)
@@ -812,8 +823,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     for (const [k, v] of Object.entries(envConfig)) {
       if (typeof v === "string") env[k] = v;
     }
-    if (useHostNativeCodexHome) {
+    if (sharedSshHome) {
       stripSharedHomeEnv(env);
+    } else if (useHostNativeCodexHome) {
+      delete env.CODEX_HOME;
     } else {
       env.CODEX_HOME = remoteCodexHome ?? effectiveCodexHome;
     }
@@ -836,11 +849,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
     const effectiveEnv = Object.fromEntries(
-      Object.entries(useHostNativeCodexHome ? env : { ...process.env, ...env }).filter(
+      Object.entries(sharedSshHome ? env : { ...process.env, ...env }).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ),
     );
-    const billingType = resolveCodexBillingType(effectiveEnv);
+    // The SSH host's config.toml picks provider and key, which this process
+    // cannot see, so shared-home runs are not labelled as subscription use.
+    const billingType = sharedSshHome ? ("unknown" as const) : resolveCodexBillingType(effectiveEnv);
     const networkScope = parseLocalProcessNetworkScope(config.networkScope);
     const filesystemScope = parseLocalProcessFilesystemScope(config.filesystemScope);
     const localProcessSandbox: LocalProcessSandboxOptions | null =
@@ -907,11 +922,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
     const runtimeRemoteExecution = parseObject(runtimeSessionParams.remoteExecution);
     // Shared-home sessions live in the host user's store and resume by id from
-    // any directory, while the remote workspace dir changes on every run. So
-    // match the host and user only, and accept a session saved without a remote
-    // identity (one Paperclip did not create).
+    // any directory, while the remote workspace dir changes on every run. The
+    // codex session codec drops `remoteExecution`, so heartbeat-saved sessions
+    // arrive without it; a changed environment is caught by heartbeat's config
+    // fingerprint reset, and a wrong host by the unknown-session retry. When an
+    // identity is present it must name the same host and user.
     const canResumeSharedHomeSession =
-      useHostNativeCodexHome &&
+      sharedSshHome &&
       runtimeExecutionTarget?.kind === "remote" &&
       runtimeExecutionTarget.transport === "ssh" &&
       (Object.keys(runtimeRemoteExecution).length === 0 ||
@@ -1157,7 +1174,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       };
 
       try {
-        const invocation = useHostNativeCodexHome ? wrapWithHostPenstockEnv(command, args) : { command, args };
+        const invocation = sharedSshHome ? wrapWithHostPenstockEnv(command, args) : { command, args };
         const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, invocation.command, invocation.args, {
           cwd,
           env,
@@ -1234,12 +1251,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           errorCode: "codex_output_inactivity_monitor",
           errorFamily: null,
           usage: attempt.parsed.usage,
-          usageBasis: useHostNativeCodexHome ? "session_cumulative" : attempt.parsed.usageBasis,
+          usageBasis: sharedSshHome ? "session_cumulative" : attempt.parsed.usageBasis,
           sessionId: null,
           sessionParams: null,
           sessionDisplayId: null,
           provider: "openai",
-          biller: resolveCodexBiller(effectiveEnv, billingType),
+          biller: billingType === "unknown" ? "openai" : resolveCodexBiller(effectiveEnv, billingType),
           model,
           billingType,
           costUsd: null,
@@ -1345,12 +1362,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         errorFamily,
         retryNotBefore: transientRetryNotBefore ? transientRetryNotBefore.toISOString() : null,
         usage: attempt.parsed.usage,
-        usageBasis: useHostNativeCodexHome ? "session_cumulative" : attempt.parsed.usageBasis,
+        usageBasis: sharedSshHome ? "session_cumulative" : attempt.parsed.usageBasis,
         sessionId: resolvedSessionId,
         sessionParams: resolvedSessionParams,
         sessionDisplayId: resolvedSessionId,
         provider: "openai",
-        biller: resolveCodexBiller(effectiveEnv, billingType),
+        biller: billingType === "unknown" ? "openai" : resolveCodexBiller(effectiveEnv, billingType),
         model,
         billingType,
         costUsd: null,

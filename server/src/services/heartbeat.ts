@@ -655,7 +655,7 @@ import {
   writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
 import { extractSkillMentionIds, isUuidLike } from "@paperclipai/shared";
-import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
+import { evaluateCodexCredentialReadiness, resolveUseHostCodexHome } from "@paperclipai/adapter-codex-local/server";
 import { environmentService } from "./environments.js";
 import { parseExecutionPolicyBootstrapEnv } from "./execution-policy-bootstrap.js";
 import { environmentRuntimeService } from "./environment-runtime.js";
@@ -3424,6 +3424,8 @@ export async function resolveExecutionRunAdapterConfig(input: {
    * last — any actor able to create or patch the issue could otherwise flip it.
    */
   redactionCanary?: boolean;
+  /** Driver of the selected execution environment, when the caller knows it. */
+  environmentDriver?: string | null;
   requiredScopedEnvBinding?: {
     keys: string[];
     consumerScopes: Array<"agent" | "project">;
@@ -3691,12 +3693,17 @@ export async function resolveExecutionRunAdapterConfig(input: {
   // resolution so a per-agent OPENAI_API_KEY (plain or resolved secret) counts
   // as satisfying the credential. It shares the exact readiness predicate the
   // adapter uses at execute time, so the two cannot drift.
-  // An agent that opted into the remote user's own Codex home authenticates with
-  // that user's login, which this process cannot see. The adapter still checks
-  // its own home at execute time for local runs.
+  // An SSH run in the remote user's own Codex home authenticates with that
+  // user's login, which this process cannot see. Same predicate as the adapter.
   if (
     (input.adapterType ?? null) === "codex_local" &&
-    String(parseObject(resolvedConfig.env).PAPERCLIP_CODEX_USE_HOST_HOME ?? "").trim().toLowerCase() !== "true"
+    !(
+      input.environmentDriver === "ssh" &&
+      resolveUseHostCodexHome(
+        parseObject(resolvedConfig.env).PAPERCLIP_CODEX_USE_HOST_HOME,
+        process.env.PAPERCLIP_CODEX_USE_HOST_HOME,
+      )
+    )
   ) {
     const resolvedEnv = parseObject(resolvedConfig.env);
     const readiness = await evaluateCodexCredentialReadiness({
@@ -39388,6 +39395,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       issueId,
       heartbeatRunId: run.id,
       environmentId: selectedEnvironmentForConfig?.id ?? null,
+      environmentDriver: selectedEnvironmentForConfig?.driver ?? null,
       environmentEnv: selectedEnvironmentForConfig?.envVars ?? null,
       projectId: projectContext?.id ?? null,
       routineId: routineEnvContext.routineId,
