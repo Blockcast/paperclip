@@ -89,6 +89,10 @@ const COMMAND_TEXT_FLAGS = new Set(["--comment", "--description", "--desc"]);
  *  tenant-specific text fields can all reach a public GitHub endpoint. */
 const FIELD_FLAGS = new Set(["--raw-field", "--field"]);
 
+/** The `export NAME : ` part of a dotenv line. Never spans lines, so line numbers hold.
+ *  `://` is left alone, and `\r` is not leading space: `^` matches after it, so that is quadratic. */
+const DOTENV_BINDING = /^(?:[^\S\n\r\u2028\u2029]|\x85)*(?:export(?:[^\S\n]|\x85)+)?([A-Za-z0-9_.]+)(?:[^\S\n]|\x85)*(?:=|:(?!\/\/))(?:[^\S\n]|\x85)*/gm;
+
 /** Long flags that consume the next argv element when no `=` is attached. */
 const LONG_VALUE_FLAGS = new Set([
   ...INLINE_TEXT_FLAGS,
@@ -522,7 +526,7 @@ export interface GitHubCliScrubResult {
  */
 export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
   const parsed = parseGitHubCliArgv(argv);
-  const { command, flags } = parsed;
+  const { command, flags, help } = parsed;
   // `gh workflow run --json` reads the workflow inputs from stdin.
   if (command.join(" ") === "workflow run" && argv.some((arg) => /^--json(=|$)/.test(arg))) return true;
   if (gistUploads(parsed).includes("-") && !parsed.help) return true;
@@ -691,7 +695,8 @@ export function scrubGitHubCliInvocation(
     } else if (isVariableSet && name === "--env-file" && value && value !== "-") {
       // Reading a pipe would leave `gh` nothing.
       if (io.isRegularFile?.(value) === false) throw new GitHubCliInputRefusal(`${value}: env files must be regular files`);
-      checkContentFile("env file", value, io, refuse);
+      // `gh` reads it as dotenv, where `export NAME : value` stores what `NAME=value` does.
+      checkContentFile("env file", value, io, refuse, (text) => text.replace(DOTENV_BINDING, "$1="));
     } else if (FIELD_FLAGS.has(name)) {
       const rewritten = scrubField(value, name === "--field", io, record, refuse);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
@@ -815,11 +820,14 @@ function checkContentFile(
   path: string,
   io: GitHubCliScrubIo,
   refuse: (refusal: GitHubCliContentRefusal) => void,
+  alsoAs?: (contents: string) => string,
 ): string {
   const contents = io.readText(path);
-  const scrubbed = scrubFileText(contents);
-  if (scrubbed.redacted) {
-    refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
+  for (const text of alsoAs ? [contents, alsoAs(contents)] : [contents]) {
+    const scrubbed = scrubFileText(text);
+    if (!scrubbed.redacted) continue;
+    refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, text) });
+    break;
   }
   return contents;
 }

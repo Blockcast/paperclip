@@ -685,7 +685,7 @@ describe("scrubGitHubCliInvocation", () => {
   });
 });
 
-// `node` rejects `--env-file -` before the runtime starts, but the publish broker passes argv without it.
+// `gh` reads stdin for `variable set --env-file -`.
 it.each(["--env-file=-", "--env-file -"])("reads `variable set %s` as stdin", (flag) => {
   expect(hasGitHubCliStdinTextFile(["variable", "set", ...flag.split(" ")])).toBe(true);
 });
