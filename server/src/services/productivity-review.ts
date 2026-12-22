@@ -2602,6 +2602,13 @@ const NO_CONDUCT_CANCELLED_RUN_ERROR_CODES = new Set([
   "external_wait_yield",
 ]);
 
+function isNoConductCancelledRun(run: Pick<HeartbeatRunRow, "status" | "startedAt" | "errorCode">): boolean {
+  return (
+    run.status === "cancelled" &&
+    (!run.startedAt || NO_CONDUCT_CANCELLED_RUN_ERROR_CODES.has(run.errorCode ?? ""))
+  );
+}
+
 // True when no adapter container was ever created for this run, so nothing
 // capable of writing a comment ever existed (BLO-23096: `preferred_workspace_
 // unrealizable` / `adapter_failed` pre-adapter setup failures, observed at
@@ -5513,9 +5520,9 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // ages out of `isProgressPullRequest` once it stops moving, and the trigger
     // fires again.
     //
-    // `runtimeFailureStreak === 0` is implied today by the all-`advanced` arm
-    // (`isInfraFailureRun` requires `livenessState === "failed"`), so no fixture
-    // can isolate it; it stays so the guard survives a change to that predicate.
+    // The infra arm is `runtimeFailureStreak === 0` looking past no-conduct
+    // cancels: the liveness backfill stamps those `failed`, which would otherwise
+    // read as a runtime failure.
     //
     // Folded into the boolean BEFORE `choosePrimaryTrigger`, never applied as a
     // post-hoc `return null` on `trigger === "high_churn"`: `high_churn`
@@ -5533,22 +5540,19 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // all-`advanced` test too. At least one run must still be `advanced`, so
     // an all-cancelled sample does not suppress.
     //
-    // BLO-61946: liveness null alone only means "not yet classified", which an
-    // operator or watchdog kill of a running run also writes. So a cancelled run
-    // is exempt only if it never started or its code is in
+    // BLO-61946: an operator or watchdog kill of a running run is a `cancelled`
+    // run too. So it is exempt only if it never started or its code is in
     // `NO_CONDUCT_CANCELLED_RUN_ERROR_CODES`.
+    // BLO-64258: liveness is null until the backfill stamps a cancel `failed`.
     const turnExecutingRuns = latestRuns.filter(
       (run) =>
         !isZeroTurnRun(run) &&
-        !(
-          run.status === "cancelled" &&
-          run.livenessState == null &&
-          (!run.startedAt || NO_CONDUCT_CANCELLED_RUN_ERROR_CODES.has(run.errorCode ?? ""))
-        ),
+        !(isNoConductCancelledRun(run) && (run.livenessState == null || run.livenessState === "failed")),
     );
+    const newestConductRun = infraCandidateRuns.find((run) => !isNoConductCancelledRun(run));
     const progressBurst =
       isProgressPullRequest(latestPullRequest) &&
-      runtimeFailureStreak === 0 &&
+      !(newestConductRun && isInfraFailureRun(newestConductRun)) &&
       noCommentStreak === 0 &&
       turnExecutingRuns.length > 0 &&
       turnExecutingRuns.every((run) => run.livenessState === "advanced");
