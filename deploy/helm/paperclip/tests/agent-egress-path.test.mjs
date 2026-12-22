@@ -716,6 +716,20 @@ test("the chart's image wrapper directory is the one the Dockerfiles install int
   // the post-bootstrap shell (`PATH precedence`, executed under /bin/sh). The
   // second layer exists because the first one passed for both adapters while
   // runtime-pin.ts re-prepended the agent-writable runtime root after it.
+  // codex_k8s is a workspace package with no runtime bootstrap, so there is no
+  // second PATH writer: it declares the directory in preflight.ts.
+  const codexSource = (file) =>
+    fs.readFileSync(path.join(repoRoot, "server/src/adapters/codex-k8s", file), "utf8");
+  assert.ok(
+    codexSource("preflight.ts").includes(`export const IMAGE_WRAPPER_BIN_DIR = "${IMAGE_WRAPPER_BIN}";`),
+    "the codex-k8s adapter must prepend the same directory the chart names",
+  );
+  assert.match(
+    codexSource("job-manifest.ts"),
+    /import \{[^}]*\bIMAGE_WRAPPER_BIN_DIR\b[^}]*\} from "\.\/preflight\.js";/,
+    "codex-k8s/job-manifest.ts must take the wrapper directory from preflight.ts",
+  );
+
   for (const adapter of [
     "paperclip-adapter-claude-k8s",
     "paperclip-adapter-opencode-k8s",

@@ -1,4 +1,6 @@
 export { execute, ensureCodexSkillsInjected } from "./execute.js";
+export { buildCodexExecArgs } from "./codex-args.js";
+export { prepareCodexRuntimeConfig } from "./runtime-config.js";
 export {
   resolveCodexAuthPrecedence,
   CODEX_SANDBOX_AUTH_PRECEDENCE_WARNING,
@@ -23,7 +25,14 @@ export {
 } from "./codex-home.js";
 export { listCodexSkills, syncCodexSkills } from "./skills.js";
 export { testEnvironment } from "./test.js";
-export { parseCodexJsonl, isCodexProviderQuotaError, isCodexTransientUpstreamError, isCodexUnknownSessionError } from "./parse.js";
+export {
+  parseCodexJsonl,
+  isCodexProviderQuotaError,
+  isCodexTransientUpstreamError,
+  isCodexUnknownSessionError,
+  classifyCodexAuthRefreshFailure,
+  extractCodexRetryNotBefore,
+} from "./parse.js";
 export {
   getQuotaWindows,
   readCodexAuthInfo,

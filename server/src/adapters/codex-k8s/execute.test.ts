@@ -1,0 +1,159 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
+
+const api = vi.hoisted(() => ({
+  calls: [] as string[],
+  batch: {
+    listNamespacedJob: vi.fn(),
+    createNamespacedJob: vi.fn(),
+    readNamespacedJob: vi.fn(),
+    deleteNamespacedJob: vi.fn(),
+  },
+  core: {
+    createNamespacedSecret: vi.fn(),
+    deleteNamespacedSecret: vi.fn(),
+    patchNamespacedSecret: vi.fn(),
+    listNamespacedSecret: vi.fn(),
+    listNamespacedPod: vi.fn(),
+  },
+  log: vi.fn(),
+}));
+
+vi.mock("./k8s-client.js", () => ({
+  getSelfPodInfo: async () => ({
+    namespace: "paperclip",
+    image: "paperclip:latest",
+    imagePullSecrets: [],
+    nodeSelector: {},
+    tolerations: [],
+    inheritedEnv: {},
+    inheritedEnvValueFrom: [{ name: "OPENAI_API_KEY", valueFrom: { secretKeyRef: { name: "org", key: "token" } } }],
+    inheritedEnvFrom: [],
+    pvcClaimName: "paperclip-data",
+    dnsConfig: undefined,
+    secretVolumes: [],
+  }),
+  getBatchApi: () => api.batch,
+  getCoreApi: () => api.core,
+  getLogApi: () => ({ log: api.log }),
+}));
+
+import { execute } from "./execute.js";
+
+const output = [
+  { type: "thread.started", thread_id: "thread-1" },
+  { type: "item.completed", item: { type: "agent_message", text: "done" } },
+  { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } },
+].map((event) => JSON.stringify(event)).join("\n") + "\n";
+
+function context(overrides: Record<string, unknown> = {}): AdapterExecutionContext {
+  return {
+    runId: "run-1",
+    agent: { id: "agent-1", companyId: "co-1", name: "A", adapterType: "codex_k8s", adapterConfig: {} },
+    runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+    config: { model: "gpt-6-luna", paperclipRuntimeSkills: [] },
+    context: { paperclipWorkspace: { cwd: "/paperclip/ws" } },
+    authToken: "run-jwt",
+    onLog: async () => {},
+    onExternalRuntimeLaunched: async () => {},
+    ...overrides,
+  } as unknown as AdapterExecutionContext;
+}
+
+const secretNames = (mock: typeof api.core.createNamespacedSecret) =>
+  mock.mock.calls.map(([request]) => request.body?.metadata?.name ?? request.name).sort();
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.calls.length = 0;
+  api.batch.listNamespacedJob.mockResolvedValue({ items: [] });
+  api.batch.createNamespacedJob.mockImplementation(async ({ body }) => {
+    api.calls.push("job");
+    return { ...body, metadata: { ...body.metadata, uid: "job-uid" } };
+  });
+  api.batch.readNamespacedJob.mockResolvedValue({ status: { conditions: [{ type: "Complete", status: "True" }] } });
+  api.batch.deleteNamespacedJob.mockResolvedValue({});
+  api.core.createNamespacedSecret.mockImplementation(async () => {
+    api.calls.push("secret");
+    return {};
+  });
+  api.core.deleteNamespacedSecret.mockResolvedValue({});
+  api.core.patchNamespacedSecret.mockResolvedValue({});
+  api.core.listNamespacedSecret.mockResolvedValue({ items: [] });
+  api.core.listNamespacedPod.mockResolvedValue({
+    items: [{
+      metadata: { name: "pod-1" },
+      spec: { nodeName: "n" },
+      status: { phase: "Succeeded", containerStatuses: [{ name: "codex", state: { terminated: { exitCode: 0 } } }] },
+    }],
+  });
+  api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
+    stream.end(output);
+    return new AbortController();
+  });
+});
+
+describe("codex_k8s execute", () => {
+  it("stages Secrets before the Job, owns them by it, and removes everything afterwards", async () => {
+    const result = await execute(context());
+
+    expect(result).toMatchObject({ exitCode: 0, errorMessage: null, sessionId: "thread-1", summary: "done", provider: "openai" });
+    expect(api.calls).toEqual(["secret", "secret", "job"]);
+    const created = secretNames(api.core.createNamespacedSecret);
+    expect(created.map((name) => name.replace(/^.*-(env|codex)$/, "$1"))).toEqual(["codex", "env"]);
+    const env = api.core.createNamespacedSecret.mock.calls.map(([r]) => r.body).find((b) => b.metadata.name.endsWith("-env"));
+    expect(env.stringData.PAPERCLIP_API_KEY).toBe("run-jwt");
+    expect(JSON.stringify(api.batch.createNamespacedJob.mock.calls[0]![0])).not.toContain("run-jwt");
+    expect(secretNames(api.core.patchNamespacedSecret)).toEqual(created);
+    expect(secretNames(api.core.deleteNamespacedSecret)).toEqual(created);
+    expect(api.batch.deleteNamespacedJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates no Job and deletes staged Secrets when a Secret fails", async () => {
+    api.core.createNamespacedSecret.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("forbidden"));
+    const result = await execute(context());
+    expect(result.errorCode).toBe("k8s_job_create_failed");
+    expect(api.batch.createNamespacedJob).not.toHaveBeenCalled();
+    expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes the Secrets when the Job cannot be created", async () => {
+    api.batch.createNamespacedJob.mockRejectedValueOnce(new Error("quota"));
+    const result = await execute(context());
+    expect(result.errorCode).toBe("k8s_job_create_failed");
+    expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it("tears the Job down when the host does not acknowledge the launch", async () => {
+    const result = await execute(context({ onExternalRuntimeLaunched: undefined }));
+    expect(result.errorCode).toBe("k8s_job_identity_unacknowledged");
+    expect(api.batch.deleteNamespacedJob).toHaveBeenCalledTimes(1);
+    expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed when the concurrency guard cannot list Jobs", async () => {
+    api.batch.listNamespacedJob.mockRejectedValue(new Error("down"));
+    const result = await execute(context());
+    expect(result.errorCode).toBe("k8s_concurrency_guard_unreachable");
+    expect(api.core.createNamespacedSecret).not.toHaveBeenCalled();
+  });
+
+  it("keeps a retained Job but never its Secrets", async () => {
+    await execute(context({ config: { retainJobs: true, paperclipRuntimeSkills: [] } }));
+    expect(api.batch.deleteNamespacedJob).not.toHaveBeenCalled();
+    expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it("reattaches to its own Job after a restart and still deletes that Job's Secrets", async () => {
+    await execute(context());
+    const job = api.batch.createNamespacedJob.mock.calls[0]![0].body;
+    vi.clearAllMocks();
+    api.batch.listNamespacedJob.mockResolvedValue({ items: [{ ...job, metadata: { ...job.metadata, uid: "job-uid" } }] });
+
+    const result = await execute(context({ externalRuntime: { jobName: job.metadata.name, jobUid: "job-uid" } }));
+
+    expect(result.summary).toBe("done");
+    expect(api.batch.createNamespacedJob).not.toHaveBeenCalled();
+    expect(secretNames(api.core.deleteNamespacedSecret)).toEqual([`${job.metadata.name}-codex`, `${job.metadata.name}-env`]);
+  });
+});

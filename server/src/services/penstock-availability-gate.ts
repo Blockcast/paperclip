@@ -436,6 +436,7 @@ export function mapAdapterToPenstockProvider(
   adapterConfig?: unknown,
 ): PenstockProvider | null {
   if (adapterType === "claude_k8s") return "anthropic";
+  if (adapterType === "codex_k8s") return "codex";
   if (adapterType === "opencode_k8s") {
     const config = asRecord(adapterConfig);
     const envProvider = readConfigEnvString(asRecord(config?.env), "PENSTOCK_PROVIDER")?.toLowerCase();

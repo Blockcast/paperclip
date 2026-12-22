@@ -27,5 +27,6 @@ export function mapAdapterToCcrotateTarget(adapterType: string): CcrotateTarget 
   if (adapterType === "claude_k8s") return "claude";
   if (adapterType === "codex_local") return "codex";
   if (adapterType === "opencode_k8s") return "codex";
+  if (adapterType === "codex_k8s") return "codex";
   return null;
 }

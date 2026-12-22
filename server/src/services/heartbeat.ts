@@ -6915,7 +6915,7 @@ function readNonEmptyString(value: unknown): string | null {
 // workspace, so both need the shared docs their AGENTS.md tells them to read to exist
 // on disk before the pod starts. Scoping this to opencode_k8s left every claude_k8s
 // agent reading whatever `docs/<name>.md` happened to be in the project repo.
-const SHARED_DOC_MATERIALIZING_ADAPTER_TYPES = new Set(["claude_k8s", "opencode_k8s"]);
+const SHARED_DOC_MATERIALIZING_ADAPTER_TYPES = new Set(["claude_k8s", "opencode_k8s", "codex_k8s"]);
 
 /**
  * What the pod bootstrap needs in order to carry the materialized shared docs across
@@ -7293,7 +7293,7 @@ function createAdapterRuntimeMcpAccess(
   });
 }
 
-const MANAGED_MCP_LOCAL_ADAPTERS = new Set(["codex_local"]);
+const MANAGED_MCP_LOCAL_ADAPTERS = new Set(["codex_local", "codex_k8s"]);
 
 function adapterSupportsManagedMcpConfig(adapterType: string): boolean {
   return MANAGED_MCP_LOCAL_ADAPTERS.has(adapterType);
@@ -8284,7 +8284,7 @@ export function resolveRuntimeSessionParamsForWorkspace(input: {
 }
 
 function isK8sAdapter(adapterType: string | null | undefined) {
-  return adapterType === "claude_k8s" || adapterType === "opencode_k8s";
+  return adapterType === "claude_k8s" || adapterType === "opencode_k8s" || adapterType === "codex_k8s";
 }
 
 function readK8sIsolationKeyFromContext(context: Record<string, unknown> | null | undefined) {
@@ -41564,7 +41564,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
                 },
-                stageRuntimePrompt: (agent.adapterType === "opencode_k8s" || agent.adapterType === "claude_k8s") && authToken
+                stageRuntimePrompt: isK8sAdapter(agent.adapterType) && authToken
                   ? (prompt) => persistRuntimePrompt(db, {
                       runId: run.id,
                       companyId: agent.companyId,
@@ -50220,7 +50220,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       };
 
       const opencodeK8sAgentIds = allAgents
-        .filter((agent) => agent.adapterType === "opencode_k8s")
+        .filter((agent) => agent.adapterType === "opencode_k8s" || agent.adapterType === "codex_k8s")
         .map((agent) => agent.id);
       const assignedLiveWorkAgentIds = new Set<string>();
       if (opencodeK8sAgentIds.length > 0) {
@@ -50515,7 +50515,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
         }
 
-        if (agent.adapterType === "opencode_k8s" && !assignedLiveWorkAgentIds.has(agent.id)) {
+        if ((agent.adapterType === "opencode_k8s" || agent.adapterType === "codex_k8s") && !assignedLiveWorkAgentIds.has(agent.id)) {
           await writeNoInFlightWorkSkip(agent);
           recordHeartbeatTimerSchedulerExclusion("no_in_flight_work");
           logger.info(

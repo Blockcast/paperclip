@@ -1425,7 +1425,7 @@ export function CompanySettings() {
                             }))}
                         />
                       </Field>
-                      <Field label="OpenAI accounts" hint="Used by opencode_k8s adapters. Passed as `ccrotate next --target codex --accounts <csv>`.">
+                      <Field label="OpenAI accounts" hint="Used by opencode_k8s adapters (codex_k8s does not read it). Passed as `ccrotate next --target codex --accounts <csv>`.">
                         <select
                           aria-label="OpenAI pool kind"
                           className="mb-2 w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-xs outline-none"
