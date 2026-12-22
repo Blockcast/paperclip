@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -52,6 +52,21 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
   ])("upload settles with a failure when ssh %s", async (_name, script, message) => {
     await fakeBin("ssh", script);
     await expect(syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })).rejects.toThrow(message);
+  });
+
+  it("fails when another child's exit reaps ssh before its EPIPE is raised", async () => {
+    await fakeBin("ssh", "sleep 0.2; exit 0");
+    const result = expect(
+      runSshCommand(spec, "cat", { stdin: "x".repeat(8 * 1024 * 1024) }),
+    ).rejects.toThrow(/not fully delivered/);
+    // libuv reaps children last in a poll batch. Stalling in another child's output
+    // handler until ssh has exited gets ssh reaped before its EPIPE is polled.
+    const stall = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    setTimeout(() => {
+      spawn("echo", ["x"]).stdout.once("data", () => stall(400));
+      stall(50);
+    }, 20);
+    await result;
   });
 
   it.each([
