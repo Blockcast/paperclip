@@ -99,12 +99,16 @@ describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox
     expect(git(local, "log", "--pretty=%s")).toContain("local only");
   });
 
-  it("fetches the starting commit back when the host lost it during the run", async () => {
+  it.each([
+    ["is still shallow", false],
+    ["has unshallowed", true],
+  ])("fetches the starting commit back when the host lost it and the sandbox %s", async (_, unshallow) => {
     const { local, remote, prepared } = await deepenedSandbox((dir) => {
       git(path.join(dir, "..", "source"), "commit", "--allow-empty", "-m", "later");
       git(dir, "pull", "--ff-only");
     });
     const base = git(local, "rev-parse", "HEAD");
+    if (unshallow) git(remote, "fetch", "--unshallow", pathToFileURL(path.join(local, "..", "source")).href, "main");
     git(remote, "commit", "--allow-empty", "-m", "from sandbox");
     git(local, "reset", "--hard", "HEAD~1");
     git(local, "update-ref", "-d", "ORIG_HEAD");
