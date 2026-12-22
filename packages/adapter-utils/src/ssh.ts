@@ -1233,7 +1233,7 @@ async function streamSshToLocalFile(input: {
       sink.end(() => {
         if (settled) return;
         settled = true;
-        if ((code ?? 0) !== 0) {
+        if (code !== 0) {
           reject(new Error(sshStderr.trim() || `ssh exited with code ${code ?? -1}`));
           return;
         }
@@ -1869,7 +1869,12 @@ export async function syncDirectoryToSsh(input: {
       return next.length > STDERR_CAP_BYTES ? next.slice(0, STDERR_CAP_BYTES) : next;
     };
     ssh.stdin?.on("error", () => {}); // EPIPE: the close handlers report the failure
-    tar.stdout?.pipe(ssh.stdin ?? null);
+    if (progress) {
+      progress.counter.on("error", fail);
+      tar.stdout?.pipe(progress.counter).pipe(ssh.stdin ?? null);
+    } else {
+      tar.stdout?.pipe(ssh.stdin ?? null);
+    }
     tar.stderr?.on("data", (chunk) => {
       tarStderr = appendCapped(tarStderr, chunk);
     });
@@ -1887,8 +1892,14 @@ export async function syncDirectoryToSsh(input: {
     });
     ssh.on("close", (code) => {
       // Without a consumer the pipe stays paused and tar never exits (BLO-58597).
-      tar.kill("SIGTERM");
-      tar.stdout?.destroy();
+      // After a clean ssh exit, drain instead of killing, so a late tar failure still counts.
+      if (code === 0) {
+        tar.stdout?.unpipe();
+        tar.stdout?.resume();
+      } else {
+        tar.kill("SIGTERM");
+        tar.stdout?.destroy();
+      }
       sshExited = true;
       sshExitCode = code ?? -1;
       maybeFinish();
@@ -1961,7 +1972,9 @@ export async function syncDirectoryFromSsh(input: {
         if (settled || !sshExited || !tarExited) return;
         settled = true;
         if ((sshExitCode ?? 0) !== 0) {
-          reject(new Error(sshStderr.trim() || `ssh exited with code ${sshExitCode ?? -1}`));
+          // A failing tar gets ssh killed, so tar's reason must survive ssh's exit code.
+          const sshReason = sshStderr.trim() || `ssh exited with code ${sshExitCode}`;
+          reject(new Error([tarExitCode !== 0 ? tarStderr.trim() : "", sshReason].filter(Boolean).join("\n")));
           return;
         }
         if ((tarExitCode ?? 0) !== 0) {

@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { syncDirectoryFromSsh, syncDirectoryToSsh } from "./ssh.js";
+import { restoreWorkspaceFromSshExecution, syncDirectoryFromSsh, syncDirectoryToSsh } from "./ssh.js";
 
 // A fake `ssh` on PATH that dies mid-transfer; no sshd needed (BLO-58597).
 describe.skipIf(process.platform === "win32")("ssh directory sync when one side dies", () => {
@@ -48,11 +49,36 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
     await expect(syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })).rejects.toThrow(message);
   });
 
-  it("restore settles with tar's failure when tar dies first", async () => {
-    await fakeBin("ssh", "exec yes");
+  it("upload reports a tar failure that arrives after ssh already succeeded", async () => {
+    await fakeBin("ssh", "cat >/dev/null");
+    await fakeBin("tar", "printf x; exec 1>&-; sleep 0.5; echo 'tar: late' >&2; exit 2");
+    await expect(syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })).rejects.toThrow("tar: late");
+  });
+
+  it("upload reports intermediate progress", async () => {
+    await fakeBin("ssh", "cat >/dev/null");
+    const lines: string[] = [];
+    await syncDirectoryToSsh({ spec, localDir, remoteDir: "/r", onProgress: (line) => void lines.push(line) });
+    expect(lines.length).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ["dies by signal", "exec yes"],
+    ["traps TERM and exits 255", "trap 'kill $!; exit 255' TERM; yes & wait"],
+  ])("restore keeps tar's reason when tar dies first and ssh %s", async (_name, script) => {
+    await fakeBin("ssh", script);
     await fakeBin("tar", "head -c 1024 >/dev/null; echo 'tar: boom' >&2; exit 2");
     await expect(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })).rejects.toThrow("tar: boom");
     expect(await readdir(localDir)).toEqual(["big.bin"]);
+  });
+
+  it("git history export fails when ssh is killed", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", localDir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args]);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    await fakeBin("ssh", "kill -9 $$");
+    await expect(restoreWorkspaceFromSshExecution({ spec, localDir })).rejects.toThrow(/code -1/);
   });
 
   it("restore leaves the workspace alone when ssh is killed after a readable archive", async () => {
