@@ -169,6 +169,14 @@ function readCause(error: Error): unknown {
   }
 }
 
+function isBrokenPipeWrite(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    readErrorField(() => (error as NodeJS.ErrnoException).code) === "EPIPE" &&
+    readErrorField(() => (error as NodeJS.ErrnoException).syscall) === "write"
+  );
+}
+
 /** One-line stderr rendering; the structured record goes to pino separately. */
 function renderBreadcrumb(kind: CrashKind, chain: SerializedError[]): string {
   const head = chain[0];
@@ -202,6 +210,16 @@ export function installProcessCrashGuard(options: InstallCrashGuardOptions): Pro
   let resolveCrashExit: (() => void) | null = null;
 
   const handle = (kind: CrashKind, error: unknown): void => {
+    // A `.pipe()` or bare write into a departed peer: Node has already destroyed
+    // that stream, so the worker is not corrupted and must not die (BLO-58597).
+    if (kind === "uncaughtException" && isBrokenPipeWrite(error)) {
+      try {
+        logger.error({ kind, causeChain: serializeCauseChain(error) }, "Unhandled write EPIPE — worker continuing");
+      } catch {
+        /* a broken logger must not turn this back into a crash */
+      }
+      return;
+    }
     if (handling) {
       try {
         writeShutdownBreadcrumb(`crash-guard re-entered during ${kind}; exiting immediately`);
