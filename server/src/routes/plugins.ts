@@ -649,7 +649,9 @@ export async function refreshRagHealthBuckets(
   cacheKey: string,
 ): Promise<void> {
   const entry = ragHealthBucketCache.get(cacheKey);
-  if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return;
+  // One aggregation per company at a time, whatever windows are requested.
+  if ([...ragHealthBucketCache].some(([k, e]) => e.loading && k.startsWith(`${companyId}:`))) return;
+  if (Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return;
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
   // Snapshot time = when the reads began, so an hour in flight at start is never judged complete.
   const startedAt = Date.now();
@@ -1285,12 +1287,14 @@ export function pluginRoutes(
     assertCompanyAccess(req, companyId);
 
     const rawDays = req.query.days;
-    const days = rawDays === undefined
+    const requestedDays = rawDays === undefined
       ? DEFAULT_RAG_HEALTH_WINDOW_DAYS
       : Number(rawDays);
-    if (!Number.isFinite(days) || days <= 0 || days > 90) {
+    if (!Number.isFinite(requestedDays) || requestedDays <= 0 || requestedDays > 90) {
       throw badRequest("days must be a number between 1 and 90");
     }
+    // Whole days only, so a company has at most 90 cache entries.
+    const days = Math.ceil(requestedDays);
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     const checkedAt = new Date().toISOString();
@@ -1331,6 +1335,8 @@ export function pluginRoutes(
         updatedAt: plugin.updatedAt.toISOString(),
       })),
       gbrainContextBuckets,
+      // When the bucket and hourly data were read; it can be far older than checkedAt if refreshes fail.
+      snapshotAt: cached?.ts ? new Date(cached.ts).toISOString() : null,
       // Check 3b. zeroSuccessHours excludes the in-flight partial hour (BLO-37478).
       // zeroCoverageHours: runs>0 with no gbrain-context rows (prefetch never ran).
       // zeroSuccessHours: rows>0 but none ok/empty/island.

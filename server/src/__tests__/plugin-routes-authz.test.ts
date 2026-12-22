@@ -382,15 +382,45 @@ describe.sequential("plugin install and upgrade authz", () => {
       const read = async () => (await request(app).get("/api/plugins/rag-health")).body;
 
       expect((await read()).gbrainContextBuckets).toBeNull();
-      expect((await read()).gbrainContextBuckets).toBeNull();
+      expect(await read()).toMatchObject({ gbrainContextBuckets: null, snapshotAt: null });
       expect(transaction).toHaveBeenCalledTimes(1);
 
       vi.setSystemTime(t0 + 5 * 60 * 1000);
       await read();
       expect(transaction).toHaveBeenCalledTimes(2);
+
+      // A failed refresh keeps serving old data, dated by when it was read, not by this request.
+      ragHealthBucketCache.set(`${companyA}:7`, { result: [], ts: t0 - 60 * 60 * 1000, loading: false });
+      await read();
+      expect(await read()).toMatchObject({
+        gbrainContextBuckets: [],
+        snapshotAt: "2025-12-31T23:00:00.000Z",
+        checkedAt: "2026-01-01T00:05:00.000Z",
+      });
+      expect(transaction).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
+  }, 20_000);
+
+  it("bounds RAG health cache entries and aggregations per company across days values", async () => {
+    const transaction = vi.fn(() => new Promise<never>(() => {}));
+    const select = () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) });
+    const { app } = await createApp(agentActor(), {}, { db: { select, transaction } });
+    const windowDays = async (days: string) =>
+      (await request(app).get(`/api/plugins/rag-health?days=${days}`)).body.windowDays;
+
+    expect(await windowDays("1.2")).toBe(2);
+    expect(await windowDays("1.7")).toBe(2);
+    expect(await windowDays("14")).toBe(14);
+    expect(await windowDays("0.001")).toBe(1);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect([...ragHealthBucketCache.keys()]).toEqual([`${companyA}:2`]);
+
+    // Another company is not held up by this one.
+    void refreshRagHealthBuckets({ transaction } as any, companyB, new Date(), `${companyB}:7`);
+    expect(transaction).toHaveBeenCalledTimes(2);
   }, 20_000);
 
   it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
