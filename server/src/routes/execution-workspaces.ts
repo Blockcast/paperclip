@@ -330,8 +330,8 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
         serviceIndex: selectedServiceIndex,
       },
       run: async () => {
-        const ensureWorkspaceAvailable = async () =>
-          await ensurePersistedExecutionWorkspaceAvailable({
+        const ensureWorkspaceAvailable = async () => {
+          const available = await ensurePersistedExecutionWorkspaceAvailable({
             base: {
               baseCwd: projectWorkspace?.cwd ?? workspaceCwd,
               source: existing.mode === "shared_workspace" ? "project_primary" : "task_session",
@@ -373,6 +373,12 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             },
             recorder,
           });
+          // A recorded `HEAD` recreated from a detected ref must be stored as that ref, as a heartbeat does.
+          if (existing.baseRef === "HEAD" && available?.repoRef && available.repoRef !== "HEAD") {
+            await svc.update(existing.id, { baseRef: available.repoRef });
+          }
+          return available;
+        };
 
         if (action === "run") {
           if (!workspaceCommand || workspaceCommand.kind !== "job") {

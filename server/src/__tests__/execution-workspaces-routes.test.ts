@@ -28,6 +28,15 @@ const mockAccessService = vi.hoisted(() => ({
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn(async () => undefined));
 
+const mockEnsureWorkspace = vi.hoisted(() => vi.fn());
+const mockRunJob = vi.hoisted(() => vi.fn(async () => null));
+
+vi.mock("../services/workspace-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/workspace-runtime.js")>()),
+  ensurePersistedExecutionWorkspaceAvailable: mockEnsureWorkspace,
+  runWorkspaceJobForControl: mockRunJob,
+}));
+
 vi.mock("../services/index.js", () => ({
   accessService: () => mockAccessService,
   executionWorkspaceService: () => mockExecutionWorkspaceService,
@@ -437,5 +446,34 @@ describe.sequential("execution workspace routes", () => {
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockExecutionWorkspaceService.update).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["HEAD", "origin/trunk", [["workspace-1", { baseRef: "origin/trunk" }]]],
+    ["HEAD", "HEAD", []],
+    ["origin/main", "origin/main", []],
+  ])("stores the ref a recorded %s was recreated from (%s)", async (baseRef, repoRef, updates) => {
+    mockExecutionWorkspaceService.getById.mockResolvedValue({
+      id: "workspace-1",
+      companyId: "company-1",
+      name: "Alpha",
+      mode: "isolated_workspace",
+      status: "active",
+      cwd: "/tmp/workspace-1",
+      baseRef,
+      config: { workspaceRuntime: { commands: [{ id: "build", name: "build", kind: "job", command: "true" }] } },
+    });
+    mockWorkspaceOperationService.createRecorder.mockReturnValue({
+      recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
+    });
+    mockEnsureWorkspace.mockResolvedValue({ repoRef });
+
+    const res = await request(createApp())
+      .post("/api/execution-workspaces/workspace-1/runtime-commands/run")
+      .send({ workspaceCommandId: "build" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(mockRunJob).toHaveBeenCalled();
+    expect(mockExecutionWorkspaceService.update.mock.calls).toEqual(updates);
   });
 });
