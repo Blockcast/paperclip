@@ -3893,6 +3893,88 @@ describeEmbeddedPostgres("productivity review service", () => {
     );
   });
 
+  // BLO-64264: the liveness backfill stamps a never-started cancel `failed`, and with no
+  // usage and no log bytes that reads as an infra failure although nothing was attempted.
+  async function insertNeverStartedCancels(
+    seeded: Awaited<ReturnType<typeof seedAssignedIssue>>,
+    now: Date,
+    errorCode: string,
+  ) {
+    await insertRuns({
+      companyId: seeded.companyId,
+      agentId: seeded.coderId,
+      issueId: seeded.issueId,
+      count: DEFAULT_PRODUCTIVITY_REVIEW_NO_COMMENT_STREAK_RUNS,
+      now,
+      // Outside the high_churn windows' run-count bars.
+      spacingMs: 40 * 60_000,
+      status: "cancelled",
+      startedAt: null,
+      livenessState: "failed",
+      usageJson: null,
+      errorCode,
+    });
+  }
+
+  it("does not count superseded never-started cancels as runtime failures (BLO-64264)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertNeverStartedCancels(seeded, now, "duplicate_dispatch_suppressed");
+
+    const result = await productivityReviewService(db).reconcileProductivityReviews({
+      now,
+      companyId: seeded.companyId,
+    });
+
+    expect(result.created).toBe(0);
+  });
+
+  it("still sees an infra-failure streak interleaved with superseded cancels (BLO-64264)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertNeverStartedCancels(seeded, now, "duplicate_dispatch_suppressed");
+    await insertRuns({
+      companyId: seeded.companyId,
+      agentId: seeded.coderId,
+      issueId: seeded.issueId,
+      count: DEFAULT_PRODUCTIVITY_REVIEW_NO_COMMENT_STREAK_RUNS,
+      now: new Date(now.getTime() - 20 * 60_000),
+      spacingMs: 40 * 60_000,
+      status: "failed",
+      livenessState: "failed",
+      usageJson: null,
+      errorCode: "job_failed",
+    });
+
+    const result = await productivityReviewService(db).reconcileProductivityReviews({
+      now,
+      companyId: seeded.companyId,
+    });
+
+    expect(result.created).toBe(1);
+    const reviews = await listProductivityReviews(seeded.companyId);
+    expect(reviews[0]?.description).toContain("Primary trigger: `runtime_failure_streak`");
+    expect(reviews[0]?.description).toContain(
+      `Runtime-failure streak (terminal, never-executed runs): ${DEFAULT_PRODUCTIVITY_REVIEW_NO_COMMENT_STREAK_RUNS}\n`,
+    );
+  });
+
+  // The exception: written when provider capacity stays down past the retry horizon.
+  it("counts capacity-exhausted never-started cancels as runtime failures (BLO-64264)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertNeverStartedCancels(seeded, now, "rate_limit_exhausted");
+
+    const result = await productivityReviewService(db).reconcileProductivityReviews({
+      now,
+      companyId: seeded.companyId,
+    });
+
+    expect(result.created).toBe(1);
+    const reviews = await listProductivityReviews(seeded.companyId);
+    expect(reviews[0]?.description).toContain("Primary trigger: `runtime_failure_streak`");
+  });
+
   // PEN-6528: `external_wait_yield` is the platform's OWN slot-release. The run
   // durably armed an external-service monitor and handed its execution slot back
   // (`yieldCurrentRunForExternalWait`, routes/issues.ts) so the wait would not hold
