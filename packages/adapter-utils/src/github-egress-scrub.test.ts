@@ -3127,3 +3127,34 @@ describe("BLO-61375: Android permission names", () => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
   });
 });
+
+// BLO-64350: a CDN delivery-service FQDN under `hostname=`.
+describe("BLO-64350: CDN delivery-service hostnames", () => {
+  // Assembled from parts: the guard refuses the contiguous literal in a pushed blob (this issue).
+  const fqdn = (service: string, zone = "public-st") => [service, zone, "cdn", "blockcast", "net"].join(".");
+  const service = "cdn." + "pz-nabil-test-opencapacity-market-caa065";
+  const host = fqdn(service);
+
+  it.each([
+    `probe_success{hostname="${host}"}`,
+    `probe_success{hostname="${fqdn(service, "public-pr")}"}`,
+    `probe_success{hostname="${fqdn("cdn." + "pz-abc-io-caa065")}"}`,
+    `hostname: ${host}`,
+    `- targets: ["${host}:443"]`,
+  ])("passes byte-exact: %s", (line) => {
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["an opaque token", `hostname="${SYNTHETIC_OPAQUE_VALUE}"`],
+    ["an opaque token as a label inside the zone", `hostname="${fqdn(SYNTHETIC_OPAQUE_VALUE)}"`],
+    ["a hex run as a label inside the zone", `hostname="${fqdn("cdn." + "9f".repeat(8) + "3a1c")}"`],
+    ["another binding name", `token="${host}"`],
+    ["another zone", `hostname="${[service, "public-st", "cdn", "example", "net"].join(".")}"`],
+    ["a tail after the zone", `hostname="${host}.${SYNTHETIC_OPAQUE_VALUE}"`],
+  ])("still refuses %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
+  });
+});
