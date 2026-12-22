@@ -416,6 +416,11 @@ export function findLiteralSensitiveEnvVarsInPodSpec(podSpec: k8s.V1PodSpec): st
   );
 }
 
+// Keys that cluster policy, cleanup and scheduling select on belong to the
+// adapter; configured labels may not set or add them.
+const RESERVED_LABEL_KEY =
+  /^(?:(?:[^/]*\.)?(?:paperclip\.io|kubernetes\.io|k8s\.io|cilium\.io|kyverno\.io|penstock\.run)\/|(?:app|job-name|controller-uid)$)/i;
+
 /**
  * Parse a config field that may be a JSON object, a plain object, or a textarea
  * with "key=value" lines (one per line). Used for nodeSelector and labels.
@@ -996,7 +1001,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   if (taskId) labels["paperclip.io/task-id"] = sanitizeLabelValue(taskId, warnLabel);
   if (runtimeSessionId) labels["paperclip.io/session-id"] = sanitizeLabelValue(runtimeSessionId, warnLabel);
   for (const [key, value] of Object.entries(extraLabels)) {
-    if (typeof value === "string") labels[key] = sanitizeLabelValue(value, warnLabel);
+    if (RESERVED_LABEL_KEY.test(key)) warnLabel(`[paperclip] Ignoring reserved Job label "${key}".\n`);
+    else if (typeof value === "string") labels[key] = sanitizeLabelValue(value, warnLabel);
   }
 
   // Volumes

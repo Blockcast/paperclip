@@ -55,8 +55,11 @@ Core fields:
 - timeoutSec, graceSec (number, optional)
 
 Kubernetes fields: serviceAccountName, namespace, image, imagePullPolicy,
-kubeconfig, resources, nodeSelector, tolerations, labels,
-ttlSecondsAfterFinished, retainJobs, enableDocker (privileged DinD sidecar).
+resources, nodeSelector, tolerations, labels, ttlSecondsAfterFinished,
+retainJobs, enableDocker (privileged DinD sidecar). Cluster credentials come
+only from the environment config; otherwise the server's in-cluster account is
+used. Labels the platform selects on (paperclip.io/, kubernetes.io/, app, and
+similar) are reserved and ignored.
 
 Model access comes from PAPERCLIP_CODEX_PROVIDERS (same JSON as codex_local),
 or OPENAI_API_KEY with optional OPENAI_BASE_URL. ChatGPT-subscription

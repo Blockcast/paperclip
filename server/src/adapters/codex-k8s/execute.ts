@@ -75,25 +75,20 @@ export function mergeEnvironmentConfig(
 }
 
 /**
- * Materialize a kubeconfig string (env-supplied content) onto disk so the
- * existing kube client builders (which take a path) can consume it. Cached
- * per content hash so repeated execute() calls with the same env config
- * don't churn temp files. Returns the path; never throws — callers fall back
- * to in-cluster auth if this returns null.
+ * Write the environment's kubeconfig to a private file for the kube client
+ * builders, which take a path. Cached per content so repeated runs don't churn
+ * temp files. Throws on failure: falling back to in-cluster auth would run the
+ * Job on a different cluster from the one the environment names.
  */
 const kubeconfigPathCache = new Map<string, string>();
-async function materializeKubeconfigContent(content: string): Promise<string | null> {
+async function materializeKubeconfigContent(content: string): Promise<string> {
   const cached = kubeconfigPathCache.get(content);
   if (cached) return cached;
-  try {
-    const dir = await mkdtemp(path.join(tmpdir(), "codex-k8s-kc-"));
-    const file = path.join(dir, "kubeconfig");
-    await fsWriteFile(file, content, { mode: 0o600 });
-    kubeconfigPathCache.set(content, file);
-    return file;
-  } catch {
-    return null;
-  }
+  const dir = await mkdtemp(path.join(tmpdir(), "codex-k8s-kc-"));
+  const file = path.join(dir, "kubeconfig");
+  await fsWriteFile(file, content, { mode: 0o600 });
+  kubeconfigPathCache.set(content, file);
+  return file;
 }
 
 /**
@@ -991,22 +986,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const budgetGateResult = await enforceBudgetCapBeforeRun(ctx);
   if (budgetGateResult) return budgetGateResult;
 
-  // kubeconfig: env config can supply either a path (legacy) or full content
-  // (k8s-env-driver). When content is supplied, materialize to a temp file.
-  // null/absent => fall through to in-cluster auth.
-  let kubeconfigPath: string | undefined;
-  const kubeconfigField = config.kubeconfig;
-  if (typeof kubeconfigField === "string" && kubeconfigField.trim().length > 0) {
-    const trimmed = kubeconfigField.trim();
-    // Heuristic: kubeconfig content begins with "apiVersion:" (YAML) or "{"
-    // (rare JSON form). Anything else is treated as a filesystem path.
-    const looksLikeContent = trimmed.startsWith("apiVersion:") || trimmed.startsWith("{");
-    if (looksLikeContent) {
-      kubeconfigPath = (await materializeKubeconfigContent(trimmed)) ?? undefined;
-    } else {
-      kubeconfigPath = trimmed;
-    }
-  }
+  // Cluster credentials come only from the environment config, which the server
+  // resolves from a secret reference. Absent => in-cluster auth.
+  const environmentKubeconfig = isK8sRemote ? asString(execTarget?.config?.kubeconfig, "").trim() : "";
+  const kubeconfigPath = environmentKubeconfig
+    ? await materializeKubeconfigContent(environmentKubeconfig)
+    : undefined;
 
   // TODO(env-config): plumb cross-namespace secret resolution when
   // effectiveConfig.secretsNamespace differs from the Job namespace. Today

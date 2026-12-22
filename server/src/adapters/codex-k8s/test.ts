@@ -188,7 +188,8 @@ export async function testEnvironment(
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
   const config = parseObject(ctx.config);
-  const kubeconfigPath = asString(config.kubeconfig, "") || undefined;
+  // In-cluster auth only: this check gets adapterConfig, not an environment.
+  const kubeconfigPath = undefined;
 
   // 1. K8s API reachable + self-pod introspection
   const apiOk = await checkApiReachable(checks, kubeconfigPath);

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 
@@ -17,6 +18,7 @@ const api = vi.hoisted(() => ({
     listNamespacedPod: vi.fn(),
   },
   log: vi.fn(),
+  kubeconfigs: [] as Array<string | undefined>,
 }));
 
 vi.mock("./k8s-client.js", () => ({
@@ -33,7 +35,10 @@ vi.mock("./k8s-client.js", () => ({
     dnsConfig: undefined,
     secretVolumes: [],
   }),
-  getBatchApi: () => api.batch,
+  getBatchApi: (kubeconfigPath?: string) => {
+    api.kubeconfigs.push(kubeconfigPath);
+    return api.batch;
+  },
   getCoreApi: () => api.core,
   getLogApi: () => ({ log: api.log }),
 }));
@@ -66,6 +71,7 @@ const secretNames = (mock: typeof api.core.createNamespacedSecret) =>
 beforeEach(() => {
   vi.clearAllMocks();
   api.calls.length = 0;
+  api.kubeconfigs.length = 0;
   api.batch.listNamespacedJob.mockResolvedValue({ items: [] });
   api.batch.createNamespacedJob.mockImplementation(async ({ body }) => {
     api.calls.push("job");
@@ -129,6 +135,29 @@ describe("codex_k8s execute", () => {
     expect(result.errorCode).toBe("k8s_job_identity_unacknowledged");
     expect(api.batch.deleteNamespacedJob).toHaveBeenCalledTimes(1);
     expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["inline content", "apiVersion: v1\nkind: Config\n"],
+    ["a path", "/etc/hosts"],
+  ])("takes cluster credentials only from the environment config (%s)", async (_label, kubeconfig) => {
+    const environment = { kind: "remote", transport: "k8s", config: { kubeconfig: null } };
+    for (const executionTarget of [undefined, environment]) {
+      await execute(context({ config: { kubeconfig, paperclipRuntimeSkills: [] }, executionTarget }));
+    }
+    expect(api.kubeconfigs.length).toBeGreaterThan(0);
+    expect(api.kubeconfigs.every((value) => value === undefined)).toBe(true);
+  });
+
+  it("uses the environment's kubeconfig, over anything in adapter config", async () => {
+    const content = "apiVersion: v1\nkind: Config\n# from-environment\n";
+    await execute(context({
+      config: { kubeconfig: "/etc/hosts", paperclipRuntimeSkills: [] },
+      executionTarget: { kind: "remote", transport: "k8s", config: { kubeconfig: content } },
+    }));
+    const used = new Set(api.kubeconfigs);
+    expect(used.size).toBe(1);
+    expect(readFileSync([...used][0]!, "utf8")).toBe(content.trim());
   });
 
   it("fails closed when the concurrency guard cannot list Jobs", async () => {

@@ -48,13 +48,6 @@ export function getConfigSchema(): AdapterConfigSchema {
         group: "Kubernetes",
       },
       {
-        key: "kubeconfig",
-        label: "Kubeconfig Path",
-        type: "text",
-        hint: "Absolute path to a kubeconfig file; defaults to in-cluster service account auth",
-        group: "Kubernetes",
-      },
-      {
         key: "resources.requests.cpu",
         label: "CPU Request",
         type: "text",

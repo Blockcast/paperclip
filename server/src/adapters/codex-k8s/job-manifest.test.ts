@@ -138,6 +138,34 @@ describe("buildJobManifest", () => {
     expect(securityContext?.fsGroupChangePolicy).toBeUndefined();
   });
 
+  it("keeps platform label keys under adapter control", () => {
+    const reserved = [
+      "paperclip.io/adapter-type",
+      "paperclip.io/agent-id",
+      "paperclip.io/session-scope",
+      "app.kubernetes.io/component",
+      "app.kubernetes.io/name",
+      "batch.kubernetes.io/job-name",
+      "cilium.io/x",
+      "app",
+      "job-name",
+    ];
+    const warnings: string[] = [];
+    const ctx = {
+      ...mockCtx,
+      config: { labels: { ...Object.fromEntries(reserved.map((key) => [key, "other"])), team: "x" } },
+      onLog: async (_stream: string, chunk: string) => void warnings.push(chunk),
+    };
+    const { job } = buildJobManifest({ ctx, selfPod: mockSelfPod, providerConfig: PROVIDER });
+    for (const labels of [job.metadata?.labels, job.spec?.template.metadata?.labels]) {
+      expect(labels?.team).toBe("x");
+      expect(labels?.["paperclip.io/adapter-type"]).toBe("codex_k8s");
+      expect(labels?.["app.kubernetes.io/component"]).toBe("agent-job");
+      expect(Object.values(labels ?? {})).not.toContain("other");
+    }
+    for (const key of reserved) expect(warnings.join("")).toContain(`"${key}"`);
+  });
+
   it("maps labels to job metadata", () => {
     const result = buildJobManifest({ providerConfig: PROVIDER, ctx: mockCtx, selfPod: mockSelfPod });
 
