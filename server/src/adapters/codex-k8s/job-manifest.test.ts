@@ -138,6 +138,62 @@ describe("buildJobManifest", () => {
     expect(securityContext?.fsGroupChangePolicy).toBeUndefined();
   });
 
+  it("lets environment labels use selector keys but not the adapter's own", () => {
+    const labels = { app: "x", "cilium.io/x": "x", "paperclip.io/agent-id": "other", "app.kubernetes.io/component": "other" };
+    const { job } = buildJobManifest({
+      ctx: { ...mockCtx, config: { labels } },
+      selfPod: mockSelfPod,
+      providerConfig: PROVIDER,
+      labelsFromEnvironment: true,
+    });
+    expect(job.metadata?.labels).toMatchObject({
+      app: "x",
+      "cilium.io/x": "x",
+      "paperclip.io/agent-id": "agent-abc",
+      "app.kubernetes.io/component": "agent-job",
+    });
+  });
+
+  it("reads the config form's flat resource keys and tolerations text", () => {
+    const tolerations = [{ key: "k", operator: "Exists" }];
+    const { job } = buildJobManifest({
+      ctx: {
+        ...mockCtx,
+        config: { "resources.limits.memory": "16Gi", "resources.requests.cpu": "2", tolerations: JSON.stringify(tolerations) },
+      },
+      selfPod: mockSelfPod,
+      providerConfig: PROVIDER,
+    });
+    const spec = job.spec!.template.spec!;
+    expect(spec.containers[0]!.resources?.limits?.memory).toBe("16Gi");
+    expect(spec.containers[0]!.resources?.requests?.cpu).toBe("2");
+    expect(spec.tolerations).toEqual(tolerations);
+    expect(() =>
+      buildJobManifest({ ctx: { ...mockCtx, config: { tolerations: "nope" } }, selfPod: mockSelfPod, providerConfig: PROVIDER }),
+    ).toThrow("tolerations");
+  });
+
+  it("reads the shared MCP baseline from the configured path, or none when empty", () => {
+    const config = () => {
+      const built = buildJobManifest({ ctx: mockCtx, selfPod: mockSelfPod, providerConfig: PROVIDER });
+      return built.codexConfigSecret.data["config.toml"]!;
+    };
+    const dir = mkdtempSync(join(tmpdir(), "codex-mcp-baseline-"));
+    const file = join(dir, "mcp.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: { seeded: { command: "node" } } }));
+    try {
+      vi.stubEnv("PAPERCLIP_SHARED_MCP_BASELINE_PATH", file);
+      expect(config()).toContain('[mcp_servers."seeded"]');
+      vi.mocked(readFileSync).mockClear();
+      vi.stubEnv("PAPERCLIP_SHARED_MCP_BASELINE_PATH", "");
+      expect(config()).not.toContain("[mcp_servers.");
+      expect(vi.mocked(readFileSync).mock.calls.map(([path]) => path)).not.toContain("/paperclip/.mcp.json");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps platform label keys under adapter control", () => {
     const reserved = [
       "paperclip.io/adapter-type",

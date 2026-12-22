@@ -28,6 +28,22 @@ describe("resolveCodexProviderConfig", () => {
     await expect(resolveCodexProviderConfig({ agent, env, podEnvNames: names })).rejects.toThrow("DATABASE_URL");
   });
 
+  it("never expands a placeholder that arrives through the agent name or JSON escapes", async () => {
+    const env = { PAPERCLIP_CODEX_PROVIDERS: providers, DATABASE_URL: "postgres://secret" };
+    const { toml } = await resolveCodexProviderConfig({
+      agent: { id: "a1", name: "x {env:DATABASE_URL}" },
+      env,
+      podEnvNames: names,
+    });
+    expect(toml).not.toContain("postgres://secret");
+    expect(toml).toContain('"agent:x env:DATABASE_URL"');
+
+    const escaped = providers.replace("https://api.penstock.run/v1", "https://x/\\u007benv:DATABASE_URL\\u007d");
+    await expect(
+      resolveCodexProviderConfig({ agent, env: { ...env, PAPERCLIP_CODEX_PROVIDERS: escaped }, podEnvNames: names }),
+    ).rejects.toThrow("DATABASE_URL");
+  });
+
   it("fails with a clear error when there is no provider or key, or the JSON is bad", async () => {
     await expect(resolveCodexProviderConfig({ agent, env: {}, podEnvNames: new Set() })).rejects.toThrow("no model provider");
     await expect(
@@ -55,6 +71,15 @@ describe("buildCodexConfigFiles", () => {
     }
     expect(data["requirements.toml"]).toContain("allow_managed_hooks_only = true");
     expect(data["requirements.toml"]).toContain('command = "/usr/local/bin/node /etc/codex/env-guard.cjs"');
+  });
+
+  it("forwards a self-named placeholder and reports the ones Codex cannot expand", () => {
+    const { data, notes } = build({
+      a: { command: "node", env: { OWN: "${OWN}", OTHER: "${OWN}" }, args: ["${PATH}"] },
+      b: { url: "https://x/${KEY}" },
+    });
+    expect(data["config.toml"]).toContain('env_vars = ["PAPERCLIP_API_KEY","PATH","OWN"]\nenv = { "OTHER" = "${OWN}" }');
+    expect(notes).toEqual([expect.stringContaining('"a"'), expect.stringContaining('"b"')]);
   });
 
   it("translates .mcp.json servers to Codex tables and forwards the Job env to stdio servers", () => {

@@ -829,6 +829,10 @@ describe("shouldUseRepoLessFallbackWorkspaceSource", () => {
       shouldUseRepoLessFallbackWorkspaceSource({ adapterType: "claude_k8s", k8sIsolationMode: "run" }),
     ).toBe(true);
 
+    expect(
+      shouldUseRepoLessFallbackWorkspaceSource({ adapterType: "codex_k8s", k8sIsolationMode: "run" }),
+    ).toBe(true);
+
     // shared/workspace isolation launch *from* the agent home, so it must stay
     // the persistent directory or warm-session continuity breaks.
     for (const mode of ["shared", "workspace", null, undefined] as const) {

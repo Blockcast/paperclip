@@ -70,6 +70,39 @@ describe("interpretCodexRun", () => {
     expect(result).toMatchObject({ exitCode: 1, errorMessage: "Codex exited with code -1" });
   });
 
+  it("needs a completion signal when the exit code is unknown", () => {
+    const run = (stdout: string, jobSucceeded: boolean, podTerminatedReason: string | null = null) =>
+      interpretCodexRun({
+        stdout,
+        exitCode: null,
+        model: null,
+        biller: "openai",
+        savedSession: {},
+        fallbackSessionId: null,
+        workspace: {},
+        podTerminatedReason,
+        jobSucceeded,
+      });
+    const unfinished = jsonl({ type: "item.completed", item: { type: "agent_message", text: "working" } });
+    expect(run(unfinished, false).exitCode).toBe(1);
+    expect(run(unfinished, true).errorMessage).toBeNull();
+    expect(run(completed(1, 0, 1), false).errorMessage).toBeNull();
+  });
+
+  it("reports an OOM kill over a stray warning line", () => {
+    const result = interpretCodexRun({
+      stdout: "warning: something harmless",
+      exitCode: 137,
+      model: null,
+      biller: "openai",
+      savedSession: {},
+      fallbackSessionId: null,
+      workspace: {},
+      podTerminatedReason: "OOMKilled",
+    });
+    expect(result.errorMessage).toBe("Pod exited: OOMKilled (exit 137)");
+  });
+
   it("clears a session Codex no longer has", () => {
     const result = interpret("Error: thread/resume failed: no rollout found for thread id t9", { sessionId: "t9" }, 1);
     expect(result).toMatchObject({ errorCode: "session_unavailable", clearSession: true, sessionId: null });

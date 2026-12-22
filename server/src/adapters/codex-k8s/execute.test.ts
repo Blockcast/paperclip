@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
     listNamespacedPod: vi.fn(),
   },
   log: vi.fn(),
+  review: vi.fn(),
   kubeconfigs: [] as Array<string | undefined>,
 }));
 
@@ -41,16 +42,20 @@ vi.mock("./k8s-client.js", () => ({
     return api.batch;
   },
   getCoreApi: () => api.core,
+  getAuthzApi: () => ({ createSelfSubjectAccessReview: api.review }),
   getLogApi: () => ({ log: api.log }),
 }));
 
 import { execute } from "./execute.js";
+import { testEnvironment } from "./test.js";
 
 const output = [
   { type: "thread.started", thread_id: "thread-1" },
   { type: "item.completed", item: { type: "agent_message", text: "done" } },
   { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } },
 ].map((event) => JSON.stringify(event)).join("\n") + "\n";
+
+const stamped = output.replace(/^(?=.)/gm, "2026-01-01T00:00:00.5Z ");
 
 function context(overrides: Record<string, unknown> = {}): AdapterExecutionContext {
   return {
@@ -95,7 +100,7 @@ beforeEach(() => {
     }],
   });
   api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
-    stream.end(output);
+    stream.end(stamped);
     return new AbortController();
   });
 });
@@ -160,6 +165,38 @@ describe("codex_k8s execute", () => {
     expect(used.size).toBe(1);
     expect(readFileSync([...used][0]!, "utf8")).toBe(content.trim());
     rmSync(dirname([...used][0]!), { recursive: true, force: true });
+  });
+
+  it("reopens a log follow that ends while the Job is running, without repeating lines", async () => {
+    api.batch.readNamespacedJob
+      .mockResolvedValueOnce({ status: {} })
+      .mockResolvedValue({ status: { conditions: [{ type: "Complete", status: "True" }] } });
+    const lines = stamped.split("\n").filter(Boolean);
+    let call = 0;
+    api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
+      call += 1;
+      stream.end(`${(call === 1 ? lines.slice(0, 1) : lines).join("\n")}\n`);
+      return new AbortController();
+    });
+
+    const result = await execute(context());
+
+    expect(result).toMatchObject({ exitCode: 0, errorMessage: null, summary: "done" });
+    expect(api.log.mock.calls.length).toBeGreaterThan(1);
+    expect(api.log.mock.calls[1]![4]).toMatchObject({ sinceTime: "2026-01-01T00:00:00Z", timestamps: true });
+    expect((result.resultJson as { stdout: string }).stdout).toBe(output);
+  }, 20_000);
+
+  it("tests the environment's namespace and claim, as a run would use them", async () => {
+    api.review.mockResolvedValue({ status: { allowed: true } });
+    await testEnvironment({
+      companyId: "co-1",
+      adapterType: "codex_k8s",
+      config: {},
+      executionTarget: { kind: "remote", transport: "k8s", config: { namespace: "agents" } },
+    } as never);
+    const namespaces = api.review.mock.calls.map(([r]) => r.body.spec.resourceAttributes.namespace);
+    expect(new Set(namespaces)).toEqual(new Set(["agents"]));
   });
 
   it("fails closed when the concurrency guard cannot list Jobs", async () => {

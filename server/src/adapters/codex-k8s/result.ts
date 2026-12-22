@@ -36,6 +36,8 @@ export function interpretCodexRun(input: {
   fallbackSessionId: string | null;
   workspace: Record<string, unknown>;
   podTerminatedReason: string | null;
+  /** The Job reported Complete. */
+  jobSucceeded?: boolean;
 }): AdapterExecutionResult {
   const parsed = parseCodexJsonl(input.stdout);
   const savedId = asString(input.savedSession.sessionId, input.fallbackSessionId ?? "") || null;
@@ -57,8 +59,11 @@ export function interpretCodexRun(input: {
   const resumed = sessionId !== null && sessionId === savedId;
   const prior = resumed ? readUsageTotals(input.savedSession.usageTotals) : null;
   const reported = parsed.usage.inputTokens + parsed.usage.outputTokens > 0;
-  // A log with no completed turn (Job gone, stream lost) is not a success.
-  const failed = (exitCode ?? 0) !== 0 || (!reported && !parsed.summary);
+  // A log with no completed turn (Job gone, stream lost) is not a success. With
+  // no exit code, an intermediate message alone does not show the run finished.
+  const finished =
+    input.exitCode !== null || input.jobSucceeded === true || /^\s*\{"type":\s*"turn\.completed"/m.test(input.stdout);
+  const failed = (exitCode ?? 0) !== 0 || (!reported && !parsed.summary) || !finished;
   const since = (key: keyof UsageTotals) => Math.max(0, parsed.usage[key] - (prior?.[key] ?? 0));
   const usage = reported
     ? { inputTokens: since("inputTokens"), cachedInputTokens: since("cachedInputTokens"), outputTokens: since("outputTokens") }
@@ -116,14 +121,15 @@ export function interpretCodexRun(input: {
   const quota = !authFailure && isCodexProviderQuotaError(failure);
   const transient = !authFailure && !quota && isCodexTransientUpstreamError(failure);
   const retryNotBefore = extractCodexRetryNotBefore(failure)?.toISOString() ?? null;
+  const podExit = input.podTerminatedReason
+    ? `Pod exited: ${input.podTerminatedReason} (exit ${exitCode ?? -1})`
+    : "";
+  // The kubelet's reason beats a stray warning line when it killed the pod.
+  const killed = /^(OOMKilled|Evicted)$/.test(input.podTerminatedReason ?? "") ? podExit : "";
   return {
     ...base,
     errorMessage:
-      parsedError ||
-      stderr.split("\n")[0] ||
-      (input.podTerminatedReason
-        ? `Pod exited: ${input.podTerminatedReason} (exit ${exitCode ?? -1})`
-        : `Codex exited with code ${exitCode ?? -1}`),
+      parsedError || killed || stderr.split("\n")[0] || podExit || `Codex exited with code ${exitCode ?? -1}`,
     errorCode: authFailure ?? (quota ? "provider_quota" : transient ? "codex_transient_upstream" : null),
     errorFamily: authFailure ?? (quota ? "provider_quota" : transient ? "transient_upstream" : null),
     retryNotBefore,

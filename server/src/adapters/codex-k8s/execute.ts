@@ -18,6 +18,7 @@ import { gzip } from "node:zlib";
 import type * as k8s from "@kubernetes/client-node";
 import { getSelfPodInfo, getBatchApi, getCoreApi, getLogApi } from "./k8s-client.js";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, readRunIsolationDescriptor, sanitizeLabelValue, type RunSecret } from "./job-manifest.js";
+import { resolveK8sTarget } from "./k8s-target.js";
 import { CODEX_SECRET_VOLUME_NAME, resolveCodexProviderConfig, type CodexMcpGateway } from "./codex-config.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
 import { createSweepGate } from "./secret-sweep.js";
@@ -61,56 +62,6 @@ type BudgetAgentSnapshot = {
   pauseReason?: string | null;
   pausedAt?: string | null;
 };
-
-export function mergeEnvironmentConfig(
-  adapterConfig: Record<string, unknown>,
-  envConfig: Record<string, unknown> | null | undefined,
-): Record<string, unknown> {
-  const merged = { ...adapterConfig };
-  if (!envConfig) return merged;
-  for (const [key, value] of Object.entries(envConfig)) {
-    if (value !== null && value !== undefined) merged[key] = value;
-  }
-  return merged;
-}
-
-/**
- * Write the environment's kubeconfig to a private file for the kube client
- * builders, which take a path. Cached per content so repeated runs don't churn
- * temp files. Throws on failure: falling back to in-cluster auth would run the
- * Job on a different cluster from the one the environment names.
- */
-const kubeconfigPathCache = new Map<string, string>();
-async function materializeKubeconfigContent(content: string): Promise<string> {
-  const cached = kubeconfigPathCache.get(content);
-  if (cached) return cached;
-  const dir = await mkdtemp(path.join(tmpdir(), "codex-k8s-kc-"));
-  const file = path.join(dir, "kubeconfig");
-  await fsWriteFile(file, content, { mode: 0o600 });
-  kubeconfigPathCache.set(content, file);
-  return file;
-}
-
-/**
- * Read the optional `executionTarget` field from an adapter execution context.
- * Older `@paperclipai/adapter-utils` releases don't yet declare this field on
- * `AdapterExecutionContext`, so we cast through unknown and validate at runtime.
- */
-function readExecutionTarget(ctx: AdapterExecutionContext): {
-  kind: string;
-  transport?: string;
-  config?: Record<string, unknown> | null;
-} | null {
-  const target = (ctx as unknown as Record<string, unknown>).executionTarget;
-  if (!target || typeof target !== "object") return null;
-  const t = target as Record<string, unknown>;
-  if (typeof t.kind !== "string") return null;
-  return {
-    kind: t.kind,
-    transport: typeof t.transport === "string" ? t.transport : undefined,
-    config: t.config && typeof t.config === "object" ? (t.config as Record<string, unknown>) : null,
-  };
-}
 
 export function isK8s404(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -302,7 +253,7 @@ async function waitForPod(
     const initStatuses = pod.status?.initContainerStatuses ?? [];
     const containerStatuses = pod.status?.containerStatuses ?? [];
 
-    const statusKey = `${phase}:${initStatuses.map((s) => s.state?.waiting?.reason ?? s.state?.terminated?.reason ?? "ok").join(",")}:${containerStatuses.map((s) => s.state?.waiting?.reason ?? s.state?.running ? "running" : "waiting").join(",")}`;
+    const statusKey = `${phase}:${initStatuses.map((s) => s.state?.waiting?.reason ?? s.state?.terminated?.reason ?? "ok").join(",")}:${containerStatuses.map((s) => s.state?.waiting?.reason ?? (s.state?.running ? "running" : "waiting")).join(",")}`;
     if (statusKey !== lastStatus) {
       const details: string[] = [`phase=${phase}`];
       for (const init of initStatuses) {
@@ -520,6 +471,12 @@ interface TailOptions {
  * Stream the container log through the Kubernetes API. Reading a tee'd file off
  * the shared volume goes stale across CephFS clients, and would leave an
  * unredacted transcript there.
+ *
+ * A follow can end, or fail to open, while the container is still running, so it
+ * is reopened from the last kubelet timestamp until `stopSignal` says the Job is
+ * terminal. One last non-follow read then collects anything still missing.
+ * `sinceTime` has one-second granularity, so lines already taken in that second
+ * are counted and skipped when they come back.
  */
 export async function tailPodContainerLogs(
   namespace: string,
@@ -530,75 +487,101 @@ export async function tailPodContainerLogs(
   const { onLog, stopSignal, kubeconfigPath } = opts;
   const STOP_POLL_MS = 250;
   const DRAIN_AFTER_STOP_MS = 1000;
-
-  // The caller (streamAndAwaitJob) already resolved the pod name via
-  // waitForPod() before calling us — by the time we run, the container
-  // is in Running phase (or terminal). No need to re-poll listNamespacedPod
-  // here; the @kubernetes/client-node Log API will block-and-retry until
-  // the container log buffer is readable.
+  const FINAL_READ_DEADLINE_MS = 10_000;
+  const MAX_BACKOFF_MS = 10_000;
 
   const logApi = getLogApi(kubeconfigPath);
   const accumulator: string[] = [];
-  let pending = "";
-  let firstByteLogged = false;
-  let streamEnded = false;
+  let sinceSecond: string | undefined;
+  let takenInSecond = new Map<string, number>();
+  let failures = 0;
 
-  // PassThrough acts as the Writable sink that @kubernetes/client-node's
-  // Log.log() writes the proxied container output into. We split on
-  // newlines and emit each complete line via onLog so heartbeat-side
-  // parsing sees them in the same shape it would from the polled file.
-  const stream = new PassThrough();
-  stream.setEncoding("utf-8");
-  stream.on("data", (chunk: string) => {
-    if (!firstByteLogged) {
-      firstByteLogged = true;
-      void onLog("stderr", `[paperclip] kubectl-logs stream live (first chunk ${chunk.length}B)\n`).catch(
-        () => undefined,
-      );
-    }
-    const lineParts = (pending + chunk).split("\n");
-    pending = lineParts.pop() ?? "";
-    for (const line of lineParts) {
-      void onLog("stdout", line + "\n").catch(() => undefined);
+  for (;;) {
+    const final = stopSignal.stopped;
+    const replayed = new Map(takenInSecond);
+    const before = accumulator.length;
+    let pending = "";
+    let ended = false;
+
+    const accept = (raw: string) => {
+      const stamped = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S*Z (.*)$/s.exec(raw);
+      const line = stamped ? stamped[2]! : raw;
+      if (stamped) {
+        const second = `${stamped[1]}Z`;
+        if (second !== sinceSecond) {
+          sinceSecond = second;
+          takenInSecond = new Map();
+          replayed.clear();
+        }
+        const owed = replayed.get(line) ?? 0;
+        if (owed > 0) {
+          replayed.set(line, owed - 1);
+          return;
+        }
+        takenInSecond.set(line, (takenInSecond.get(line) ?? 0) + 1);
+      }
       accumulator.push(line + "\n");
+      void onLog("stdout", line + "\n").catch(() => undefined);
+    };
+
+    const stream = new PassThrough();
+    stream.setEncoding("utf-8");
+    stream.on("data", (chunk: string) => {
+      const lineParts = (pending + chunk).split("\n");
+      pending = lineParts.pop() ?? "";
+      lineParts.forEach(accept);
+    });
+    stream.on("end", () => {
+      ended = true;
+    });
+
+    let abortController: AbortController | undefined;
+    const openedAt = Date.now();
+    void logApi
+      .log(namespace, podName, containerName, stream, {
+        follow: !final,
+        timestamps: true,
+        ...(sinceSecond ? { sinceTime: sinceSecond } : {}),
+      })
+      .then((controller) => {
+        abortController = controller;
+      })
+      .catch((err) => {
+        ended = true;
+        const message = err instanceof Error ? err.message : String(err);
+        void onLog("stderr", `[paperclip] Failed to open log stream for ${podName}: ${message}\n`).catch(() => undefined);
+      });
+
+    let stoppedAt = 0;
+    while (!ended) {
+      if (final) {
+        if (Date.now() - openedAt >= FINAL_READ_DEADLINE_MS) break;
+      } else if (stopSignal.stopped) {
+        // Give kubelet a moment to flush the tail of the buffer.
+        stoppedAt ||= Date.now();
+        if (Date.now() - stoppedAt >= DRAIN_AFTER_STOP_MS) break;
+      }
+      await new Promise((r) => setTimeout(r, STOP_POLL_MS));
     }
-  });
-  stream.on("end", () => {
-    streamEnded = true;
-  });
+    try {
+      abortController?.abort();
+    } catch {
+      /* non-fatal */
+    }
+    stream.removeAllListeners("data");
 
-  let abortController: AbortController | undefined;
-  try {
-    abortController = await logApi.log(namespace, podName, containerName, stream, { follow: true });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Failed to open log stream for ${namespace}/${podName}/${containerName}: ${message}`);
+    if (final) {
+      if (pending) accept(pending);
+      return accumulator.join("");
+    }
+    if (stopSignal.stopped) continue;
+
+    // A partial line is dropped here: the reconnect replays it whole.
+    const productive = accumulator.length > before || Date.now() - openedAt >= MAX_BACKOFF_MS;
+    failures = productive ? 0 : failures + 1;
+    const wakeAt = Date.now() + Math.min(MAX_BACKOFF_MS, 500 * 2 ** Math.min(failures, 5));
+    while (!stopSignal.stopped && Date.now() < wakeAt) await new Promise((r) => setTimeout(r, STOP_POLL_MS));
   }
-
-  // Hold the function open until the heartbeat caller flips stopSignal
-  // (waitForJobCompletion fired) OR the underlying stream ends on its
-  // own (container terminated and kubelet closed the connection).
-  while (!stopSignal.stopped && !streamEnded) {
-    await new Promise((r) => setTimeout(r, STOP_POLL_MS));
-  }
-
-  // Give kubelet a moment to flush the tail of the buffer before we
-  // abort the connection. Without this, the last few hundred bytes of
-  // a fast-exiting container are sometimes dropped on the floor.
-  await new Promise((r) => setTimeout(r, DRAIN_AFTER_STOP_MS));
-
-  try {
-    abortController?.abort();
-  } catch {
-    /* non-fatal */
-  }
-
-  if (pending) {
-    await onLog("stdout", pending + "\n").catch(() => undefined);
-    accumulator.push(pending + "\n");
-  }
-
-  return accumulator.join("");
 }
 
 async function cleanupSecrets(
@@ -698,6 +681,7 @@ async function streamAndAwaitJob(
   let exitCode: number | null = null;
   let jobTimedOut = false;
   let podTerminatedReason: string | null = null;
+  let jobSucceeded = false;
   // Captured alongside podTerminatedReason so the function-tail error builder
   // can fetch the failed pod's logs (the live `podName` is block-scoped above).
   let terminatedPodName: string | null = null;
@@ -831,6 +815,7 @@ async function streamAndAwaitJob(
     }
 
     jobTimedOut = completion.timedOut;
+    jobSucceeded = completion.succeeded;
     if (completion.jobGone) {
       await onLog("stdout", `[paperclip] Job ${jobName} not found (likely TTL-cleaned after completion).\n`);
     }
@@ -880,6 +865,7 @@ async function streamAndAwaitJob(
     fallbackSessionId: ctx.runtime.sessionId ?? null,
     workspace,
     podTerminatedReason,
+    jobSucceeded,
   });
 
   if (jobTimedOut) {
@@ -964,19 +950,23 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   // Phase E.2: when paperclip dispatches a heartbeat with a remote/k8s
   // execution target, merge `executionTarget.config` over `adapter_config`.
-  // Environment fields win; null/undefined env values are skipped.
   // For non-k8s targets (or absent target), effectiveConfig === adapterConfig.
-  const execTarget = readExecutionTarget(ctx);
-  const isK8sRemote = execTarget?.kind === "remote" && execTarget?.transport === "k8s";
-  const effectiveConfig: Record<string, unknown> = isK8sRemote
-    ? mergeEnvironmentConfig(adapterConfig, execTarget?.config ?? null)
-    : adapterConfig;
+  const { isK8sRemote, config: effectiveConfig, kubeconfigPath, labelsFromEnvironment } = await resolveK8sTarget(
+    (ctx as unknown as { executionTarget?: unknown }).executionTarget,
+    adapterConfig,
+  );
 
   // Replace ctx.config with the merged view so downstream callers
   // (buildJobManifest, buildEnvVars, etc.) read environment-supplied
   // overrides without further plumbing.
-  if (isK8sRemote && effectiveConfig !== adapterConfig) {
+  if (effectiveConfig !== adapterConfig) {
     (ctx as unknown as { config: Record<string, unknown> }).config = effectiveConfig;
+  }
+  if (asString(adapterConfig.kubeconfig, "")) {
+    await ctx.onLog(
+      "stderr",
+      "[paperclip] adapterConfig.kubeconfig is ignored; cluster credentials come from the environment config.\n",
+    );
   }
 
   const config = effectiveConfig;
@@ -985,13 +975,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const retainJobs = asBoolean(config.retainJobs, false);
   const budgetGateResult = await enforceBudgetCapBeforeRun(ctx);
   if (budgetGateResult) return budgetGateResult;
-
-  // Cluster credentials come only from the environment config, which the server
-  // resolves from a secret reference. Absent => in-cluster auth.
-  const environmentKubeconfig = isK8sRemote ? asString(execTarget?.config?.kubeconfig, "").trim() : "";
-  const kubeconfigPath = environmentKubeconfig
-    ? await materializeKubeconfigContent(environmentKubeconfig)
-    : undefined;
 
   // TODO(env-config): plumb cross-namespace secret resolution when
   // effectiveConfig.secretsNamespace differs from the Job namespace. Today
@@ -1015,7 +998,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     externalRuntime?: { jobName?: string | null; jobUid?: string | null };
   }).externalRuntime;
   const runIsolation = readRunIsolationDescriptor(ctx, config);
-  const selfPod = await getSelfPodInfo(kubeconfigPath);
+  // The server's own pod is always read in-cluster, whatever cluster the Job targets.
+  const selfPod = await getSelfPodInfo();
   const guardNamespace = asString(config.namespace, "") || selfPod.namespace;
 
   // Collect run Secrets a control-plane crash left without an owner (BLO-21857).
@@ -1174,6 +1158,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     providerConfig,
     mcpGateways: gateways,
     managedMcpOnly: managedOnly,
+    labelsFromEnvironment,
     ...(workspaceVolumeClaim !== undefined ? { workspaceVolumeClaim } : {}),
     ...(workspaceMountPath !== undefined ? { workspaceMountPath } : {}),
     isolation: runIsolation,

@@ -46,12 +46,20 @@ import {
   SERVER_ONLY_ENV_DENY,
 } from "./inherit-allowlist.js";
 
-/** Project-scope MCP baseline the Helm chart seeds onto the data volume. */
-const SHARED_MCP_BASELINE_PATH = "/paperclip/.mcp.json";
+/**
+ * Project-scope MCP baseline. The chart points PAPERCLIP_SHARED_MCP_BASELINE_PATH
+ * at a copy agents cannot write; an empty value means no baseline.
+ */
+function sharedMcpBaselinePath(): string {
+  if (process.env.PAPERCLIP_SHARED_MCP_BASELINE_PATH === "") return "";
+  return process.env.PAPERCLIP_SHARED_MCP_BASELINE_PATH || "/paperclip/.mcp.json";
+}
 
 function loadSharedMcpBaseline(): Record<string, unknown> {
+  const baselinePath = sharedMcpBaselinePath();
+  if (!baselinePath) return {};
   try {
-    const parsed = JSON.parse(readFileSync(SHARED_MCP_BASELINE_PATH, "utf8")) as { mcpServers?: unknown };
+    const parsed = JSON.parse(readFileSync(baselinePath, "utf8")) as { mcpServers?: unknown };
     if (parsed?.mcpServers && typeof parsed.mcpServers === "object") {
       return parsed.mcpServers as Record<string, unknown>;
     }
@@ -348,6 +356,8 @@ export interface JobBuildInput {
   providerConfig: { toml: string; notes: string[] };
   /** Company policy: only the governed gateways, no baseline or per-agent servers. */
   managedMcpOnly?: boolean;
+  /** `config.labels` was set by the operator on the k8s environment, not by the agent. */
+  labelsFromEnvironment?: boolean;
   promptSecretName?: string;
   /** Private run prompt staged by the Paperclip host. */
   runtimePromptPath?: string;
@@ -416,10 +426,29 @@ export function findLiteralSensitiveEnvVarsInPodSpec(podSpec: k8s.V1PodSpec): st
   );
 }
 
-// Keys that cluster policy, cleanup and scheduling select on belong to the
-// adapter; configured labels may not set or add them.
+// Keys the adapter's own guards and the Job controller read. No configured
+// label may set them.
+const ADAPTER_LABEL_KEY =
+  /^(?:(?:[^/]*\.)?paperclip\.io\/|app\.kubernetes\.io\/(?:managed-by|component)$|(?:(?:[^/]*\.)?kubernetes\.io\/)?(?:job-name|controller-uid)$)/i;
+
+// Labels from agent config additionally may not use keys that cluster policy,
+// cleanup and scheduling select on.
 const RESERVED_LABEL_KEY =
   /^(?:(?:[^/]*\.)?(?:paperclip\.io|kubernetes\.io|k8s\.io|cilium\.io|kyverno\.io|penstock\.run)\/|(?:app|job-name|controller-uid)$)/i;
+
+/** An array, or the config form's JSON text. Null means unset: inherit the server pod's. */
+function parseTolerations(value: unknown): k8s.V1Toleration[] | null {
+  if (Array.isArray(value)) return value as k8s.V1Toleration[];
+  if (typeof value !== "string" || !value.trim()) return null;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    // reported below
+  }
+  if (!Array.isArray(parsed)) throw new Error("codex_k8s: tolerations must be a JSON array");
+  return parsed as k8s.V1Toleration[];
+}
 
 /**
  * Parse a config field that may be a JSON object, a plain object, or a textarea
@@ -818,8 +847,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const hasConfigKey = (key: string) => Object.prototype.hasOwnProperty.call(config, key);
   const configuredNodeSelector = parseKeyValueOrObject(config.nodeSelector);
   const nodeSelector = hasConfigKey("nodeSelector") ? configuredNodeSelector : selfPod.nodeSelector;
-  const configuredTolerations = Array.isArray(config.tolerations) ? config.tolerations : [];
-  const tolerations = hasConfigKey("tolerations") ? configuredTolerations : selfPod.tolerations;
+  const tolerations = parseTolerations(config.tolerations) ?? selfPod.tolerations;
   const extraLabels = parseKeyValueOrObject(config.labels);
 
   // Resolve working directory
@@ -972,16 +1000,18 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const codexConfigSecret: RunSecret = { name: `${jobName}-codex`, namespace, data: files.data };
 
   // Resource defaults
-  const resourceRequests = parseObject(resources.requests);
-  const resourceLimits = parseObject(resources.limits);
+  // The config form stores flat "resources.limits.memory" keys; environments
+  // supply the nested object, which wins.
+  const resourceSetting = (kind: "requests" | "limits", name: "cpu" | "memory", fallback: string) =>
+    asString(parseObject(resources[kind])[name], "") || asString(config[`resources.${kind}.${name}`], "") || fallback;
   const containerResources: k8s.V1ResourceRequirements = {
     requests: {
-      cpu: asString(resourceRequests.cpu, "1000m"),
-      memory: asString(resourceRequests.memory, "2Gi"),
+      cpu: resourceSetting("requests", "cpu", "1000m"),
+      memory: resourceSetting("requests", "memory", "2Gi"),
     },
     limits: {
-      cpu: asString(resourceLimits.cpu, "4000m"),
-      memory: asString(resourceLimits.memory, "8Gi"),
+      cpu: resourceSetting("limits", "cpu", "4000m"),
+      memory: resourceSetting("limits", "memory", "8Gi"),
     },
   };
 
@@ -1000,8 +1030,9 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const taskId = asString(context.taskId ?? context.issueId, "").trim();
   if (taskId) labels["paperclip.io/task-id"] = sanitizeLabelValue(taskId, warnLabel);
   if (runtimeSessionId) labels["paperclip.io/session-id"] = sanitizeLabelValue(runtimeSessionId, warnLabel);
+  const reservedLabelKey = input.labelsFromEnvironment ? ADAPTER_LABEL_KEY : RESERVED_LABEL_KEY;
   for (const [key, value] of Object.entries(extraLabels)) {
-    if (RESERVED_LABEL_KEY.test(key)) warnLabel(`[paperclip] Ignoring reserved Job label "${key}".\n`);
+    if (reservedLabelKey.test(key)) warnLabel(`[paperclip] Ignoring reserved Job label "${key}".\n`);
     else if (typeof value === "string") labels[key] = sanitizeLabelValue(value, warnLabel);
   }
 

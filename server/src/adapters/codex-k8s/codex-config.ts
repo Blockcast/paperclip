@@ -101,11 +101,6 @@ export async function resolveCodexProviderConfig(input: {
       model_provider: "paperclip-openai",
     });
   }
-  for (const [, name] of raw.matchAll(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
-    if (!isAgentInheritableEnvName(name!)) {
-      throw new Error(`codex_k8s: PAPERCLIP_CODEX_PROVIDERS references {env:${name}}, which agent Jobs may not read`);
-    }
-  }
   let parsed: Record<string, unknown> | null = null;
   try {
     parsed = record(JSON.parse(raw));
@@ -113,7 +108,8 @@ export async function resolveCodexProviderConfig(input: {
     // The generator below reports malformed input in its notes.
   }
   // Per-agent attribution on the gateway: every Job shares one org key.
-  const label = String(input.agent.name || input.agent.id).replace(/[\r\n]/g, "").trim().slice(0, 128);
+  // Braces are stripped so a name can never read as an {env:NAME} placeholder.
+  const label = String(input.agent.name || input.agent.id).replace(/[\r\n{}]/g, "").trim().slice(0, 128);
   for (const [id, provider] of Object.entries(record(parsed?.providers) ?? {})) {
     const fields = record(provider);
     if (!fields) continue;
@@ -122,10 +118,18 @@ export async function resolveCodexProviderConfig(input: {
     fields.http_headers = { ...record(fields.http_headers), "x-penstock-session": `agent:${label}` };
   }
 
+  // Checked on exactly what the generator expands: after parsing and labelling.
+  const expanded = parsed ? JSON.stringify(parsed) : raw;
+  for (const [, name] of expanded.matchAll(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+    if (!isAgentInheritableEnvName(name!)) {
+      throw new Error(`codex_k8s: PAPERCLIP_CODEX_PROVIDERS references {env:${name}}, which agent Jobs may not read`);
+    }
+  }
+
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-k8s-providers-"));
   try {
     const prepared = await prepareCodexRuntimeConfig({
-      env: { ...env, PAPERCLIP_CODEX_PROVIDERS: parsed ? JSON.stringify(parsed) : raw },
+      env: { ...env, PAPERCLIP_CODEX_PROVIDERS: expanded },
       codexHome: dir,
     });
     const generated = await fs.readFile(path.join(dir, "config.toml"), "utf8").catch(() => null);
@@ -139,13 +143,21 @@ export async function resolveCodexProviderConfig(input: {
 }
 
 /** One `[mcp_servers.<name>]` table from a `.mcp.json` entry, or null if Codex cannot use it. */
-function mcpTable(name: string, spec: unknown, podEnvNames: string[]): string[] | null {
+function mcpTable(name: string, spec: unknown, podEnvNames: string[], notes: string[]): string[] | null {
   const entry = record(spec);
   if (!entry || entry.type === "sse") return null;
   const header = `[mcp_servers.${toml(name)}]`;
   if (typeof entry.command === "string") {
-    const env = stringEntries(entry.env);
+    // `{"KEY":"${KEY}"}` means "forward the Job's KEY", which env_vars does.
+    const env = Object.fromEntries(
+      Object.entries(stringEntries(entry.env)).filter(
+        ([key, value]) => !(value === `\${${key}}` && podEnvNames.includes(key)),
+      ),
+    );
     const args = Array.isArray(entry.args) ? entry.args.filter((arg) => typeof arg === "string") : [];
+    if ([...args, ...Object.values(env)].some((value) => value.includes("${"))) {
+      notes.push(`MCP server "${name}": Codex does not expand \${VAR} in env or args; the text is passed as is.`);
+    }
     return [
       header,
       `command = ${toml(entry.command)}`,
@@ -157,6 +169,7 @@ function mcpTable(name: string, spec: unknown, podEnvNames: string[]): string[] 
     ];
   }
   if (typeof entry.url !== "string") return null;
+  if (entry.url.includes("${")) notes.push(`MCP server "${name}": Codex does not expand \${VAR} in url.`);
   const literal: Record<string, string> = {};
   const fromEnv: Record<string, string> = {};
   let bearerEnv: string | null = null;
@@ -189,7 +202,7 @@ export function buildCodexConfigFiles(input: {
   const safeName = (name: string) => name.replace(/[^A-Za-z0-9_-]+/g, "-") || "server";
   for (const [rawName, spec] of Object.entries(input.mcpServers)) {
     const name = safeName(rawName);
-    const table = mcpTable(name, spec, input.podEnvNames);
+    const table = mcpTable(name, spec, input.podEnvNames, notes);
     if (table) tables.set(name, table);
     else notes.push(`Skipped MCP server "${rawName}": Codex supports only stdio and streamable HTTP servers.`);
   }

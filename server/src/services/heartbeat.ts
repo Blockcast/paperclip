@@ -1895,11 +1895,11 @@ const GIT_SENSITIVE_LOCAL_ADAPTER_TYPES = new Set([
 // workspace is available, that cwd falls back to the shared, actively-
 // mutated per-agent AGENT_HOME directory on the same storage-sensitive
 // cephfs PVC implicated in BLO-17793; a clone failure there surfaces as
-// git's raw exit 128 and kills the container before `claude` even starts,
-// burning Job backoff budget instead of a recoverable error. Scoped to
-// claude_k8s only — opencode_k8s pods were observed healthy through the same
-// incident window (BLO-18145) and are not known to share this bootstrap path.
-const K8S_GIT_SENSITIVE_ADAPTER_TYPES = new Set(["claude_k8s"]);
+// git's raw exit 128 and kills the container before the CLI even starts,
+// burning Job backoff budget instead of a recoverable error. codex_k8s runs the
+// same clone. opencode_k8s pods were observed healthy through the same incident
+// window (BLO-18145) and are not listed.
+const K8S_GIT_SENSITIVE_ADAPTER_TYPES = new Set(["claude_k8s", "codex_k8s"]);
 
 // BLO-18760: does the workspace-less fallback need a repo-less clone source?
 //

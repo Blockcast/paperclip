@@ -5,6 +5,7 @@ import type {
 } from "@paperclipai/adapter-utils";
 import { asString, parseObject } from "@paperclipai/adapter-utils/server-utils";
 import { getSelfPodInfo, getCoreApi, getAuthzApi } from "./k8s-client.js";
+import { resolveK8sTarget } from "./k8s-target.js";
 
 function summarizeStatus(checks: AdapterEnvironmentCheck[]): AdapterEnvironmentTestResult["status"] {
   if (checks.some((c) => c.level === "error")) return "fail";
@@ -12,9 +13,9 @@ function summarizeStatus(checks: AdapterEnvironmentCheck[]): AdapterEnvironmentT
   return "pass";
 }
 
-async function checkApiReachable(checks: AdapterEnvironmentCheck[], kubeconfigPath?: string): Promise<boolean> {
+async function checkApiReachable(checks: AdapterEnvironmentCheck[]): Promise<boolean> {
   try {
-    const selfPod = await getSelfPodInfo(kubeconfigPath);
+    const selfPod = await getSelfPodInfo();
     checks.push({
       code: "k8s_api_reachable",
       level: "info",
@@ -187,21 +188,26 @@ export async function testEnvironment(
   ctx: AdapterEnvironmentTestContext,
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
-  const config = parseObject(ctx.config);
-  // In-cluster auth only: this check gets adapterConfig, not an environment.
-  const kubeconfigPath = undefined;
+  // The same config and cluster a run with this target would use.
+  const { config, kubeconfigPath } = await resolveK8sTarget(ctx.executionTarget, parseObject(ctx.config));
 
-  // 1. K8s API reachable + self-pod introspection
-  const apiOk = await checkApiReachable(checks, kubeconfigPath);
+  // 1. K8s API reachable + self-pod introspection (the server's own, in-cluster)
+  const apiOk = await checkApiReachable(checks);
   if (!apiOk) {
     return { adapterType: ctx.adapterType, status: summarizeStatus(checks), checks, testedAt: new Date().toISOString() };
   }
 
-  const selfPod = await getSelfPodInfo(kubeconfigPath);
+  const selfPod = await getSelfPodInfo();
   const namespace = asString(config.namespace, "") || selfPod.namespace;
 
   // 2. Target namespace exists
-  const nsOk = await checkNamespace(namespace, selfPod.namespace, checks, kubeconfigPath);
+  const nsOk = await checkNamespace(
+    namespace,
+    // On another cluster a matching namespace name proves nothing.
+    kubeconfigPath ? "" : selfPod.namespace,
+    checks,
+    kubeconfigPath,
+  );
   if (!nsOk) {
     return { adapterType: ctx.adapterType, status: summarizeStatus(checks), checks, testedAt: new Date().toISOString() };
   }
@@ -225,7 +231,13 @@ export async function testEnvironment(
   // Run remaining checks in parallel
   await Promise.all([
     checkRbac(namespace, checks, kubeconfigPath),
-    checkPvc(selfPod, checks, kubeconfigPath),
+    checkPvc(
+      asString(config.workspaceVolumeClaim, "")
+        ? { pvcClaimName: asString(config.workspaceVolumeClaim, ""), namespace }
+        : selfPod,
+      checks,
+      kubeconfigPath,
+    ),
   ]);
 
   return {
