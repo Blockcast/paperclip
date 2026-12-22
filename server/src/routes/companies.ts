@@ -343,6 +343,7 @@ export function companyRoutes(db: Db, storage?: StorageService) {
     const preview = await portability.previewImport(body, {
       mode: "agent_safe",
       sourceCompanyId: companyId,
+      agentActor: req.actor.type === "agent",
     });
     res.json(preview);
   });

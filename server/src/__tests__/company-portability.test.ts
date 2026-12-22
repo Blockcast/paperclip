@@ -3281,7 +3281,8 @@ describe("company portability", () => {
     };
     const options = { mode: "agent_safe" as const, sourceCompanyId: "company-1" };
 
-    await expect(portability.importBundle(request, null, { ...options, agentActor: true })).rejects.toThrow(/kubeconfig/);
+    await expect(portability.importBundle(request, null, { ...options, agentActor: true })).rejects.toThrow(/Agent claudecoder: .*kubeconfig/);
+    expect(companySvc.create).not.toHaveBeenCalled();
     expect(agentSvc.create).not.toHaveBeenCalled();
 
     await portability.importBundle(request, "user-1", options);

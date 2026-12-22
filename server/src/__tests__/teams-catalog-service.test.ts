@@ -354,6 +354,20 @@ describe("teamsCatalogService", () => {
     );
   });
 
+  it("tells the import when an agent is installing a team", async () => {
+    const svc = teamsCatalogService({} as any);
+
+    await svc.installCatalogTeam("company-1", "core-exec-team", {
+      actor: { actorType: "agent", actorId: "agent-1", agentId: "agent-1", runId: null },
+    } as any);
+
+    expect(mockCompanyPortabilityService.importBundle).toHaveBeenCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({ agentActor: true }),
+    );
+  });
+
   it("passes install secretValues through to company portability import", async () => {
     const svc = teamsCatalogService({} as any);
 
