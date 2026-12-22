@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import {
   type GitHubCliContentRefusal,
   type GitHubCliRewrite,
+  hasGitHubCliAttachment,
   hasGitHubCliStdinTextFile,
   scrubGitHubCliInvocation,
 } from "./github-cli-egress-shim.js";
@@ -119,6 +120,12 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   if (hasGitHubCliStdinTextFile(argv)) {
     throw new GitHubCliEgressRuntimeError(
       "stdin-backed GitHub text/request body is disabled; use file-backed text so it can be scrubbed",
+    );
+  }
+
+  if (hasGitHubCliAttachment(argv)) {
+    throw new GitHubCliEgressRuntimeError(
+      "GitHub --attach is disabled: uploaded files and their alt text cannot be scrubbed",
     );
   }
 

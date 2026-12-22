@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  hasGitHubCliAttachment,
   hasGitHubCliStdinTextFile,
   scrubGitHubCliInvocation,
   type GitHubCliScrubIo,
@@ -32,6 +33,14 @@ function makeIo(files: Record<string, string> = {}): GitHubCliScrubIo & {
     },
   };
 }
+
+describe("hasGitHubCliAttachment", () => {
+  it("matches both spellings on any command, and nothing else", () => {
+    expect(hasGitHubCliAttachment(["pr", "review", "1", "--attach", "./a.png#alt"])).toBe(true);
+    expect(hasGitHubCliAttachment(["issue", "comment", "1", "--attach=./a.png"])).toBe(true);
+    expect(hasGitHubCliAttachment(["pr", "comment", "1", "--body", "about --attach"])).toBe(false);
+  });
+});
 
 describe("scrubGitHubCliInvocation", () => {
   describe("pass-through", () => {

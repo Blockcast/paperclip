@@ -200,6 +200,12 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
   return false;
 }
 
+/** `--attach` uploads a file, plus alt text from its `#` suffix, neither of
+ *  which can be scrubbed. The runtime refuses it on every command. */
+export function hasGitHubCliAttachment(argv: readonly string[]): boolean {
+  return argv.some((arg) => arg === "--attach" || arg.startsWith("--attach="));
+}
+
 /**
  * Rewrite a `gh` argv so every agent-authored text value has been scrubbed.
  *
