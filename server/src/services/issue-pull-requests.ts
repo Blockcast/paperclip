@@ -82,6 +82,7 @@ export interface RecordedPullRequestRow {
   issueId: string | null;
   repoFullName: string;
   prNumber: number;
+  locEnrichedAt: Date | null;
 }
 
 function resolveGithubApiToken(): string | null {
@@ -232,6 +233,7 @@ async function upsertPullRequestRow(db: Db, input: UpsertPullRequestInput): Prom
       issueId: issuePullRequests.issueId,
       repoFullName: issuePullRequests.repoFullName,
       prNumber: issuePullRequests.prNumber,
+      locEnrichedAt: issuePullRequests.locEnrichedAt,
     });
   return row;
 }
@@ -729,7 +731,8 @@ export async function reconcileMergedPullRequests(
         }
       }
 
-      if (input.enrichLoc) {
+      // A merged PR's files cannot change, so an enriched row is never re-fetched (BLO-64503).
+      if (input.enrichLoc && !row.locEnrichedAt) {
         try {
           await enrichAuthoredLocForRow(db, row, { token: input.token });
           enriched += 1;

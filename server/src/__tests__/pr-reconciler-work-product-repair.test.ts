@@ -84,12 +84,18 @@ const githubResponses = vi.hoisted(() => ({
    * Only the cursor sequence distinguishes paging from spinning.
    */
   cursors: [] as (string | null)[],
+  /** BLO-64503: `pulls/{n}/files` reads, the one REST call LOC enrichment makes. */
+  filesCalls: 0,
 }));
 
 vi.mock("../services/github-fetch.js", () => ({
   gitHubApiBase: () => "https://api.github.com",
   gitHubGraphQlUrl: () => "https://api.github.com/graphql",
   ghFetch: async (url: string) => {
+    if (url.includes("/files?")) {
+      githubResponses.filesCalls += 1;
+      return new Response("[]");
+    }
     throw new Error(`REST read regressed in the merged-PR reconciler: ${url}`);
   },
   ghReadBody: async <T,>(_url: string, read: () => Promise<T>) => read(),
@@ -169,14 +175,14 @@ function stubGithub(identifier: string) {
   ];
 }
 
-async function runReconciler(db: Db, companyId: string) {
+async function runReconciler(db: Db, companyId: string, enrichLoc = false) {
   return reconcileMergedPullRequests(db, {
     companyId,
     repoFullName: REPO,
     since: new Date("2026-11-01T00:00:00Z"),
     until: new Date("2026-11-10T00:00:00Z"),
     token: "t",
-    enrichLoc: false,
+    enrichLoc,
   });
 }
 
@@ -200,6 +206,7 @@ describeEmbeddedPostgres("merged-PR reconciler repairs PR work products (PEN-641
     githubResponses.pageInfo = { hasNextPage: false, endCursor: null };
     githubResponses.pageCalls = 0;
     githubResponses.cursors = [];
+    githubResponses.filesCalls = 0;
   });
 
   afterAll(async () => {
@@ -346,6 +353,17 @@ describeEmbeddedPostgres("merged-PR reconciler repairs PR work products (PEN-641
    * nothing with no surface saying so: the failure mode and the success mode
    * were the same number on the same line.
    */
+  it("fetches a merged PR's files once, not on every sweep (BLO-64503)", async () => {
+    const { company } = await seed("ready_for_review", {});
+
+    const first = await runReconciler(db, company.id, true);
+    const second = await runReconciler(db, company.id, true);
+
+    expect(first.enriched).toBe(1);
+    expect(second.enriched).toBe(0);
+    expect(githubResponses.filesCalls).toBe(1);
+  });
+
   it("reports unreadable pull-request nodes rather than a clean zero (PEN-6733)", async () => {
     const { company } = await seed("ready_for_review", {
       lastEventAction: "opened",

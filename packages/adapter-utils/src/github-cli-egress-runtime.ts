@@ -57,6 +57,8 @@ export interface GitHubCliEgressRuntimeIo {
    *  travels this way: the rewrite notice must not start appearing in the
    *  container log as a side effect of instrumenting a different line. */
   publishToCollectedStream?(message: string): void;
+  /** BLO-64503: {@link CALL_NOTICE}, for the log collector only; the caller never sees it. */
+  countCall?(message: string): void;
 }
 
 const defaultIo: GitHubCliEgressRuntimeIo = {
@@ -65,6 +67,9 @@ const defaultIo: GitHubCliEgressRuntimeIo = {
   },
   publishToCollectedStream: (message) => {
     publishNoticeToContainerStderr(message);
+  },
+  countCall: (message) => {
+    appendToContainerStderr(message);
   },
 };
 
@@ -363,6 +368,10 @@ const INSTALLATION_ID_PATTERN = /installation ID (\d{1,20})/i;
  *  `[paperclip]` prefix matches the wrapper lines already observed in Loki. */
 export const REFUSAL_NOTICE_PREFIX = "[paperclip] github-egress-refusal";
 
+/** BLO-64503: one per `gh` invocation, counted per seat by a `loki.process` stage.
+ *  Constant on purpose: no argv, URL, repository or token. */
+export const CALL_NOTICE = "[paperclip] github-cli-call";
+
 /**
  * Classify `gh`'s stderr. Returns null for anything that is not definitely a
  * rate-limit refusal.
@@ -435,6 +444,10 @@ export function ownStderrIsContainerStderr(
 function publishNoticeToContainerStderr(message: string): void {
   // Anything but a definite "our stderr is somewhere else" publishes nothing.
   if (ownStderrIsContainerStderr() !== false) return;
+  appendToContainerStderr(message);
+}
+
+function appendToContainerStderr(message: string): void {
   let fd: number | null = null;
   try {
     // Append, never truncate. PID 1's stderr is a pipe under the container
@@ -491,8 +504,11 @@ export async function runGitHubCliEgressRuntime(
   // Unlike the `git` door there is no local branch. Every `gh` invocation
   // reaches GitHub, so there is nothing for a credential-less container to do
   // with one.
+  const io = options.io ?? defaultIo;
   const brokerSocket = brokerSocketPath();
   if (brokerSocket) {
+    // Counted here too: the broker's own line lands in a container the stage does not read.
+    io.countCall?.(CALL_NOTICE);
     return runPublishBrokerClient({
       socketPath: brokerSocket,
       tool: "gh",
@@ -502,7 +518,7 @@ export async function runGitHubCliEgressRuntime(
   }
 
   const invocation = prepareGitHubCliInvocation(options);
-  const io = options.io ?? defaultIo;
+  io.countCall?.(CALL_NOTICE);
   // PEN-6243: tee STDERR so a rate-limit refusal can be counted, and ONLY
   // stderr. stdout stays inherited because seats pipe `gh api` payloads into
   // `jq`; moving it off `inherit` would change buffering, TTY detection and
