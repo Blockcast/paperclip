@@ -887,6 +887,13 @@ const K8S_OBJECT_NAME_VALUE_NAMES = new Set([
   "target",
 ]);
 
+/** BLO-64350: a CDN delivery-service FQDN under `hostname=`, as a PromQL label
+ *  matcher writes it. Real ones pass the Kubernetes rule's 64-char / 5-label
+ *  caps, so only the part in front of the fixed delivery zone is held to the
+ *  Kubernetes structure and opaque budget. The zone itself supplies the word
+ *  mass. Name AND zone anchored; other names and zones keep the entropy test. */
+const CDN_DELIVERY_ZONE_RE = /\.public-(?:pr|st)\.cdn\.blockcast\.net$/;
+
 /** BLO-56073: an Internet-Draft name, as xml2rfc binds it in
  *  `<seriesInfo name="Internet-Draft" value="draft-...-01"/>` and
  *  `<rfc docName="draft-...-02">`. The literal
@@ -1391,6 +1398,9 @@ function isContentDigestAssignment(name: string, value: string): boolean {
     if (ERROR_CODE_VALUE_NAMES.has(name) && isErrorCodeValue(value)) return true;
   }
   if (K8S_OBJECT_NAME_VALUE_NAMES.has(name) && isKubernetesObjectName(value)) return true;
+  if (name === "hostname" && CDN_DELIVERY_ZONE_RE.test(value)) {
+    return k8sNameParts(value.replace(CDN_DELIVERY_ZONE_RE, "")) !== null;
+  }
   if (INTERNET_DRAFT_NAME_VALUE_NAMES.has(name) && INTERNET_DRAFT_NAME_RE.test(value) && isKubernetesObjectName(value)) return true;
   if (name === "pod" && isGeneratedPodName(value)) return true;
   if (GBRAIN_SOURCE_ID_VALUE_NAMES.has(name) && isGbrainSourceId(value)) return true;
