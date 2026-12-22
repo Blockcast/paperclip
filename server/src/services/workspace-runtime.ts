@@ -5906,6 +5906,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   strategyBaseRef?: string | null;
   // Called before the branch is recreated: after any later throw, a retry reuses the worktree and never re-detects.
   onBaseRefRedetected?: (baseRef: string, previousBaseRef: string | null) => Promise<unknown>;
+  // Called before the branch is recreated, for the same reason: a retry reports the recorded SHA.
+  onBranchRecreated?: (snapshot: { baseRef: string | null; resolvedSha: string }) => Promise<unknown>;
 }): Promise<RealizedExecutionWorkspace | null> {
   const cwd = asString(input.workspace.cwd ?? input.workspace.providerRef, "").trim();
   if (!cwd) return null;
@@ -6202,6 +6204,12 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       }
     }
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
+    if (recreatedBaseRefSha) {
+      await input.onBranchRecreated?.({
+        baseRef: redetectedBaseRef ?? realized.repoRef,
+        resolvedSha: recreatedBaseRefSha,
+      });
+    }
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
       args: ["worktree", "add", "-b", branchName, worktreePath, baseRef],

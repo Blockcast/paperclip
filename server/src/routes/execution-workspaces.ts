@@ -374,6 +374,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             },
             recorder,
             strategyBaseRef: projectPolicy?.workspaceStrategy?.baseRef ?? null,
+            onBranchRecreated: (snapshot) => svc.recordBaseRefSnapshot(existing.id, snapshot),
             onBaseRefRedetected: async (baseRef, previousBaseRef) => {
               if (!(await svc.replaceRecordedBaseRef(existing.id, baseRef, previousBaseRef))) return;
               await logActivity(db, {
@@ -496,7 +497,9 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               action,
               serviceIndex: selectedServiceIndex,
             });
-        const metadata = mergeExecutionWorkspaceConfig(existing.metadata as Record<string, unknown> | null, {
+        // Re-read: a restore above may have written `metadata`.
+        const latest = await svc.getById(existing.id);
+        const metadata = mergeExecutionWorkspaceConfig((latest ?? existing).metadata as Record<string, unknown> | null, {
           desiredState: nextRuntimeState.desiredState,
           serviceStates: nextRuntimeState.serviceStates,
         });

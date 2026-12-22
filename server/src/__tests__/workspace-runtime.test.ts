@@ -1146,6 +1146,8 @@ describe("realizeExecutionWorkspace", () => {
       },
     } as unknown as WorkspaceOperationRecorder;
 
+    const onBranchRecreated = vi.fn(async () => undefined);
+
     const ensure = (failure: { recorder: WorkspaceOperationRecorder | null; provisionCommand: string | null }) =>
       ensurePersistedExecutionWorkspaceAvailable({
         base: {
@@ -1173,6 +1175,7 @@ describe("realizeExecutionWorkspace", () => {
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
         recorder: failure.recorder,
         onBaseRefRedetected,
+        onBranchRecreated,
       });
 
     await expect(
@@ -1182,9 +1185,15 @@ describe("realizeExecutionWorkspace", () => {
     expect(onBaseRefRedetected).toHaveBeenCalledWith("origin/master", "HEAD");
     // A failed store must not leave a worktree behind: a retry would reuse it and never re-detect.
     if (failing === "store") return expect(fs.stat(workspace.cwd)).rejects.toThrow();
+    // Stored before the throw: the retry reuses the worktree and reports the recorded SHA (BLO-64822).
+    expect(onBranchRecreated).toHaveBeenCalledWith({
+      baseRef: "origin/master",
+      resolvedSha: await readGit(workspace.cwd, ["rev-parse", "HEAD"]),
+    });
     // The retry reuses the directory, so it has to lock it (BLO-64470).
     await ensure({ recorder: null, provisionCommand: null });
     expect(await readGit(repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked ");
+    expect(onBranchRecreated).toHaveBeenCalledTimes(1);
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
