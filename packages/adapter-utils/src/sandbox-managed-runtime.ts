@@ -727,7 +727,8 @@ export async function prepareSandboxManagedRuntime(input: {
                 // If the host lost the base, fetch it even if the sandbox has since unshallowed past it.
                 const hostHasBase = await runLocalGit(input.workspaceLocalDir, ["cat-file", "-e", `${gitSnapshot.headCommit}^{commit}`])
                   .then(() => true, () => false);
-                return hostHasBase ? listing : `${listing}\n${gitSnapshot.headCommit}`;
+                // Base first: the one-at-a-time fallback has a deadline and must reach it.
+                return hostHasBase ? listing : `${gitSnapshot.headCommit}\n${listing}`;
               },
             });
           }
