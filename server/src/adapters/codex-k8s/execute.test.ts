@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 
@@ -158,6 +159,7 @@ describe("codex_k8s execute", () => {
     const used = new Set(api.kubeconfigs);
     expect(used.size).toBe(1);
     expect(readFileSync([...used][0]!, "utf8")).toBe(content.trim());
+    rmSync(dirname([...used][0]!), { recursive: true, force: true });
   });
 
   it("fails closed when the concurrency guard cannot list Jobs", async () => {
