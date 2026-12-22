@@ -1285,6 +1285,16 @@ async function importGitWorkspaceToSsh(input: {
       maxBuffer: 1024 * 1024,
     });
 
+    // A bundle from a shallow repo omits the boundary commits' parents, so the
+    // remote needs the same boundary or the fetch below fails (BLO-64388).
+    const shallowPath = await runLocalGit(input.localDir, ["rev-parse", "--git-path", "shallow"], {
+      timeout: 10_000,
+      maxBuffer: 16 * 1024,
+    });
+    const shallow = await fs
+      .readFile(path.resolve(input.localDir, shallowPath.stdout.trim()), "utf8")
+      .catch(() => "");
+
     const remoteSetupScript = [
       "set -e",
       `mkdir -p ${shellQuote(path.posix.join(input.remoteDir, ".paperclip-runtime"))}`,
@@ -1292,6 +1302,9 @@ async function importGitWorkspaceToSsh(input: {
       'trap \'rm -f "$tmp_bundle"\' EXIT',
       'cat > "$tmp_bundle"',
       `if [ ! -d ${shellQuote(path.posix.join(input.remoteDir, ".git"))} ]; then git init ${shellQuote(input.remoteDir)} >/dev/null; fi`,
+      ...(shallow
+        ? [`printf %s ${shellQuote(shallow)} > ${shellQuote(path.posix.join(input.remoteDir, ".git", "shallow"))}`]
+        : []),
       `git -C ${shellQuote(input.remoteDir)} fetch --force "$tmp_bundle" '${tempRef}:${tempRef}' >/dev/null`,
       input.snapshot.branchName
         ? `git -C ${shellQuote(input.remoteDir)} checkout --force -B ${shellQuote(input.snapshot.branchName)} ${shellQuote(input.snapshot.headCommit)} >/dev/null`
