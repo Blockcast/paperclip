@@ -876,7 +876,7 @@ test("the rendered MCP wrapper hands the real server to the scrub runtime as its
   // Stand-ins, each preserving the real component's argv contract: token-env
   // and node both exec their remaining argv; the runtime reports what it got.
   const tokenEnv = writeExecutable(stubs, "token-env", '#!/bin/sh\nexec "$@"\n');
-  const node = writeExecutable(stubs, "node", '#!/bin/sh\nexec "$@"\n');
+  const node = writeExecutable(stubs, "node", '#!/bin/sh\n[ "$1" = -- ] && shift\nexec "$@"\n');
   const runtime = writeExecutable(
     stubs,
     "runtime",

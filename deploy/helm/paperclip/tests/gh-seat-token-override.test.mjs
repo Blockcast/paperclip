@@ -90,7 +90,7 @@ test("the chart does not reinstall the credential wrappers onto the PVC", () => 
 test("the image gh wrapper executes the egress runtime before the image gh wrapper", () => {
   assert.match(
     ghScriptBody,
-    /exec \/usr\/local\/bin\/node \/opt\/paperclip-bundled-adapters\/node_modules\/@paperclipai\/adapter-utils\/dist\/github-cli-egress-runtime\.js \/usr\/bin\/gh \"\$@\"/,
+    /exec \/usr\/local\/bin\/node -- \/opt\/paperclip-bundled-adapters\/node_modules\/@paperclipai\/adapter-utils\/dist\/github-cli-egress-runtime\.js \/usr\/bin\/gh \"\$@\"/,
   );
 });
 
