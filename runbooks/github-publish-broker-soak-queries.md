@@ -68,8 +68,9 @@ again (PEN-5091).
 
 Two families of the broker's own lines reach it, and the split is what makes the
 counts readable. Its `gh` child also appends one unprefixed
-`[paperclip] github-egress-refusal reason=… installation=…` line when GitHub
-rate-limits a call.
+`[paperclip] github-egress-refusal reason=… installation=…` line when a call's
+`gh` stderr matches the rate-limit classifier. It is best effort, so a zero count
+does not prove there was no rate limiting.
 
 - **INPUT**, one line per accepted invocation — `${tool} in ${cwd}` from
   `startChild`. The denominator.

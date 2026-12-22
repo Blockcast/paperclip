@@ -178,8 +178,9 @@ export const OUTCOME_NO_TOOL = "-";
 
 /**
  * Mirrors REFUSAL_NOTICE_PREFIX in github-cli-egress-runtime.ts. The broker's
- * `gh` child appends this line, unprefixed, to the broker's own stderr when
- * GitHub rate-limits it. It is the only record of a brokered rate-limit refusal.
+ * `gh` child appends this line, unprefixed, to the broker's own stderr when its
+ * stderr matches the rate-limit classifier. It is the only record of a brokered
+ * rate-limit refusal, and best effort: none is not proof of no rate limiting.
  */
 export const RATE_LIMIT_NOTICE_PREFIX = "[paperclip] github-egress-refusal";
 
@@ -363,7 +364,8 @@ export const BROKER_QUERIES = [
     observable: true,
     logql: `${BROKER_STREAM} |~ \`^${escapeForLogqlRegex(RATE_LIMIT_NOTICE_PREFIX)} \``,
     note:
-      "One per brokered `gh` call GitHub rate-limited, with `reason=` and `installation=`. " +
+      "One per brokered `gh` call whose stderr matched the rate-limit classifier, with `reason=` and " +
+      "`installation=`. Best effort, so zero does not prove there was no rate limiting. " +
       "Extra to that call's `exit` line, so it is not part of the accept/outcome sum.",
   },
   {
