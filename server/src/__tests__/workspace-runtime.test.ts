@@ -952,6 +952,16 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
+  it("counts a deleted default branch after a prune, though detection falls back to the local one (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    await runGit(remotePath, ["update-ref", "-d", "refs/heads/master"]);
+    await runGit(repoRoot, ["fetch", "--prune", "origin"]);
+
+    await realizeWorktreeForTest(repoRoot, null);
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
     const link = path.join(await makeTempDir("paperclip-worktree-link-"), "clone");
@@ -963,7 +973,7 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
-  it("counts a failed fetch when a lost worktree is recreated from the detected branch (BLO-64231)", async () => {
+  it.each([null, "master"])("counts a failed fetch when a lost worktree is recreated with repoRef %s (BLO-64231)", async (repoRef) => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, null);
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
@@ -977,7 +987,7 @@ describe("realizeExecutionWorkspace", () => {
         projectId: "project-1",
         workspaceId: "workspace-1",
         repoUrl: null,
-        repoRef: null,
+        repoRef,
       },
       workspace: {
         id: "execution-workspace-1",
