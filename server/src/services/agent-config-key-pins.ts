@@ -171,6 +171,8 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
   // `resolveServiceAccountName`, or a ValidatingAdmissionPolicy over
   // `app.kubernetes.io/component: agent-job` pods — PEN-6248.
   "serviceAccountName",
+  // Cluster credentials are operator configuration.
+  "kubeconfig",
 ]);
 
 // PEN-5017, added in review. Keys pinned to agent scope ONLY WHEN the broker
