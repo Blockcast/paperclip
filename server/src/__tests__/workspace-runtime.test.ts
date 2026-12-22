@@ -1067,6 +1067,9 @@ describe("realizeExecutionWorkspace", () => {
     [null, "release", null, "origin/release", "origin/release", false],
     [null, "gone", "origin/release", "origin/release", "origin/release", false],
     ["HEAD", "release", "origin/release", "origin/master", "origin/master", false],
+    // What an earlier restore can leave recorded: a second restore must still work.
+    ["gone", null, null, "origin/master", "gone", false],
+    ["release", null, null, "origin/release", "release", false],
   ])("recreates a lost worktree with recorded base %s, strategy %s and repoRef %s from %s, recording %s, recorded SHA %s (BLO-64470)", async (
     baseRef,
     strategyBaseRef,
@@ -1099,8 +1102,9 @@ describe("realizeExecutionWorkspace", () => {
     expect(restored?.baseRefSha).toBe(cutFrom);
     expect(restored?.repoRef).toBe(recordedRef);
     // Stored before the add, so a later failure or the command route keeps the same value.
-    expect(onBaseRefRedetected).toHaveBeenCalledWith(recordedRef, baseRef);
-    if (repoRef === "gone") {
+    if (baseRef === recordedRef) expect(onBaseRefRedetected).not.toHaveBeenCalled();
+    else expect(onBaseRefRedetected).toHaveBeenCalledWith(recordedRef, baseRef);
+    if (repoRef === "gone" || baseRef === "gone") {
       expect(restored?.warnings).toContainEqual(expect.stringContaining('Base ref "gone" does not resolve'));
     }
   });
