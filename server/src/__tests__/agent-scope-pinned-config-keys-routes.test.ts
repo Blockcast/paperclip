@@ -880,3 +880,31 @@ describe("POST /api/companies/:companyId/agent-hires — agent-authored (PEN-620
     expect(mockSecretService.normalizeAdapterConfigForPersistence).toHaveBeenCalled();
   });
 });
+
+describe("agent-actor write pin on `kubeconfig`", () => {
+  it.each(["/var/tmp/kubeconfig", "apiVersion: v1\nkind: Config\n"])("refuses an agent setting kubeconfig on itself (%#)", async (kubeconfig) => {
+    const app = await createApp(selfAgentActor());
+    const res = await patchAgent(app, { adapterConfig: { kubeconfig } });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toContain("adapterConfig.kubeconfig");
+    expect(mockAgentService.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses kubeconfig in a model profile too", async () => {
+    const app = await createApp(selfAgentActor());
+    const res = await patchAgent(app, {
+      runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { kubeconfig: "/var/tmp/kubeconfig" } } } },
+    });
+
+    expect(res.status).toBe(403);
+    expect(mockAgentService.update).not.toHaveBeenCalled();
+  });
+
+  it("allows a board actor to set kubeconfig", async () => {
+    const app = await createApp(boardActor());
+    const res = await patchAgent(app, { adapterConfig: { kubeconfig: "/etc/paperclip/kubeconfig" } });
+
+    expect(res.status).toBe(200);
+  });
+});
