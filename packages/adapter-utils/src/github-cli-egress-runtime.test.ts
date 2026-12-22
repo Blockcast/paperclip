@@ -1247,6 +1247,70 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
+  // Built at runtime, and with no vendor shape, so only the name binding can catch it.
+  const opaque = ["xJ9vQ2mTzR4pLw8", "KdH3NbYcF6sEa0UgV"].join("");
+
+  it.each([
+    `API_TOKEN = ${opaque}`,
+    `API_TOKEN: ${opaque}`,
+    `  export API_TOKEN : '${opaque}'`,
+  ])("refuses a credential in a dotenv spelling: %s", (line) => {
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file: `# ci\n${line}\n` });
+
+    expect(result.stderr).toContain("high-entropy-assignment");
+    expect(result.stderr).not.toContain(opaque);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  it("passes a URL on its own line in a multi-line env value", () => {
+    const file = 'NOTES="see\nhttps://github.com/Blockcast/paperclip/pull/3983\n"';
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("pull/3983");
+  });
+
+  it("scans an env file of carriage returns in linear time", () => {
+    const started = Date.now();
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file: "\r".repeat(80_000) });
+
+    expect(result.status).toBe(0);
+    expect(Date.now() - started).toBeLessThan(15_000);
+  });
+
+  it.each(["AA1 = 1", "AA1: 1", "export AA1=1"])("refuses a run of dotenv assignments like %s", (line) => {
+    const file = [1, 2, 3, 4, 5].map((n) => line.replace("AA1", `AA${n}`)).join("\n");
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("environment-dump");
+    expect(result.seen).toBeNull();
+  });
+
+  // `gh` takes each of these `--help`s as a value or a name, so it still reads stdin.
+  it.each([
+    "variable set NAME -e --help",
+    "variable set NAME -o --help",
+    "variable set -- --help",
+    "gist create -d --help",
+    "gist create --filename --help",
+  ])("refuses stdin when --help is not a flag: gh %s", (command) => {
+    const result = run(() => command.split(" "), { input: syntheticCredential });
+
+    expect(result.stderr).toMatch(/stdin-backed/);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each(["variable set --help", "variable set NAME --help", "gist create --help"])(
+    "still shows help: gh %s",
+    (command) => {
+      const result = run(() => command.split(" "));
+
+      expect(result.status).toBe(0);
+      expect(result.seen).toContain("--help");
+    },
+  );
+
   it("refuses a piped variable env file", () => {
     const result = run(() => ["variable", "set", "-f", "/dev/stdin"], { piped: "A=1" });
 
