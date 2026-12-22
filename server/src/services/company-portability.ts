@@ -724,6 +724,14 @@ type ImportPlanInternal = {
 
 type ImportMode = "board_full" | "agent_safe";
 
+function pinnedImportKeys(adapterConfig: Record<string, unknown>): string[] {
+  return [...agentActorUnwritableConfigKeys(adapterConfig)].filter((key) => adapterConfig[key] !== undefined);
+}
+
+function pinnedImportMessage(keys: string[]): string {
+  return `Agent-authenticated callers cannot import adapter configuration keys that are pinned to agent scope (${keys.join(", ")})`;
+}
+
 type ImportBehaviorOptions = {
   mode?: ImportMode;
   sourceCompanyId?: string | null;
@@ -3368,13 +3376,10 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     agentActor = false,
   ) {
     const effectiveAdapterType = assertKnownImportAdapterType(adapterType);
-    if (agentActor) {
-      const pinned = [...agentActorUnwritableConfigKeys(adapterConfig)].filter((key) => adapterConfig[key] !== undefined);
-      if (pinned.length > 0) {
-        throw forbidden(
-          `Agent-authenticated callers cannot import adapter configuration keys that are pinned to agent scope (${pinned.join(", ")})`,
-        );
-      }
+    // Backstop: buildPreview reports the same keys before anything is written.
+    const pinned = agentActor ? pinnedImportKeys(adapterConfig) : [];
+    if (pinned.length > 0) {
+      throw forbidden(pinnedImportMessage(pinned));
     }
     if (mode === "agent_safe" && IMPORT_FORBIDDEN_ADAPTER_TYPES.has(effectiveAdapterType)) {
       throw forbidden(`Adapter type "${effectiveAdapterType}" is not allowed in safe imports`);
@@ -4602,6 +4607,19 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         existingAgentId: existing.id,
         reason: "Existing slug matched; rename strategy.",
       });
+    }
+
+    // Refuse here, before apply writes anything: apply has no transaction.
+    if (options?.agentActor) {
+      const overrides = (input as Partial<CompanyPortabilityImport>).adapterOverrides;
+      for (const manifestAgent of selectedAgents) {
+        if (agentPlans.some((plan) => plan.slug === manifestAgent.slug && plan.action === "skip")) continue;
+        const pinned = pinnedImportKeys(
+          overrides?.[manifestAgent.slug]?.adapterConfig
+            ?? (manifestAgent.adapterConfig as Record<string, unknown>),
+        );
+        if (pinned.length > 0) errors.push(`Agent ${manifestAgent.slug}: ${pinnedImportMessage(pinned)}`);
+      }
     }
 
     if (include.projects) {
