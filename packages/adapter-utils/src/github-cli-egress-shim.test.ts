@@ -16,6 +16,8 @@ const SYNTHETIC_PEM = [
   "-----END RSA PRIVATE KEY-----",
 ].join("\n");
 
+const redactable = `API_SECRET_TOKEN=${SYNTHETIC_OPAQUE_VALUE}`;
+
 function makeIo(files: Record<string, string> = {}): GitHubCliScrubIo & {
   written: string[];
 } {
@@ -43,6 +45,30 @@ describe("hasGitHubCliAttachment", () => {
 });
 
 describe("scrubGitHubCliInvocation", () => {
+  it.each([
+    ["codespace", "ssh", "--debug", "--", "-F", "-"],
+    ["codespace", "ssh", "--debug", "--", "grep", "-F", "pattern", "log.txt"],
+    ["cs", "cp", "-e", "--", "-F", "-"],
+    ["repo", "clone", "o/r", "--no-upstream", "--", "-F", "-"],
+    ["repo", "fork", "o/r", "--clone", "--", "-F", "-"],
+    ["gist", "clone", "abc", "--unknown", "--", "-F", "-"],
+  ])("leaves pass-through arguments alone: %s %s %s", (...argv) => {
+    expect(hasGitHubCliStdinTextFile(argv)).toBe(false);
+    expect(scrubGitHubCliInvocation(argv, makeIo()).argv).toEqual(argv);
+  });
+
+  it.each([
+    ["repo", "edit", "o/r", "--remove-topic", "-d", "--description"],
+    ["pr", "edit", "1", "--a-switch", "-b", "--", "--title"],
+    ["pr", "review", "1", "--approve", "--body"],
+  ])("scrubs the text after %s %s %s %s", (...flags) => {
+    const argv = [...flags, `- ${redactable}`];
+    const result = scrubGitHubCliInvocation(argv, makeIo());
+
+    expect(result.redacted).toBe(true);
+    expect(result.argv.join("\n")).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+  });
+
   describe("pass-through", () => {
     it("leaves a clean invocation byte-identical", () => {
       const argv = ["pr", "review", "1435", "--comment", "--body", "LGTM, shipping."];

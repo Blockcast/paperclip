@@ -164,6 +164,9 @@ const SWITCHES: Record<string, string> = {
   "repo create": "c",
 };
 
+// These hand what follows `--` to ssh, scp or git, and take no authored text.
+const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
+
 /** One value-taking flag occurrence, under its long name. */
 export interface GitHubCliFlag {
   name: string;
@@ -206,6 +209,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
 
   const shorthands = SHORTHANDS[command.join(" ")] ?? COMMON_SHORTHANDS;
   const switches = SWITCHES[command.join(" ")] ?? "";
+  const passThrough = PASSTHROUGH_COMMANDS.test(command.join(" "));
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
@@ -223,7 +227,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     let start = -1;
 
     if (arg === "--") {
-      if (mayBeValue) continue; // ending here would leave a later --body unread
+      if (mayBeValue && !passThrough) continue; // ending here would leave a later --body unread
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
@@ -248,14 +252,17 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       positionals.push(arg);
     }
     if (!name) {
-      afterUnknownFlag = arg.startsWith("-") && !arg.includes("=");
+      afterUnknownFlag = arg.length > 1 && arg.startsWith("-") && !arg.includes("=");
       continue;
     }
 
     if (start < 0) {
       if (r + 1 >= rest.length) break;
-      r += 1;
-      index = rest[r] as number;
+      index = rest[r + 1] as number;
+      const next = argv[index] as string;
+      // If `gh` took this flag as the unknown one's value, `next` is a flag of its own.
+      if (mayBeValue && next.length > 1 && next.startsWith("-")) afterUnknownFlag = true;
+      else r += 1;
     }
     const element = argv[index] as string;
     const from = Math.max(start, 0);
