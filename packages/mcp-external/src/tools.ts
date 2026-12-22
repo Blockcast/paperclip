@@ -323,9 +323,9 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
         }
       },
     },
-    // release_issue stays a bodyless POST: the backend /issues/:id/release route
-    // has no request schema and short-circuits its agent guard for non-agent
-    // (user) actors, so a user bearer can release without an agentId.
+    // release_issue needs no agentId: the backend /issues/:id/release route
+    // short-circuits its agent guard for non-agent (user) actors. The body only
+    // carries `unassign`.
     {
       name: "release_issue",
       description: "Release an issue: drop the run lock and reset it to todo (regardless of what status it was in before checkout — this is not a revert). With an agent key the agent STAYS assignee unless unassign is true; with a user bearer the issue is always unassigned. No heartbeat selects an unassigned issue. Inverse of checkout_issue.",

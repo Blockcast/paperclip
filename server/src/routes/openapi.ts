@@ -2320,7 +2320,7 @@ registry.registerPath({
     params: z.object({ id: z.string() }),
     body: jsonBody(z.object({ unassign: z.boolean().optional() })),
   },
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
 });
 
 registry.registerPath({
