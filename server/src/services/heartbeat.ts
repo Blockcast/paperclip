@@ -20466,12 +20466,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    * the enqueue for the same reason: a crash between the two must leave the park quiet, not
    * re-firing on the next tick.
    *
-   * A thrown enqueue is the one case that rolls the marker back, because nothing was
-   * recorded anywhere and leaving it set would convert a transient failure into the
-   * permanent silence this row exists to remove. A `null` return does NOT roll back — that
-   * is `enqueueWakeup` deciding to suppress (budget, invokability, a dependency-blocked
-   * park), which it records in `agent_wakeup_requests` itself. The edge fired; the platform
-   * declined it. Re-firing on the next tick would be polling a decision.
+   * A thrown enqueue is the one case that rolls the marker back, because no wake was
+   * accepted and leaving it set would convert a transient failure into the permanent
+   * silence this row exists to remove. A `null` return does NOT roll back — that is
+   * `enqueueWakeup` deciding to suppress (wake-on-demand off, a dependency-blocked park),
+   * which it records in `agent_wakeup_requests` itself. The edge fired; the platform
+   * declined it. Re-firing on the next tick would be polling a decision. Budget and
+   * invokability suppressions THROW, so they roll back too.
    */
   async function tickExpiredIssueParks(now = new Date()) {
     const nowMs = now.getTime();
@@ -20490,9 +20491,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       })
       .from(issues)
       .innerJoin(companies, eq(companies.id, issues.companyId))
+      .innerJoin(agents, eq(agents.id, issues.assigneeAgentId))
       .where(
         and(
           eq(companies.status, "active"),
+          // BLO-64841: enqueueing for these writes a `skipped` row and throws, which the
+          // rollback below retried every tick while holding a `limit` slot. Left unclaimed,
+          // the wake fires once the agent is invokable again.
+          notInArray(agents.status, [...DIRECT_NON_INVOKABLE_STATUSES]),
           sql`${issues.parkedUntil} is not null`,
           lte(issues.parkedUntil, now),
           isNull(issues.assigneeUserId),

@@ -387,6 +387,36 @@ describe("issue comment effect outbox routes", () => {
     expect(ledgerRows(COMMENT_ID).every((row) => row.status === "processed")).toBe(true);
   });
 
+  it.each([
+    ["completes a wake to a non-invokable agent", 0, "agent.not_invokable", 1],
+    ["drops a wake effect older than a day without enqueueing it", 25 * 60 * 60 * 1000, "stale", 0],
+  ])("%s", async (_name, ageMs, wakeSkipped, wakeupCalls) => {
+    mockIssueService.getById.mockResolvedValue(makeIssue());
+    const { db, reconcile } = await createApp();
+    const { conflict } = await vi.importActual<typeof import("../errors.js")>("../errors.js");
+    mockHeartbeatService.wakeup.mockRejectedValue(conflict("Agent is paused", { code: "agent.not_invokable" }));
+    Object.assign(db, {
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [makeComment()] }) }) }),
+    });
+    let result: unknown;
+    mockCommentEffects.processCommentEffects.mockImplementation(async (...args: any[]) => {
+      result = await args[2]({
+        id: "effect-1",
+        commentId: COMMENT_ID,
+        issueId: ISSUE_ID,
+        effectKind: "wake",
+        createdAt: new Date(Date.now() - ageMs),
+        payload: { agentId: MENTIONED_AGENT_ID, wakeup: {} },
+      });
+      return true;
+    });
+
+    await reconcile(COMMENT_ID);
+
+    expect(result).toEqual({ wakeSkipped });
+    expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(wakeupCalls);
+  });
+
   it("ignores the hoisted mention context when the insert deduplicated onto another request's comment", async () => {
     // Two concurrent same-key requests can both miss the out-of-transaction
     // pre-check and both enter the transaction branch. The loser's
