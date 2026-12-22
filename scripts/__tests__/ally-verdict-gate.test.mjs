@@ -1371,6 +1371,29 @@ test("attestation-lag: its own read-only job on the hourly sweep", () => {
   assert.match(sweepYml, /- cron: '9 \* \* \* \*'/);
 });
 
+test("attestation-lag mode: a `do-not-merge` head is reported but does not fail the run", async () => {
+  const attestationLagOn = (labels) =>
+    scriptAgainst(
+      "attestation-lag",
+      [["POST", /^\/graphql$/, () => [200, { data: { repository: lagNode([{
+        head: lagHead.stranded,
+        reviews: [allyReview(lagHead.stranded, "2026-11-04T10:41:24Z")],
+        labels: { nodes: labels.map((name) => ({ name })) },
+      }]) } }]]],
+      {},
+    );
+
+  const held = await attestationLagOn(["do-not-merge"]);
+  assert.equal(held.status, 0, held.stdout);
+  assert.match(held.stdout, /::warning title=ally attestation lag::PR #3307/);
+  assert.match(held.stdout, /held by `do-not-merge`, so not alarming: #3307/);
+
+  const unheld = await attestationLagOn(["dependencies"]);
+  assert.equal(unheld.status, 1, unheld.stdout);
+  assert.match(unheld.stdout, /::error title=ally attestation lag::1 head/);
+  assert.match(ATTESTATION_LAG_QUERY, /labels\(first: 100\) \{ nodes \{ name \} \}/);
+});
+
 test("the attestation-lag warning names a remedy the PR's own author can take", () => {
   // This is the ALARMING site: past ATTESTATION_LAG_ALARM_SECONDS it turns the
   // Actions tab red. It used to name `/test` and nothing else, and `/test` is
