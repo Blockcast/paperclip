@@ -24,7 +24,7 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
 
   // A local clone two commits behind `source`, and a remote prepared from it that
   // then does `fetch --depth=1` and commits on top.
-  async function deepenedRun() {
+  async function deepenedRun({ deepen = true } = {}) {
     root = await mkdtemp(path.join(os.tmpdir(), "ssh-deepened-"));
     const source = path.join(root, "source");
     const local = path.join(root, "local");
@@ -43,6 +43,7 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
       [
         "#!/bin/sh",
         "for last; do :; done",
+        'case "$last" in *"bundle create"*) [ -z "$BAD_BUNDLE" ] || { echo junk; exit 0; } ;; esac',
         'case "$last" in git-upload-pack*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac',
         'exec sh -c "$last"',
         "",
@@ -62,8 +63,10 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
     };
 
     await prepareWorkspaceForSshExecution({ spec, localDir: local });
-    git(remote, "fetch", "--depth=1", pathToFileURL(source).href, "main");
-    git(remote, "reset", "--hard", "FETCH_HEAD");
+    if (deepen) {
+      git(remote, "fetch", "--depth=1", pathToFileURL(source).href, "main");
+      git(remote, "reset", "--hard", "FETCH_HEAD");
+    }
     git(remote, "commit", "--allow-empty", "-m", "from remote");
     return { source, local, remote, spec };
   }
@@ -80,6 +83,36 @@ describe.skipIf(process.platform === "win32")("ssh restore after the remote went
 
     await restoreWorkspaceFromSshExecution({ spec, localDir: local });
     expect(git(local, "log", "--pretty=%s")).toBe("from remote\nthree\ntwo\none");
+  });
+
+  it("still restores when `origin` cannot serve one of the boundaries", async () => {
+    const { local, remote, spec } = await deepenedRun();
+    // A second boundary under HEAD that the local repo has and `origin` does not.
+    // Old and not a branch tip, so git still asks `origin` for it.
+    git(local, "checkout", "-b", "side");
+    vi.stubEnv("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z");
+    git(local, "commit", "--allow-empty", "-m", "local only one");
+    git(local, "commit", "--allow-empty", "-m", "local only two");
+    vi.unstubAllEnvs();
+    git(remote, "fetch", "--depth=1", pathToFileURL(local).href, "side");
+    git(local, "commit", "--allow-empty", "-m", "local only three");
+    git(local, "checkout", "main");
+    git(remote, "merge", "--allow-unrelated-histories", "-m", "merge side", "FETCH_HEAD");
+
+    await restoreWorkspaceFromSshExecution({ spec, localDir: local });
+    expect(git(local, "log", "--first-parent", "--pretty=%s")).toBe("merge side\nfrom remote\nthree\ntwo\none");
+  });
+
+  it("does not blame shallow history for another bundle failure", async () => {
+    const { local, spec } = await deepenedRun({ deepen: false });
+    vi.stubEnv("BAD_BUNDLE", "1");
+
+    const error = await restoreWorkspaceFromSshExecution({ spec, localDir: local }).then(
+      () => undefined,
+      (e: unknown) => String(e),
+    );
+    expect(error).toContain("bundle");
+    expect(error).not.toContain("Shallow-boundary");
   });
 
   it("retries a GitHub SSH origin over HTTPS and reports both failures", async () => {
