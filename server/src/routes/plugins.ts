@@ -56,6 +56,7 @@ import {
   REPO_ROOT,
 } from "../services/plugin-loader.js";
 import { logActivity } from "../services/activity-log.js";
+import { logger } from "../middleware/logger.js";
 import { recordPluginWebhookDeliveryRejected } from "../services/metrics.js";
 import { sseRegistry, writeSseFrame } from "../services/sse-registry.js";
 import { publishGlobalLiveEvent } from "../services/live-events.js";
@@ -312,6 +313,8 @@ type RagHealthBucketCacheEntry = {
   hourly?: RagHealthHour[];
   ts: number;
   loading: boolean;
+  /** Set by a failed refresh; holds off the next attempt for one TTL. */
+  failedAt?: number;
 };
 export const ragHealthBucketCache = new Map<string, RagHealthBucketCacheEntry>();
 const RAG_HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -646,7 +649,7 @@ export async function refreshRagHealthBuckets(
   cacheKey: string,
 ): Promise<void> {
   const entry = ragHealthBucketCache.get(cacheKey);
-  if (entry?.loading) return;
+  if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return;
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
   // Snapshot time = when the reads began, so an hour in flight at start is never judged complete.
   const startedAt = Date.now();
@@ -696,9 +699,10 @@ export async function refreshRagHealthBuckets(
       ts: startedAt,
       loading: false,
     });
-  } catch {
+  } catch (err) {
+    logger.warn({ err, cacheKey }, "rag-health bucket refresh failed");
     const cur = ragHealthBucketCache.get(cacheKey);
-    if (cur) ragHealthBucketCache.set(cacheKey, { ...cur, loading: false });
+    if (cur) ragHealthBucketCache.set(cacheKey, { ...cur, loading: false, failedAt: Date.now() });
   }
 }
 
@@ -1272,7 +1276,7 @@ export function pluginRoutes(
    *
    * The gbrainContextBuckets query aggregates TOAST'd value_json rows and can
    * take >30 s on large datasets. Results are served from a 5-minute in-memory
-   * cache; stale/empty data is returned immediately while a background task
+   * cache; stale or (before the first load) null data is returned immediately while a background task
    * refreshes using SET LOCAL statement_timeout = '180s' inside a transaction
    * to bypass the role-level 30 s timeout.
    */
@@ -1311,7 +1315,8 @@ export function pluginRoutes(
     if (!cached || (Date.now() - cached.ts) > RAG_HEALTH_CACHE_TTL_MS) {
       void refreshRagHealthBuckets(db, companyId, since, cacheKey);
     }
-    const gbrainContextBuckets = cached?.result ?? null;
+    // ts stays 0 until a refresh succeeds: the placeholder's [] is not a real empty result.
+    const gbrainContextBuckets = cached?.ts ? cached.result : null;
 
     res.json({
       companyId,
