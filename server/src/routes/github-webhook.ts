@@ -76,6 +76,7 @@ import {
   githubReviewerIdentityMatches,
   githubListIssueCommentBodies,
   githubPostIssueComment,
+  githubDismissStaleReviewerApprovals,
   type MergeHistoryShape,
 } from "../services/github-app-auth.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "../services/github-fetch.js";
@@ -221,6 +222,7 @@ export interface GithubWebhookConfig {
    * behavior is verified without contacting GitHub.
    */
   runPrCommentReviewGateCheck?: typeof runPrCommentReviewGateCheck;
+  dismissStaleReviewerApprovals?: typeof githubDismissStaleReviewerApprovals;
   /**
    * Lists a PR's commits with their git-author identity, for the foreign-commit
    * notice (BLO-19528). Production uses the GitHub App lookup; route tests
@@ -754,6 +756,33 @@ function isActionablePrReviewComment(
   configuredReviewerLogin: string | null | undefined,
 ): boolean {
   return classifyPrReviewComment(body, authorLogin, configuredReviewerLogin) === "actionable";
+}
+
+/** A reviewer review of the PR's current head that does not approve it, else null. */
+function resolveNonApprovingReviewerVerdict(
+  eventName: string,
+  payload: Record<string, unknown>,
+  configuredReviewerLogin: string | null | undefined,
+) {
+  if (eventName !== "pull_request_review" || payload.action !== "submitted") return null;
+  const review = payload.review as Record<string, unknown> | undefined;
+  const pr = payload.pull_request as Record<string, unknown> | undefined;
+  const state = readStringField(review, "state");
+  // CHANGES_REQUESTED triggers the sweep too; only approvals are ever dismissed.
+  if (state !== "commented" && state !== "changes_requested") return null;
+  const reviewerLogin = configuredReviewerLogin || DEFAULT_PR_REVIEWER_BOT_LOGIN;
+  const login = readStringField(review?.user as Record<string, unknown> | undefined, "login");
+  const body = readStringField(review, "body");
+  if (!githubReviewerIdentityMatches(login ?? "", reviewerLogin) || !hasAllyConsolidatedReviewHeading(body)) {
+    return null;
+  }
+  const headSha = readStringField(pr?.head as Record<string, unknown> | undefined, "sha");
+  // A verdict on a head the PR has left says nothing about approvals of the new one.
+  if (!headSha || extractAllyReviewedHeadSha(body) !== headSha.toLowerCase()) return null;
+  const repoFullName = readStringField(payload.repository as Record<string, unknown> | undefined, "full_name");
+  const verdictSubmittedAt = readStringField(review, "submitted_at");
+  if (!repoFullName || typeof pr?.number !== "number" || !verdictSubmittedAt) return null;
+  return { repoFullName, prNumber: pr.number, headSha, verdictSubmittedAt, reviewerLogin };
 }
 
 /**
@@ -6036,6 +6065,24 @@ export function githubWebhookRoutes(db: Db, config: GithubWebhookConfig) {
         },
         "github webhook observed a published reviewer review",
       );
+    }
+
+    // BLO-64489. Detached so the webhook ack never waits on GitHub. A missed
+    // delivery leaves the approval for `ally-review-consistency` to report.
+    const nonApprovingVerdict = resolveNonApprovingReviewerVerdict(eventName, payload, config.prReviewerBotLogin);
+    if (nonApprovingVerdict) {
+      const { repoFullName, prNumber } = nonApprovingVerdict;
+      void (config.dismissStaleReviewerApprovals ?? githubDismissStaleReviewerApprovals)(nonApprovingVerdict)
+        .then((outcome) => {
+          if (!outcome || outcome.failed.length > 0) {
+            logger.warn({ repoFullName, prNumber, outcome }, "could not dismiss stale reviewer approvals");
+          } else if (outcome.dismissed.length > 0) {
+            logger.info({ repoFullName, prNumber, outcome }, "dismissed stale reviewer approvals");
+          }
+        })
+        .catch((err) => {
+          logger.warn({ err, repoFullName, prNumber }, "could not dismiss stale reviewer approvals");
+        });
     }
 
     // A consolidated review can arrive as a plain issue comment, which GitHub

@@ -39,6 +39,7 @@ import {
   githubResolveBranchState,
   githubReviewerAppSlug,
   githubReviewerIdentityMatches,
+  githubDismissStaleReviewerApprovals,
   normalizeGithubLogin,
   _resetInstallationTokenCache,
 } from "../services/github-app-auth.js";
@@ -76,6 +77,7 @@ function graphQlReviewsEnvelope(
 ): unknown {
   const nodes = restRows.map((row) => {
     const r = row as {
+      id?: number;
       user?: { login?: string | null } | null;
       body?: string | null;
       state?: string | null;
@@ -85,6 +87,7 @@ function graphQlReviewsEnvelope(
     const login = r.user?.login ?? null;
     const isBot = typeof login === "string" && login.endsWith("[bot]");
     return {
+      fullDatabaseId: r.id === undefined ? null : String(r.id),
       state: r.state ?? null,
       body: r.body ?? null,
       submittedAt: r.submitted_at ?? null,
@@ -3183,5 +3186,53 @@ describe("PEN-6341 pull-request field reads over GraphQL", () => {
     // Nothing is sent: a bad owner/name would otherwise become a GraphQL
     // variable error and spend a request to learn what we already knew.
     expect(calls).toEqual([]);
+  });
+});
+
+describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
+  const OLD = "a".repeat(40);
+  const HEAD = "b".repeat(40);
+  const body = (sha: string) => `## Ally — Consolidated PR Review\n\nReviewed head: ${sha}\n`;
+  const row = (id: number, state: string, sha: string, over: Record<string, unknown> = {}) => ({
+    id,
+    state,
+    body: body(sha),
+    user: { login: "allyblockcast[bot]" },
+    submitted_at: "2026-12-17T01:00:00Z",
+    ...over,
+  });
+
+  it("dismisses only the App's earlier approvals of another head", async () => {
+    setCreds();
+    const dismissed: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/access_tokens")) return jsonResponse({ token: "ghs_test", expires_at: FUTURE_ISO });
+      if (isReviewsQuery(init)) {
+        return jsonResponse(graphQlReviewsEnvelope([
+          row(6107930724, "APPROVED", OLD),
+          row(2, "APPROVED", HEAD),
+          row(3, "CHANGES_REQUESTED", OLD),
+          row(4, "APPROVED", OLD, { user: { login: "kkroo" } }),
+          row(5, "APPROVED", OLD, { user: { login: "allyblockcast" } }),
+          row(6, "APPROVED", OLD, { submitted_at: "2026-12-17T03:00:00Z" }),
+          row(7, "DISMISSED", OLD),
+        ]));
+      }
+      expect(init?.method).toBe("PUT");
+      dismissed.push(href);
+      return jsonResponse({});
+    }));
+
+    await expect(githubDismissStaleReviewerApprovals({
+      repoFullName: "Blockcast/paperclip",
+      prNumber: 3890,
+      headSha: HEAD,
+      verdictSubmittedAt: "2026-12-17T02:00:00Z",
+      reviewerLogin: "allyblockcast[bot]",
+    })).resolves.toEqual({ dismissed: ["6107930724"], failed: [] });
+    expect(dismissed).toEqual([
+      "https://api.github.com/repos/Blockcast/paperclip/pulls/3890/reviews/6107930724/dismissals",
+    ]);
   });
 });

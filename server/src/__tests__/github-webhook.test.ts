@@ -3364,7 +3364,7 @@ describeEmbeddedPostgres("github-webhook route", () => {
     await tempDb?.cleanup();
   });
 
-  function buildApp(config: Pick<GithubWebhookConfig, "prReviewerAgentIds" | "prReviewerAgentId" | "prReviewerBotLogin" | "resolvePrReviewHeadSha" | "listPrReviewsForAttestation" | "runPrCommentReviewGateCheck" | "selfReviewEscalationThreshold" | "dependabotAgentId" | "dependabotMinSeverity" | "heartbeatOptions" | "listPullRequestCommits" | "notifyForeignCommits" | "resolveCiHeadSettlement" | "maxConcurrentDeliveries"> = {}) {
+  function buildApp(config: Pick<GithubWebhookConfig, "prReviewerAgentIds" | "prReviewerAgentId" | "prReviewerBotLogin" | "resolvePrReviewHeadSha" | "listPrReviewsForAttestation" | "runPrCommentReviewGateCheck" | "dismissStaleReviewerApprovals" | "selfReviewEscalationThreshold" | "dependabotAgentId" | "dependabotMinSeverity" | "heartbeatOptions" | "listPullRequestCommits" | "notifyForeignCommits" | "resolveCiHeadSettlement" | "maxConcurrentDeliveries"> = {}) {
     const app = express();
     app.use(express.json({
       verify: (req, _res, buf) => {
@@ -3816,6 +3816,50 @@ describeEmbeddedPostgres("github-webhook route", () => {
     // with the bare trigger, the real handle was unobservable from here and a
     // caller could drop it without any test noticing.
     expect(calls[0]!.db).toBeDefined();
+  });
+
+  it("sweeps stale approvals only for a non-approving Ally verdict on the live head (BLO-64489)", async () => {
+    const calls: unknown[] = [];
+    const app = buildApp({
+      prReviewerBotLogin: "allyblockcast[bot]",
+      dismissStaleReviewerApprovals: async (input) => {
+        calls.push(input);
+        return { dismissed: [], failed: [] };
+      },
+    });
+    const head = "b".repeat(40);
+    const deliver = async (state: string, attested: string, login = "allyblockcast[bot]") => {
+      const { body, signature } = signedRequest({
+        action: "submitted",
+        repository: { full_name: "Blockcast/paperclip" },
+        pull_request: { number: 3890, head: { sha: head } },
+        review: {
+          state,
+          submitted_at: "2026-12-17T05:15:46Z",
+          user: { login },
+          body: `## Ally — Consolidated PR Review\n\nReviewed head: ${attested}\n`,
+        },
+      });
+      await request(app)
+        .post("/api/webhooks/github")
+        .set("x-github-event", "pull_request_review")
+        .set("x-hub-signature-256", signature)
+        .set("content-type", "application/json")
+        .send(body);
+    };
+
+    await deliver("approved", head);
+    await deliver("commented", "a".repeat(40));
+    await deliver("commented", head, "kkroo");
+    expect(calls).toEqual([]);
+    await deliver("commented", head);
+    expect(calls).toEqual([{
+      repoFullName: "Blockcast/paperclip",
+      prNumber: 3890,
+      headSha: head,
+      verdictSubmittedAt: "2026-12-17T05:15:46Z",
+      reviewerLogin: "allyblockcast[bot]",
+    }]);
   });
 
   // BLO-36819. The live evaluation above is void-detached and fired after the

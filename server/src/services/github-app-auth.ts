@@ -2398,6 +2398,62 @@ export async function githubListPrReviewsWithTimestamps(input: {
   return reviews;
 }
 
+/**
+ * BLO-64489: GitHub re-anchors an `APPROVED` review onto a pushed head, and a
+ * later non-approving review does not supersede it. Dismiss the reviewer App's
+ * own earlier approvals whose body attests any head but `headSha`. This can only
+ * remove approvals. Returns null when the reviews could not be read.
+ */
+export async function githubDismissStaleReviewerApprovals(input: {
+  repoFullName: string;
+  prNumber: number;
+  /** Head the non-approving verdict attests. */
+  headSha: string;
+  /** Approvals submitted after the verdict are newer than it and are kept. */
+  verdictSubmittedAt: string;
+  reviewerLogin: string;
+}): Promise<{ dismissed: string[]; failed: string[] } | null> {
+  const token = await getInstallationToken();
+  if (!token) return null;
+  const result = await ghGraphQlPullRequestReviews({
+    token,
+    repoFullName: input.repoFullName,
+    prNumber: input.prNumber,
+    maxPages: GITHUB_COMMENT_PAGINATION_HARD_LIMIT_PAGES,
+  });
+  if (!result.ok) return null;
+
+  const stale = result.reviews.flatMap((review) =>
+    review.id !== null &&
+    review.state === "APPROVED" &&
+    githubReviewerIdentityMatches(review.login ?? "", input.reviewerLogin) &&
+    hasAllyConsolidatedReviewHeading(review.body) &&
+    extractAllyReviewedHeadSha(review.body) !== input.headSha.toLowerCase() &&
+    Date.parse(review.submittedAt ?? "") < Date.parse(input.verdictSubmittedAt)
+      ? [review.id]
+      : [],
+  );
+  const message = scrubOutboundGitHubText(
+    `Stale approval: it does not attest ${input.headSha}, where the current review does not approve.`,
+    "review-dismissal message",
+  );
+  const outcome: { dismissed: string[]; failed: string[] } = { dismissed: [], failed: [] };
+  for (const id of stale) {
+    const url = `${gitHubApiBase(GITHUB_HOST)}/repos/${input.repoFullName}/pulls/${input.prNumber}/reviews/${id}/dismissals`;
+    try {
+      const res = await ghFetch(url, {
+        method: "PUT",
+        headers: { ...GITHUB_API_HEADERS, authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ event: "DISMISS", message }),
+      });
+      outcome[res.ok ? "dismissed" : "failed"].push(id);
+    } catch {
+      outcome.failed.push(id);
+    }
+  }
+  return outcome;
+}
+
 export type GitHubCommitStatusState = "error" | "failure" | "pending" | "success";
 
 export type GitHubCommitStatusPostResult =
@@ -3058,6 +3114,7 @@ const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $numb
       reviews(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
+          fullDatabaseId
           state
           body
           submittedAt
@@ -3071,6 +3128,8 @@ const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $numb
 
 /** One submitted review, in the shape the REST pager handed its callers. */
 export type GraphQlPullRequestReview = {
+  /** REST review id as a decimal string; ids already exceed GraphQL `Int`. */
+  id: string | null;
   login: string | null;
   body: string;
   state: string;
@@ -3079,6 +3138,7 @@ export type GraphQlPullRequestReview = {
 };
 
 type PullRequestReviewNode = {
+  fullDatabaseId?: unknown;
   state?: unknown;
   body?: unknown;
   submittedAt?: unknown;
@@ -3123,6 +3183,7 @@ function readGraphQlPullRequestReview(node: PullRequestReviewNode): GraphQlPullR
   const bare = typeof node.author?.login === "string" ? node.author.login : null;
   const isBot = node.author?.__typename === "Bot";
   return {
+    id: typeof node.fullDatabaseId === "string" ? node.fullDatabaseId : null,
     login: bare === null ? null : isBot ? withBotLoginSuffix(bare) : bare,
     body: typeof node.body === "string" ? node.body : "",
     state: typeof node.state === "string" ? node.state.toUpperCase() : "",
