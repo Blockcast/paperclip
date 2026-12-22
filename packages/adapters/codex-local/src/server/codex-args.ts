@@ -33,6 +33,7 @@ export function buildCodexExecArgs(
   options: {
     resumeSessionId?: string | null;
     skipGitRepoCheck?: boolean;
+    configOverrides?: string[];
   } = {},
 ): BuildCodexExecArgsResult {
   const record = asRecord(config);
@@ -61,6 +62,7 @@ export function buildCodexExecArgs(
   if (fastModeApplied) {
     args.push("-c", 'service_tier="fast"', "-c", "features.fast_mode=true");
   }
+  for (const override of options.configOverrides ?? []) args.push("-c", override);
   if (extraArgs.length > 0) args.push(...extraArgs);
   if (options.resumeSessionId) args.push("resume", options.resumeSessionId, "-");
   else args.push("-");

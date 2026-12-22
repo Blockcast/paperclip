@@ -71,6 +71,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", async () => {
 });
 
 import { execute } from "./execute.js";
+import { resolveUseHostCodexHome } from "./shared-home.js";
 
 const ORIGINAL_CODEX_PROVIDERS = process.env.PAPERCLIP_CODEX_PROVIDERS;
 const ORIGINAL_CODEX_USE_HOST_HOME = process.env.PAPERCLIP_CODEX_USE_HOST_HOME;
@@ -84,6 +85,7 @@ describe("codex remote execution", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     if (ORIGINAL_CODEX_PROVIDERS === undefined) delete process.env.PAPERCLIP_CODEX_PROVIDERS;
     else process.env.PAPERCLIP_CODEX_PROVIDERS = ORIGINAL_CODEX_PROVIDERS;
     if (ORIGINAL_CODEX_USE_HOST_HOME === undefined) delete process.env.PAPERCLIP_CODEX_USE_HOST_HOME;
@@ -349,6 +351,85 @@ describe("codex remote execution", () => {
       "session-123",
       "-",
     ]);
+  });
+
+  it("shared-home mode writes nothing into a Codex home and resumes a session it did not create", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-codex-shared-home-"));
+    cleanupDirs.push(rootDir);
+    const workspaceDir = path.join(rootDir, "workspace");
+    const paperclipHome = path.join(rootDir, "paperclip-home");
+    const skillDir = path.join(rootDir, "skill-source");
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(path.join(skillDir, "SKILL.md"), "# skill\n", "utf8");
+    vi.stubEnv("PAPERCLIP_HOME", paperclipHome);
+    vi.stubEnv("CODEX_HOME", path.join(rootDir, "empty-shared-codex-home"));
+    vi.stubEnv("PAPERCLIP_CODEX_PROVIDERS", '{"providers":{"p":{"base_url":"http://x"}},"model_provider":"p"}');
+
+    const metas: Array<{ prompt?: string }> = [];
+    const result = await execute({
+      runId: "run-shared",
+      agent: { id: "agent-1", companyId: "company-1", name: "CodexCoder", adapterType: "codex_local", adapterConfig: {} },
+      runtime: {
+        sessionId: "users-own-session",
+        sessionParams: { sessionId: "users-own-session" },
+        sessionDisplayId: "users-own-session",
+        taskKey: null,
+      },
+      config: {
+        command: "codex",
+        env: { PAPERCLIP_CODEX_USE_HOST_HOME: "true", OPENAI_API_KEY: "org-key", OPENAI_BASE_URL: "https://gateway" },
+        paperclipRuntimeSkills: [{ key: "my-skill", runtimeName: "my-skill", source: skillDir }],
+        paperclipSkillSync: { desiredSkills: ["my-skill"] },
+      },
+      context: {
+        paperclipWorkspace: { cwd: workspaceDir, source: "project_primary" },
+        paperclipManagedMcp: {
+          managedMcpOnly: true,
+          gateways: [{ name: "Gate", endpointPath: "/mcp/gate", bearerToken: "gateway-token" }],
+        },
+      },
+      executionTransport: {
+        remoteExecution: {
+          host: "127.0.0.1",
+          port: 2222,
+          username: "fixture",
+          remoteWorkspacePath: "/remote/workspace",
+          remoteCwd: "/remote/workspace",
+          privateKey: "PRIVATE KEY",
+          knownHosts: "[127.0.0.1]:2222 ssh-ed25519 AAAA",
+          strictHostKeyChecking: true,
+        },
+      },
+      onLog: async () => {},
+      onMeta: async (meta) => {
+        metas.push(meta);
+      },
+    });
+
+    const call = runChildProcess.mock.calls[0] as unknown as [string, string, string[], { env: Record<string, string> }];
+    const args = call[2];
+    // Codex is started by a remote shell that loads the host user's Penstock env.
+    expect([call[1], args[0], args[2]]).toEqual(["bash", "-c", "codex"]);
+    expect(args[1]).toContain('. "$f"');
+    expect(args.slice(-3)).toEqual(["resume", "users-own-session", "-"]);
+    for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "PAPERCLIP_CODEX_PROVIDERS"]) {
+      expect(call[3].env[key]).toBeUndefined();
+    }
+    expect(args).toContain('mcp_servers.paperclip-gate.bearer_token_env_var="PAPERCLIP_MCP_TOKEN_1"');
+    expect(args.join(" ")).not.toContain("gateway-token");
+    expect(call[3].env.PAPERCLIP_MCP_TOKEN_1).toBe("gateway-token");
+    expect(call[3].env.CODEX_HOME).toBeUndefined();
+    const synced = (syncDirectoryToSsh.mock.calls as unknown as Array<[{ remoteDir: string }]>).map((c) => c[0].remoteDir);
+    expect(synced).toEqual(["/remote/workspace/.paperclip-runtime/runs/run-shared/workspace/.paperclip-runtime/codex/skills"]);
+    expect(metas[0]?.prompt).toContain("/.paperclip-runtime/codex/skills/my-skill/SKILL.md");
+    expect(result.usageBasis).toBe("session_cumulative");
+  });
+
+  it("lets an agent opt out of a server-wide shared Codex home", async () => {
+    expect(resolveUseHostCodexHome("false", "true")).toBe(false);
+    expect(resolveUseHostCodexHome(undefined, "true")).toBe(true);
+    expect(resolveUseHostCodexHome(undefined, undefined)).toBe(false);
   });
 
   it("uses the provider-neutral execution target contract for remote SSH execution", async () => {

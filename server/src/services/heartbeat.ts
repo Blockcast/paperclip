@@ -3691,7 +3691,13 @@ export async function resolveExecutionRunAdapterConfig(input: {
   // resolution so a per-agent OPENAI_API_KEY (plain or resolved secret) counts
   // as satisfying the credential. It shares the exact readiness predicate the
   // adapter uses at execute time, so the two cannot drift.
-  if ((input.adapterType ?? null) === "codex_local") {
+  // An agent that opted into the remote user's own Codex home authenticates with
+  // that user's login, which this process cannot see. The adapter still checks
+  // its own home at execute time for local runs.
+  if (
+    (input.adapterType ?? null) === "codex_local" &&
+    String(parseObject(resolvedConfig.env).PAPERCLIP_CODEX_USE_HOST_HOME ?? "").trim().toLowerCase() !== "true"
+  ) {
     const resolvedEnv = parseObject(resolvedConfig.env);
     const readiness = await evaluateCodexCredentialReadiness({
       env: process.env,
