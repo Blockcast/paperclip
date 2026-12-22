@@ -368,6 +368,31 @@ describe.sequential("plugin install and upgrade authz", () => {
     }
   });
 
+  it("backs off after a failed refresh and reports null buckets until one succeeds", async () => {
+    const t0 = Date.parse("2026-01-01T00:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+    try {
+      const transaction = vi.fn(async () => {
+        throw new Error("canceling statement due to statement timeout");
+      });
+      const select = () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) });
+      const db = { select, transaction };
+      const { app } = await createApp(agentActor(), {}, { db });
+      const read = async () => (await request(app).get("/api/plugins/rag-health")).body;
+
+      expect((await read()).gbrainContextBuckets).toBeNull();
+      expect((await read()).gbrainContextBuckets).toBeNull();
+      expect(transaction).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(t0 + 5 * 60 * 1000);
+      await read();
+      expect(transaction).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
+
   it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
     const ts = Date.parse("2026-01-01T02:30:00Z");
     const hourly = [
