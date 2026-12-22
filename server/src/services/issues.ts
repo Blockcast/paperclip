@@ -14720,7 +14720,12 @@ export function issueService(db: Db) {
       });
     },
 
-    release: async (id: string, actorAgentId?: string, actorRunId?: string | null) => {
+    release: async (
+      id: string,
+      actorAgentId?: string,
+      actorRunId?: string | null,
+      options?: { unassign?: boolean },
+    ) => {
       // PEN-6577: the monitor-clear activity row below is logged on `tx`, so its
       // live event is withheld until this transaction commits. A throw skips the
       // drain, which is the point — a rolled-back clear must not have announced
@@ -14750,7 +14755,7 @@ export function issueService(db: Db) {
           // release below nulls `assigneeAgentId` and forces `todo`, which would
           // clobber B, but A never needed to reassign the row — only to let go.
           //
-          // Two things are deliberately NOT done here:
+          // Two things are deliberately NOT done here (`unassign` is ignored too):
           //   * `status` and `assigneeAgentId` are left untouched, so a recovery
           //     takeover or manager reassignment still wins. No monitor
           //     eligibility patch is needed for the same reason — the two fields
@@ -14826,6 +14831,11 @@ export function issueService(db: Db) {
           }
         }
 
+        // BLO-64417: heartbeats select by assignee, so an agent keeps the row unless it
+        // asks to hand it back. User releases still unassign.
+        const assigneeAgentId =
+          actorAgentId && !options?.unassign ? existing.assigneeAgentId : null;
+
         // PEN-6571: computed before the write so the audit payload is read off
         // the PRE-clear row. After the `.set` below lands there is nothing left
         // to read it from — that is the whole reason it travels on the return
@@ -14833,14 +14843,14 @@ export function issueService(db: Db) {
         const monitorClear = buildIssueMonitorEligibilityClear({
           ...existing,
           status: "todo",
-          assigneeAgentId: null,
+          assigneeAgentId,
         });
 
         const updated = await tx
           .update(issues)
           .set({
             status: "todo",
-            assigneeAgentId: null,
+            assigneeAgentId,
             checkoutRunId: null,
             executionRunId: null,
             executionAgentNameKey: null,
@@ -14858,9 +14868,8 @@ export function issueService(db: Db) {
             // restore.
             checkoutRestoreStatus: null,
             updatedAt: new Date(),
-            // BLO-28900: release strips BOTH monitor-eligibility conditions
-            // (status leaves `in_progress`, the agent assignee is dropped), so a
-            // monitor left armed here can never fire again. Reconcile against
+            // BLO-28900: release leaves `in_progress`, so a monitor left armed
+            // here can never fire again. Reconcile against
             // the post-write shape, not `existing`.
             ...(monitorClear?.patch ?? {}),
           })
@@ -14883,12 +14892,15 @@ export function issueService(db: Db) {
             source: "issues.release",
           }, { deferPublish: true }));
         }
-        await cancelStaleIssueContextRuns({
-          companyId: updated.companyId,
-          issueId: updated.id,
-          reason: "Cancelled because the issue was released",
-          errorCode: "issue_released",
-        }, tx);
+        // A kept assignee still owns the row, so its queued wakes are not stale.
+        if (!updated.assigneeAgentId) {
+          await cancelStaleIssueContextRuns({
+            companyId: updated.companyId,
+            issueId: updated.id,
+            reason: "Cancelled because the issue was released",
+            errorCode: "issue_released",
+          }, tx);
+        }
         const [enriched] = await withIssueLabels(tx, [updated]);
         return enriched;
       });

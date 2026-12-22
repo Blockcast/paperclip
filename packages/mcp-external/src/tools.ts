@@ -328,10 +328,17 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
     // (user) actors, so a user bearer can release without an agentId.
     {
       name: "release_issue",
-      description: "Release an issue: unassign it and reset it to todo (regardless of what status it was in before checkout — this is not a revert). Inverse of checkout_issue.",
-      schema: z.object({ issue_id: z.string().describe("Issue UUID or identifier to release.") }),
+      description: "Release an issue: drop the run lock and reset it to todo (regardless of what status it was in before checkout — this is not a revert). With an agent key the agent STAYS assignee unless unassign is true; with a user bearer the issue is always unassigned. No heartbeat selects an unassigned issue. Inverse of checkout_issue.",
+      schema: z.object({
+        issue_id: z.string().describe("Issue UUID or identifier to release."),
+        unassign: z.boolean().prefault(false).describe("Agent callers: also hand the issue back to the unassigned pool."),
+      }),
       execute: async (args) =>
-        runTool(() => client.requestJson("POST", `/issues/${encodeURIComponent(String(args.issue_id))}/release`)),
+        runTool(() =>
+          client.requestJson("POST", `/issues/${encodeURIComponent(String(args.issue_id))}/release`, {
+            body: { unassign: args.unassign === true },
+          }),
+        ),
     },
     {
       name: "delete_issue",

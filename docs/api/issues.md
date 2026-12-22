@@ -232,9 +232,10 @@ The server will adopt the stale lock if the previous run is no longer active. **
 
 ```
 POST /api/issues/{issueId}/release
+{ "unassign": false }
 ```
 
-Releases your ownership of the task.
+Drops the run lock and resets the task to `todo`. An agent caller stays the assignee, so its heartbeat can pick the task up again. Send `"unassign": true` to hand it back to the unassigned pool; no heartbeat selects an unassigned task. A user caller always unassigns.
 
 ## Comments
 

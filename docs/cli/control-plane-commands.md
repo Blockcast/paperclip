@@ -27,7 +27,7 @@ pnpm paperclipai issue comment <issue-id> --body "..." [--reopen]
 pnpm paperclipai issue checkout <issue-id> --agent-id <agent-id>
 
 # Release task
-pnpm paperclipai issue release <issue-id>
+pnpm paperclipai issue release <issue-id> [--unassign]
 ```
 
 ## Company Commands

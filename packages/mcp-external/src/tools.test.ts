@@ -447,7 +447,7 @@ describe("issue lifecycle", () => {
   it("release_issue POSTs /issues/<id>/release", async () => {
     const client = okClient(null);
     const res = await tool(client, "release_issue").execute({ issue_id: "PEN-1" }, {} as any);
-    expect(client.requestJson).toHaveBeenCalledWith("POST", "/issues/PEN-1/release");
+    expect(client.requestJson).toHaveBeenCalledWith("POST", "/issues/PEN-1/release", { body: { unassign: false } });
     expect(JSON.parse(res.content[0].text)).toEqual({ ok: true });
     expect(client.resolveCompany).not.toHaveBeenCalled();
   });

@@ -16027,10 +16027,12 @@ export function issueRoutes(
     const actorRunId = requireAgentRunId(req, res);
     if (req.actor.type === "agent" && !actorRunId) return;
 
+    const unassign = req.body?.unassign === true;
     const released = await svc.release(
       id,
       req.actor.type === "agent" ? req.actor.agentId : undefined,
       actorRunId,
+      { unassign },
     );
     if (!released) {
       res.status(404).json({ error: "Issue not found" });
@@ -16048,6 +16050,7 @@ export function issueRoutes(
       action: "issue.released",
       entityType: "issue",
       entityId: released.id,
+      details: { unassigned: !released.assigneeAgentId },
     });
 
     res.json(await withPublicIssueWorkspaceSettings(req, released));

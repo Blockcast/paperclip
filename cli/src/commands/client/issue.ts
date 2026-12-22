@@ -1308,12 +1308,13 @@ export function registerIssueCommands(program: Command): void {
   addCommonClientOptions(
     issue
       .command("release")
-      .description("Release issue back to todo and clear assignee")
+      .description("Release issue back to todo (an agent key keeps the assignee; a user clears it)")
       .argument("<issueId>", "Issue ID")
-      .action(async (issueId: string, opts: BaseClientOptions) => {
+      .option("--unassign", "With an agent key, also clear the assignee")
+      .action(async (issueId: string, opts: BaseClientOptions & { unassign?: boolean }) => {
         try {
           const ctx = resolveCommandContext(opts);
-          const updated = await ctx.api.post<Issue>(apiPath`/api/issues/${issueId}/release`, {});
+          const updated = await ctx.api.post<Issue>(apiPath`/api/issues/${issueId}/release`, { unassign: opts.unassign });
           printOutput(updated, { json: ctx.json });
         } catch (err) {
           handleCommandError(err);

@@ -3852,7 +3852,7 @@ describe("agent issue mutation checkout ownership", () => {
     const releaseRes = await request(app).post(`/api/issues/${issueId}/release`).send({});
 
     expect(releaseRes.status, JSON.stringify(releaseRes.body)).toBe(200);
-    expect(mockIssueService.release).toHaveBeenCalledWith(issueId, peerAgentId, actor.runId);
+    expect(mockIssueService.release).toHaveBeenCalledWith(issueId, peerAgentId, actor.runId, { unassign: false });
   });
 
   it("denies cross-company agents before comment authorization is evaluated", async () => {

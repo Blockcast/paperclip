@@ -931,9 +931,10 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
     ),
     makeTool(
       "paperclipReleaseIssue",
-      "Release your checkout on an issue: unassigns it and resets it to todo (regardless of what status it was in before checkout — this is not a revert). Inverse of paperclipCheckoutIssue — use when you can no longer make progress and want another agent to be able to pick it up.",
-      z.object({ issueId: issueIdSchema }),
-      async ({ issueId }) => client.requestJson("POST", `/issues/${encodeURIComponent(issueId)}/release`, { body: {} }),
+      "Release your checkout on an issue: drops the run lock and resets it to todo (regardless of what status it was in before checkout — this is not a revert). You STAY the assignee, so your heartbeat can pick it up again. Pass unassign: true only to hand it back to the unassigned pool: no heartbeat selects an unassigned row, so someone has to assign it again. (A user-authenticated release always unassigns.)",
+      z.object({ issueId: issueIdSchema, unassign: z.boolean().optional() }),
+      async ({ issueId, unassign }) =>
+        client.requestJson("POST", `/issues/${encodeURIComponent(issueId)}/release`, { body: { unassign } }),
     ),
     makeTool(
       "paperclipAddComment",
