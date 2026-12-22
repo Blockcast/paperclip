@@ -214,7 +214,12 @@ export interface GitHubCliArgv {
   command: string[];
   flags: GitHubCliFlag[];
   positionals: string[];
+  /** `--help` or `-h` was given as a flag, not as another flag's value. */
+  help: boolean;
 }
+
+/** An invocation whose input cannot be checked; the runtime exits 64. */
+export class GitHubCliInputRefusal extends Error {}
 
 /**
  * Read a `gh` argv the way cobra/pflag does: flags may precede the subcommand,
@@ -245,6 +250,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
   const passThrough = PASSTHROUGH_COMMANDS.test(command.join(" "));
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
+  let help = false;
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
 
   // The last element was a flag we do not know: `gh` may take the next as its value.
@@ -264,6 +270,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
+      if (arg === "--help") help = true;
       const equals = arg.indexOf("=");
       if (equals >= 0) {
         name = written = arg.slice(0, equals);
@@ -281,7 +288,10 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
           const value = arg.slice(j + 1).replace(/^=/, "") || (argv[rest[r + 1] as number] ?? "");
           if (/^\w[^=\s]*=/.test(value)) name = "--raw-field";
         }
-        if (!name) break;
+        if (!name) {
+          help ||= letter === "h";
+          break;
+        }
         written = `-${arg[j]}`;
         if (j + 1 < arg.length) start = arg[j + 1] === "=" && j + 2 < arg.length ? j + 2 : j + 1;
         break;
@@ -310,7 +320,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     flags.push({ name, written, index, prefix: element.slice(0, from), value: element.slice(from) });
   }
 
-  return { command, flags, positionals };
+  return { command, flags, positionals, help };
 }
 
 /** BLO-33171: request fields that carry REPOSITORY FILE BYTES rather than
@@ -450,7 +460,7 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
   const { command, flags } = parsed;
   // `gh workflow run --json` reads the workflow inputs from stdin.
   if (command.join(" ") === "workflow run" && argv.some((arg) => /^--json(=|$)/.test(arg))) return true;
-  if (gistUploads(parsed).includes("-") && !argv.includes("--help")) return true;
+  if (gistUploads(parsed).includes("-") && !parsed.help) return true;
   return flags.some(({ name, value }) =>
     FILE_TEXT_FLAGS.has(name) ? value === "-" : name === "--field" && typedFieldUsesStdin(value),
   );
@@ -525,11 +535,11 @@ export function scrubGitHubCliInvocation(
     if (path === "-") continue; // The runtime rejects stdin before this.
     // `gist create` expands patterns itself, so the name here is not the file it reads.
     if (parsed.command[1] === "create" && /[*?[\\]/.test(path)) {
-      throw new Error(`${path}: gist file patterns cannot be checked; name each file`);
+      throw new GitHubCliInputRefusal(`${path}: gist file patterns cannot be checked; name each file`);
     }
     // gh names the gist file after the path, so a pipe cannot be replayed from a copy.
     if (io.isRegularFile?.(path) === false) {
-      throw new Error(`${path}: gist uploads must be regular files`);
+      throw new GitHubCliInputRefusal(`${path}: gist uploads must be regular files`);
     }
     checkContentFile("gist file", path, io, refuse);
   }

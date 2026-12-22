@@ -983,6 +983,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     "gist new -d x",
     "gist edit abc -",
     "gist edit abc --add a.txt -",
+    "gist create -d --help",
   ])("refuses stdin gist content: gh %s", (command) => {
     const result = run(() => command.split(" "), { input: syntheticCredential });
 
@@ -1005,6 +1006,10 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
+  it.each(["gist create -h", "gist create -wh", "gist create --help"])("passes real help to gh: gh %s", (command) => {
+    expect(run(() => command.split(" ")).status).toBe(0);
+  });
+
   it("passes a clean gist file through untouched", () => {
     const result = run((d) => ["gist", "create", body(d)], { file: "clean" });
 
@@ -1019,7 +1024,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     const result = run(() => command.split(" "), { piped: "clean" });
 
     expect(result.stderr).toMatch(message);
-    expect(result.status).not.toBe(0);
+    expect(result.status).toBe(64);
     expect(result.seen).toBeNull();
   });
 
@@ -1043,6 +1048,17 @@ describe("gh argv spellings (BLO-64621)", () => {
     const result = run(args, { file });
 
     expect(result.stderr).toMatch(/graphql-attestation/);
+    expect(result.status).toBe(65);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([
+    ["newline before the mutation name", JSON.stringify({ query: mutation.replace("{add", "{\nadd"), variables: { input: { b: malformed } } }), /graphql-attestation/],
+    ["body that is not JSON", mutation, /unparsable-request-body/],
+  ])("refuses a GraphQL --input with a %s", (_name, file, message) => {
+    const result = run((d) => ["api", "graphql", "--input", body(d)], { file });
+
+    expect(result.stderr).toMatch(message);
     expect(result.status).toBe(65);
     expect(result.seen).toBeNull();
   });

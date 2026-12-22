@@ -374,6 +374,12 @@ function decodeJsonRequestBody(
   return { kind: "unparsable" };
 }
 
+function jsonStrings(node: unknown): string[] {
+  if (typeof node === "string") return [node];
+  if (node === null || typeof node !== "object") return [];
+  return Object.values(node).flatMap(jsonStrings);
+}
+
 /**
  * A GraphQL mutation names its pull request by node ID, so the attestation
  * cannot be checked against a repository: attested reviews are refused here and
@@ -399,12 +405,26 @@ function evaluateGraphQlReview(
       else texts.push(text);
     }
     if (file === null || file === "-") continue;
+    let raw: string;
     try {
-      texts.push(io.readText(file));
+      raw = io.readText(file);
     } catch {
       return {
         reason: "unreadable-body",
         message: `cannot read ${file}; refusing a GraphQL call that may carry an unchecked review`,
+      };
+    }
+    if (name !== "--input") {
+      texts.push(raw);
+      continue;
+    }
+    // Search the decoded strings: in raw JSON a newline before a mutation name is `\n`, which hides it.
+    try {
+      texts.push(...jsonStrings(JSON.parse(raw)));
+    } catch {
+      return {
+        reason: "unparsable-request-body",
+        message: `${file} is not JSON; refusing a GraphQL call that may carry an unchecked review`,
       };
     }
   }
@@ -414,7 +434,7 @@ function evaluateGraphQlReview(
   return {
     reason: "graphql-attestation",
     message: attestationRefusalMessage(
-      'a GraphQL review mutation carries a "Reviewed head:" attestation',
+      'a GraphQL review mutation mentions the "Reviewed head:" marker',
       "It cannot be checked against the pull request; submit the review with `gh pr review` or the REST API.",
     ),
   };
