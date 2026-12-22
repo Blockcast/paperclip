@@ -123,7 +123,8 @@ export interface ReviewAttestationRefusal {
     | "unreachable-attestation"
     | "unresolved-target"
     | "unreadable-body"
-    | "unparsable-request-body";
+    | "unparsable-request-body"
+    | "graphql-attestation";
   message: string;
 }
 
@@ -132,7 +133,9 @@ export interface ReviewAttestationRefusal {
 const PR_URL_PATTERN = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#].*)?$/;
 // `gh api` also accepts a full URL (github.com or GHES) and a query string.
 const API_REVIEWS_PATH_PATTERN =
-  /^(?:https?:\/\/[^/]+(?:\/api\/v3)?)?\/?repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews\/?(?:[?#].*)?$/i;
+  /^(?:https?:\/\/[^/]+(?:\/api\/v3)?)?\/?repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews(?:\/\d+(?:\/events)?)?\/?(?:[?#].*)?$/i;
+const GRAPHQL_PATH_PATTERN = /^(?:https?:\/\/[^/]+(?:\/api)?)?\/?graphql\/?(?:[?#].*)?$/i;
+const REVIEW_MUTATION_PATTERN = /\b(?:addPullRequestReview|submitPullRequestReview|updatePullRequestReview)\b/;
 
 /**
  * Recognise a pull-request review submission in a `gh` argv.
@@ -183,7 +186,8 @@ function parsePrReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission 
 }
 
 /**
- * Recognise `gh api repos/{o}/{r}/pulls/{n}/reviews -X POST`.
+ * Recognise a write to `gh api repos/{o}/{r}/pulls/{n}/reviews`, including an
+ * update (`/{id}`) or submission (`/{id}/events`) of an existing review.
  *
  * A GET against the same path is a read and must pass through untouched — the
  * idempotency check in Ally's own workflow issues exactly that call, so
@@ -371,6 +375,52 @@ function decodeJsonRequestBody(
 }
 
 /**
+ * A GraphQL mutation names its pull request by node ID, so the attestation
+ * cannot be checked against a repository: attested reviews are refused here and
+ * must go through `gh pr review` or REST.
+ */
+function evaluateGraphQlReview(
+  argv: readonly string[],
+  io: ReviewAttestationGuardIo,
+): ReviewAttestationRefusal | null {
+  const { command, flags, positionals } = parseGitHubCliArgv(argv);
+  if (command[0] !== "api" || !GRAPHQL_PATH_PATTERN.test(positionals[0] ?? "")) return null;
+
+  // The query, its variables, or a whole `--input` request. `-` is stdin,
+  // which the runtime rejects.
+  const texts: string[] = [];
+  for (const { name, value } of flags) {
+    let file: string | null = null;
+    if (name === "--input") {
+      file = value;
+    } else if (name === "--field" || name === "--raw-field") {
+      const text = value.slice(value.indexOf("=") + 1);
+      if (name === "--field" && text.startsWith("@")) file = text.slice(1);
+      else texts.push(text);
+    }
+    if (file === null || file === "-") continue;
+    try {
+      texts.push(io.readText(file));
+    } catch {
+      return {
+        reason: "unreadable-body",
+        message: `cannot read ${file}; refusing a GraphQL call that may carry an unchecked review`,
+      };
+    }
+  }
+
+  if (!texts.some((text) => REVIEW_MUTATION_PATTERN.test(text))) return null;
+  if (!texts.some((text) => /reviewed head:/i.test(text))) return null;
+  return {
+    reason: "graphql-attestation",
+    message: attestationRefusalMessage(
+      'a GraphQL review mutation carries a "Reviewed head:" attestation',
+      "It cannot be checked against the pull request; submit the review with `gh pr review` or the REST API.",
+    ),
+  };
+}
+
+/**
  * Decide whether a `gh` invocation may post its review.
  *
  * Returns null to allow. A non-null refusal must abort the invocation: the
@@ -387,7 +437,8 @@ export async function evaluateReviewSubmission(
   io: ReviewAttestationGuardIo,
 ): Promise<ReviewAttestationRefusal | null> {
   const submission = parseReviewSubmission(argv);
-  if (!submission || !submission.body) return null;
+  if (!submission) return evaluateGraphQlReview(argv, io);
+  if (!submission.body) return null;
 
   let text: string;
   if (submission.body.kind === "inline") {
