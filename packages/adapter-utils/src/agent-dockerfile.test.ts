@@ -40,6 +40,13 @@ describe("paperclip agent Dockerfile", () => {
     expect(finalAssertion).toContain("exit 1");
   });
 
+  it("checks the yq download against a pinned SHA-256 before using it", () => {
+    expect(dockerfileToolchain).toMatch(/^ARG YQ_SHA256=[0-9a-f]{64}$/m);
+    expect(dockerfileToolchain).toMatch(
+      /-o \/usr\/local\/bin\/yq \\\n\s*&& printf '%s  %s\\n' "\$\{YQ_SHA256\}" \/usr\/local\/bin\/yq \| sha256sum -c - \\\n\s*&& chmod \+x \/usr\/local\/bin\/yq/,
+    );
+  });
+
   it("bakes the full Go toolchain (go, gofmt, tinygo) onto PATH", () => {
     // Go + gofmt symlinked into /usr/local/bin (on PATH for the node user).
     // Pinned to the 1.26 line (>= 1.26.10 clears stdlib CVE-2026-111943,
