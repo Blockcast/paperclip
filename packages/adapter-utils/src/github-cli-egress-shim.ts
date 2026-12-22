@@ -33,6 +33,10 @@ const INLINE_TEXT_FLAGS = new Set([
   "--message",
   "--notes",
   "--subject",
+  // `gh project edit` and `item-edit`.
+  "--readme",
+  "--text",
+  "--value",
 ]);
 
 /** Flags whose value is a path to a file holding agent-authored text. This is
@@ -442,9 +446,11 @@ export interface GitHubCliScrubResult {
  * from drifting on which flags carry authored text.
  */
 export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
-  const { command, flags } = parseGitHubCliArgv(argv);
+  const parsed = parseGitHubCliArgv(argv);
+  const { command, flags } = parsed;
   // `gh workflow run --json` reads the workflow inputs from stdin.
   if (command.join(" ") === "workflow run" && argv.some((arg) => /^--json(=|$)/.test(arg))) return true;
+  if (gistUploads(parsed).includes("-") && !argv.includes("--help")) return true;
   return flags.some(({ name, value }) =>
     FILE_TEXT_FLAGS.has(name) ? value === "-" : name === "--field" && typedFieldUsesStdin(value),
   );
@@ -454,6 +460,17 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
  *  which can be scrubbed. The runtime refuses it on every command. */
 export function hasGitHubCliAttachment(argv: readonly string[]): boolean {
   return argv.some((arg) => arg === "--attach" || arg.startsWith("--attach="));
+}
+
+/** The local files `gh gist create` and `gist edit` upload; `-` is stdin. */
+function gistUploads({ command, flags, positionals }: GitHubCliArgv): string[] {
+  const name = command.join(" ");
+  // With no file named, `gist create` reads stdin.
+  if (name === "gist create") return positionals.length > 0 ? positionals : ["-"];
+  if (name !== "gist edit") return [];
+  // `edit <id> [<source>]`; `--add <name>` alone uploads the local file of that name.
+  const source = positionals[1] ?? flags.filter((flag) => flag.name === "--add").pop()?.value;
+  return source === undefined ? [] : [source];
 }
 
 /**
@@ -472,7 +489,8 @@ export function scrubGitHubCliInvocation(
   const refusals: GitHubCliContentRefusal[] = [];
   const rewrites: GitHubCliRewrite[] = [];
 
-  const { command, flags } = parseGitHubCliArgv(argv);
+  const parsed = parseGitHubCliArgv(argv);
+  const { command, flags } = parsed;
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const record: RecordRewrite = (rewrite) => {
@@ -501,6 +519,19 @@ export function scrubGitHubCliInvocation(
       const rewritten = scrubField(value, name === "--field", io, record, refuse);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
     }
+  }
+
+  for (const path of gistUploads(parsed)) {
+    if (path === "-") continue; // The runtime rejects stdin before this.
+    // `gist create` expands patterns itself, so the name here is not the file it reads.
+    if (parsed.command[1] === "create" && /[*?[\\]/.test(path)) {
+      throw new Error(`${path}: gist file patterns cannot be checked; name each file`);
+    }
+    // gh names the gist file after the path, so a pipe cannot be replayed from a copy.
+    if (io.isRegularFile?.(path) === false) {
+      throw new Error(`${path}: gist uploads must be regular files`);
+    }
+    checkContentFile("gist file", path, io, refuse);
   }
 
   return {
@@ -572,6 +603,21 @@ function scrubTextFile(
     locations: locateContent(null, contents),
   });
   return io.writeTempText(scrubbed.text);
+}
+
+/** Refuse, never rewrite, a file whose whole contents are repository bytes. */
+function checkContentFile(
+  field: string,
+  path: string,
+  io: GitHubCliScrubIo,
+  refuse: (refusal: GitHubCliContentRefusal) => void,
+): string {
+  const contents = io.readText(path);
+  const scrubbed = scrubGitHubEgressText(contents);
+  if (scrubbed.redacted) {
+    refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
+  }
+  return contents;
 }
 
 /**
@@ -690,17 +736,9 @@ function scrubField(
     const filePath = value.slice(1);
     if (isContent) {
       // The whole file IS the committed bytes.
-      const contents = io.readText(filePath);
-      const scrubbed = scrubGitHubEgressText(contents);
-      if (scrubbed.redacted) {
-        refuse({
-          field: key,
-          path: filePath,
-          classes: scrubbed.classes,
-          locations: locateContent(null, contents),
-        });
-      }
-      return expression;
+      const contents = checkContentFile(key, filePath, io, refuse);
+      // Reading a pipe consumed it, so `gh` needs a copy.
+      return io.isRegularFile?.(filePath) === false ? `${key}=@${io.writeTempText(contents)}` : expression;
     }
     const rewritten = scrubTextFile(filePath, key, io, record, refuse);
     if (rewritten !== null) return `${key}=@${rewritten}`;

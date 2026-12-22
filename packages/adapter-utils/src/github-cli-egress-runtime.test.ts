@@ -824,7 +824,7 @@ describe("gh argv spellings (BLO-64621)", () => {
         "const argv = process.argv.slice(2);",
         // The guard's commit lookup; lets a test change body.md between the two reads.
         `if (argv[1]?.includes("/commits/")) { writeFileSync(${JSON.stringify(path.join(directory, "body.md"))}, ${JSON.stringify(options.rewriteDuringLookup ?? "")}); console.log("sha"); process.exit(0); }`,
-        'const files = argv.map((a) => a.replace(/^-[A-Za-z]+(?=\\/)/, "")).filter((a) => a.startsWith("/") && existsSync(a));',
+        'const files = argv.map((a) => a.replace(/^(-[A-Za-z]+(?=\\/)|[^=]*=@)/, "")).filter((a) => a.startsWith("/") && existsSync(a));',
         `writeFileSync(${JSON.stringify(record)}, [...argv, ...files.map((f) => readFileSync(f, "utf8"))].join("\\n"));`,
         "",
       ].join("\n"),
@@ -886,7 +886,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["issue close -c", () => ["issue", "close", "5", "-c", syntheticCredential]],
     ["pr reopen --comment", () => ["pr", "reopen", "5", "--comment", syntheticCredential]],
     ["label create -fd", () => ["label", "create", "x", "-fd", syntheticCredential]],
-    ["gist create --desc", () => ["gist", "create", "--desc", syntheticCredential]],
+    ["gist edit --desc", () => ["gist", "edit", "abc", "--desc", syntheticCredential]],
     ["pr review --comment is a switch", () => ["pr", "review", "1", "--comment", "--body", syntheticCredential]],
   ])("scrubs like the plain form: %s", (_name, args) => {
     const result = run(args, { file: `text ${syntheticCredential}` });
@@ -955,7 +955,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["pr", "close", "5", "-c", "-Fixed"],
     ["label", "create", "x", "-d", "-Fixed"],
     ["repo", "edit", "--description", "-Fast"],
-    ["gist", "create", "-d", "-Fixes"],
+    ["gist", "edit", "abc", "-d", "-Fixes"],
     ["api", "repos/o/r/pulls/1/reviews", "-f", "body=@someone please look"],
     ["run", "list", "-wFuzz"],
     ["pr", "list", "-SFix"],
@@ -967,7 +967,90 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBe(args.join("\n"));
   });
 
+  it.each(["--readme", "--text", "--value"])("scrubs gh project free text: %s", (flag) => {
+    const result = run(() => ["project", "edit", "1", flag, syntheticCredential]);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each([
+    "gist create",
+    "gist create -",
+    "gist new -d x",
+    "gist edit abc -",
+    "gist edit abc --add a.txt -",
+  ])("refuses stdin gist content: gh %s", (command) => {
+    const result = run(() => command.split(" "), { input: syntheticCredential });
+
+    expect(result.stderr).toMatch(/stdin-backed/);
+    expect(result.status).toBe(64);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["create", (d) => ["gist", "create", "-d", "x", body(d)]],
+    ["edit source", (d) => ["gist", "edit", "abc", body(d)]],
+    ["edit --add", (d) => ["gist", "edit", "abc", "--add", body(d)]],
+    ["edit --add source", (d) => ["gist", "edit", "abc", "-a", "a.txt", body(d)]],
+  ])("refuses a credential in an uploaded gist file: %s", (_name, args) => {
+    const result = run(args, { file: `text ${syntheticCredential}` });
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  it("passes a clean gist file through untouched", () => {
+    const result = run((d) => ["gist", "create", body(d)], { file: "clean" });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("body.md");
+  });
+
+  it.each([
+    ["gist create *.md", /patterns cannot be checked/],
+    ["gist create /dev/stdin", /regular files/],
+  ])("refuses a gist upload it cannot check: gh %s", (command, message) => {
+    const result = run(() => command.split(" "), { piped: "clean" });
+
+    expect(result.stderr).toMatch(message);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  it("replays a clean piped content field to gh", () => {
+    const result = run(() => ["api", "repos/o/r/contents/a", "-F", "content=@/dev/stdin"], { piped: "clean bytes" });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("clean bytes");
+  });
+
   const malformed = "Reviewed head: deadbeef";
+  const mutation = "query=mutation($b:String!){addPullRequestReview(input:{pullRequestId:1,body:$b}){clientMutationId}}";
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["variable", () => ["api", "graphql", "-f", mutation, "-f", `b=${malformed}`]],
+    ["variable from file", (d) => ["api", "graphql", "-f", mutation, "-F", `b=@${body(d)}`]],
+    ["inline submit", () => ["api", "/graphql", "-f", `query=mutation{submitPullRequestReview(input:{body:"${malformed}"}){clientMutationId}}`]],
+    ["--input", (d) => ["api", "https://api.github.com/graphql", "--input", body(d)]],
+  ])("refuses an attested GraphQL review: %s", (name, args) => {
+    const file = name === "--input" ? JSON.stringify({ query: mutation, variables: { b: malformed } }) : malformed;
+    const result = run(args, { file });
+
+    expect(result.stderr).toMatch(/graphql-attestation/);
+    expect(result.status).toBe(65);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([
+    ["api", "graphql", "-f", mutation, "-f", "b=no attestation"],
+    ["api", "graphql", "-f", "query=mutation{addPullRequestReviewThread(input:{body:\"Reviewed head: x\"}){id}}"],
+  ])("leaves other GraphQL calls alone: %s %s %s %s", (...args) => {
+    expect(run(() => args).status).toBe(0);
+  });
 
   it.each<[string, (directory: string) => string[]]>([
     ["-cF file", (d) => ["pr", "review", "1", "-cF", body(d)]],
@@ -976,6 +1059,8 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["empty argument first", () => ["", "pr", "review", "-R", "o/r", "-b", malformed]],
     ["GHES URL with query", () => ["api", "https://ghe.example/api/v3/repos/o/r/pulls/1/reviews?x=1", "-f", `body=${malformed}`]],
     ["--hostname before path", () => ["api", "--hostname", "github.com", "repos/o/r/pulls/1/reviews", "-f", `body=${malformed}`]],
+    ["review update", () => ["api", "-X", "PUT", "repos/o/r/pulls/1/reviews/5", "-f", `body=${malformed}`]],
+    ["review submission", () => ["api", "repos/o/r/pulls/1/reviews/5/events", "-f", "event=APPROVE", "-f", `body=${malformed}`]],
     ["--input beats a body field", (d) => ["api", "repos/o/r/pulls/1/reviews", "--input", body(d), "-f", "body=clean"]],
   ])("applies the attestation guard: %s", (name, args) => {
     const file = name.startsWith("--input") ? JSON.stringify({ body: malformed }) : malformed;
