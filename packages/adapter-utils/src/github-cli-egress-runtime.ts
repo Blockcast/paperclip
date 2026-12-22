@@ -612,6 +612,7 @@ export async function runGitHubCliEgressRuntime(
       settled = true;
       cleanup();
       // Only a failed call was refused: a successful one can echo the phrase in caller text.
+      // shortcut: a wrapper killed before `close` (SIGKILL, SIGHUP) drops the refusal; revisit if counts run low.
       if (refusalNotice && code !== 0) {
         io.notify(refusalNotice);
         // PEN-6243: and the collected copy, which is the one that is
