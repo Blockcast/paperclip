@@ -708,6 +708,30 @@ describe("buildGithubTruthProbe", () => {
     expect((await probe({ workProducts: [wp()] })).detections["review:ally-clean"]).toBe(true);
   });
 
+  // BLO-64489: the gate reads a sweep-dismissed approval as history, so the probe must too.
+  it.each([
+    [undefined, undefined],
+    [true as const, true],
+  ])("a sweep-dismissed retirement (%s) lets the head review count: %s", async (sweepDismissed, detected) => {
+    const old = "d".repeat(40);
+    const review = (body: string, state: string, submittedAt: string) =>
+      ({ login: ALLY, body, state, commitId: HEAD, submittedAt });
+    const probe = buildGithubTruthProbe(
+      deps({
+        listReviewerSurfaces: async () => ({
+          reviews: [
+            review(dirty.replace(HEAD, old), "COMMENTED", "2026-09-06T00:00:00Z"),
+            { ...review(clean.replace(HEAD, old), "DISMISSED", "2026-09-06T01:00:00Z"), sweepDismissed },
+            // Vouches only through the formal surface, which a carried finding vetoes.
+            review(attestedNoHeading, "COMMENTED", "2026-09-06T02:00:00Z"),
+          ],
+          comments: [],
+        }),
+      }),
+    );
+    expect((await probe({ workProducts: [wp()] })).detections["review:ally-clean"]).toBe(detected);
+  });
+
   it("a comment attested at a stale head reaches not_evaluated — not detected, and not a failure", async () => {
     const r = await buildGithubTruthProbe(deps({ fetchHeadSha: async () => "d".repeat(40) }))({
       workProducts: [wp()],

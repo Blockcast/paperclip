@@ -291,6 +291,7 @@ describe("runPrCommentReviewGateCheck", () => {
     expect(mockListReviews).toHaveBeenCalledWith({
       repoFullName: TARGET.repoFullName,
       prNumber: TARGET.prNumber,
+      includeSweepDismissed: true,
     });
   });
 
@@ -2043,5 +2044,20 @@ describe("status key fence (BLO-52499)", () => {
 
     releaseSibling();
     await expect(result).resolves.toEqual({ posted: false, reason: "coalesced" });
+  });
+});
+
+describe("runPrCommentReviewGateCheck — sweep-dismissed approvals (BLO-64489)", () => {
+  it("credits their history", async () => {
+    const oldHead = "a".repeat(40);
+    mockListReviews.mockResolvedValue([
+      blockingCommentFor(oldHead),
+      { ...cleanCommentFor(oldHead), sweepDismissed: true },
+    ]);
+    mockPostStatus.mockResolvedValue({ ok: true, statusCode: 201 });
+
+    await expect(runPrCommentReviewGateCheck(TARGET)).resolves.toMatchObject({
+      verdict: { outcome: "not_evaluated" },
+    });
   });
 });

@@ -3217,6 +3217,8 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
           row(5, "APPROVED", OLD, { user: { login: "allyblockcast" } }),
           row(6, "APPROVED", OLD, { submitted_at: "2026-12-17T03:00:00Z" }),
           row(7, "DISMISSED", OLD),
+          // No readable attestation: `commit_id` cannot vouch for it either.
+          row(8, "APPROVED", HEAD, { body: "## Ally — Consolidated PR Review\n" }),
         ]));
       }
       expect(init?.method).toBe("PUT");
@@ -3230,9 +3232,47 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
       headSha: HEAD,
       verdictSubmittedAt: "2026-12-17T02:00:00Z",
       reviewerLogin: "allyblockcast[bot]",
-    })).resolves.toEqual({ dismissed: ["6107930724"], failed: [] });
-    expect(dismissed).toEqual([
-      "https://api.github.com/repos/Blockcast/paperclip/pulls/3890/reviews/6107930724/dismissals",
-    ]);
+    })).resolves.toEqual({ dismissed: ["6107930724", "8"], failed: [] });
+    expect(dismissed).toEqual(["6107930724", "8"].map(
+      (id) => `https://api.github.com/repos/Blockcast/paperclip/pulls/3890/reviews/${id}/dismissals`,
+    ));
+  });
+
+  it("flags only its own dismissals, and returns them only on request", async () => {
+    setCreds();
+    let message = "";
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes("/access_tokens")) {
+        return jsonResponse({ token: "ghs_test", expires_at: FUTURE_ISO });
+      }
+      if (!isReviewsQuery(init)) {
+        message = JSON.parse(String(init?.body)).message;
+        return jsonResponse({});
+      }
+      // First call: one live approval to sweep. After the sweep: it, and one a person retracted.
+      const envelope = graphQlReviewsEnvelope(
+        message ? [row(1, "DISMISSED", OLD), row(2, "DISMISSED", OLD)] : [row(1, "APPROVED", OLD)],
+      );
+      Object.assign(envelope.data.repository.pullRequest, {
+        dismissals: {
+          nodes: [
+            { dismissalMessage: message, review: { fullDatabaseId: "1" } },
+            { dismissalMessage: "Withdrawn by hand", review: { fullDatabaseId: "2" } },
+          ],
+        },
+      });
+      return jsonResponse(envelope);
+    }));
+    const pr = { repoFullName: "Blockcast/paperclip", prNumber: 3890 };
+
+    await githubDismissStaleReviewerApprovals({
+      ...pr,
+      headSha: HEAD,
+      verdictSubmittedAt: "2026-12-17T02:00:00Z",
+      reviewerLogin: "allyblockcast[bot]",
+    });
+    await expect(githubListPrReviewsWithTimestamps(pr)).resolves.toEqual([]);
+    const history = await githubListPrReviewsWithTimestamps({ ...pr, includeSweepDismissed: true });
+    expect(history).toEqual([expect.objectContaining({ body: body(OLD), sweepDismissed: true })]);
   });
 });

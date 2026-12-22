@@ -129,6 +129,11 @@ export interface CommentReviewGateComment {
    * is exactly the silent re-opening this field exists to prevent.
    */
   surface: CommentReviewGateSurface;
+  /**
+   * An approval the stale-approval sweep dismissed (BLO-64489). Carried-finding
+   * history only: it never attests the current head or raises its verdict.
+   */
+  sweepDismissed?: true;
 }
 
 /**
@@ -1146,7 +1151,8 @@ export function evaluateCommentReviewGate(input: {
     };
   }
 
-  const comments = input.comments ?? [];
+  const history = input.comments ?? [];
+  const comments = history.filter((comment) => !comment.sweepDismissed);
   const normalizedHead = headSha.toLowerCase();
 
   // Checked before anything else, scoped to the newest review, and scoped to
@@ -1444,7 +1450,7 @@ export function evaluateCommentReviewGate(input: {
   // Note that none of those routes exists while the reviewer itself is failing
   // to run, which is the state that strands a PR here.
   const [carried] = headsWithUndispositionedFinding(
-    comments,
+    history,
     reviewerBotLogin,
     input.prAuthorLane?.trim().toLowerCase() || null,
   );
@@ -2113,7 +2119,12 @@ async function executeCommentReviewGateCheck(
         (result) => result == null,
       ),
       withBoundedRetry(
-        () => githubListPrReviewsWithTimestamps({ repoFullName: input.repoFullName, prNumber }),
+        () =>
+          githubListPrReviewsWithTimestamps({
+            repoFullName: input.repoFullName,
+            prNumber,
+            includeSweepDismissed: true,
+          }),
         (result) => result == null,
       ),
     ]);
@@ -2134,6 +2145,7 @@ async function executeCommentReviewGateCheck(
         body: review.body,
         createdAt: review.createdAt,
         surface: "pull_request_review" as const,
+        sweepDismissed: review.sweepDismissed,
       })),
     ];
   };
