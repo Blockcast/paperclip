@@ -633,6 +633,7 @@ function scheduleDuplicateCandidateShownActivity(input: {
 }
 
 const MAX_ISSUE_COMMENT_LIMIT = 500;
+const COMMENT_WAKE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /**
  * Query params that change which issues list() returns but that the general COUNT(*)
  * path in issueService.count() does not express. Accepting one would return a count of
@@ -5014,6 +5015,11 @@ export function issueRoutes(
         const agentId = payload.agentId;
         if (typeof agentId !== "string" || !payload.wakeup) throw new Error("Wake effect payload is invalid");
         const wakeup = payload.wakeup as IssueWakeupRequest;
+        // BLO-64841: a wake this old is stale news, and dropping it lets the
+        // later effects queued behind it run.
+        if (Date.now() - effect.createdAt.getTime() > COMMENT_WAKE_MAX_AGE_MS) {
+          return { wakeSkipped: "stale" };
+        }
         // `heartbeat.wakeup` is the one sink here that is not naturally
         // idempotent across "executed, then died before the ledger recorded it".
         // Its own coalescing only merges a wake into a still-queued/running run,
@@ -5033,7 +5039,15 @@ export function issueRoutes(
           });
           if (receipt) return { wakeSkipped: "already_accepted", wakeupRequestId: receipt.id };
         }
-        await heartbeat.wakeup(agentId, wakeup);
+        try {
+          await heartbeat.wakeup(agentId, wakeup);
+        } catch (err) {
+          // BLO-64841: an agent that cannot be invoked is an answer, not a failure
+          // to retry. Retrying wrote a `skipped` wake row every few minutes forever.
+          const code = err instanceof HttpError ? (err.details as { code?: unknown } | undefined)?.code : undefined;
+          if (code !== "agent.not_invokable") throw err;
+          return { wakeSkipped: code };
+        }
         return;
       }
       case "watchdog_evaluation":

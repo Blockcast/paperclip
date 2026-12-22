@@ -203,6 +203,7 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
     parkedWakeFiredAt?: Date | null;
     assignToAgent?: boolean;
     assigneeUserId?: string | null;
+    agentStatus?: string;
   } = {}) {
     const companyId = randomUUID();
     const agentId = randomUUID();
@@ -224,7 +225,7 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
       companyId,
       name: "Park Bot",
       role: "engineer",
-      status: "active",
+      status: input.agentStatus ?? "active",
       adapterType: "process",
       adapterConfig: { command: process.execPath, args: ["-e", ""], cwd: process.cwd() },
       runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: true } },
@@ -294,6 +295,24 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
     expect(await parkWakesFor(unparked.issueId)).toHaveLength(0);
     expect((await readParkState(parked.issueId))?.parkedWakeFiredAt).not.toBeNull();
     expect((await readParkState(unparked.issueId))?.parkedWakeFiredAt).toBeNull();
+  }, 120_000);
+
+  it("leaves a paused agent's lapsed park unclaimed and unwritten, then wakes it on resume", async () => {
+    const parked = await seedParkedIssue({ agentStatus: "paused" });
+    const heartbeat = createHeartbeat();
+
+    const paused = await heartbeat.__test_tickExpiredIssueParks();
+
+    expect(paused).toMatchObject({ checked: 0, failed: 0 });
+    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
+    expect((await readParkState(parked.issueId))?.parkedWakeFiredAt).toBeNull();
+
+    await db.update(agents).set({ status: "active" }).where(eq(agents.id, parked.agentId));
+    const resumed = await heartbeat.__test_tickExpiredIssueParks();
+    await waitForHeartbeatIdle();
+
+    expect(resumed.woken).toBe(1);
+    expect(await parkWakesFor(parked.issueId)).toHaveLength(1);
   }, 120_000);
 
   it("does not wake a row whose park is still live (PEN-4114 window unchanged)", async () => {
