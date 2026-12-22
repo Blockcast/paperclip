@@ -16214,11 +16214,9 @@ const START_LOCK_REAP_TTL_DEFAULT_MS = 0;
  * cutting is the cheap direction here: a false cut degrades one dispatch pass,
  * an unbounded wait took 100% of fleet dispatch for 22 minutes.
  *
- * ponytail: on expiry the latches are deliberately left alone, so while a sweep
- * is genuinely wedged every later caller chains behind it and pays this bound
- * once per pass. That is bounded and self-correcting, not free. If a wedge ever
- * persists long enough for that per-pass cost to matter, mark the sweep
- * abandoned on expiry so later callers skip the wait outright.
+ * A single expiry leaves the latches alone, because a slow sweep still finishes
+ * for its joiners. {@link START_LOCK_REAP_ABANDON_AFTER_BOUNDS} covers the
+ * sweep that does not.
  */
 const START_LOCK_REAP_WAIT_BOUND_DEFAULT_MS = 120_000;
 
@@ -16230,6 +16228,14 @@ function startLockReapWaitBoundMs() {
     ? configured
     : START_LOCK_REAP_WAIT_BOUND_DEFAULT_MS;
 }
+
+/**
+ * BLO-49197: after this many wait bounds, stop queueing callers behind a sweep.
+ * One that never settles otherwise holds both latches for the life of the
+ * process (2026-12-22: every waiter on the worker timed out for 2 h). The
+ * replacement runs beside it, as the periodic reaper already does.
+ */
+const START_LOCK_REAP_ABANDON_AFTER_BOUNDS = 5;
 
 const START_LOCK_REAP_WAIT_TIMED_OUT = Symbol("start_lock_reap_wait_timed_out");
 
@@ -31786,6 +31792,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    */
   let joinableStartLockReap: Promise<unknown> | null = null;
   let inFlightStartLockReap: Promise<unknown> | null = null;
+  let inFlightStartLockReapStartedAtMs = 0;
   let sharedStartLockReapCompletedAtMs = 0;
   /**
    * Marks the async scope of a shared start-lock sweep (BLO-35940). The sweep
@@ -31809,6 +31816,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (inFlightStartLockReap === running) inFlightStartLockReap = null;
       });
       inFlightStartLockReap = running;
+      inFlightStartLockReapStartedAtMs = Date.now();
       return running;
     });
     // Assigned before any await, so callers arriving in the same tick join
@@ -31884,6 +31892,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // and for why lowering the PEN-3328 section abort is the wrong fix.
     const waitBoundMs = startLockReapWaitBoundMs();
     const timedOut = (outcome: unknown) => outcome === START_LOCK_REAP_WAIT_TIMED_OUT;
+    const inFlightAgeMs = Date.now() - inFlightStartLockReapStartedAtMs;
+    if (inFlightStartLockReap && waitBoundMs > 0 && inFlightAgeMs >= waitBoundMs * START_LOCK_REAP_ABANDON_AFTER_BOUNDS) {
+      logger.error({ inFlightAgeMs }, "abandoning a start-lock orphan reap sweep that has not settled");
+      inFlightStartLockReap = null;
+      // Chained behind the abandoned sweep, so it is just as stuck.
+      joinableStartLockReap = null;
+    }
     if (joinableStartLockReap) {
       if (timedOut(await awaitStartLockSweepBounded(joinableStartLockReap, waitBoundMs))) {
         return "timed_out";

@@ -365,4 +365,26 @@ describeEmbeddedPostgres("start-lock orphan reap coalescing (BLO-36922)", () => 
     expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("ran");
     expect(calls).toBe(3);
   });
+
+  it("abandons a sweep that never settles so a later caller gets a fresh one (BLO-49197)", async () => {
+    await seedFleet(1);
+    process.env.AGENT_START_LOCK_REAP_WAIT_BOUND_MS = "500";
+    const heartbeat = heartbeatService(db);
+    const wedged = deferred<null>();
+    listManagedAgentJobsMock.mockImplementationOnce(() => wedged.promise);
+
+    expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("timed_out");
+
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+    try {
+      expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("ran");
+      expect(listManagedAgentJobsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      // Let the abandoned sweep finish before teardown.
+      wedged.resolve(null);
+      await heartbeat.reapOrphanedRunsForStartLock();
+    }
+  });
 });
