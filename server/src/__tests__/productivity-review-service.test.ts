@@ -1459,47 +1459,50 @@ describeEmbeddedPostgres("productivity review service", () => {
           usageJson: null,
         });
       }
-      // Guard: the cancelled/unclassified exclusion from the all-`advanced` test.
-      it("does not generate when the only non-advanced run is a cancelled/unclassified one", async () => {
-        const seeded = await freshMergedPr();
-        await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded);
-        const result = await reconcile(seeded.companyId);
-        expect(result.created).toBe(0);
-      });
-
-      // BLO-61946: a killed runaway is unclassified too, but it did start.
-      it("still fires when a started run was cancelled by the operator and is unclassified", async () => {
-        const seeded = await freshMergedPr();
-        await churn(seeded, new Date(now.getTime() - 60 * 1000));
-        await supersededRun(seeded, { startedAt: now, errorCode: "cancelled" });
-        await expectHighChurn(seeded.companyId);
-      });
-
-      for (const errorCode of [
-        "routine_execution_duplicate_suppressed",
-        "issue_execution_lock_not_acquired",
-        "agent_not_invokable",
-        "external_wait_yield",
-      ]) {
-        it(`does not generate when the only non-advanced run is a started \`${errorCode}\` cancel`, async () => {
+      // BLO-64258: null before the liveness backfill, `failed` after it.
+      for (const livenessState of [null, "failed"]) {
+        // Guard: the no-conduct cancel exclusion from the progress burst.
+        it(`does not generate when the only non-advanced run is a never-started cancel (liveness ${livenessState})`, async () => {
           const seeded = await freshMergedPr();
           await churn(seeded, new Date(now.getTime() - 60 * 1000));
-          await supersededRun(seeded, { startedAt: now, errorCode });
+          await supersededRun(seeded, { livenessState });
           const result = await reconcile(seeded.companyId);
           expect(result.created).toBe(0);
         });
+
+        // BLO-61946: a killed runaway is a cancel too, but it did start.
+        it(`still fires when a started run was cancelled by the operator (liveness ${livenessState})`, async () => {
+          const seeded = await freshMergedPr();
+          await churn(seeded, new Date(now.getTime() - 60 * 1000));
+          await supersededRun(seeded, { startedAt: now, errorCode: "cancelled", livenessState });
+          await expectHighChurn(seeded.companyId);
+        });
+
+        for (const errorCode of [
+          "routine_execution_duplicate_suppressed",
+          "issue_execution_lock_not_acquired",
+          "agent_not_invokable",
+          "external_wait_yield",
+        ]) {
+          it(`does not generate when the only non-advanced run is a started \`${errorCode}\` cancel (liveness ${livenessState})`, async () => {
+            const seeded = await freshMergedPr();
+            await churn(seeded, new Date(now.getTime() - 60 * 1000));
+            await supersededRun(seeded, { startedAt: now, errorCode, livenessState });
+            const result = await reconcile(seeded.companyId);
+            expect(result.created).toBe(0);
+          });
+        }
       }
 
-      // A non-cancelled unclassified run is conduct, and so is any classified
-      // cancelled run.
+      // A non-cancelled unclassified run is conduct, and so is a cancelled run
+      // classified as anything but `failed`.
       it("still fires when a succeeded run is unclassified", async () => {
         const seeded = await freshMergedPr();
         await churn(seeded, new Date(now.getTime() - 60 * 1000));
         await supersededRun(seeded, { status: "succeeded" });
         await expectHighChurn(seeded.companyId);
       });
-      for (const livenessState of ["failed", "blocked", "needs_followup"]) {
+      for (const livenessState of ["blocked", "needs_followup"]) {
         it(`still fires when a cancelled run is classified \`${livenessState}\``, async () => {
           const seeded = await freshMergedPr();
           await churn(seeded, new Date(now.getTime() - 60 * 1000));
