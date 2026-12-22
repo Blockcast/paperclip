@@ -4894,8 +4894,13 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // either side of a park still reads as one contiguous streak — the walk is
     // a detector for platform faults and must not be blinded by an agent doing
     // the right thing in the middle of one.
+    // BLO-64264: every no-conduct cancel is transparent too, not only the yield: the
+    // liveness backfill stamps a superseded wake `failed` although nothing was attempted.
+    // `rate_limit_exhausted` stays: provider capacity never recovered, a real infra fault.
     const infraCandidateRuns = terminalRuns.filter(
-      (run) => !isDependencyBlockedRun(run) && !isExternalWaitYieldRun(run),
+      (run) =>
+        !isDependencyBlockedRun(run) &&
+        !(isNoConductCancelledRun(run) && run.errorCode !== "rate_limit_exhausted"),
     );
     let runtimeFailureStreak = 0;
     let runtimeFailureSawMeasuredZero = false;
@@ -5520,10 +5525,6 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // ages out of `isProgressPullRequest` once it stops moving, and the trigger
     // fires again.
     //
-    // The infra arm is `runtimeFailureStreak === 0` looking past no-conduct
-    // cancels: the liveness backfill stamps those `failed`, which would otherwise
-    // read as a runtime failure.
-    //
     // Folded into the boolean BEFORE `choosePrimaryTrigger`, never applied as a
     // post-hoc `return null` on `trigger === "high_churn"`: `high_churn`
     // outranks `runaway_execution` and `long_active_duration`, so suppressing
@@ -5549,10 +5550,9 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         !isZeroTurnRun(run) &&
         !(isNoConductCancelledRun(run) && (run.livenessState == null || run.livenessState === "failed")),
     );
-    const newestConductRun = infraCandidateRuns.find((run) => !isNoConductCancelledRun(run));
     const progressBurst =
       isProgressPullRequest(latestPullRequest) &&
-      !(newestConductRun && isInfraFailureRun(newestConductRun)) &&
+      runtimeFailureStreak === 0 &&
       noCommentStreak === 0 &&
       turnExecutingRuns.length > 0 &&
       turnExecutingRuns.every((run) => run.livenessState === "advanced");
