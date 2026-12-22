@@ -28,7 +28,8 @@ export default defineConfig({
     // in scripts/__tests__/vitest-project-coverage.test.mjs reasons for the
     // embedded-Postgres packages.
     testTimeout: 30_000,
-    // Brokered agent pods export this; a unit test must never forward a `gh` call to the live broker.
-    env: { PAPERCLIP_GITHUB_BROKER_SOCKET: "" },
+    // Unit tests must never forward to the live broker. Emptying the socket variable instead
+    // would make the PATH `git` wrapper in brokered agent pods demand a token file they lack.
+    env: { PAPERCLIP_GITHUB_BROKER_ROLE: "server" },
   },
 });
