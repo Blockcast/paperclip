@@ -199,6 +199,15 @@ const SHORTHANDS: Record<string, Record<string, string>> = {
     t: "--team",
   },
   "repo edit": { d: "--description", h: "--homepage" },
+  "variable set": {
+    b: "--body",
+    e: "--env",
+    f: "--env-file",
+    o: "--org",
+    r: "--repos",
+    R: "--repo",
+    v: "--visibility",
+  },
 };
 
 const SWITCHES: Record<string, string> = {
@@ -616,6 +625,12 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
   // `gh workflow run --json` reads the workflow inputs from stdin.
   if (command.join(" ") === "workflow run" && argv.some((arg) => /^--json(=|$)/.test(arg))) return true;
   if (gistUploads(parsed).includes("-") && !parsed.help) return true;
+  if (command.join(" ") === "variable set" && !parsed.help) {
+    const last = (name: string) => flags.filter((flag) => flag.name === name).pop()?.value;
+    const envFile = last("--env-file");
+    // gh reads stdin for `-f -`, or with neither an env file nor a non-empty body.
+    if (envFile === "-" || (!envFile && !last("--body"))) return true;
+  }
   return flags.some(({ name, value }) =>
     FILE_TEXT_FLAGS.has(name) ? value === "-" : name === "--field" && typedFieldUsesStdin(value),
   );
@@ -802,6 +817,8 @@ export function scrubGitHubCliInvocation(
   // `run download --name` selects an artifact; `label edit --name` is refused below, not rewritten.
   const keepsName = /^(run download|label edit)$/.test(commandName);
   const isArtifact = commandName === "issue artifact";
+  // Variables are stored readable. `secret set` input is encrypted before it leaves gh, so it is not read.
+  const isVariableSet = commandName === "variable set";
 
   for (const { name, written, value, index, prefix } of flags) {
     if (keepsName && name === "--name") continue;
@@ -825,6 +842,10 @@ export function scrubGitHubCliInvocation(
       if (isArtifact) checkFileName(value, true, refuse);
       const rewritten = scrubTextFile(value, written, io, record, refuse);
       if (rewritten !== null) out[index] = `${prefix}${rewritten}`;
+    } else if (isVariableSet && name === "--env-file" && value && value !== "-") {
+      // Reading a pipe would leave `gh` nothing.
+      if (io.isRegularFile?.(value) === false) throw new GitHubCliInputRefusal(`${value}: env files must be regular files`);
+      checkContentFile("env file", value, io, refuse);
     } else if (FIELD_FLAGS.has(name)) {
       const rewritten = scrubField(value, name === "--field", io, record, refuse);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
