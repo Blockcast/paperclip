@@ -237,8 +237,9 @@ export function encodeRemoteScript(script: string): string {
     // starts; their banners would land in remote stdout/stderr. Park the real
     // fds on 3/4, silence startup, and restore them as the script's first act.
     // Stdin is parked on 5 too, so a profile cannot eat the caller's input.
+    // A profile that closes 3, 4 or 5 must fail, not run unheard and exit 0.
     "if command -v bash >/dev/null 2>&1; then " +
-      'exec bash -lc "exec 0<&5 1>&3 2>&4 3>&- 4>&- 5<&-; $s" 5<&0 3>&1 4>&2 </dev/null >/dev/null 2>&1; ' +
+      'exec bash -lc "exec 0<&5 1>&3 2>&4 3>&- 4>&- 5<&- || exit 127; $s" 5<&0 3>&1 4>&2 </dev/null >/dev/null 2>&1; ' +
       'else exec sh -c "$s"; fi',
   ].join("; ");
   return `sh -c ${shellQuote(wrapper)}`;

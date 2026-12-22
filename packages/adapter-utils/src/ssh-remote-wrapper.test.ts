@@ -166,6 +166,20 @@ describe("SSH remote command wrapper", () => {
     expect(result.stdout).toBe("one,two,");
   });
 
+  it.skipIf(!hasBash || !hasBase64).each([3, 4, 5])(
+    "fails with 127 and runs nothing when the profile closes parked fd %i",
+    async (fd) => {
+      const home = await makeHome({ ".profile": `exec ${fd}>&-\n` });
+      const marker = path.join(home, "ran");
+      const remoteCmd = wrapped(`touch ${marker}`);
+
+      const result = runRemote(remoteCmd, home);
+
+      expect(result.status).toBe(127);
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
   it.skipIf(!hasBash)("fails with 127 and runs nothing when the remote cannot decode the script", async () => {
     const home = await makeHome({});
     const marker = path.join(home, "ran");
