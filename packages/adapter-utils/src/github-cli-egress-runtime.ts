@@ -196,7 +196,8 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   // through the structural scrubber first. This is intentionally fail-closed.
   if (hasGitHubCliStdinTextFile(argv)) {
     throw new GitHubCliEgressRuntimeError(
-      "stdin-backed GitHub text/request body is disabled; use file-backed text so it can be scrubbed",
+      "stdin-backed GitHub text/request body is disabled; use file-backed text so it can be scrubbed " +
+        "(for `gh variable set`, --body or -f)",
     );
   }
 
@@ -267,11 +268,15 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
       );
     }
     const detail = result.refusals.map(describeSpan).join("; ");
+    const dumped = result.refusals.some((r) => r.field === "env file" && r.classes.includes("environment-dump"));
     throw new GitHubCliEgressRuntimeError(
       `refusing to rewrite GitHub repository content: ${detail}\n` +
         "Content fields and secret or variable values are never scrubbed in place — a silent rewrite would corrupt what is stored. " +
         "Remove the credential-shaped material; if it is a test fixture, derive the value at runtime " +
-        "rather than embedding a literal.",
+        "rather than embedding a literal." +
+        (dumped
+          ? "\nA run of assignments reads as an environment dump: set non-secret variables one at a time with --body."
+          : ""),
     );
   }
 

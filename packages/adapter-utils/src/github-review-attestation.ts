@@ -204,6 +204,7 @@ function parseApiReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission
     } else if (name === "--input") {
       body = { kind: "json-request-file", path: value };
     } else if (name === "--field" || name === "--raw-field") {
+      // gh refuses a repeated `body` field, so argv order cannot pick a different one.
       // With --input, gh sends fields as query parameters, not as the body.
       if (body?.kind !== "json-request-file") body = parseBodyField(value, name === "--field") ?? body;
     }
