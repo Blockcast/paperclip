@@ -6095,6 +6095,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
 
   let created = false;
   let recreatedBaseRefSha: string | null = null;
+  // Set when a recorded `HEAD` was detected again: that ref, not `HEAD`, is what the branch was cut from.
+  let redetectedBaseRef: string | null = null;
   try {
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -6127,6 +6129,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     if (!recordedBaseRef && (baseRef === "HEAD" || originRefOfDetected(baseRef) !== restoreBaseRef)) {
       restoreRefreshWarnings.push(...await refreshDetectedBaseRef(repoRoot, baseRef));
     }
+    if (input.workspace.baseRef === "HEAD") redetectedBaseRef = baseRef;
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -6161,7 +6164,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     repoRoot,
     worktreePath,
     branchName,
-    baseRef: input.workspace.baseRef ?? input.base.repoRef ?? null,
+    baseRef: redetectedBaseRef ?? input.workspace.baseRef ?? input.base.repoRef ?? null,
     recordedBaseRefSha,
     skipRefresh: true,
   });
@@ -6183,6 +6186,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
 
   return {
     ...realized,
+    repoRef: redetectedBaseRef ?? realized.repoRef,
     cwd: worktreePath,
     worktreePath,
     warnings: [
