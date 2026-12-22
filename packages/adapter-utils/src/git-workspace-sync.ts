@@ -176,21 +176,104 @@ export async function deleteLocalGitRef(input: {
   }).catch(() => undefined);
 }
 
+export function buildRemoteShallowBoundariesScript(remoteDir: string): string {
+  const shallowFile = path.posix.join(remoteDir, ".git", "shallow");
+  return `git -C ${shellQuote(remoteDir)} rev-list --max-parents=0 HEAD | grep -Fxf ${shellQuote(shallowFile)}`;
+}
+
+// A `fetch --depth` on the remote during the run leaves parents out of the export
+// bundle and only the upstream has them, so fetch the boundaries under HEAD (BLO-64407).
+async function fetchShallowBoundariesFromOrigin(
+  localDir: string,
+  listing: string,
+): Promise<{ found: boolean; fetchError?: unknown }> {
+  // Object ids only: this is remote content headed for a local git argv.
+  const shas = listing.split("\n").filter((line) => /^[0-9a-f]{40,64}$/.test(line));
+  // A bare `fetch origin` would fetch every branch.
+  if (shas.length === 0) return { found: false };
+
+  // No `cat-file` pre-check: the failed bundle fetch already stored the boundary commit, without parents.
+  // shortcut: only `origin` is tried; a boundary fetched from elsewhere still fails.
+  const fetchFromOrigin = (ids: string[], timeout: number) => {
+    const fetch = (config: string[]) =>
+      runLocalGit(localDir, [...config, "fetch", "--no-tags", "origin", ...ids], {
+        timeout,
+        maxBuffer: 1024 * 1024,
+      });
+    return fetch([]).catch((error: unknown) => {
+      // The server holds no SSH key (BLO-48535), so retry a GitHub SSH origin over HTTPS.
+      // Only after SSH itself refused, so hosts that rely on a key are unaffected.
+      if (!/Permission denied \(publickey|Host key verification failed/.test(String(error))) throw error;
+      return fetch([
+        "-c",
+        "url.https://github.com/.insteadOf=ssh://git@github.com/",
+        "-c",
+        "url.https://github.com/.insteadOf=git@github.com:",
+      ]);
+    });
+  };
+
+  try {
+    await fetchFromOrigin(shas, 60_000);
+    return { found: true };
+  } catch (fetchError) {
+    // One id `origin` cannot serve fails the whole fetch, and 60s may not cover them all,
+    // so go one at a time under an overall bound.
+    const deadline = Date.now() + 300_000;
+    for (const sha of shas.length > 1 ? shas : []) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      await fetchFromOrigin([sha], Math.min(60_000, left)).catch(() => undefined);
+    }
+    return { found: true, fetchError };
+  }
+}
+
+export async function fetchGitBundleRecoveringShallow(input: {
+  localDir: string;
+  bundlePath: string;
+  refspec: string;
+  listRemoteShallowBoundaries: () => Promise<string>;
+}): Promise<void> {
+  const fetchBundle = () =>
+    runLocalGit(input.localDir, ["fetch", "--force", input.bundlePath, input.refspec], {
+      timeout: 60_000,
+      maxBuffer: 1024 * 1024,
+    });
+  await fetchBundle().catch(async (bundleError: unknown) => {
+    let recovery: Awaited<ReturnType<typeof fetchShallowBoundariesFromOrigin>> | undefined;
+    try {
+      recovery = await fetchShallowBoundariesFromOrigin(input.localDir, await input.listRemoteShallowBoundaries());
+      await fetchBundle();
+    } catch (retryError) {
+      // Without a boundary this is not about shallow history (a full disk, say).
+      if (recovery?.found === false) throw retryError;
+      const label = recovery ? "Shallow-boundary recovery failed" : "Reading remote shallow boundaries failed";
+      const cause = recovery?.fetchError ?? retryError;
+      const retry = recovery?.fetchError ? `\nRetried bundle fetch failed: ${String(retryError)}` : "";
+      throw new Error(`${String(bundleError)}\n${label}: ${String(cause)}${retry}`, { cause });
+    }
+  });
+}
+
 export async function fetchGitBundleIntoLocalRef(input: {
   localDir: string;
   bundlePath: string;
   exportRef: string;
   importedRef: string;
   baseSha: string;
+  listRemoteShallowBoundaries: () => Promise<string>;
 }): Promise<string> {
   const bundleSize = (await fs.stat(input.bundlePath).catch(() => null))?.size ?? 0;
   if (bundleSize === 0) {
     return input.baseSha;
   }
 
-  await runLocalGit(input.localDir, ["fetch", "--force", input.bundlePath, `${input.exportRef}:${input.importedRef}`], {
-    timeout: 60_000,
-    maxBuffer: 1024 * 1024,
+  await fetchGitBundleRecoveringShallow({
+    localDir: input.localDir,
+    bundlePath: input.bundlePath,
+    refspec: `${input.exportRef}:${input.importedRef}`,
+    listRemoteShallowBoundaries: input.listRemoteShallowBoundaries,
   });
   const importedHead = await runLocalGit(input.localDir, ["rev-parse", input.importedRef], {
     timeout: 10_000,

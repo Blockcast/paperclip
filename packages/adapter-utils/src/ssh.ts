@@ -7,6 +7,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
+import { buildRemoteShallowBoundariesScript, fetchGitBundleRecoveringShallow } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
@@ -1369,61 +1370,6 @@ async function importGitWorkspaceToSsh(input: {
   }
 }
 
-// A `fetch --depth` on the remote during the run leaves parents out of the export
-// bundle and only the upstream has them, so fetch the boundaries under HEAD (BLO-64407).
-async function fetchRemoteShallowBoundaries(input: {
-  spec: SshRemoteExecutionSpec;
-  remoteDir: string;
-  localDir: string;
-}): Promise<{ found: boolean; fetchError?: unknown }> {
-  const shallowFile = path.posix.join(input.remoteDir, ".git", "shallow");
-  const result = await runSshScript(
-    input.spec,
-    `git -C ${shellQuote(input.remoteDir)} rev-list --max-parents=0 HEAD | grep -Fxf ${shellQuote(shallowFile)} || true`,
-    { timeoutMs: 30_000, maxBuffer: 1024 * 1024 },
-  );
-  // Object ids only: this is remote content headed for a local git argv.
-  const shas = result.stdout.split("\n").filter((line) => /^[0-9a-f]{40,64}$/.test(line));
-  // A bare `fetch origin` would fetch every branch.
-  if (shas.length === 0) return { found: false };
-
-  // No `cat-file` pre-check: the failed bundle fetch already stored the boundary commit, without parents.
-  // shortcut: only `origin` is tried; a boundary fetched from elsewhere still fails.
-  const fetchFromOrigin = (ids: string[], timeout: number) => {
-    const fetch = (config: string[]) =>
-      runLocalGit(input.localDir, [...config, "fetch", "--no-tags", "origin", ...ids], {
-        timeout,
-        maxBuffer: 1024 * 1024,
-      });
-    return fetch([]).catch((error: unknown) => {
-      // The server holds no SSH key (BLO-48535), so retry a GitHub SSH origin over HTTPS.
-      // Only after SSH itself refused, so hosts that rely on a key are unaffected.
-      if (!/Permission denied \(publickey|Host key verification failed/.test(String(error))) throw error;
-      return fetch([
-        "-c",
-        "url.https://github.com/.insteadOf=ssh://git@github.com/",
-        "-c",
-        "url.https://github.com/.insteadOf=git@github.com:",
-      ]);
-    });
-  };
-
-  try {
-    await fetchFromOrigin(shas, 60_000);
-    return { found: true };
-  } catch (fetchError) {
-    // One id `origin` cannot serve fails the whole fetch, and 60s may not cover them all,
-    // so go one at a time under an overall bound.
-    const deadline = Date.now() + 300_000;
-    for (const sha of shas.length > 1 ? shas : []) {
-      const left = deadline - Date.now();
-      if (left <= 0) break;
-      await fetchFromOrigin([sha], Math.min(60_000, left)).catch(() => undefined);
-    }
-    return { found: true, fetchError };
-  }
-}
-
 async function exportGitWorkspaceFromSsh(input: {
   spec: SshRemoteExecutionSpec;
   remoteDir: string;
@@ -1473,24 +1419,15 @@ async function exportGitWorkspaceFromSsh(input: {
       throw error;
     }
 
-    const fetchBundle = () =>
-      runLocalGit(input.localDir, ["fetch", "--force", bundlePath, `refs/paperclip/ssh-sync/export:${importedRef}`], {
-        timeout: 60_000,
-        maxBuffer: 1024 * 1024,
-      });
-    await fetchBundle().catch(async (bundleError: unknown) => {
-      let recovery: Awaited<ReturnType<typeof fetchRemoteShallowBoundaries>> | undefined;
-      try {
-        recovery = await fetchRemoteShallowBoundaries(input);
-        await fetchBundle();
-      } catch (retryError) {
-        // Without a boundary this is not about shallow history (a full disk, say).
-        if (recovery?.found === false) throw retryError;
-        const label = recovery ? "Shallow-boundary recovery failed" : "Reading remote shallow boundaries failed";
-        const cause = recovery?.fetchError ?? retryError;
-        const retry = recovery?.fetchError ? `\nRetried bundle fetch failed: ${String(retryError)}` : "";
-        throw new Error(`${String(bundleError)}\n${label}: ${String(cause)}${retry}`, { cause });
-      }
+    await fetchGitBundleRecoveringShallow({
+      localDir: input.localDir,
+      bundlePath,
+      refspec: `refs/paperclip/ssh-sync/export:${importedRef}`,
+      listRemoteShallowBoundaries: async () =>
+        (await runSshScript(input.spec, `${buildRemoteShallowBoundariesScript(input.remoteDir)} || true`, {
+          timeoutMs: 30_000,
+          maxBuffer: 1024 * 1024,
+        })).stdout,
     });
     if (input.resetLocalWorkspace !== false) {
       await runLocalGit(input.localDir, ["reset", "--hard", importedRef], {
