@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -21,11 +21,12 @@ import {
   type PublishBrokerServerOptions,
 } from "./github-publish-broker.js";
 import { redactionMarker } from "./github-egress-scrub.js";
-import { runPublishBrokerClient } from "./github-publish-broker-client.js";
+import { callerGhRepo, runPublishBrokerClient } from "./github-publish-broker-client.js";
 import {
   ClientFrameKind,
   encodeFrame,
   encodePublishBrokerRequest,
+  parsePublishBrokerRequest,
   PUBLISH_BROKER_PROTOCOL_VERSION,
   ServerFrameKind,
 } from "./github-publish-broker-protocol.js";
@@ -206,6 +207,50 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(prepared.env.GH_CONFIG_DIR).toBe(made[0]);
   });
 
+  // BLO-64847: the broker's uid does not own the checkout, so `gh` there cannot ask git which repository it is.
+  it("tells gh the repository and never asks git to trust the checkout", () => {
+    const envFor = (tool: "git" | "gh") =>
+      prepareBrokeredInvocation({
+        request: { v: 1, tool, argv: tool === "gh" ? ["pr", "review", "1"] : ["push"], cwd: workspaceRoot, repo: "acme/widget" },
+        workspaceRoot,
+        wrapperDir,
+        env: {},
+        realpath: (p) => p,
+        makeTempDir: () => path.join(workdir, "gh-config"),
+      }).env;
+    expect(envFor("gh").GH_REPO).toBe("acme/widget");
+    expect(envFor("gh").GIT_CONFIG_COUNT).toBeUndefined();
+    expect(envFor("git").GH_REPO).toBeUndefined();
+  });
+
+  it.each(["evil.example/acme/widget", "https://evil.example/w", "widget", ""])("refuses %j as a repository", (repo) => {
+    const frame = encodePublishBrokerRequest({ tool: "gh", argv: [], cwd: "/w", repo });
+    expect(() => parsePublishBrokerRequest(frame.subarray(5))).toThrow("owner/name");
+  });
+
+  it("resolves the caller's repository the way gh would", () => {
+    const checkout = path.join(workdir, "checkout");
+    const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const git = (...args: string[]) => spawnSync("git", ["-C", checkout, ...args], { env });
+    spawnSync("git", ["init", "-q", checkout], { env });
+    expect(callerGhRepo(checkout, env)).toBeUndefined();
+
+    git("remote", "add", "fork", "git@github.com:me/fork.git");
+    git("remote", "add", "elsewhere", "https://evil.example/github.com/x");
+    expect(callerGhRepo(checkout, env)).toBe("me/fork");
+    git("remote", "add", "origin", "https://someone@github.com/acme/widget.git");
+    expect(callerGhRepo(checkout, env)).toBe("acme/widget");
+    git("remote", "add", "upstream", "ssh://git@github.com/acme/up");
+    expect(callerGhRepo(checkout, env)).toBe("acme/up");
+    git("config", "remote.origin.gh-resolved", "base");
+    expect(callerGhRepo(checkout, env)).toBe("acme/widget");
+    git("config", "remote.origin.gh-resolved", "acme/chosen");
+    expect(callerGhRepo(checkout, env)).toBe("acme/chosen");
+
+    expect(callerGhRepo(checkout, { ...env, GH_REPO: "github.com/a/b" })).toBe("a/b");
+    expect(callerGhRepo(checkout, { ...env, GH_REPO: "ghe.example/a/b" })).toBeUndefined();
+  });
+
   it("end to end: the child publishes with the token, the caller sees only its output", async () => {
     // Stands in for the real `git` wrapper. It proves the child HAS the
     // credential (so the publish is really performed with one) without the
@@ -292,14 +337,14 @@ describe("a brokered review attestation is checked by the side holding the crede
 
   // The agent container as deployed: a `gh` with nothing to authenticate with,
   // in front of a broker whose own `gh` can look the commit up.
-  async function submitReview(attested: string) {
+  async function submitReview(attested: string, checkout?: string) {
     const posted = path.join(workdir, "posted");
     writeFakeTool(
       "gh-credentialled",
       `case "$1 $2" in
   "api repos/acme/widget/commits/${head}") echo ${head} ;;
   api\\ *) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1 ;;
-  *) : > "${posted}" ;;
+  *) printf %s "$GH_REPO" > "${posted}" ;;
 esac`,
     );
     writeFakeTool("gh-anonymous", 'echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4');
@@ -307,18 +352,19 @@ esac`,
     const socketPath = path.join(workdir, "review.sock");
     server = await createPublishBrokerServer({
       socketPath,
-      workspaceRoot: process.cwd(),
+      workspaceRoot: checkout ?? process.cwd(),
       wrapperDir,
       privateDir: path.join(workdir, "private"),
       env: { PATH: process.env.PATH },
       log: () => {},
     });
 
-    const argv = ["pr", "review", "1", "--repo", "acme/widget", "--comment", "--body", `Reviewed head: ${attested}`];
+    const repoFlag = checkout ? [] : ["--repo", "acme/widget"];
+    const argv = ["pr", "review", "1", ...repoFlag, "--comment", "--body", `Reviewed head: ${attested}`];
     const agent = spawn(
       process.execPath,
       ["--import", tsx, runtime, path.join(wrapperDir, "gh-anonymous"), ...argv],
-      { env: { PATH: process.env.PATH, PAPERCLIP_GITHUB_BROKER_SOCKET: socketPath }, stdio: ["ignore", "ignore", "pipe"] },
+      { cwd: checkout, env: { PATH: process.env.PATH, PAPERCLIP_GITHUB_BROKER_SOCKET: socketPath }, stdio: ["ignore", "ignore", "pipe"] },
     );
     let stderr = "";
     agent.stderr.on("data", (chunk) => (stderr += chunk));
@@ -328,6 +374,14 @@ esac`,
 
   it("posts a review whose head is a commit of the PR's repo", async () => {
     expect(await submitReview(head)).toEqual({ code: 0, stderr: "", posted: true });
+  });
+
+  it("posts a review without --repo from the agent's checkout", async () => {
+    const checkout = path.join(workdir, "checkout");
+    spawnSync("git", ["init", "-q", checkout]);
+    spawnSync("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/acme/widget"]);
+    expect(await submitReview(head, checkout)).toEqual({ code: 0, stderr: "", posted: true });
+    expect(readFileSync(path.join(workdir, "posted"), "utf8")).toBe("acme/widget");
   });
 
   it.each([
