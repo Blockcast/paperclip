@@ -1,16 +1,21 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  appendToContainerStderr,
   classifyGitHubCliRefusal,
   formatGitHubCliRefusalNotice,
   ownStderrIsContainerStderr,
@@ -582,6 +587,47 @@ describe("PEN-6243: a seat's rate-limit refusal is counted, and nothing else is"
     });
     expect(counted).toEqual(["[paperclip] github-cli-call"]);
     expect(notices).toEqual([]);
+  });
+
+  it("leaves the count to the client when it is the broker (BLO-64503)", async () => {
+    const fixture = makeSplittingFixture([]);
+    const counted: string[] = [];
+    vi.stubEnv("PAPERCLIP_GITHUB_BROKER_ROLE", "server");
+    try {
+      await runGitHubCliEgressRuntime({
+        target: fixture.target,
+        argv: ["api", "/rate_limit"],
+        io: { notify: () => {}, countCall: (message) => counted.push(message) },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(counted).toEqual([]);
+  });
+
+  it("returns at once when the container's stderr pipe is full (BLO-64503)", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "gh-full-pipe-"));
+    const fifo = path.join(dir, "stderr");
+    execFileSync("mkfifo", [fifo]);
+    const fd = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+    for (const size of [4096, 1]) {
+      try {
+        for (;;) writeSync(fd, Buffer.alloc(size));
+      } catch (error) {
+        expect((error as NodeJS.ErrnoException).code).toBe("EAGAIN");
+      }
+    }
+    // Drains after 2s, so a blocking write fails the timing assertion instead of hanging the run.
+    const drain = spawn("sh", ["-c", 'sleep 2; exec cat "$1" >/dev/null', "sh", fifo]);
+    try {
+      const started = Date.now();
+      appendToContainerStderr("[paperclip] github-cli-call", fifo);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      drain.kill("SIGKILL");
+      closeSync(fd);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("carries no argv, repository or payload in the notice", () => {
