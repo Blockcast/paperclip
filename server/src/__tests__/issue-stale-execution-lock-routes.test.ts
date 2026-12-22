@@ -808,14 +808,55 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
       .then((rows) => rows[0]);
     expect(row).toEqual({
       status: "todo",
-      assigneeAgentId: null,
+      assigneeAgentId: agentId,
       checkoutRunId: null,
       executionRunId: null,
       executionLockedAt: null,
     });
   });
 
-  it("cancels queued and scheduled issue-context runs when releasing an issue", async () => {
+  it.each([
+    { body: {}, assigneeKept: true, queued: "queued" },
+    { body: { unassign: true }, assigneeKept: false, queued: "cancelled" },
+  ])("release with $body by the assignee: keeps assignee = $assigneeKept", async ({ body, assigneeKept, queued }) => {
+    const { companyId, agentId, currentRunId } = await seedCompanyAgentAndRuns();
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Release keeps assignee",
+      status: "in_progress",
+      priority: "high",
+      assigneeAgentId: agentId,
+      checkoutRunId: currentRunId,
+      executionRunId: currentRunId,
+      executionAgentNameKey: "codexcoder",
+      executionLockedAt: new Date(),
+    });
+    const context = await seedQueuedIssueContextRuns({ companyId, agentId, issueId });
+
+    const res = await request(createApp(agentActor(companyId, agentId, currentRunId)))
+      .post(`/api/issues/${issueId}/release`)
+      .send(body);
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const row = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
+    expect(row).toMatchObject({
+      status: "todo",
+      assigneeAgentId: assigneeKept ? agentId : null,
+      checkoutRunId: null,
+      executionRunId: null,
+      executionLockedAt: null,
+    });
+    const run = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, context.queuedRunId))
+      .then((rows) => rows[0]);
+    expect(run?.status).toBe(queued);
+  });
+
+  it("cancels queued and scheduled issue-context runs when handing an issue back", async () => {
     const { companyId, agentId, currentRunId } = await seedCompanyAgentAndRuns();
     const issueId = randomUUID();
     await db.insert(issues).values({
@@ -834,7 +875,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
 
     const res = await request(createApp(agentActor(companyId, agentId, currentRunId)))
       .post(`/api/issues/${issueId}/release`)
-      .send();
+      .send({ unassign: true });
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
 
@@ -1589,7 +1630,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
         .then((rows) => rows[0]);
       expect(row).toEqual({
         status: "todo",
-        assigneeAgentId: null,
+        assigneeAgentId: agentId,
         checkoutRunId: null,
         executionRunId: null,
       });
@@ -1635,7 +1676,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
           .then((rows) => rows[0]);
         expect(issue).toEqual({
           status: "todo",
-          assigneeAgentId: null,
+          assigneeAgentId: agentId,
           checkoutRunId: null,
           executionRunId: null,
         });
@@ -2928,7 +2969,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
         .then((rows) => rows[0]);
       expect(row).toEqual({
         status: "todo",
-        assigneeAgentId: null,
+        assigneeAgentId: seeded.agentId,
         executionState: persistedSnapshot.executionState,
       });
     },
@@ -2991,7 +3032,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
         .then((rows) => rows[0]);
       expect(row).toEqual({
         status: "todo",
-        assigneeAgentId: null,
+        assigneeAgentId: seeded.agentId,
         executionState: nextState,
       });
     },

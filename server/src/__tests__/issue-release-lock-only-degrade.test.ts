@@ -280,8 +280,8 @@ describeEmbeddedPostgres("issue release: lock-only degrade for a non-assignee lo
     expect(after?.executionRunId).toBe(foreignRun);
   });
 
-  it("POSITIVE CONTROL: an ordinary assignee release still clobbers the row and still reaps that run shape", async () => {
-    // Two jobs. (1) Non-regression: the normal path is untouched. (2) It proves
+  it("POSITIVE CONTROL: an assignee hand-back still unassigns the row and still reaps that run shape", async () => {
+    // Two jobs. (1) Non-regression: the explicit hand-back path. (2) It proves
     // the AC-3 fixture is not vacuous — an identically-shaped `queued` run IS
     // cancelled by the cascade when release takes its ordinary path, so AC-3
     // passing means the degrade genuinely skipped the cascade rather than the
@@ -311,7 +311,7 @@ describeEmbeddedPostgres("issue release: lock-only degrade for a non-assignee lo
 
     const collateral = await seedQueuedRunForIssue(companyId, ownerAgent, issueId);
 
-    await issueService(db).release(issueId, ownerAgent, ownerRun);
+    await issueService(db).release(issueId, ownerAgent, ownerRun, { unassign: true });
 
     const after = await readIssue(issueId);
     expect(after?.status).toBe("todo");

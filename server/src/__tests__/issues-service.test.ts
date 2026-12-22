@@ -952,13 +952,13 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       expect((restored.executionPolicy as { monitor?: unknown } | null)?.monitor).toBeUndefined();
     });
 
-    it("clears a monitor when release strips both eligibility conditions", async () => {
+    it("clears a monitor when a hand-back strips both eligibility conditions", async () => {
       const { agentId, issue, runId } = await seedCheckoutFixture("todo");
 
       await svc.checkout(issue.id, agentId, ["todo"], runId);
       await armMonitor(issue.id, agentId);
 
-      await svc.release(issue.id, agentId, runId);
+      await svc.release(issue.id, agentId, runId, { unassign: true });
 
       const released = await readMonitor(issue.id);
       expect(released.status).toBe("todo");

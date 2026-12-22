@@ -2314,7 +2314,12 @@ registry.registerPath({
   path: "/api/issues/{id}/release",
   tags: ["issues"],
   summary: "Release an issue",
-  request: { params: z.object({ id: z.string() }) },
+  description:
+    "Drops the run lock and resets to todo. An agent caller stays assignee unless `unassign` is true; a user caller always unassigns.",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(z.object({ unassign: z.boolean().optional() })),
+  },
   responses: { 200: r.ok(), 401: r.unauthorized },
 });
 

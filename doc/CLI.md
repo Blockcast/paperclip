@@ -169,7 +169,7 @@ pnpm paperclipai issue live-runs <issue-id-or-identifier>
 pnpm paperclipai issue active-run <issue-id-or-identifier>
 pnpm paperclipai issue heartbeat-context <issue-id>
 pnpm paperclipai issue checkout <issue-id> --agent-id <agent-id> [--expected-statuses todo,backlog,blocked]
-pnpm paperclipai issue release <issue-id>
+pnpm paperclipai issue release <issue-id> [--unassign]
 pnpm paperclipai issue force-release <issue-id>
 ```
 
