@@ -3253,7 +3253,9 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
       const envelope = graphQlReviewsEnvelope(
         message ? [1, 2, 3, 4, 5].map((id) => row(id, "DISMISSED", OLD)) : [row(1, "APPROVED", OLD)],
       );
-      const app = { login: "allyblockcast", __typename: "Bot" };
+      // The sweeping server App differs from the reviewer App that wrote the approvals.
+      Object.assign(envelope.data, { viewer: { login: "server-app[bot]" } });
+      const app = { login: "server-app", __typename: "Bot" };
       const event = (id: number, over: object = {}) => ({
         dismissalMessage: message,
         previousReviewState: "APPROVED",
@@ -3266,9 +3268,9 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
           nodes: [
             event(1),
             event(2, { dismissalMessage: "Withdrawn by hand" }),
-            // The message copied by a person, by another App, and onto a non-approval.
-            event(3, { actor: { login: "kkroo", __typename: "User" } }),
-            event(4, { actor: { login: "other-app", __typename: "Bot" } }),
+            // The message copied by the User sharing the App's login, by another App, and onto a non-approval.
+            event(3, { actor: { login: "server-app", __typename: "User" } }),
+            event(4, { actor: { login: "allyblockcast", __typename: "Bot" } }),
             event(5, { previousReviewState: "CHANGES_REQUESTED" }),
           ],
         },

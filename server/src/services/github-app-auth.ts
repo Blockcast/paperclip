@@ -3126,6 +3126,7 @@ export async function ghGraphQlPullRequestFields(input: {
 // stops being credited: its retirements are lost (gate redder), and so is any
 // finding only it carried (gate greener). Paginate if a PR nears 100 dismissals.
 const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviews(first: 100, after: $cursor) {
@@ -3181,6 +3182,7 @@ type PullRequestReviewsConnection = {
 };
 
 type PullRequestReviewsResponse = {
+  viewer?: { login?: unknown } | null;
   repository?: {
     pullRequest?: {
       reviews?: PullRequestReviewsConnection | null;
@@ -3301,15 +3303,18 @@ export async function ghGraphQlPullRequestReviews(input: {
       return { ok: false, reason: "pull_request_absent" };
     }
     if (!Array.isArray(connection.nodes)) return { ok: false, reason: "payload_malformed" };
-    // The sweep is an App dismissing its own approval; anyone can copy its message.
-    const swept = new Map<unknown, string>(
+    // Anyone can copy the sweep's message, so only the querying App's own dismissals count.
+    // It need not be the reviewer App that wrote the approval.
+    const sweeper = result.data.viewer?.login;
+    const swept = new Set<unknown>(
       (result.data.repository?.pullRequest?.dismissals?.nodes ?? []).flatMap((event) =>
         typeof event?.dismissalMessage === "string" &&
         event.dismissalMessage.startsWith(STALE_APPROVAL_DISMISSAL_PREFIX) &&
         event.previousReviewState === "APPROVED" &&
         event.actor?.__typename === "Bot" &&
-        typeof event.actor.login === "string"
-          ? [[event.review?.fullDatabaseId, withBotLoginSuffix(event.actor.login)] as const]
+        typeof event.actor.login === "string" &&
+        withBotLoginSuffix(event.actor.login) === sweeper
+          ? [event.review?.fullDatabaseId]
           : [],
       ),
     );
@@ -3317,7 +3322,7 @@ export async function ghGraphQlPullRequestReviews(input: {
       if (!node || typeof node !== "object") continue;
       const review = readGraphQlPullRequestReview(node as PullRequestReviewNode);
       const sweepDismissed =
-        review.state === "DISMISSED" && review.id !== null && swept.get(review.id) === review.login;
+        review.state === "DISMISSED" && review.id !== null && swept.has(review.id);
       reviews.push(sweepDismissed ? { ...review, sweepDismissed: true } : review);
     }
 
