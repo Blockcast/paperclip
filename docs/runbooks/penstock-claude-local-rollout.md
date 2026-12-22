@@ -70,7 +70,7 @@ The current packaging pins are intentionally inspectable in `Dockerfile`:
 
 ```text
 PENSTOCK_RUNTIME_REF=9878ca2499ea8a8e24ec7d8bcf3222db65ac014a
-CAVEMAN_RELEASE=bin-v4.0.2
+CAVEMAN_RELEASE=bin-v4.1.0
 PONYTAIL_REF=7801d061243d7b753bad0e0b3c057cd250b11755
 ```
 

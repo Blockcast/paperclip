@@ -555,7 +555,7 @@ RUN --mount=type=secret,id=penstock_runtime_token \
 # upstream checksum before it is copied into the production image.
 FROM base AS caveman-proxy
 USER root
-ARG CAVEMAN_RELEASE=bin-v4.0.2
+ARG CAVEMAN_RELEASE=bin-v4.1.0
 RUN set -eu; \
     verify_sha256() { \
       expected="$1"; \
@@ -567,8 +567,8 @@ RUN set -eu; \
       fi; \
     }; \
     case "$(dpkg --print-architecture)" in \
-      amd64) asset=caveman-proxy_linux_amd64; expected_sha256=a70f393806ef8ef1a4b29353f158769eab6b797b3b860fc85c81528f2bfc4f04 ;; \
-      arm64) asset=caveman-proxy_linux_arm64; expected_sha256=bd6f6ae5de6fdfdd4cc067dc4ec1641f9f839b35f4b8c8ba3571b06255e75ebd ;; \
+      amd64) asset=caveman-proxy_linux_amd64; expected_sha256=393b4e9b58f52eddcf77a24d32fd98aa0be011f8cff77498cf7ef55d9901195c ;; \
+      arm64) asset=caveman-proxy_linux_arm64; expected_sha256=92ef7d4d1a1481642cb404d9fd7fa927f105bdaa8af04d1ccbcb95ce68230f64 ;; \
       *) echo "unsupported Caveman architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac; \
     curl --fail --location --retry 5 \
