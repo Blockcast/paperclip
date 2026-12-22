@@ -1258,6 +1258,7 @@ export const RECOVERY_ACTION_AUTO_DISCHARGED_METRIC = "paperclip_recovery_action
  * today — because both label sets are allowlists fixed at build time.
  */
 export const WORKER_TIER_PROXY_FAILURES_METRIC = "paperclip_worker_tier_proxy_failures_total";
+export const WORKSPACE_BASE_REF_REFRESH_FAILURES_METRIC = "paperclip_workspace_base_ref_refresh_failures_total";
 export const KNOWN_WORKER_TIER_PROXY_FAILURE_REASONS = [
   "timeout",
   "mid_stream",
@@ -6611,6 +6612,7 @@ let pluginWebhookDeliveryRejected:
 let recoveryHorizonExpired: Counter<"delivery"> | null = null;
 let recoveryActionAutoDischarged: Counter<"kind"> | null = null;
 let workerTierProxyFailures: Counter<"reason" | "route" | "hop"> | null = null;
+let baseRefRefreshFailures: Counter<"repo_root"> | null = null;
 let isolationReaperScanned: Counter<"dry_run"> | null = null;
 let isolationReaperDeleted: Counter<"dry_run"> | null = null;
 let isolationReaperSkippedLayout: Counter<"dry_run"> | null = null;
@@ -6798,6 +6800,7 @@ function ensureRegistry(): {
   recoveryHorizonExpiredCounter: Counter<"delivery">;
   recoveryActionAutoDischargedCounter: Counter<"kind">;
   workerTierProxyFailuresCounter: Counter<"reason" | "route" | "hop">;
+  baseRefRefreshFailuresCounter: Counter<"repo_root">;
   isolationReaperScannedCounter: Counter<"dry_run">;
   isolationReaperDeletedCounter: Counter<"dry_run">;
   isolationReaperSkippedLayoutCounter: Counter<"dry_run">;
@@ -6981,6 +6984,7 @@ function ensureRegistry(): {
     || !recoveryHorizonExpired
     || !recoveryActionAutoDischarged
     || !workerTierProxyFailures
+    || !baseRefRefreshFailures
     || !isolationReaperScanned
     || !isolationReaperDeleted
     || !isolationReaperSkippedLayout
@@ -10142,6 +10146,14 @@ function ensureRegistry(): {
     // scrape, and an absent series is indistinguishable from a healthy one on
     // every dashboard — rate() over it returns nothing rather than 0.
     zeroInitWorkerTierProxyFailureSeries(workerTierProxyFailures);
+    baseRefRefreshFailures = new Counter({
+      name: WORKSPACE_BASE_REF_REFRESH_FAILURES_METRIC,
+      help:
+        "Fetches of an execution workspace's remote base ref that failed, by clone path. "
+        + "Workspaces are still prepared, from a base that may be stale (BLO-64231).",
+      labelNames: ["repo_root"],
+      registers: [registry],
+    });
     // Process/runtime metrics make the scrape target carry meaningful data even
     // before any refusal is reported (manual-verification check #3 on BLO-8328).
     collectDefaultMetrics({ register: registry });
@@ -10316,6 +10328,7 @@ function ensureRegistry(): {
     recoveryHorizonExpiredCounter: recoveryHorizonExpired,
     recoveryActionAutoDischargedCounter: recoveryActionAutoDischarged,
     workerTierProxyFailuresCounter: workerTierProxyFailures,
+    baseRefRefreshFailuresCounter: baseRefRefreshFailures,
     isolationReaperScannedCounter: isolationReaperScanned,
     isolationReaperDeletedCounter: isolationReaperDeleted,
     isolationReaperSkippedLayoutCounter: isolationReaperSkippedLayout,
@@ -13790,6 +13803,18 @@ export function recordExecutionWorkspaceCollectorPass(
 }
 
 /**
+ * Count failed base-ref fetches for one clone (BLO-64231). Pass 0 before the
+ * fetch so the series exists and `increase()` sees the first failure.
+ */
+export function recordBaseRefRefreshFailure(repoRoot: string, count: 0 | 1): void {
+  try {
+    ensureRegistry().baseRefRefreshFailuresCounter.inc({ repo_root: repoRoot }, count);
+  } catch (error) {
+    logger.error({ err: error, repoRoot }, "failed to record base-ref refresh metric");
+  }
+}
+
+/**
  * Record a worker-tier proxy relay failure (BLO-31945).
  *
  * Paired with the existing log line, same division of labour as the webhook
@@ -14068,6 +14093,7 @@ export function __resetMetricsForTest(): void {
   gbrainRecallTotal = null;
   pluginWebhookDeliveryRejected = null;
   workerTierProxyFailures = null;
+  baseRefRefreshFailures = null;
   trackedWebhookRejectionPluginKeys.clear();
   webhookRejectionLogState.clear();
   resetDepBlockedMetrics();

@@ -1359,7 +1359,7 @@ test("the git-config surface predicates actually fire (PEN-4541 positive control
   // from EXPECTED_DOCKERFILE_GIT_CONFIG and the equality reds on a clean tree.
   assert.deepEqual(
     dockerfileGitConfigInvocations(
-      "RUN git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential'\n",
+      "RUN git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential' \\\n  && git config --system core.fsync added,reference\n",
     ),
     [EXPECTED_DOCKERFILE_GIT_CONFIG],
     "the widened Dockerfile reader no longer returns the real line verbatim — the equality would red on a clean tree, which is the way a guard gets switched off",

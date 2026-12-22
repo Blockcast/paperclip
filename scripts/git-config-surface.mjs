@@ -265,17 +265,18 @@ export const EXPECTED_WRAPPER_CONFIG_FLAGS = new Map([
 // /etc/gitconfig does not look like this, so a check that accidentally read the
 // runner instead of the agent image fails here rather than passing forever.
 export const EXPECTED_SYSTEM_GITCONFIG =
-  '[credential "https://github.com"]\n\thelper = !/usr/bin/gh auth git-credential\n';
+  '[credential "https://github.com"]\n\thelper = !/usr/bin/gh auth git-credential\n[core]\n\tfsync = added,reference\n';
 
 // The one `git config` invocation the agent image's whole build chain is
 // allowed to contain, normalised the way `dockerfileGitConfigInvocations`
 // returns it.
 export const EXPECTED_DOCKERFILE_GIT_CONFIG =
-  "git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential'";
+  "git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential' && git config --system core.fsync added,reference";
 
 // The single key that scope may define, in `git config --list` spelling.
 export const EXPECTED_SYSTEM_CONFIG_ENTRIES = [
   "credential.https://github.com.helper=!/usr/bin/gh auth git-credential",
+  "core.fsync=added,reference",
 ];
 
 // --- Shared sub-predicates --------------------------------------------------
