@@ -30,6 +30,8 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   { input: number; cachedInput: number; output: number }
 > = {
   "anthropic/claude-opus-5": { input: 5.0, cachedInput: 0.5, output: 25.0 },
+  "anthropic/claude-opus-5-6": { input: 4.0, cachedInput: 0.2, output: 20.0 },
+  "anthropic/claude-sonnet-5-6": { input: 2.0, cachedInput: 0.1, output: 10.0 },
   // --- Original BLO-7436 entries (unverified; LiteLLM azure_ai/ variants
   // suggest 5.4/5.4-mini output may be understated — flagged for re-verify). ---
   "openai/gpt-5.6-sol": { input: 5.0, cachedInput: 0.5, output: 30.0 },

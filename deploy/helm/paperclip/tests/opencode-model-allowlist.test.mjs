@@ -59,6 +59,12 @@ for (const template of ["statefulset.yaml", "deployment-api.yaml"]) {
     assert.ok(ids.includes("openai/gpt-6.2-astra"), "openai/gpt-6.2-astra is not allowlisted");
   });
 
+  test(`${template} lets agents pick Claude Opus 5.6 and Sonnet 5.6`, () => {
+    const ids = allowlistOf(render(template));
+    assert.ok(ids.includes("anthropic/claude-opus-5-6"), "anthropic/claude-opus-5-6 is not allowlisted");
+    assert.ok(ids.includes("anthropic/claude-sonnet-5-6"), "anthropic/claude-sonnet-5-6 is not allowlisted");
+  });
+
   test(`${template} allowlists no duplicate and no id the adapter does not offer`, () => {
     const ids = allowlistOf(render(template));
     assert.equal(new Set(ids).size, ids.length, `duplicate in allowlist: ${ids.join(",")}`);
