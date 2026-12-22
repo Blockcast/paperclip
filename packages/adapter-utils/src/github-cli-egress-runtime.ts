@@ -498,10 +498,14 @@ export async function runGitHubCliEgressRuntime(
   // spawned. This runs first because it is the only check whose failure means
   // the call must not happen at all — the scrub rewrites a call that is going
   // to proceed, whereas this one cancels it.
-  const refusal = await evaluateReviewSubmission(
-    options.argv,
-    options.guardIo ?? createReviewAttestationGuardIo(options.target),
-  );
+  // BLO-64617: not on a call that is about to be forwarded. This container holds
+  // no credential for the commit lookup; the broker re-enters here and runs it.
+  const refusal = brokerSocketPath()
+    ? null
+    : await evaluateReviewSubmission(
+        options.argv,
+        options.guardIo ?? createReviewAttestationGuardIo(options.target),
+      );
   if (refusal) {
     throw new GitHubCliEgressRuntimeError(`${refusal.message} [${refusal.reason}]`, 65);
   }
@@ -513,10 +517,9 @@ export async function runGitHubCliEgressRuntime(
   // Forwarded BEFORE `prepareGitHubCliInvocation`, not after. The scrub has to
   // happen on the side that performs the call: a scrub run here and then
   // trusted there would be a scrub the agent can skip, which is the "gate on
-  // issuance, not on use" error PEN-3183 §5 names. So this process does the
-  // review-attestation refusal above (a caller error, best answered locally)
-  // and then hands the ORIGINAL argv over; the broker re-enters this same
-  // runtime with the same shim, which is what keeps door parity true.
+  // issuance, not on use" error PEN-3183 §5 names. So this process hands the
+  // ORIGINAL argv over; the broker re-enters this same runtime with the same
+  // shim, which is what keeps door parity true.
   //
   // Unlike the `git` door there is no local branch. Every `gh` invocation
   // reaches GitHub, so there is nothing for a credential-less container to do
