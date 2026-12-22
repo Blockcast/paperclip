@@ -1019,7 +1019,11 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBeUndefined();
   });
 
-  it.each([false, true])("reports the commit a recreated worktree was cut from, recorded SHA %s (BLO-64339)", async (hasRecordedSha) => {
+  it.each([
+    [null, false],
+    [null, true],
+    ["HEAD", false],
+  ])("reports the commit a recreated worktree was cut from, recorded base %s, SHA %s (BLO-64339)", async (recordedBaseRef, hasRecordedSha) => {
     const { repoRoot } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, null);
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
@@ -1046,7 +1050,7 @@ describe("realizeExecutionWorkspace", () => {
         projectId: "project-1",
         projectWorkspaceId: "workspace-1",
         repoUrl: null,
-        baseRef: null,
+        baseRef: recordedBaseRef,
         branchName: workspace.branchName,
         metadata: hasRecordedSha ? { baseRefSnapshot: { resolvedSha: releaseSha } } : null,
       },
@@ -1057,6 +1061,11 @@ describe("realizeExecutionWorkspace", () => {
     const cutFrom = await readGit(workspace.cwd, ["rev-parse", "HEAD"]);
     expect(cutFrom).not.toBe(releaseSha);
     expect(restored?.baseRefSha).toBe(cutFrom);
+    if (recordedBaseRef === "HEAD") {
+      // The detected ref replaces `HEAD`, so the new branch is not reported behind the clone's HEAD.
+      expect(restored?.repoRef).toBe("origin/master");
+      expect(restored?.warnings).toEqual([]);
+    }
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
