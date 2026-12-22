@@ -503,7 +503,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 # hosts other than localhost/127.0.0.1/::1 and keeps the GITHUB_HOST port;
 # github-mcp-token-proxy.ts binds 127.0.0.1:80 with a port-less host, so both
 # changes are compatible. Its tools/list is a strict superset of v1.0.3's.
-FROM ghcr.io/github/github-mcp-server:v2.1.0@sha256:f6056fc10bfffcc8c81a6417a2e9ca12808647e8dd6049642a4feaadee0e0f8a AS github-mcp
+FROM ghcr.io/github/github-mcp-server:v2.4.1@sha256:7eae7f2c66ead4304e5695676cdcb17469fbf3eaa557c1fcb664adb934af7bf6 AS github-mcp
 
 # BLO-32824: this stage previously reused `gh_token` (`PAPERCLIP_BOARD_TOKEN`,
 # then mounted for the `kkroo/*` vendor clone), which cannot read the Blockcast

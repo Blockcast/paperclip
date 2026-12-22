@@ -276,7 +276,7 @@ RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/tmp/kubelogin-bin /usr/local/g
 # NodeUnstageVolume a whole node's blast radius. Originally pinned to the PVC's
 # v4.44.3 (inventoried 2026-10-28); bumped because that build is go1.22.5 and
 # carries stdlib CVE-2025-68121 (BLO-56939).
-ARG YQ_VERSION=v4.54.3
+ARG YQ_VERSION=v4.55.1
 RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
        -o /usr/local/bin/yq \
   && chmod +x /usr/local/bin/yq \
