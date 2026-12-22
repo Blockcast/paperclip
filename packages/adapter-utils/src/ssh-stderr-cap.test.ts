@@ -3,7 +3,12 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { prepareWorkspaceForSshExecution, restoreWorkspaceFromSshExecution, syncDirectoryFromSsh } from "./ssh.js";
+import {
+  extractTarConflictPaths,
+  prepareWorkspaceForSshExecution,
+  restoreWorkspaceFromSshExecution,
+  syncDirectoryFromSsh,
+} from "./ssh.js";
 
 // Fake `ssh` and `tar` on PATH flood stderr; no sshd needed (BLO-64340).
 describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap", () => {
@@ -55,6 +60,23 @@ describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap
     await fakeBin("ssh", "exit 0");
     await fakeBin("tar", `cat >/dev/null; ${FLOOD}`);
     expect(await errorLength(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }))).toBe(CAP);
+  });
+
+  it("keeps the first and last lines, and marks the cut", async () => {
+    await fakeBin("ssh", "exit 0");
+    // Head ends inside a `tar:` line, so a marker without a colon would be read as part of a path.
+    await fakeBin(
+      "tar",
+      `cat >/dev/null; printf 'first line\\ntar: ' >&2; head -c 2000000 /dev/zero | tr '\\0' x >&2
+printf ': Cannot open: File exists\\nfatal line' >&2; exit 1`,
+    );
+    const error = await syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }).catch((reason: Error) => reason);
+    const message = (error as Error).message;
+    expect(message.length).toBe(CAP);
+    expect(message.startsWith("first line\n")).toBe(true);
+    expect(message.endsWith("fatal line")).toBe(true);
+    expect(message).toContain("[stderr truncated: middle omitted]");
+    expect(extractTarConflictPaths(message)).toEqual([]);
   });
 
   async function initRepo() {

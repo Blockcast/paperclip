@@ -1133,14 +1133,17 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
 
 // Cap stderr accumulation. spawn() has no maxBuffer, and a misconfigured
 // remote shell or pathological tar output could otherwise grow these strings
-// until OOM. 512 KiB is well above what a real conflict report produces; once
-// the cap is hit we keep the head (where the conflict signatures live) and drop
-// further bytes.
+// until OOM. 512 KiB is well above what a real conflict report produces; past
+// the cap we keep the head (where conflict signatures start) and the tail (where
+// the fatal line is) and drop the middle. The marker's colon stops the `[^:]+`
+// conflict patterns from matching across the cut.
 const STDERR_CAP_BYTES = 512 * 1024;
+const STDERR_CUT = "\n[stderr truncated: middle omitted]\n";
 function appendCapped(current: string, chunk: unknown): string {
-  if (current.length >= STDERR_CAP_BYTES) return current;
   const next = current + String(chunk);
-  return next.length > STDERR_CAP_BYTES ? next.slice(0, STDERR_CAP_BYTES) : next;
+  if (next.length <= STDERR_CAP_BYTES) return next;
+  const half = STDERR_CAP_BYTES / 2;
+  return next.slice(0, half) + STDERR_CUT + next.slice(STDERR_CUT.length - half);
 }
 
 async function streamLocalFileToSsh(input: {
