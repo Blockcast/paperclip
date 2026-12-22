@@ -166,6 +166,7 @@ const mockCommentEffects = vi.hoisted(() => ({
           effectKey: effect.effectKey,
           payload: effect.payload,
           status: "queued",
+          createdAt: new Date(),
         });
       }
       commentEffectLedger.set(input.commentId, rows);
