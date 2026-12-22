@@ -53,8 +53,8 @@ matched nothing.
 ⚠️ **That is not a "someone added a log line" signal, and it used to say it
 was.** The categories are a *total* partition by construction — every prefixed
 line the matchers do not recognise is counted as **request rejected
-(unexpected error)**, and every unprefixed one as **startup FAILURE
-(unexpected)**. So a novel line is always counted somewhere, and a non-zero
+(unexpected error)**, and every unprefixed one (other than the rate-limit notice
+below) as **startup FAILURE (unexpected)**. So a novel line is always counted somewhere, and a non-zero
 residual instead means a shipped LogQL matcher does not behave in Loki's RE2
 engine the way `classifyBrokerLine` does in JS. **Novelty shows up as one of
 those two counts moving, not as a partition gap.**
@@ -66,7 +66,10 @@ symbol, not the line number** — these anchors move; §5.3's own citations
 (`:271,329,419`) had already rotted to `:278,366,417` before PEN-5185 moved them
 again (PEN-5091).
 
-Two families reach it, and the split is what makes the counts readable:
+Two families of the broker's own lines reach it, and the split is what makes the
+counts readable. Its `gh` child also appends one unprefixed
+`[paperclip] github-egress-refusal reason=… installation=…` line when GitHub
+rate-limits a call.
 
 - **INPUT**, one line per accepted invocation — `${tool} in ${cwd}` from
   `startChild`. The denominator.
@@ -85,6 +88,7 @@ Two families reach it, and the split is what makes the counts readable:
 | (b) other rejections | ✅ | `refused` with any other reason — a bad JSON body, a workspace-prep failure |
 | (c) child non-zero exits | ✅ | `exit <tool> code=<n≠0>`. **The category PEN-5185 exists to create** |
 | spawn failures | ✅ | `spawn-failed`. §5.3 did not name this class at all |
+| GitHub rate-limit refusals | ✅ | the `gh` child's `[paperclip] github-egress-refusal` line, extra to that call's `exit` line |
 | the child's own stderr | ⛔ **never** | Relayed to the **socket**, back to the agent. See below |
 
 ⛔ **The child's bytes are not here and must never be.** `child.stderr` is
@@ -142,7 +146,7 @@ Copy-pasteable equivalents:
 {namespace="paperclip",container="github-publish-broker"} |~ `^paperclip-github-broker: PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT is unset`
 
 # [a] startup FAILURE (unexpected — unprefixed error)
-{namespace="paperclip",container="github-publish-broker"} !~ `^paperclip-github-broker: ` !~ `^(refusing |the broker performs pushes, and this is )`
+{namespace="paperclip",container="github-publish-broker"} !~ `^paperclip-github-broker: ` !~ `^(refusing |the broker performs pushes, and this is )` !~ `^\[paperclip\] github-egress-refusal `
 
 # [b] policy refusal (attempted egress-policy bypass)
 {namespace="paperclip",container="github-publish-broker"} |~ `^paperclip-github-broker: refused (git|gh|github-mcp-server|-) code=[0-9]+ detail=paperclip-github-broker: (refusing |the broker performs pushes, and this is )`
@@ -161,6 +165,9 @@ Copy-pasteable equivalents:
 
 # [c] child non-zero exits
 {namespace="paperclip",container="github-publish-broker"} |~ `^paperclip-github-broker: exit (git|gh|github-mcp-server|-) code=[1-9][0-9]*($| )`
+
+# [c] GitHub rate-limit refusals (`gh` child)
+{namespace="paperclip",container="github-publish-broker"} |~ `^\[paperclip\] github-egress-refusal `
 
 # [c] spawn failures (the tool never started)
 {namespace="paperclip",container="github-publish-broker"} |~ `^paperclip-github-broker: spawn-failed `
