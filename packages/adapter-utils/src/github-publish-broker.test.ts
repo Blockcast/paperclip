@@ -1,8 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { PassThrough, Writable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -277,6 +280,63 @@ describe("the broker performs the publish and never emits the credential", () =>
     });
     expect(code).not.toBe(0);
     expect(Buffer.concat(stderr).toString("utf8")).toMatch(/outside the shared workspace/);
+  });
+});
+
+describe("a brokered review attestation is checked by the side holding the credential (BLO-64617)", () => {
+  const head = "a".repeat(40);
+  const runtime = fileURLToPath(new URL("./github-cli-egress-runtime.ts", import.meta.url));
+  const tsx = pathToFileURL(
+    path.join(path.dirname(createRequire(import.meta.url).resolve("tsx/package.json")), "dist/loader.mjs"),
+  ).href;
+
+  // The agent container as deployed: a `gh` with nothing to authenticate with,
+  // in front of a broker whose own `gh` can look the commit up.
+  async function submitReview(attested: string) {
+    const posted = path.join(workdir, "posted");
+    writeFakeTool(
+      "gh-credentialled",
+      `case "$1 $2" in
+  "api repos/acme/widget/commits/${head}") echo ${head} ;;
+  api\\ *) echo "gh: No commit found for SHA (HTTP 422)" >&2; exit 1 ;;
+  *) : > "${posted}" ;;
+esac`,
+    );
+    writeFakeTool("gh-anonymous", 'echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4');
+    writeFakeTool("gh", `exec "${process.execPath}" --import "${tsx}" "${runtime}" "${wrapperDir}/gh-credentialled" "$@"`);
+    const socketPath = path.join(workdir, "review.sock");
+    server = await createPublishBrokerServer({
+      socketPath,
+      workspaceRoot: process.cwd(),
+      wrapperDir,
+      privateDir: path.join(workdir, "private"),
+      env: { PATH: process.env.PATH },
+      log: () => {},
+    });
+
+    const argv = ["pr", "review", "1", "--repo", "acme/widget", "--comment", "--body", `Reviewed head: ${attested}`];
+    const agent = spawn(
+      process.execPath,
+      ["--import", tsx, runtime, path.join(wrapperDir, "gh-anonymous"), ...argv],
+      { env: { PATH: process.env.PATH, PAPERCLIP_GITHUB_BROKER_SOCKET: socketPath }, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let stderr = "";
+    agent.stderr.on("data", (chunk) => (stderr += chunk));
+    const code = await new Promise<number | null>((done) => agent.on("close", done));
+    return { code, stderr, posted: existsSync(posted) };
+  }
+
+  it("posts a review whose head is a commit of the PR's repo", async () => {
+    expect(await submitReview(head)).toEqual({ code: 0, stderr: "", posted: true });
+  });
+
+  it.each([
+    ["names no commit in the repo", "b".repeat(40), "unreachable-attestation"],
+    ["is not a SHA", "abc123", "malformed-attestation"],
+  ])("still refuses a head that %s", async (_label, attested, reason) => {
+    const result = await submitReview(attested);
+    expect(result).toMatchObject({ code: 65, posted: false });
+    expect(result.stderr).toContain(reason);
   });
 });
 
