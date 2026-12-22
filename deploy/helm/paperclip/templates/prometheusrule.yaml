@@ -1516,7 +1516,7 @@ spec:
             service: paperclip
           annotations:
             summary: "Paperclip cannot refresh the base ref in {{`{{ $labels.repo_root }}`}}"
-            description: "git fetch of the base ref failed more than twice in 6h in clone {{`{{ $labels.repo_root }}`}} (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If it is \"couldn't find remote ref\", the base branch was deleted or renamed upstream: repoint the workspace base ref."
+            description: "git fetch of the base ref failed more than twice in 6h in clone {{`{{ $labels.repo_root }}`}} (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If the fetch reports \"couldn't find remote ref\", or succeeds and prunes the base branch, that branch was deleted or renamed upstream: repoint the workspace base ref."
     - name: paperclip-external-runtime-reservation-stranded
       rules:
         - alert: PaperclipExternalRuntimeReservationStranded

@@ -24,7 +24,7 @@ tests:
               repo_root: /clones/a
             exp_annotations:
               summary: "Paperclip cannot refresh the base ref in /clones/a"
-              description: "git fetch of the base ref failed more than twice in 6h in clone /clones/a (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If it is \"couldn't find remote ref\", the base branch was deleted or renamed upstream: repoint the workspace base ref."
+              description: "git fetch of the base ref failed more than twice in 6h in clone /clones/a (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If the fetch reports \"couldn't find remote ref\", or succeeds and prunes the base branch, that branch was deleted or renamed upstream: repoint the workspace base ref."
   # Quiet: one scrape gap across t-6h must not count an old series' lifetime total.
   - interval: 1m
     input_series:
@@ -45,3 +45,19 @@ tests:
       - eval_time: 8h
         alertname: PaperclipWorkspaceBaseRefRefreshFailing
         exp_alerts: []
+  # Fires: an old series with three new failures fires via the subtraction.
+  - interval: 1m
+    input_series:
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="a"}'
+        values: "5x200 6x20 7x20 8x240"
+    alert_rule_test:
+      - eval_time: 8h
+        alertname: PaperclipWorkspaceBaseRefRefreshFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: paperclip
+              repo_root: /clones/a
+            exp_annotations:
+              summary: "Paperclip cannot refresh the base ref in /clones/a"
+              description: "git fetch of the base ref failed more than twice in 6h in clone /clones/a (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If the fetch reports \"couldn't find remote ref\", or succeeds and prunes the base branch, that branch was deleted or renamed upstream: repoint the workspace base ref."
