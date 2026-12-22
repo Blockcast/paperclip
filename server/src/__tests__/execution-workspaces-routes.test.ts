@@ -464,8 +464,8 @@ describe.sequential("execution workspace routes", () => {
     mockWorkspaceOperationService.createRecorder.mockReturnValue({
       recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
     });
-    mockEnsureWorkspace.mockImplementation(async ({ onRecordedHeadRedetected }) => {
-      await onRecordedHeadRedetected("origin/trunk");
+    mockEnsureWorkspace.mockImplementation(async ({ onBaseRefRedetected }) => {
+      await onBaseRefRedetected("origin/trunk", "HEAD");
       return { repoRef: "origin/trunk" };
     });
 
@@ -475,7 +475,7 @@ describe.sequential("execution workspace routes", () => {
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockRunJob).toHaveBeenCalled();
-    expect(mockExecutionWorkspaceService.replaceRecordedBaseRef).toHaveBeenCalledWith("workspace-1", "origin/trunk");
+    expect(mockExecutionWorkspaceService.replaceRecordedBaseRef).toHaveBeenCalledWith("workspace-1", "origin/trunk", "HEAD");
     expect(mockExecutionWorkspaceService.update).not.toHaveBeenCalled();
     expect(
       mockLogActivity.mock.calls.filter((call: unknown[]) => (call[1] as { action: string }).action === "execution_workspace.updated"),

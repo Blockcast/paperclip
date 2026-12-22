@@ -373,8 +373,9 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               companyId: existing.companyId,
             },
             recorder,
-            onRecordedHeadRedetected: async (baseRef) => {
-              if (!(await svc.replaceRecordedBaseRef(existing.id, baseRef))) return;
+            strategyBaseRef: projectPolicy?.workspaceStrategy?.baseRef ?? null,
+            onBaseRefRedetected: async (baseRef, previousBaseRef) => {
+              if (!(await svc.replaceRecordedBaseRef(existing.id, baseRef, previousBaseRef))) return;
               await logActivity(db, {
                 companyId: existing.companyId,
                 actorType: actor.actorType,
@@ -385,7 +386,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
                 action: "execution_workspace.updated",
                 entityType: "execution_workspace",
                 entityId: existing.id,
-                details: { changedKeys: ["baseRef"], previousBaseRef: "HEAD", baseRef },
+                details: { changedKeys: ["baseRef"], previousBaseRef, baseRef },
               });
             },
           });

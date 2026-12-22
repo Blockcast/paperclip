@@ -965,7 +965,13 @@ describe("realizeExecutionWorkspace", () => {
   function restoreRecordedBase(
     repoRoot: string,
     workspace: { cwd: string; branchName: string | null },
-    recorded: { baseRef: string | null; repoRef?: string | null; metadata?: Record<string, unknown> },
+    recorded: {
+      baseRef: string | null;
+      repoRef?: string | null;
+      strategyBaseRef?: string | null;
+      metadata?: Record<string, unknown>;
+      onBaseRefRedetected?: (baseRef: string, previousBaseRef: string | null) => Promise<unknown>;
+    },
   ) {
     return ensurePersistedExecutionWorkspaceAvailable({
       base: {
@@ -991,6 +997,8 @@ describe("realizeExecutionWorkspace", () => {
       },
       issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
       agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      strategyBaseRef: recorded.strategyBaseRef,
+      onBaseRefRedetected: recorded.onBaseRefRedetected,
     });
   }
 
@@ -1049,16 +1057,22 @@ describe("realizeExecutionWorkspace", () => {
     expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(taskSha);
   });
 
+  // `release` exists only as `origin/release`.
   it.each([
-    [null, null, "origin/master", false],
-    [null, "release", "origin/release", false],
-    [null, "release", "origin/release", true],
-    [null, "gone", "origin/master", false],
-    ["HEAD", "release", "origin/master", false],
-  ])("recreates a lost worktree with recorded base %s and repoRef %s from %s, recorded SHA %s (BLO-64470)", async (
+    [null, null, null, "origin/master", "origin/master", false],
+    [null, null, "release", "origin/release", "origin/release", false],
+    [null, null, "release", "origin/release", "origin/release", true],
+    [null, null, "gone", "origin/master", "gone", false],
+    [null, "master", "origin/release", "origin/master", "origin/master", false],
+    [null, "release", null, "origin/release", "origin/release", false],
+    [null, "gone", "origin/release", "origin/release", "origin/release", false],
+    ["HEAD", "release", "origin/release", "origin/master", "origin/master", false],
+  ])("recreates a lost worktree with recorded base %s, strategy %s and repoRef %s from %s, recording %s, recorded SHA %s (BLO-64470)", async (
     baseRef,
+    strategyBaseRef,
     repoRef,
     cutFromRef,
+    recordedRef,
     hasRecordedSha,
   ) => {
     const { repoRoot } = await createClonedRepoWithRemote();
@@ -1068,20 +1082,27 @@ describe("realizeExecutionWorkspace", () => {
     await runGit(repoRoot, ["switch", "-c", "release"]);
     await runGit(repoRoot, ["commit", "--allow-empty", "-m", "release only"]);
     await runGit(repoRoot, ["push", "origin", "release"]);
+    await runGit(repoRoot, ["switch", "master"]);
+    await runGit(repoRoot, ["branch", "-D", "release"]);
+    const onBaseRefRedetected = vi.fn(async () => undefined);
 
     const restored = await restoreRecordedBase(repoRoot, workspace, {
       baseRef,
+      strategyBaseRef,
       repoRef,
+      onBaseRefRedetected,
       metadata: hasRecordedSha ? { baseRefSnapshot: { resolvedSha: "0".repeat(40) } } : undefined,
     });
 
     const cutFrom = await readGit(workspace.cwd, ["rev-parse", "HEAD"]);
     expect(cutFrom).toBe(await readGit(repoRoot, ["rev-parse", cutFromRef]));
     expect(restored?.baseRefSha).toBe(cutFrom);
-    expect(restored?.repoRef).toBe(cutFromRef);
-    expect(restored?.warnings).toEqual(
-      repoRef === "gone" ? [expect.stringContaining('Base ref "gone" does not resolve')] : [],
-    );
+    expect(restored?.repoRef).toBe(recordedRef);
+    // Stored before the add, so a later failure or the command route keeps the same value.
+    expect(onBaseRefRedetected).toHaveBeenCalledWith(recordedRef, baseRef);
+    if (repoRef === "gone") {
+      expect(restored?.warnings).toContainEqual(expect.stringContaining('Base ref "gone" does not resolve'));
+    }
   });
 
   it.each(["provisioning", "recorder", "store"])("keeps a recreated HEAD base consistent when %s fails (BLO-64339)", async (failing) => {
@@ -1089,7 +1110,7 @@ describe("realizeExecutionWorkspace", () => {
     const workspace = await realizeWorktreeForTest(repoRoot, null);
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
     await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
-    const onRecordedHeadRedetected = vi.fn(async () => {
+    const onBaseRefRedetected = vi.fn(async () => {
       if (failing === "store") throw new Error("store failed");
     });
     // Fails the operation record after git has already created the worktree.
@@ -1127,14 +1148,14 @@ describe("realizeExecutionWorkspace", () => {
         issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
         recorder: failure.recorder,
-        onRecordedHeadRedetected,
+        onBaseRefRedetected,
       });
 
     await expect(
       ensure({ recorder: failing === "recorder" ? recorder : null, provisionCommand: "exit 1" }),
     ).rejects.toThrow();
 
-    expect(onRecordedHeadRedetected).toHaveBeenCalledWith("origin/master");
+    expect(onBaseRefRedetected).toHaveBeenCalledWith("origin/master", "HEAD");
     // A failed store must not leave a worktree behind: a retry would reuse it and never re-detect.
     if (failing === "store") return expect(fs.stat(workspace.cwd)).rejects.toThrow();
     // The retry reuses the directory, so it has to lock it (BLO-64470).
