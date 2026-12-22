@@ -3251,7 +3251,7 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
       }
       // First call: one live approval to sweep. After the sweep: it, and ones retracted otherwise.
       const envelope = graphQlReviewsEnvelope(
-        message ? [1, 2, 3, 4, 5].map((id) => row(id, "DISMISSED", OLD)) : [row(1, "APPROVED", OLD)],
+        message ? [1, 2, 3, 4, 5, 6].map((id) => row(id, "DISMISSED", OLD)) : [row(1, "APPROVED", OLD)],
       );
       // The sweeping server App differs from the reviewer App that wrote the approvals.
       Object.assign(envelope.data, { viewer: { login: "server-app[bot]" } });
@@ -3270,8 +3270,10 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
             event(2, { dismissalMessage: "Withdrawn by hand" }),
             // The message copied by the User sharing the App's login, by another App, and onto a non-approval.
             event(3, { actor: { login: "server-app", __typename: "User" } }),
-            event(4, { actor: { login: "allyblockcast", __typename: "Bot" } }),
+            event(4, { actor: { login: "other-app", __typename: "Bot" } }),
             event(5, { previousReviewState: "CHANGES_REQUESTED" }),
+            // The approval's author, as when it swept before the server App was replaced.
+            event(6, { actor: { login: "allyblockcast", __typename: "Bot" } }),
           ],
         },
       });
@@ -3287,6 +3289,7 @@ describe("githubDismissStaleReviewerApprovals (BLO-64489)", () => {
     });
     await expect(githubListPrReviewsWithTimestamps(pr)).resolves.toEqual([]);
     const history = await githubListPrReviewsWithTimestamps({ ...pr, includeSweepDismissed: true });
-    expect(history).toEqual([expect.objectContaining({ body: body(OLD), sweepDismissed: true })]);
+    const credited = expect.objectContaining({ body: body(OLD), sweepDismissed: true });
+    expect(history).toEqual([credited, credited]);
   });
 });

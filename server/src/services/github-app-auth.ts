@@ -3303,26 +3303,26 @@ export async function ghGraphQlPullRequestReviews(input: {
       return { ok: false, reason: "pull_request_absent" };
     }
     if (!Array.isArray(connection.nodes)) return { ok: false, reason: "payload_malformed" };
-    // Anyone can copy the sweep's message, so only the querying App's own dismissals count.
-    // It need not be the reviewer App that wrote the approval.
+    // Anyone can copy the sweep's message, so only two Bot dismissers count: the querying App,
+    // which need not have written the approval, and the approval's author, which covers
+    // approvals swept before the querying App was replaced.
     const sweeper = result.data.viewer?.login;
-    const swept = new Set<unknown>(
+    const swept = new Map<unknown, string>(
       (result.data.repository?.pullRequest?.dismissals?.nodes ?? []).flatMap((event) =>
         typeof event?.dismissalMessage === "string" &&
         event.dismissalMessage.startsWith(STALE_APPROVAL_DISMISSAL_PREFIX) &&
         event.previousReviewState === "APPROVED" &&
         event.actor?.__typename === "Bot" &&
-        typeof event.actor.login === "string" &&
-        withBotLoginSuffix(event.actor.login) === sweeper
-          ? [event.review?.fullDatabaseId]
+        typeof event.actor.login === "string"
+          ? [[event.review?.fullDatabaseId, withBotLoginSuffix(event.actor.login)] as const]
           : [],
       ),
     );
     for (const node of connection.nodes) {
       if (!node || typeof node !== "object") continue;
       const review = readGraphQlPullRequestReview(node as PullRequestReviewNode);
-      const sweepDismissed =
-        review.state === "DISMISSED" && review.id !== null && swept.has(review.id);
+      const dismisser = review.state === "DISMISSED" && review.id !== null ? swept.get(review.id) : undefined;
+      const sweepDismissed = dismisser !== undefined && (dismisser === sweeper || dismisser === review.login);
       reviews.push(sweepDismissed ? { ...review, sweepDismissed: true } : review);
     }
 
