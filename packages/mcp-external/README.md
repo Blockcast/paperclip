@@ -11,16 +11,10 @@ server acts **as the calling user** (multi-tenant). Falls back to a baked
 > invoke_agent_heartbeat), approvals (list_approvals, approve, reject,
 > request_approval_revision), and monitoring (get_dashboard, get_cost_summary,
 > list_activity). Next: cutover (deploy behind the nginx/CLI-auth, diff live
-> Python tools/list, flip the route) then retire the Python fork. The
-> checkout_issue/release_issue backend-mismatch (below) is the one open item.
+> Python tools/list, flip the route) then retire the Python fork.
 
-> Known limitation (parity-faithful): `checkout_issue` / `release_issue` mirror
-> the Python external server's bodyless `POST`, but the current backend's
-> `checkoutIssueSchema` requires `agentId` + `expectedStatuses`, so these `400`
-> against current `master` — a **pre-existing bug in the Python external surface**
-> (an external user bearer has no agent identity: `GET /agents/me` → 401). Making
-> them work needs an external-checkout design decision (which agent does a user
-> check out as?), tracked as a cutover follow-up — not a wave-1 port change.
+> `checkout_issue` picks the agent server-side (the assignee, else the company's
+> sole agent). `release_issue` with a user bearer always unassigns.
 
 ## Run
 

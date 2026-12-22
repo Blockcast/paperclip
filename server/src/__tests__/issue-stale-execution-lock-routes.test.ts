@@ -815,6 +815,28 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
     });
   });
 
+  it.each(["true", 1, null])("rejects release with a non-boolean unassign (%j)", async (unassign) => {
+    const { companyId, agentId, currentRunId } = await seedCompanyAgentAndRuns();
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Release rejects bad unassign",
+      status: "in_progress",
+      priority: "high",
+      assigneeAgentId: agentId,
+      checkoutRunId: currentRunId,
+    });
+
+    const res = await request(createApp(agentActor(companyId, agentId, currentRunId)))
+      .post(`/api/issues/${issueId}/release`)
+      .send({ unassign });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    const row = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
+    expect(row).toMatchObject({ status: "in_progress", assigneeAgentId: agentId, checkoutRunId: currentRunId });
+  });
+
   it.each([
     { body: {}, assigneeKept: true, queued: "queued" },
     { body: { unassign: true }, assigneeKept: false, queued: "cancelled" },

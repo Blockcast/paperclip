@@ -14752,7 +14752,7 @@ export function issueService(db: Db) {
           // ordinary manager hand-back where the releasing run stays alive
           // re-stamps the lock onto a row that now belongs to B. Refusing
           // outright was directionally right and wrong in granularity: the full
-          // release below nulls `assigneeAgentId` and forces `todo`, which would
+          // release below forces `todo` (and may null `assigneeAgentId`), which would
           // clobber B, but A never needed to reassign the row — only to let go.
           //
           // Two things are deliberately NOT done here (`unassign` is ignored too):

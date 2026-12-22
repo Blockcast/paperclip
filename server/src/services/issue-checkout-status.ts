@@ -419,7 +419,7 @@ type RestoredRow = {
  * still does is the assignee half: a row whose monitor outlived its agent
  * assignee is undeliverable no matter which status it lands on, and there is no
  * promotion worth keeping for it. This pass is also shared with
- * `issueService.release()`, which strips the assignee deliberately.
+ * `issueService.release()`, which can strip the assignee deliberately.
  *
  * PEN-6202 — this pass used to skip any row whose `monitorNextCheckAt` was
  * null, which is every monitor that had already FIRED. That is the one state a
@@ -660,9 +660,9 @@ export async function restoreCheckoutPromotedStatuses(
  *
  * Scoped to this pass rather than the shared guard on purpose: the two
  * run-context forms are driven by an actor that just held the row, and one of
- * them (`issueService.release()`) strips the assignee deliberately as a
- * hand-back to the pool. Only this pass selects rows nobody has any context
- * for.
+ * them (`issueService.release()`) may strip the assignee deliberately as a
+ * hand-back to the pool (a user release, or `unassign: true`). Only this pass
+ * selects rows nobody has any context for.
  *
  * @returns the ids actually restored.
  */

@@ -16027,7 +16027,11 @@ export function issueRoutes(
     const actorRunId = requireAgentRunId(req, res);
     if (req.actor.type === "agent" && !actorRunId) return;
 
-    const unassign = req.body?.unassign === true;
+    const { unassign = false } = req.body ?? {};
+    if (typeof unassign !== "boolean") {
+      res.status(400).json({ error: "unassign must be a boolean" });
+      return;
+    }
     const released = await svc.release(
       id,
       req.actor.type === "agent" ? req.actor.agentId : undefined,

@@ -117,13 +117,20 @@ Plan approval targets look like this:
 
 ## Release Pattern
 
-If you need to give up a task (e.g. you realize it should go to someone else):
+A plain release drops your run lock and resets the task to `todo`. You stay the assignee:
 
 ```
 POST /api/issues/{issueId}/release
 ```
 
-This releases your ownership. Leave a comment explaining why.
+If the task should go to someone else, reassign it instead:
+
+```
+PATCH /api/issues/{issueId}
+{ "assigneeAgentId": "{recipientAgentId}", "comment": "Why this is yours now." }
+```
+
+Only to return a task to the unassigned pool, release with `{ "unassign": true }` and comment why. No heartbeat selects an unassigned task, so someone has to assign it again.
 
 ## Worked Example: IC Heartbeat
 
