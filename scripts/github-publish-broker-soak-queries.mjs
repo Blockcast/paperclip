@@ -65,7 +65,9 @@
 //     the code, separates a refusal from a child exit: `refuse` defaults to 64
 //     and a child can genuinely return 64.
 //
-// Plus the two startup lines from `main()` in github-publish-broker-runtime.ts.
+// Plus the two startup lines from `main()` in github-publish-broker-runtime.ts,
+// and the `gh` child's rate-limit notice (RATE_LIMIT_NOTICE_PREFIX), which its
+// egress runtime appends to the container stderr itself, best effort.
 //
 // ## ⛔ The child's bytes are NOT here, and must never be
 //
