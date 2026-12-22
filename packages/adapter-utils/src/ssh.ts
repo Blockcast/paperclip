@@ -805,6 +805,7 @@ async function spawnText(
     });
 
     if (options.stdin != null && child.stdin) {
+      child.stdin.on("error", () => {}); // EPIPE: the close handler reports the failure
       child.stdin.end(options.stdin);
     }
   });
