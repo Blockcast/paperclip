@@ -1068,6 +1068,45 @@ describe("realizeExecutionWorkspace", () => {
     }
   });
 
+  it("reports a re-detected HEAD base even when provisioning then fails (BLO-64339)", async () => {
+    const { repoRoot } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, null);
+    await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
+    await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
+    const onRecordedHeadRedetected = vi.fn(async () => {});
+
+    await expect(
+      ensurePersistedExecutionWorkspaceAvailable({
+        base: {
+          baseCwd: repoRoot,
+          source: "task_session",
+          projectId: "project-1",
+          workspaceId: "workspace-1",
+          repoUrl: null,
+          repoRef: null,
+        },
+        workspace: {
+          id: "execution-workspace-1",
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd: workspace.cwd,
+          providerRef: workspace.cwd,
+          projectId: "project-1",
+          projectWorkspaceId: "workspace-1",
+          repoUrl: null,
+          baseRef: "HEAD",
+          branchName: workspace.branchName,
+          config: { provisionCommand: "exit 1" },
+        },
+        issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+        onRecordedHeadRedetected,
+      }),
+    ).rejects.toThrow();
+
+    expect(onRecordedHeadRedetected).toHaveBeenCalledWith("origin/master");
+  });
+
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
     const link = path.join(await makeTempDir("paperclip-worktree-link-"), "clone");

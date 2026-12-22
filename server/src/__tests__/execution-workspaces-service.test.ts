@@ -421,6 +421,34 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect(readExecutionWorkspaceConfig(byId.get(untouchedWorkspaceId) ?? null)).toBeNull();
   });
 
+  it("replaces a recorded HEAD base ref only while the row still says HEAD (BLO-64339)", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const id = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: "PAP",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Workspaces", status: "in_progress" });
+    await db.insert(executionWorkspaces).values({
+      id,
+      companyId,
+      projectId,
+      mode: "isolated_workspace",
+      strategyType: "git_worktree",
+      name: "Recorded HEAD",
+      status: "active",
+      providerType: "git_worktree",
+      baseRef: "HEAD",
+    });
+
+    expect(await svc.replaceRecordedHeadBaseRef(id, "origin/trunk")).toBe(true);
+    expect(await svc.replaceRecordedHeadBaseRef(id, "origin/other")).toBe(false);
+    expect((await svc.getById(id))?.baseRef).toBe("origin/trunk");
+  });
+
   it("limits reusable summaries to open non-shared execution workspaces", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();

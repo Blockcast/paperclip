@@ -39885,6 +39885,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               enableWorkspaceDirtyQuarantineRepair:
                 resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
               recorder: workspaceOperationRecorder,
+              onRecordedHeadRedetected: (baseRef) =>
+                executionWorkspacesSvc.replaceRecordedHeadBaseRef(reusableExistingExecutionWorkspace.id, baseRef),
             })
           : null,
         realizeWorkspace: () => realizeExecutionWorkspace({
