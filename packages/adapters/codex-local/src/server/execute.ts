@@ -92,6 +92,14 @@ import {
   formatCodexAcpFallbackMessage,
   resolveCodexExecutionEngineForRun,
 } from "./acp.js";
+import {
+  buildSharedHomeMcpOverrides,
+  buildSharedHomeSkillsNote,
+  resolveUseHostCodexHome,
+  stageSharedHomeSkills,
+  stripSharedHomeEnv,
+  wrapWithHostPenstockEnv,
+} from "./shared-home.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const executeCodexAcp = createCodexAcpExecutor();
@@ -503,14 +511,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // and let codex use the host's native ~/.codex/. Useful when the host runs
   // ccrotate (or another credential manager) that owns auth.json directly.
   // Set via the agent's adapterConfig.env or as a pod-wide env var.
-  const isHostNativeOptIn = (value: unknown): boolean =>
-    typeof value === "boolean"
-      ? value
-      : typeof value === "string" && value.trim().toLowerCase() === "true";
   const useHostNativeCodexHome =
     executionTargetIsRemote &&
-    (isHostNativeOptIn(envConfig.PAPERCLIP_CODEX_USE_HOST_HOME) ||
-      isHostNativeOptIn(process.env.PAPERCLIP_CODEX_USE_HOST_HOME));
+    resolveUseHostCodexHome(
+      envConfig.PAPERCLIP_CODEX_USE_HOST_HOME,
+      process.env.PAPERCLIP_CODEX_USE_HOST_HOME,
+    );
   const configuredCodexHome =
     typeof envConfig.CODEX_HOME === "string" && envConfig.CODEX_HOME.trim().length > 0
       ? path.resolve(envConfig.CODEX_HOME.trim())
@@ -559,7 +565,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     configuredCodexHome,
     configuredApiKey: configuredOpenAiApiKey,
   });
-  if (credentialReadiness.managed && !credentialReadiness.ready) {
+  // In shared-home mode the remote user's own login is used, not this home.
+  if (!useHostNativeCodexHome && credentialReadiness.managed && !credentialReadiness.ready) {
     throw new Error(
       `no Codex credentials provisioned for managed home "${effectiveCodexHome}" ` +
         `(no usable auth.json and OPENAI_API_KEY is empty). ` +
@@ -594,19 +601,27 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       runtimeMcpGateways,
       managedMcpGatewaysFromContext(context),
     );
-    const managedMcp = await writeManagedCodexMcpConfig({
-      codexHome: effectiveCodexHome,
-      apiBaseUrl: paperclipBaseEnv.PAPERCLIP_API_URL,
-      gateways: managedMcpGateways,
-    });
-    if (managedMcpGateways.length > 0) {
-      await onLog(
-        "stdout",
-        `[paperclip] Wrote ${managedMcpGateways.length} managed MCP gateway(s) into Codex config "${managedMcp.configPath}".\n`,
-      );
-    }
-    for (const warning of managedMcp.warnings) {
-      await onLog("stderr", `[paperclip] ${warning}\n`);
+    const sharedHomeMcp = useHostNativeCodexHome
+      ? buildSharedHomeMcpOverrides({
+          gateways: managedMcpGateways,
+          apiBaseUrl: paperclipBaseEnv.PAPERCLIP_API_URL,
+        })
+      : null;
+    if (!sharedHomeMcp) {
+      const managedMcp = await writeManagedCodexMcpConfig({
+        codexHome: effectiveCodexHome,
+        apiBaseUrl: paperclipBaseEnv.PAPERCLIP_API_URL,
+        gateways: managedMcpGateways,
+      });
+      if (managedMcpGateways.length > 0) {
+        await onLog(
+          "stdout",
+          `[paperclip] Wrote ${managedMcpGateways.length} managed MCP gateway(s) into Codex config "${managedMcp.configPath}".\n`,
+        );
+      }
+      for (const warning of managedMcp.warnings) {
+        await onLog("stderr", `[paperclip] ${warning}\n`);
+      }
     }
     // Inject skills into the same CODEX_HOME that Codex will actually run with
     // (managed home in the default case, or an explicit override from adapter config).
@@ -625,6 +640,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     );
     const graceSec = asNumber(config.graceSec, 20);
     let effectiveExecutionCwd = adapterExecutionTargetRemoteCwd(executionTarget, cwd);
+    const sharedHomeSkills = useHostNativeCodexHome
+      ? codexSkillEntries.filter((entry) => desiredSkillNames.includes(entry.key))
+      : [];
+    const sharedHomeSkillsDir = sharedHomeSkills.length > 0
+      ? await stageSharedHomeSkills(sharedHomeSkills)
+      : null;
     const preparedExecutionTargetRuntime = executionTargetIsRemote
       ? await (async () => {
           await onLog(
@@ -644,7 +665,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             onProgress: (line) => onLog("stdout", line),
             onRuntimeProgress: ctx.onRuntimeProgress,
             assets: useHostNativeCodexHome
-              ? []
+              ? sharedHomeSkillsDir
+                ? [{ key: "skills", localDir: sharedHomeSkillsDir, followSymlinks: true }]
+                : []
               : [
                   {
                     key: "home",
@@ -671,8 +694,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
                   },
                 ],
           });
-        })()
+        })().finally(async () => {
+          if (sharedHomeSkillsDir) await fs.rm(sharedHomeSkillsDir, { recursive: true, force: true });
+        })
       : null;
+    const sharedHomeSkillsNote = preparedExecutionTargetRuntime?.assetDirs.skills
+      ? buildSharedHomeSkillsNote(
+          preparedExecutionTargetRuntime.assetDirs.skills,
+          sharedHomeSkills.map((entry) => entry.runtimeName),
+        )
+      : "";
     if (preparedExecutionTargetRuntime?.workspaceRemoteDir) {
       effectiveExecutionCwd = preparedExecutionTargetRuntime.workspaceRemoteDir;
     }
@@ -782,10 +813,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       if (typeof v === "string") env[k] = v;
     }
     if (useHostNativeCodexHome) {
-      delete env.CODEX_HOME;
+      stripSharedHomeEnv(env);
     } else {
       env.CODEX_HOME = remoteCodexHome ?? effectiveCodexHome;
     }
+    if (sharedHomeMcp) Object.assign(env, sharedHomeMcp.env);
     if (!hasExplicitApiKey && authToken) {
       env.PAPERCLIP_API_KEY = authToken;
     }
@@ -804,7 +836,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
     const effectiveEnv = Object.fromEntries(
-      Object.entries({ ...process.env, ...env }).filter(
+      Object.entries(useHostNativeCodexHome ? env : { ...process.env, ...env }).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ),
     );
@@ -874,10 +906,23 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
     const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
     const runtimeRemoteExecution = parseObject(runtimeSessionParams.remoteExecution);
+    // Shared-home sessions live in the host user's store and resume by id from
+    // any directory, while the remote workspace dir changes on every run. So
+    // match the host and user only, and accept a session saved without a remote
+    // identity (one Paperclip did not create).
+    const canResumeSharedHomeSession =
+      useHostNativeCodexHome &&
+      runtimeExecutionTarget?.kind === "remote" &&
+      runtimeExecutionTarget.transport === "ssh" &&
+      (Object.keys(runtimeRemoteExecution).length === 0 ||
+        (runtimeRemoteExecution.host === runtimeExecutionTarget.spec.host &&
+          runtimeRemoteExecution.port === runtimeExecutionTarget.spec.port &&
+          runtimeRemoteExecution.username === runtimeExecutionTarget.spec.username));
     const canResumeSession =
       runtimeSessionId.length > 0 &&
-      (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(effectiveExecutionCwd)) &&
-      adapterExecutionTargetSessionMatches(runtimeRemoteExecution, runtimeExecutionTarget);
+      (canResumeSharedHomeSession ||
+        ((runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(effectiveExecutionCwd)) &&
+          adapterExecutionTargetSessionMatches(runtimeRemoteExecution, runtimeExecutionTarget)));
     const codexTransientFallbackMode = readCodexTransientFallbackMode(context);
     const forceSaferInvocation = fallbackModeUsesSaferInvocation(codexTransientFallbackMode);
     const forceFreshSession = fallbackModeUsesFreshSession(codexTransientFallbackMode);
@@ -1009,6 +1054,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         wakePrompt,
         codexFallbackHandoffNote,
         sessionHandoffNote,
+        sharedHomeSkillsNote,
         renderedPrompt,
       ]);
       const promptMetrics = {
@@ -1028,6 +1074,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         {
           resumeSessionId,
           skipGitRepoCheck: executionTargetIsSandbox,
+          configOverrides: sharedHomeMcp?.overrides,
         },
       );
       const args = execArgs.args;
@@ -1110,7 +1157,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       };
 
       try {
-        const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, command, args, {
+        const invocation = useHostNativeCodexHome ? wrapWithHostPenstockEnv(command, args) : { command, args };
+        const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, invocation.command, invocation.args, {
           cwd,
           env,
           stdin: prompt,
@@ -1186,7 +1234,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           errorCode: "codex_output_inactivity_monitor",
           errorFamily: null,
           usage: attempt.parsed.usage,
-          usageBasis: attempt.parsed.usageBasis,
+          usageBasis: useHostNativeCodexHome ? "session_cumulative" : attempt.parsed.usageBasis,
           sessionId: null,
           sessionParams: null,
           sessionDisplayId: null,
@@ -1297,7 +1345,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         errorFamily,
         retryNotBefore: transientRetryNotBefore ? transientRetryNotBefore.toISOString() : null,
         usage: attempt.parsed.usage,
-        usageBasis: attempt.parsed.usageBasis,
+        usageBasis: useHostNativeCodexHome ? "session_cumulative" : attempt.parsed.usageBasis,
         sessionId: resolvedSessionId,
         sessionParams: resolvedSessionParams,
         sessionDisplayId: resolvedSessionId,

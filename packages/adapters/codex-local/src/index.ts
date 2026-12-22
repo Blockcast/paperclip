@@ -94,6 +94,9 @@ Core fields:
 - networkScope (string, optional): "deny" blocks all network egress; "allowlist" permits only networkAllowlist targets through Paperclip's HTTP(S) proxy. Off by default.
 - networkAllowlist (string[], optional): exact hostnames, hostname:port entries, or origin URLs. Include the configured Codex provider origin, such as "api.openai.com" or a custom model provider gateway.
 
+Shared Codex home on SSH environments (opt-in):
+- env.PAPERCLIP_CODEX_USE_HOST_HOME="true": on a remote target, Codex runs with the remote user's own CODEX_HOME (normally ~/.codex) instead of a synced Paperclip-managed home. The agent's own value overrides the server environment variable, so "false" opts one agent out. Paperclip does not write config.toml, auth.json or skills there: managed MCP gateways are passed with -c overrides and skills are shipped next to the workspace and listed in the prompt. Agent runs then use that user's identity, quota and history, and the agent can read that user's sessions. PAPERCLIP_CODEX_PROVIDERS and OPENAI_* routing/key variables are not sent; the user's config.toml decides the provider. Paperclip sources ~/.config/penstock/env on the host (if present) right before Codex, so a provider token such as PENSTOCK_SERVE_TOKEN stays on that machine. A configured model still overrides the user's default.
+
 Operational fields:
 - timeoutSec (number, optional): run timeout in seconds
 - graceSec (number, optional): SIGTERM grace period in seconds
