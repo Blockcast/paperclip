@@ -95,8 +95,12 @@ RUN mv /usr/bin/gh /usr/bin/gh.real \
 # scripts/git-config-surface.mjs in the same commit. Note this scope carries the
 # **gh** helper; the **paperclip** credential helper is a different helper in a
 # different scope -- docker/github-wrappers/git injects it on git's command line.
+#
+# core.fsync (BLO-64231): git does not fsync loose objects, refs or the index by
+# default, so on a full Ceph pool they read back as zeros with no error.
 RUN git config --system credential.https://github.com.helper \
-  '!/usr/bin/gh auth git-credential'
+  '!/usr/bin/gh auth git-credential' \
+  && git config --system core.fsync added,reference
 
 # Match the host/PVC ownership expected by the production Helm deployment.
 RUN usermod -u "$USER_UID" --non-unique node \

@@ -63,6 +63,7 @@ import {
   WorkspaceBaseRefUnresolvableError,
   WorkspaceRepoMismatchError,
 } from "../services/workspace-runtime.ts";
+import { getMetricsRegistry, WORKSPACE_BASE_REF_REFRESH_FAILURES_METRIC } from "../services/metrics.ts";
 import {
   findAdoptableLocalService,
   isLocalServiceRegistryCwdCompatible,
@@ -626,6 +627,11 @@ async function createClonedRepoWithRemote() {
   return { sourceRepo, remotePath, repoRoot };
 }
 
+async function baseRefRefreshFailures(repoRoot: string) {
+  const metric = await getMetricsRegistry().getSingleMetric(WORKSPACE_BASE_REF_REFRESH_FAILURES_METRIC)!.get();
+  return metric.values.find((v) => v.labels.repo_root === repoRoot)?.value;
+}
+
 async function advanceRemoteMaster(sourceRepo: string, remotePath: string, fileName: string) {
   await fs.writeFile(path.join(sourceRepo, fileName), `${fileName}\n`, "utf8");
   await runGit(sourceRepo, ["add", fileName]);
@@ -908,6 +914,25 @@ describe("ensureServerWorkspaceLinksCurrent", () => {
 });
 
 describe("realizeExecutionWorkspace", () => {
+  it("counts a failed base-ref fetch, so a silently stale base can page (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    await fs.rm(remotePath, { recursive: true, force: true });
+
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+
+    expect(workspace.warnings).toEqual([expect.stringContaining("Could not refresh base ref")]);
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
+  it("does not count a base branch that the remote does not have (BLO-64231)", async () => {
+    const { repoRoot } = await createClonedRepoWithRemote();
+    await runGit(repoRoot, ["branch", "local-only"]);
+
+    await realizeWorktreeForTest(repoRoot, "local-only");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(0);
+  });
+
   it("defaults new git worktrees to freshly fetched origin/master", async () => {
     const sourceRepo = await createTempRepo("master");
     const remoteDir = await makeTempDir("paperclip-worktree-remote-");

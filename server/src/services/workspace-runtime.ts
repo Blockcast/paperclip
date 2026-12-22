@@ -58,6 +58,7 @@ import { parseGitConfigValue, readLocalGitConfigValue } from "./git-local-config
 import { logActivity } from "./activity-log.js";
 import { readProjectWorkspaceRuntimeConfig } from "./project-workspace-runtime-config.js";
 import {
+  recordBaseRefRefreshFailure,
   recordExecutionWorkspaceTeardown,
   recordExecutionWorkspaceReclaimInspection,
   type ExecutionWorkspaceCleanupReason,
@@ -1438,6 +1439,7 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string): 
     .catch(() => false);
   if (!remoteExists) return [];
 
+  recordBaseRefRefreshFailure(repoRoot, 0);
   try {
     await runGit([
       "fetch",
@@ -1448,6 +1450,8 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string): 
     return [];
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // A branch the remote does not have is a config fallback (BLO-48207), not a stale base.
+    if (!gitErrorIncludes(error, "couldn't find remote ref")) recordBaseRefRefreshFailure(repoRoot, 1);
     return [`Could not refresh base ref ${baseRef} before preparing the execution workspace: ${message}`];
   }
 }

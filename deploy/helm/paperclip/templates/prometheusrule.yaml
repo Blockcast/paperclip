@@ -1495,6 +1495,19 @@ spec:
             summary: "Paperclip plugin-status collector has reported no successful tick for {{ .Values.prometheusRule.pluginStatusCollectorAbsentFor }} (series absent)"
             description: "paperclip_plugin_status_collector_last_success_timestamp_seconds{role=\"worker\"} has been entirely absent for {{ .Values.prometheusRule.pluginStatusCollectorAbsentFor }} (BLO-21092 Ally review). This is the worker-down / collector-never-started case that PaperclipPluginStatusCollectorStale cannot detect: with no series, `time() - <gauge>` yields an empty vector instead of a growing number, so the staleness rule stays silent forever. While this fires, paperclip_plugin_error is absent too -- which on a dashboard looks identical to every plugin being healthy, exactly the invisible failure BLO-20410 was. Check that a worker-tier pod is Running with PAPERCLIP_NODE_ROLE != 'api', that it is a live Prometheus scrape target (the `paperclip-workers` Service must stay within the ServiceMonitor selector), and grep worker logs for 'plugin-status-metrics'."
             runbook_url: {{ .Values.prometheusRule.pluginErrorRunbookUrl | quote }}
+    - name: paperclip-workspace-base-ref
+      rules:
+        - alert: PaperclipWorkspaceBaseRefRefreshFailing
+          # BLO-64231. A failed base-ref fetch does not fail the run: the worktree
+          # is cut from whatever the clone already has. > 2 rides out one-off
+          # fetch errors (network, ref lock).
+          expr: sum by (repo_root) (increase(paperclip_workspace_base_ref_refresh_failures_total[6h])) > 2
+          labels:
+            severity: warning
+            service: paperclip
+          annotations:
+            summary: "Paperclip cannot refresh the base ref in {{`{{ $labels.repo_root }}`}}"
+            description: "git fetch of the base ref failed more than twice in 6h in clone {{`{{ $labels.repo_root }}`}} (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref."
     - name: paperclip-external-runtime-reservation-stranded
       rules:
         - alert: PaperclipExternalRuntimeReservationStranded
