@@ -28,5 +28,7 @@ export default defineConfig({
     // in scripts/__tests__/vitest-project-coverage.test.mjs reasons for the
     // embedded-Postgres packages.
     testTimeout: 30_000,
+    // Brokered agent pods export this; a unit test must never forward a `gh` call to the live broker.
+    env: { PAPERCLIP_GITHUB_BROKER_SOCKET: "" },
   },
 });
