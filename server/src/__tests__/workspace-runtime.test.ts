@@ -1068,12 +1068,22 @@ describe("realizeExecutionWorkspace", () => {
     }
   });
 
-  it("reports a re-detected HEAD base even when provisioning then fails (BLO-64339)", async () => {
+  it.each(["provisioning", "recorder", "store"])("keeps a recreated HEAD base consistent when %s fails (BLO-64339)", async (failing) => {
     const { repoRoot } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, null);
     await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
     await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
-    const onRecordedHeadRedetected = vi.fn(async () => {});
+    const onRecordedHeadRedetected = vi.fn(async () => {
+      if (failing === "store") throw new Error("store failed");
+    });
+    // Fails the operation record after git has already created the worktree.
+    const recorder = {
+      recordOperation: async ({ metadata, run }: { metadata?: { created?: boolean } | null; run: () => Promise<object> }) => {
+        const result = await run();
+        if (metadata?.created) throw new Error("recorder failed");
+        return result;
+      },
+    } as unknown as WorkspaceOperationRecorder;
 
     await expect(
       ensurePersistedExecutionWorkspaceAvailable({
@@ -1100,11 +1110,14 @@ describe("realizeExecutionWorkspace", () => {
         },
         issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+        recorder: failing === "recorder" ? recorder : null,
         onRecordedHeadRedetected,
       }),
     ).rejects.toThrow();
 
     expect(onRecordedHeadRedetected).toHaveBeenCalledWith("origin/master");
+    // A failed store must not leave a worktree behind: the reuse path never locks one.
+    if (failing === "store") await expect(fs.stat(workspace.cwd)).rejects.toThrow();
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
