@@ -4295,8 +4295,9 @@ export function mergeExecutionWorkspaceMetadataForPersistence(input: {
   } as Record<string, unknown>;
 
   const existingSnapshot = parseObject(base.baseRefSnapshot);
+  // A worktree created this run was just cut from `baseRefSha`, so an older recorded SHA is wrong.
   if (
-    typeof existingSnapshot.resolvedSha !== "string"
+    (input.createdByRuntime || typeof existingSnapshot.resolvedSha !== "string")
     && input.baseRefSha
   ) {
     base.baseRefSnapshot = {
