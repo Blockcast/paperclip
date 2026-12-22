@@ -1131,6 +1131,18 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
   }
 }
 
+// Cap stderr accumulation. spawn() has no maxBuffer, and a misconfigured
+// remote shell or pathological tar output could otherwise grow these strings
+// until OOM. 512 KiB is well above what a real conflict report produces; once
+// the cap is hit we keep the head (where the conflict signatures live) and drop
+// further bytes.
+const STDERR_CAP_BYTES = 512 * 1024;
+function appendCapped(current: string, chunk: unknown): string {
+  if (current.length >= STDERR_CAP_BYTES) return current;
+  const next = current + String(chunk);
+  return next.length > STDERR_CAP_BYTES ? next.slice(0, STDERR_CAP_BYTES) : next;
+}
+
 async function streamLocalFileToSsh(input: {
   spec: SshConnectionConfig;
   localFile: string;
@@ -1165,7 +1177,7 @@ async function streamLocalFileToSsh(input: {
 
     ssh.stderr?.setEncoding("utf8");
     ssh.stderr?.on("data", (chunk) => {
-      sshStderr += String(chunk);
+      sshStderr = appendCapped(sshStderr, chunk);
     });
     source.on("error", fail);
     ssh.on("error", fail);
@@ -1229,7 +1241,7 @@ async function streamSshToLocalFile(input: {
     }
     ssh.stderr?.setEncoding("utf8");
     ssh.stderr?.on("data", (chunk) => {
-      sshStderr += String(chunk);
+      sshStderr = appendCapped(sshStderr, chunk);
     });
     ssh.on("error", fail);
     sink.on("error", fail);
@@ -1861,17 +1873,6 @@ export async function syncDirectoryToSsh(input: {
       reject(error);
     };
 
-    // Cap stderr accumulation. spawn() has no maxBuffer, and a misconfigured
-    // remote shell or pathological tar output could otherwise grow these
-    // strings until OOM. 512 KiB is well above what a real conflict report
-    // produces; once the cap is hit we keep the head (where the conflict
-    // signatures live) and drop further bytes.
-    const STDERR_CAP_BYTES = 512 * 1024;
-    const appendCapped = (current: string, chunk: unknown) => {
-      if (current.length >= STDERR_CAP_BYTES) return current;
-      const next = current + String(chunk);
-      return next.length > STDERR_CAP_BYTES ? next.slice(0, STDERR_CAP_BYTES) : next;
-    };
     ssh.stdin?.on("error", () => {}); // EPIPE: the close handlers report the failure
     if (progress) {
       progress.counter.on("error", fail);
@@ -2009,11 +2010,11 @@ export async function syncDirectoryFromSsh(input: {
       }
       ssh.stderr?.setEncoding("utf8");
       ssh.stderr?.on("data", (chunk) => {
-        sshStderr += String(chunk);
+        sshStderr = appendCapped(sshStderr, chunk);
       });
       tar.stderr?.setEncoding("utf8");
       tar.stderr?.on("data", (chunk) => {
-        tarStderr += String(chunk);
+        tarStderr = appendCapped(tarStderr, chunk);
       });
 
       ssh.on("error", fail);
