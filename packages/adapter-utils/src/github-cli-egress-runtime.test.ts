@@ -781,7 +781,10 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
 
 // Grouped, attached and reordered spellings, run through the real entry point.
 describe("gh argv spellings (BLO-64621)", () => {
-  function run(args: (directory: string) => string[], options: { file?: string; input?: string; piped?: string } = {}) {
+  function run(
+    args: (directory: string) => string[],
+    options: { file?: string; input?: string; piped?: string; rewriteDuringLookup?: string } = {},
+  ) {
     const directory = mkdtempSync(path.join(os.tmpdir(), "paperclip-gh-argv-"));
     temporaryDirectories.push(directory);
     const target = path.join(directory, "gh-target.mjs");
@@ -793,6 +796,8 @@ describe("gh argv spellings (BLO-64621)", () => {
         "#!/usr/bin/env node",
         'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
         "const argv = process.argv.slice(2);",
+        // The guard's commit lookup; lets a test change body.md between the two reads.
+        `if (argv[1]?.includes("/commits/")) { writeFileSync(${JSON.stringify(path.join(directory, "body.md"))}, ${JSON.stringify(options.rewriteDuringLookup ?? "")}); console.log("sha"); process.exit(0); }`,
         'const files = argv.map((a) => a.replace(/^-[A-Za-z]+(?=\\/)/, "")).filter((a) => a.startsWith("/") && existsSync(a));',
         `writeFileSync(${JSON.stringify(record)}, [...argv, ...files.map((f) => readFileSync(f, "utf8"))].join("\\n"));`,
         "",
@@ -803,7 +808,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     const command = [process.execPath, "--import", "tsx", runtimeEntryPoint, target, ...args(directory)];
     // A real shell pipe: spawnSync's own `input` is a socket, which /dev/stdin cannot reopen.
     const [program, ...rest] =
-      options.piped === undefined ? command : ["sh", "-c", 'printf %s "$0" | "$@"', options.piped, ...command];
+      options.piped === undefined ? command : ["sh", "-c", 'printf "$0" | "$@"', options.piped, ...command];
     const result = spawnSync(program as string, rest, { cwd: repositoryRoot, encoding: "utf8", input: options.input });
     let seen: string | null = null;
     try {
@@ -852,6 +857,11 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["merge -m is a switch", () => ["pr", "merge", "1", "-m", "-b", syntheticCredential]],
     ["release -n", () => ["release", "create", "v1", "-n", syntheticCredential]],
     ["full api URL", () => ["api", "https://api.github.com/repos/o/r/pulls/1/reviews", "-f", `body=${syntheticCredential}`]],
+    ["issue close -c", () => ["issue", "close", "5", "-c", syntheticCredential]],
+    ["pr reopen --comment", () => ["pr", "reopen", "5", "--comment", syntheticCredential]],
+    ["label create -fd", () => ["label", "create", "x", "-fd", syntheticCredential]],
+    ["gist create --desc", () => ["gist", "create", "--desc", syntheticCredential]],
+    ["pr review --comment is a switch", () => ["pr", "review", "1", "--comment", "--body", syntheticCredential]],
   ])("scrubs like the plain form: %s", (_name, args) => {
     const result = run(args, { file: `text ${syntheticCredential}` });
 
@@ -874,10 +884,40 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toContain("clean piped review");
   });
 
+  it("scrubs a body file rewritten while the guard looked its commit up", () => {
+    const sha = "a".repeat(40);
+    const result = run((d) => ["pr", "review", "1", "-R", "o/r", "-cF", body(d)], {
+      file: `Reviewed head: ${sha}`,
+      rewriteDuringLookup: `text ${syntheticCredential}`,
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each(["pr comment 1 -F /dev/stdin", "pr review 1 -cF /dev/stdin", "api repos/o/r/issues --input /dev/stdin"])(
+    "refuses piped bytes it cannot replay exactly: gh %s",
+    (command) => {
+      const result = run(() => command.split(" "), { piped: "\\377\\376" });
+
+      // The review guard reports the same refusal under its own reason.
+      expect(result.stderr).toMatch(/not valid UTF-8|unreadable-body/);
+      expect(result.status).not.toBe(0);
+      expect(result.seen).toBeNull();
+    },
+  );
+
   // Letters inside another flag's value are not flags.
   it.each([
     ["issue", "close", "5", "-cFixed in #3"],
     ["issue", "close", "5", "--comment", "- Fixed"],
+    ["issue", "close", "5", "--comment", "-Fixed in #3"],
+    ["pr", "close", "5", "-c", "-Fixed"],
+    ["label", "create", "x", "-d", "-Fixed"],
+    ["repo", "edit", "--description", "-Fast"],
+    ["gist", "create", "-d", "-Fixes"],
+    ["api", "repos/o/r/pulls/1/reviews", "-f", "body=@someone please look"],
     ["run", "list", "-wFuzz"],
     ["pr", "list", "-SFix"],
     ["secret", "set", "X", "-rFoo,bar"],

@@ -201,7 +201,7 @@ function parseApiReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission
       body = { kind: "json-request-file", path: value };
     } else if (name === "--field" || name === "--raw-field") {
       // With --input, gh sends fields as query parameters, not as the body.
-      if (body?.kind !== "json-request-file") body = parseBodyField(value) ?? body;
+      if (body?.kind !== "json-request-file") body = parseBodyField(value, name === "--field") ?? body;
     }
   }
 
@@ -222,12 +222,13 @@ function parseApiReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission
 
 /** Pull the review text out of a `key=value` field expression. Only the `body`
  *  key carries the authored review; `event` and `commit_id` are metadata. */
-function parseBodyField(expression: string): ReviewBodySource | null {
+function parseBodyField(expression: string, typed: boolean): ReviewBodySource | null {
   const equals = expression.indexOf("=");
   if (equals < 0) return null;
   if (expression.slice(0, equals) !== "body") return null;
   const value = expression.slice(equals + 1);
-  if (value.startsWith("@") && value.length > 1) return { kind: "file", path: value.slice(1) };
+  // Only a typed field reads `@file`; `-f` sends the text as written.
+  if (typed && value.startsWith("@") && value.length > 1) return { kind: "file", path: value.slice(1) };
   return { kind: "inline", text: value };
 }
 

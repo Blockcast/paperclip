@@ -40,6 +40,11 @@ const INLINE_TEXT_FLAGS = new Set([
  *  `gh api --input` is the generic request-body equivalent. */
 const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input"]);
 
+/** Published text only some commands take as a value (`pr review --comment` is
+ *  a switch), so these stay out of LONG_VALUE_FLAGS: the command's shorthand
+ *  table says whether the flag consumes the next element. */
+const COMMAND_TEXT_FLAGS = new Set(["--comment", "--description", "--desc"]);
+
 /** `gh api` fields are request payload values. Scrub every field, rather than
  *  only the conventional `body` key: nested issue/PR/comment payloads and
  *  tenant-specific text fields can all reach a public GitHub endpoint. */
@@ -72,6 +77,7 @@ const COMMON_SHORTHANDS: Record<string, string> = {
   R: "--repo",
 };
 const RELEASE_SHORTHANDS = { F: "--notes-file", n: "--notes", t: "--title", R: "--repo" };
+const CLOSE_SHORTHANDS = { c: "--comment", R: "--repo" };
 const SHORTHANDS: Record<string, Record<string, string>> = {
   api: { F: "--field", f: "--raw-field", H: "--header", q: "--jq", X: "--method", p: "--preview", t: "--template" },
   "workflow run": { F: "--field", f: "--raw-field", r: "--ref", R: "--repo" },
@@ -92,6 +98,26 @@ const SHORTHANDS: Record<string, Record<string, string>> = {
   "discussion edit": { ...COMMON_SHORTHANDS, c: "--category" },
   "release create": RELEASE_SHORTHANDS,
   "release edit": RELEASE_SHORTHANDS,
+  "issue close": { ...CLOSE_SHORTHANDS, r: "--reason" },
+  "issue reopen": CLOSE_SHORTHANDS,
+  "pr close": CLOSE_SHORTHANDS,
+  "pr reopen": CLOSE_SHORTHANDS,
+  "gist create": { d: "--desc", f: "--filename" },
+  "gist edit": { a: "--add", d: "--desc", f: "--filename", r: "--remove" },
+  "label create": { c: "--color", d: "--description", R: "--repo" },
+  "label edit": { c: "--color", d: "--description", n: "--name", R: "--repo" },
+  "project edit": { d: "--description", q: "--jq", t: "--template" },
+  "repo create": {
+    d: "--description",
+    g: "--gitignore",
+    h: "--homepage",
+    l: "--license",
+    p: "--template",
+    r: "--remote",
+    s: "--source",
+    t: "--team",
+  },
+  "repo edit": { d: "--description", h: "--homepage" },
 };
 
 const SWITCHES: Record<string, string> = {
@@ -105,6 +131,9 @@ const SWITCHES: Record<string, string> = {
   "issue create": "ew",
   "issue comment": "ew",
   "release create": "dp",
+  "gist create": "pw",
+  "label create": "f",
+  "repo create": "c",
 };
 
 /** One value-taking flag occurrence, under its long name. */
@@ -169,7 +198,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       if (equals >= 0) {
         name = written = arg.slice(0, equals);
         start = equals + 1;
-      } else if (LONG_VALUE_FLAGS.has(arg)) {
+      } else if (LONG_VALUE_FLAGS.has(arg) || Object.values(shorthands).includes(arg)) {
         name = arg;
       }
     } else if (arg.startsWith("-") && arg.length > 1) {
@@ -372,7 +401,7 @@ export function scrubGitHubCliInvocation(
   };
 
   for (const { name, written, value, index, prefix } of parseGitHubCliArgv(argv).flags) {
-    if (INLINE_TEXT_FLAGS.has(name)) {
+    if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
       out[index] = `${prefix}${scrubbed.text}`;

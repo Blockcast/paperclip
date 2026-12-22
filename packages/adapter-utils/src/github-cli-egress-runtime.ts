@@ -4,6 +4,7 @@
 // PATH. It used to be seeded onto the PVC at /paperclip/.local/bin; that
 // agent-writable generation was retired in PEN-3840.
 
+import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import {
   closeSync,
@@ -103,6 +104,29 @@ export class GitHubCliEgressRuntimeError extends Error {
   }
 }
 
+/**
+ * A body reader the guard and the scrubber can share. A pipe is empty the
+ * second time, so it is read once. A file is re-read, so the scrubber checks
+ * what is on disk now rather than what the guard saw before its lookup.
+ */
+function createBodyReader(): (filePath: string) => string {
+  const pipes = new Map<string, string>();
+  return (filePath) => {
+    if (statSync(filePath).isFile()) return readFileSync(filePath, "utf8");
+    let body = pipes.get(filePath);
+    if (body === undefined) {
+      const bytes = readFileSync(filePath);
+      // The replay to `gh` is re-encoded text, so other bytes would be corrupted.
+      if (!isUtf8(bytes)) {
+        throw new GitHubCliEgressRuntimeError(`${filePath}: piped input is not valid UTF-8; pass it as a file`);
+      }
+      body = bytes.toString("utf8");
+      pipes.set(filePath, body);
+    }
+    return body;
+  };
+}
+
 export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOptions): {
   argv: string[];
   temporaryDirectory: string | null;
@@ -134,7 +158,7 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
 
   let temporaryDirectory: string | null = null;
   const result = scrubGitHubCliInvocation(argv, {
-    readText: options.readText ?? ((filePath) => readFileSync(filePath, "utf8")),
+    readText: options.readText ?? createBodyReader(),
     isRegularFile: (filePath) => statSync(filePath).isFile(),
     writeTempText: (contents) => {
       if (!temporaryDirectory) {
@@ -507,13 +531,7 @@ export async function runGitHubCliEgressRuntime(
   // to proceed, whereas this one cancels it.
   // BLO-64617: not on a call that is about to be forwarded. This container holds
   // no credential for the commit lookup; the broker re-enters here and runs it.
-  // Read each body file once: a pipe read by the guard is empty the second time.
-  const bodies = new Map<string, string>();
-  const readText = (filePath: string) => {
-    const body = bodies.get(filePath) ?? readFileSync(filePath, "utf8");
-    bodies.set(filePath, body);
-    return body;
-  };
+  const readText = createBodyReader();
   const refusal = brokerSocketPath()
     ? null
     : await evaluateReviewSubmission(
