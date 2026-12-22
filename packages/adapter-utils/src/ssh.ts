@@ -773,9 +773,11 @@ async function spawnText(
       if (killEscalation) clearTimeout(killEscalation);
     };
 
+    child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
       append("stdout", chunk);
     });
+    child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk) => {
       append("stderr", chunk);
     });
@@ -1161,6 +1163,7 @@ async function streamLocalFileToSsh(input: {
       reject(error);
     };
 
+    ssh.stderr?.setEncoding("utf8");
     ssh.stderr?.on("data", (chunk) => {
       sshStderr += String(chunk);
     });
@@ -1224,6 +1227,7 @@ async function streamSshToLocalFile(input: {
     } else {
       ssh.stdout?.pipe(sink);
     }
+    ssh.stderr?.setEncoding("utf8");
     ssh.stderr?.on("data", (chunk) => {
       sshStderr += String(chunk);
     });
@@ -1875,9 +1879,11 @@ export async function syncDirectoryToSsh(input: {
     } else {
       tar.stdout?.pipe(ssh.stdin ?? null);
     }
+    tar.stderr?.setEncoding("utf8");
     tar.stderr?.on("data", (chunk) => {
       tarStderr = appendCapped(tarStderr, chunk);
     });
+    ssh.stderr?.setEncoding("utf8");
     ssh.stderr?.on("data", (chunk) => {
       sshStderr = appendCapped(sshStderr, chunk);
     });
@@ -2001,9 +2007,11 @@ export async function syncDirectoryFromSsh(input: {
       } else {
         ssh.stdout?.pipe(tar.stdin ?? null);
       }
+      ssh.stderr?.setEncoding("utf8");
       ssh.stderr?.on("data", (chunk) => {
         sshStderr += String(chunk);
       });
+      tar.stderr?.setEncoding("utf8");
       tar.stderr?.on("data", (chunk) => {
         tarStderr += String(chunk);
       });
