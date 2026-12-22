@@ -39901,7 +39901,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
               recorder: workspaceOperationRecorder,
               onRecordedHeadRedetected: (baseRef) =>
-                executionWorkspacesSvc.replaceRecordedHeadBaseRef(reusableExistingExecutionWorkspace.id, baseRef),
+                executionWorkspacesSvc.replaceRecordedBaseRef(reusableExistingExecutionWorkspace.id, baseRef),
             })
           : null,
         realizeWorkspace: () => realizeExecutionWorkspace({
@@ -39945,11 +39945,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const branchNameForInitialPersistence =
       pendingForwardBranchReconcile?.recordedBranchName ?? executionWorkspace.branchName;
     try {
+      // `baseRef` is not part of the reuse update below: one set during this run must be kept.
+      if (
+        resolvedWorkspaceReusePolicy.shouldRestoreExistingWorkspace
+        && reusableExistingExecutionWorkspace
+        && executionWorkspace.repoRef
+        && executionWorkspace.repoRef !== reusableExistingExecutionWorkspace.baseRef
+      ) {
+        await executionWorkspacesSvc.replaceRecordedBaseRef(
+          reusableExistingExecutionWorkspace.id,
+          executionWorkspace.repoRef,
+          reusableExistingExecutionWorkspace.baseRef,
+        );
+      }
       persistedExecutionWorkspace = resolvedWorkspaceReusePolicy.shouldRestoreExistingWorkspace && reusableExistingExecutionWorkspace
         ? await executionWorkspacesSvc.update(reusableExistingExecutionWorkspace.id, {
             cwd: executionWorkspace.cwd,
             repoUrl: executionWorkspace.repoUrl,
-            baseRef: executionWorkspace.repoRef,
             branchName: branchNameForInitialPersistence,
             providerType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "local_fs",
             providerRef: executionWorkspace.worktreePath,

@@ -373,7 +373,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             },
             recorder,
             onRecordedHeadRedetected: async (baseRef) => {
-              if (!(await svc.replaceRecordedHeadBaseRef(existing.id, baseRef))) return;
+              if (!(await svc.replaceRecordedBaseRef(existing.id, baseRef))) return;
               await logActivity(db, {
                 companyId: existing.companyId,
                 actorType: actor.actorType,

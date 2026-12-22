@@ -1708,11 +1708,14 @@ export function executionWorkspaceService(db: Db) {
     },
 
     // Conditional, so a `baseRef` set while the worktree was being restored is kept.
-    replaceRecordedHeadBaseRef: async (id: string, baseRef: string) => {
+    replaceRecordedBaseRef: async (id: string, baseRef: string, expected: string | null = "HEAD") => {
       const rows = await db
         .update(executionWorkspaces)
         .set({ baseRef, updatedAt: new Date() })
-        .where(and(eq(executionWorkspaces.id, id), eq(executionWorkspaces.baseRef, "HEAD")))
+        .where(and(
+          eq(executionWorkspaces.id, id),
+          expected === null ? isNull(executionWorkspaces.baseRef) : eq(executionWorkspaces.baseRef, expected),
+        ))
         .returning({ id: executionWorkspaces.id });
       return rows.length > 0;
     },

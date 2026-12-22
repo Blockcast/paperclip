@@ -99,6 +99,22 @@ const adapterExecute = vi.hoisted(() =>
   })),
 );
 
+// Lets a test act between the heartbeat reading a workspace row and writing it back.
+const duringRestore = vi.hoisted(() => ({ run: null as null | (() => Promise<unknown>) }));
+vi.mock("../services/workspace-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/workspace-runtime.js")>();
+  return {
+    ...actual,
+    ensurePersistedExecutionWorkspaceAvailable: async (
+      ...args: Parameters<typeof actual.ensurePersistedExecutionWorkspaceAvailable>
+    ) => {
+      const restored = await actual.ensurePersistedExecutionWorkspaceAvailable(...args);
+      await duringRestore.run?.();
+      return restored;
+    },
+  };
+});
+
 vi.mock("../adapters/index.js", () => ({
   getServerAdapter: () => ({
     type: "codex_local",
@@ -1453,5 +1469,24 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
       expectedResolvedRecoveryActionFingerprint,
     });
     expect(adapterExecute).toHaveBeenCalledTimes(1);
+  }, 90_000);
+
+  it("keeps a baseRef set while the heartbeat restores the workspace (BLO-64470)", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const seeded = await seedBranchContainmentRun(db, repoRoot, "persisted_restore", {
+      enableWorkspaceBranchReconcileForward: true,
+    });
+    const row = eq(executionWorkspaces.id, seeded.sourceExecutionWorkspaceId);
+    duringRestore.run = () => db.update(executionWorkspaces).set({ baseRef: "release-x" }).where(row);
+
+    const heartbeat = createHeartbeat();
+    await heartbeat.resumeQueuedRuns();
+    const run = await waitForRunToFinish(heartbeat, seeded.runId, 45_000);
+    duringRestore.run = null;
+
+    expect(run?.status).toBe("succeeded");
+    const [workspace] = await db.select({ baseRef: executionWorkspaces.baseRef }).from(executionWorkspaces).where(row);
+    expect(workspace?.baseRef).toBe("release-x");
   }, 90_000);
 });
