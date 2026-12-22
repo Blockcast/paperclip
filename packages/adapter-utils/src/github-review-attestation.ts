@@ -56,6 +56,8 @@
 // candidate scanner below is the piece to fold in — keeping the loose/strict
 // split, which is the part that is easy to lose in a merge.
 
+import { type GitHubCliArgv, parseGitHubCliArgv } from "./github-cli-egress-shim.js";
+
 /** How the target repository was determined, for diagnostics in the refusal. */
 export type ReviewTargetSource = "argv-flag" | "argv-url" | "argv-api-path" | "resolved-default";
 
@@ -127,38 +129,10 @@ export interface ReviewAttestationRefusal {
 
 // -- argv parsing ------------------------------------------------------------
 
-/** `gh pr review` spells --body-file as -F. That collides with `gh api`'s
- *  typed --field, so the two forms must be parsed separately rather than by one
- *  shared flag table. */
-const PR_REVIEW_BODY_FILE_FLAGS = new Set(["--body-file", "-F"]);
-const PR_REVIEW_BODY_INLINE_FLAGS = new Set(["--body", "-b"]);
-const REPO_FLAGS = new Set(["--repo", "-R"]);
-
-/** Flags on `gh pr review` that consume the following argv element. Needed so
- *  a flag's value is never mistaken for the positional PR argument. */
-const PR_REVIEW_VALUE_FLAGS = new Set([
-  "--body-file",
-  "-F",
-  "--body",
-  "-b",
-  "--repo",
-  "-R",
-]);
-
 const PR_URL_PATTERN = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#].*)?$/;
-const API_REVIEWS_PATH_PATTERN = /^\/?repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews\/?$/;
-
-function splitFused(arg: string): { flag: string; value: string } | null {
-  const long = /^(--[a-z-]+)=([\s\S]*)$/.exec(arg);
-  if (long) return { flag: long[1]!, value: long[2]! };
-  // Short flags accept a fused value: -Rowner/name, -F/tmp/body.md.
-  const short = /^(-[A-Za-z])(.+)$/.exec(arg);
-  if (short) {
-    const value = short[2]!.startsWith("=") ? short[2]!.slice(1) : short[2]!;
-    return { flag: short[1]!, value };
-  }
-  return null;
-}
+// `gh api` also accepts a full URL (github.com or GHES) and a query string.
+const API_REVIEWS_PATH_PATTERN =
+  /^(?:https?:\/\/[^/]+(?:\/api\/v3)?)?\/?repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews\/?(?:[?#].*)?$/i;
 
 /**
  * Recognise a pull-request review submission in a `gh` argv.
@@ -167,12 +141,13 @@ function splitFused(arg: string): { flag: string; value: string } | null {
  * calls, so a non-review invocation is never delayed by this guard.
  */
 export function parseReviewSubmission(argv: readonly string[]): ReviewSubmission | null {
-  if (argv[0] === "pr" && argv[1] === "review") return parsePrReview(argv.slice(2));
-  if (argv[0] === "api") return parseApiReview(argv.slice(1));
+  const parsed = parseGitHubCliArgv(argv);
+  if (parsed.command[0] === "api") return parseApiReview(parsed);
+  if (parsed.command.join(" ") === "pr review") return parsePrReview(parsed);
   return null;
 }
 
-function parsePrReview(rest: readonly string[]): ReviewSubmission {
+function parsePrReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission {
   const submission: ReviewSubmission = {
     repo: null,
     repoSource: null,
@@ -180,53 +155,28 @@ function parsePrReview(rest: readonly string[]): ReviewSubmission {
     body: null,
   };
 
-  for (let i = 0; i < rest.length; i += 1) {
-    const arg = rest[i]!;
-
-    const fused = splitFused(arg);
-    if (fused) {
-      if (REPO_FLAGS.has(fused.flag)) {
-        submission.repo = fused.value;
-        submission.repoSource = "argv-flag";
-      } else if (PR_REVIEW_BODY_FILE_FLAGS.has(fused.flag)) {
-        submission.body = { kind: "file", path: fused.value };
-      } else if (PR_REVIEW_BODY_INLINE_FLAGS.has(fused.flag)) {
-        submission.body = { kind: "inline", text: fused.value };
-      }
-      continue;
+  for (const { name, value } of flags) {
+    if (name === "--repo") {
+      submission.repo = value;
+      submission.repoSource = "argv-flag";
+    } else if (name === "--body-file") {
+      submission.body = { kind: "file", path: value };
+    } else if (name === "--body") {
+      submission.body = { kind: "inline", text: value };
     }
+  }
 
-    if (PR_REVIEW_VALUE_FLAGS.has(arg)) {
-      const value = rest[i + 1];
-      if (value !== undefined) {
-        if (REPO_FLAGS.has(arg)) {
-          submission.repo = value;
-          submission.repoSource = "argv-flag";
-        } else if (PR_REVIEW_BODY_FILE_FLAGS.has(arg)) {
-          submission.body = { kind: "file", path: value };
-        } else {
-          submission.body = { kind: "inline", text: value };
-        }
-        i += 1;
-      }
-      continue;
-    }
-
-    if (arg.startsWith("-")) continue;
-
-    // First bare positional is the PR selector: a number, a URL, or a branch.
-    // A branch name carries no number and is left null — the caller then falls
-    // back to gh's own default-repo resolution for reachability.
-    if (submission.pullNumber === null && submission.repoSource !== "argv-url") {
-      const url = PR_URL_PATTERN.exec(arg);
-      if (url) {
-        submission.repo = url[1]!;
-        submission.repoSource = "argv-url";
-        submission.pullNumber = Number(url[2]!);
-        continue;
-      }
-      if (/^\d+$/.test(arg)) submission.pullNumber = Number(arg);
-    }
+  // The positional is the PR selector: a number, a URL, or a branch. A branch
+  // name carries no number and is left null — the caller then falls back to
+  // gh's own default-repo resolution for reachability.
+  const selector = positionals[0] ?? "";
+  const url = PR_URL_PATTERN.exec(selector);
+  if (url) {
+    submission.repo = url[1]!;
+    submission.repoSource = "argv-url";
+    submission.pullNumber = Number(url[2]!);
+  } else if (/^\d+$/.test(selector)) {
+    submission.pullNumber = Number(selector);
   }
 
   return submission;
@@ -240,56 +190,22 @@ function parsePrReview(rest: readonly string[]): ReviewSubmission {
  * treating every `.../reviews` path as a submission would guard the read and
  * double the cost of every review.
  */
-function parseApiReview(rest: readonly string[]): ReviewSubmission | null {
-  let path: string | null = null;
+function parseApiReview({ flags, positionals }: GitHubCliArgv): ReviewSubmission | null {
   let method: string | null = null;
   let body: ReviewBodySource | null = null;
 
-  for (let i = 0; i < rest.length; i += 1) {
-    const arg = rest[i]!;
-
-    const fused = splitFused(arg);
-    if (fused) {
-      if (fused.flag === "--method" || fused.flag === "-X") method = fused.value;
-      else if (fused.flag === "--input") body = { kind: "json-request-file", path: fused.value };
-      else if (isFieldFlag(fused.flag)) {
-        const parsed = parseBodyField(fused.value);
-        if (parsed) body = parsed;
-      }
-      continue;
+  for (const { name, value } of flags) {
+    if (name === "--method") {
+      method = value;
+    } else if (name === "--input") {
+      body = { kind: "json-request-file", path: value };
+    } else if (name === "--field" || name === "--raw-field") {
+      // With --input, gh sends fields as query parameters, not as the body.
+      if (body?.kind !== "json-request-file") body = parseBodyField(value) ?? body;
     }
-
-    if (arg === "--method" || arg === "-X") {
-      const value = rest[i + 1];
-      if (value !== undefined) {
-        method = value;
-        i += 1;
-      }
-      continue;
-    }
-    if (arg === "--input") {
-      const value = rest[i + 1];
-      if (value !== undefined) {
-        body = { kind: "json-request-file", path: value };
-        i += 1;
-      }
-      continue;
-    }
-    if (isFieldFlag(arg)) {
-      const value = rest[i + 1];
-      if (value !== undefined) {
-        const parsed = parseBodyField(value);
-        if (parsed) body = parsed;
-        i += 1;
-      }
-      continue;
-    }
-
-    if (!arg.startsWith("-") && path === null) path = arg;
   }
 
-  if (path === null) return null;
-  const match = API_REVIEWS_PATH_PATTERN.exec(path);
+  const match = API_REVIEWS_PATH_PATTERN.exec(positionals[0] ?? "");
   if (!match) return null;
   // `gh api` defaults to GET; a body-bearing field flag implies POST the same
   // way gh itself infers it.
@@ -302,10 +218,6 @@ function parseApiReview(rest: readonly string[]): ReviewSubmission | null {
     pullNumber: Number(match[2]!),
     body,
   };
-}
-
-function isFieldFlag(flag: string): boolean {
-  return flag === "-f" || flag === "-F" || flag === "--field" || flag === "--raw-field";
 }
 
 /** Pull the review text out of a `key=value` field expression. Only the `body`

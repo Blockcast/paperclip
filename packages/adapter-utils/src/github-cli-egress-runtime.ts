@@ -13,6 +13,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -86,6 +87,8 @@ export interface GitHubCliEgressRuntimeOptions {
   /** Override the review-attestation guard's I/O. Tests inject a resolver so
    *  the guard can be exercised without a network or a real repository. */
   guardIo?: ReviewAttestationGuardIo;
+  /** How body files are read; the runtime shares one read with the guard. */
+  readText?: (path: string) => string;
   /** Override where the PEN-5734 rewrite notice is written. */
   io?: GitHubCliEgressRuntimeIo;
 }
@@ -131,7 +134,8 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
 
   let temporaryDirectory: string | null = null;
   const result = scrubGitHubCliInvocation(argv, {
-    readText: (filePath) => readFileSync(filePath, "utf8"),
+    readText: options.readText ?? ((filePath) => readFileSync(filePath, "utf8")),
+    isRegularFile: (filePath) => statSync(filePath).isFile(),
     writeTempText: (contents) => {
       if (!temporaryDirectory) {
         const tempRoot = process.env.TMPDIR || os.tmpdir();
@@ -301,9 +305,12 @@ const DEFINITE_ABSENCE_PATTERN = /HTTP 404|HTTP 422|Not Found|No commit found/i;
  * commit pushed moments earlier, which would refuse legitimate reviews of a
  * fresh head. The direct endpoint is authoritative.
  */
-export function createReviewAttestationGuardIo(target: string): ReviewAttestationGuardIo {
+export function createReviewAttestationGuardIo(
+  target: string,
+  readText: (path: string) => string = (filePath) => readFileSync(filePath, "utf8"),
+): ReviewAttestationGuardIo {
   return {
-    readText: (filePath) => readFileSync(filePath, "utf8"),
+    readText,
     resolveCommitReachability: async (repo, sha): Promise<CommitReachability> => {
       const result = await captureTarget(target, [
         "api",
@@ -500,11 +507,18 @@ export async function runGitHubCliEgressRuntime(
   // to proceed, whereas this one cancels it.
   // BLO-64617: not on a call that is about to be forwarded. This container holds
   // no credential for the commit lookup; the broker re-enters here and runs it.
+  // Read each body file once: a pipe read by the guard is empty the second time.
+  const bodies = new Map<string, string>();
+  const readText = (filePath: string) => {
+    const body = bodies.get(filePath) ?? readFileSync(filePath, "utf8");
+    bodies.set(filePath, body);
+    return body;
+  };
   const refusal = brokerSocketPath()
     ? null
     : await evaluateReviewSubmission(
         options.argv,
-        options.guardIo ?? createReviewAttestationGuardIo(options.target),
+        options.guardIo ?? createReviewAttestationGuardIo(options.target, readText),
       );
   if (refusal) {
     throw new GitHubCliEgressRuntimeError(`${refusal.message} [${refusal.reason}]`, 65);
@@ -537,7 +551,7 @@ export async function runGitHubCliEgressRuntime(
     });
   }
 
-  const invocation = prepareGitHubCliInvocation(options);
+  const invocation = prepareGitHubCliInvocation({ ...options, readText });
   // The broker's client already counted this call, and the broker's log is read by the soak queries.
   if (!isBrokerServerProcess()) io.countCall?.(CALL_NOTICE);
   // PEN-6243: tee STDERR so a rate-limit refusal can be counted, and ONLY
