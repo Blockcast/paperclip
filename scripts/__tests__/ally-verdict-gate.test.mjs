@@ -1385,12 +1385,13 @@ test("attestation-lag mode: a `do-not-merge` head is reported but does not fail 
 
   const held = await attestationLagOn(["do-not-merge"]);
   assert.equal(held.status, 0, held.stdout);
-  assert.match(held.stdout, /::warning title=ally attestation lag::PR #3307/);
+  assert.match(held.stdout, /::warning title=ally attestation lag::PR #3307.*; held by `do-not-merge`/);
   assert.match(held.stdout, /held by `do-not-merge`, so not alarming: #3307/);
 
   const unheld = await attestationLagOn(["dependencies"]);
   assert.equal(unheld.status, 1, unheld.stdout);
   assert.match(unheld.stdout, /::error title=ally attestation lag::1 head/);
+  assert.doesNotMatch(unheld.stdout, /held by `do-not-merge`/);
   assert.match(ATTESTATION_LAG_QUERY, /labels\(first: 100\) \{ nodes \{ name \} \}/);
 });
 
