@@ -1,0 +1,47 @@
+# BLO-64231 -- replayed by routine-fire-gap.test.mjs against the rendered chart rule.
+rule_files:
+  - rendered-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Fires: one failure in each of three process lifetimes of one pod.
+  - interval: 1m
+    input_series:
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="a"}'
+        values: "_x180 1x10"
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="b"}'
+        values: "_x250 1x10"
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="c"}'
+        values: "_x400 1x80"
+    alert_rule_test:
+      - eval_time: 8h
+        alertname: PaperclipWorkspaceBaseRefRefreshFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: paperclip
+              repo_root: /clones/a
+            exp_annotations:
+              summary: "Paperclip cannot refresh the base ref in /clones/a"
+              description: "git fetch of the base ref failed more than twice in 6h in clone /clones/a (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If it is \"couldn't find remote ref\", the base branch was deleted or renamed upstream: repoint the workspace base ref."
+  # Quiet: one scrape gap across t-6h must not count an old series' lifetime total.
+  - interval: 1m
+    input_series:
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="a"}'
+        values: "5x110 _x20 5x350"
+    alert_rule_test:
+      - eval_time: 8h
+        alertname: PaperclipWorkspaceBaseRefRefreshFailing
+        exp_alerts: []
+  # Quiet: a restart (old process at 10, new process at 1) is one new failure.
+  - interval: 1m
+    input_series:
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="a"}'
+        values: "10x400"
+      - series: 'paperclip_workspace_base_ref_refresh_failures_total{repo_root="/clones/a", pod="p1", process="b"}'
+        values: "_x420 1x60"
+    alert_rule_test:
+      - eval_time: 8h
+        alertname: PaperclipWorkspaceBaseRefRefreshFailing
+        exp_alerts: []
