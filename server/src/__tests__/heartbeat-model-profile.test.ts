@@ -732,12 +732,14 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
       workspaceStrategy: { type: "git_worktree" },
       serviceAccountName: "sa",
       image: "img",
+      kubeconfig: "k",
       env: {},
     };
 
     expect(agentScopeOnlyConfigKeyOverrides(probe, {})).toEqual([
       "enableGitHubPublishBroker",
       "serviceAccountName",
+      "kubeconfig",
     ]);
     expect(agentScopeOnlyConfigKeyOverrides(probe, { enableGitHubPublishBroker: true })).toEqual([
       "enableGitHubPublishBroker",
@@ -745,6 +747,7 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
       "dockerImage",
       "workspaceVolumeClaim",
       "serviceAccountName",
+      "kubeconfig",
     ]);
   });
 });

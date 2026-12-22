@@ -3093,6 +3093,8 @@ export function agentRoutes(
 
       const inputAdapterConfig =
         (req.body?.adapterConfig ?? {}) as Record<string, unknown>;
+      // The adapter acts on this config inside the server, so the same keys are board-only here.
+      assertNoAgentPinnedAdapterConfigMutation(req, inputAdapterConfig);
       const requestedEnvironmentId =
         typeof req.body?.environmentId === "string" && req.body.environmentId.trim().length > 0
           ? (req.body.environmentId as string)

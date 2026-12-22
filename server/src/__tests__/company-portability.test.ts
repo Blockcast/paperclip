@@ -3264,6 +3264,30 @@ describe("company portability", () => {
     });
   });
 
+  it("refuses board-only adapter config keys imported by an agent", async () => {
+    const portability = companyPortabilityService({} as any);
+    companySvc.create.mockResolvedValue({ id: "company-imported", name: "Imported Paperclip" });
+    agentSvc.create.mockResolvedValue({ id: "agent-created", name: "ClaudeCoder" });
+    const include = { company: true, agents: true, projects: false, issues: false };
+    const exported = await portability.exportBundle("company-1", { include });
+    agentSvc.list.mockResolvedValue([]);
+    const request = {
+      source: { type: "inline" as const, rootPath: exported.rootPath, files: exported.files },
+      include,
+      target: { mode: "new_company" as const, newCompanyName: "Imported Paperclip" },
+      agents: "all" as const,
+      collisionStrategy: "rename" as const,
+      adapterOverrides: { claudecoder: { adapterType: "claude_local", adapterConfig: { kubeconfig: "/var/tmp/kubeconfig" } } },
+    };
+    const options = { mode: "agent_safe" as const, sourceCompanyId: "company-1" };
+
+    await expect(portability.importBundle(request, null, { ...options, agentActor: true })).rejects.toThrow(/kubeconfig/);
+    expect(agentSvc.create).not.toHaveBeenCalled();
+
+    await portability.importBundle(request, "user-1", options);
+    expect(agentSvc.create).toHaveBeenCalled();
+  });
+
   it("copies source company memberships for safe new-company imports", async () => {
     const portability = companyPortabilityService({} as any);
 
