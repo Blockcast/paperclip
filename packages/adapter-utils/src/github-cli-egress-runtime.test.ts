@@ -156,6 +156,18 @@ describe("github-cli-egress-runtime", () => {
     expect(() => readFileSync(fixture.record, "utf8")).toThrow();
   });
 
+  it("refuses --attach before the target starts", () => {
+    const fixture = makeFixture();
+
+    expect(() => {
+      prepareGitHubCliInvocation({
+        target: fixture.target,
+        argv: ["pr", "review", "123", "--comment", "--attach=./shot.png#alt"],
+      });
+    }).toThrow("--attach is disabled");
+    expect(() => readFileSync(fixture.record, "utf8")).toThrow();
+  });
+
   it("rejects a typed gh api field that reads its value from stdin", () => {
     const fixture = makeFixture();
 
