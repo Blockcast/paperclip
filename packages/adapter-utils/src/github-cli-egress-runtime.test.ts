@@ -75,9 +75,12 @@ function makeFixture(): {
 }
 
 /** A target that writes the given chunks to STDERR, flushing between them so
- *  they arrive as separate reads, then exits non-zero as a refused `gh` does.
+ *  they arrive as separate reads, then exits — non-zero by default, as a refused `gh` does.
  *  Used to exercise the PEN-6243 refusal scan over real chunk boundaries. */
-function makeSplittingFixture(chunks: readonly string[]): { directory: string; target: string } {
+function makeSplittingFixture(
+  chunks: readonly string[],
+  exitCode = chunks.length > 0 ? 1 : 0,
+): { directory: string; target: string } {
   const directory = mkdtempSync(path.join(os.tmpdir(), "paperclip-gh-egress-refusal-"));
   temporaryDirectories.push(directory);
   const target = path.join(directory, "gh-target.mjs");
@@ -88,7 +91,7 @@ function makeSplittingFixture(chunks: readonly string[]): { directory: string; t
       `const chunks = ${JSON.stringify(chunks)};`,
       "let i = 0;",
       "const next = () => {",
-      "  if (i >= chunks.length) { process.exit(chunks.length > 0 ? 1 : 0); return; }",
+      `  if (i >= chunks.length) { process.exit(${exitCode}); return; }`,
       "  process.stderr.write(chunks[i++], () => setTimeout(next, 5));",
       "};",
       "next();",
@@ -563,6 +566,28 @@ describe("PEN-6243: a seat's rate-limit refusal is counted, and nothing else is"
       (process.stderr as any).write = realWrite;
     }
     expect(Buffer.concat(captured).toString("utf8")).toBe(payload);
+  });
+
+  it.each([
+    ["counts GraphQL's \"already exceeded\" wording on a failed call (BLO-64658)", "already exceeded", 1, 1],
+    ["does not count the phrase echoed by a successful call (BLO-64658)", "exceeded", 0, 0],
+  ])("%s", async (_label, wording, exitCode, expected) => {
+    const fixture = makeSplittingFixture([`GraphQL: API rate limit ${wording} for user ID 1.\n`], exitCode);
+    const notices: string[] = [];
+    const published: string[] = [];
+    await expect(
+      runGitHubCliEgressRuntime({
+        target: fixture.target,
+        argv: ["api", "graphql"],
+        io: {
+          notify: (message) => notices.push(message),
+          publishToCollectedStream: (message) => published.push(message),
+        },
+      }),
+    ).resolves.toBe(exitCode);
+    const notice = "[paperclip] github-egress-refusal reason=rate_limit installation=unknown";
+    expect(notices).toEqual(Array(expected).fill(notice));
+    expect(published).toEqual(notices);
   });
 
   it("says nothing on a call the target completes cleanly", async () => {
