@@ -418,7 +418,11 @@ export function filePathCandidates(token: string): string[] {
   const out = [token];
   // `-F/tmp/b.md`, `-cF/tmp/b.md`: a short flag's value needs no separator.
   const letters = /^-[A-Za-z]+/.exec(token)?.[0].length ?? 0;
-  for (let i = 2; i <= letters && i < token.length; i += 1) out.push(token.slice(i));
+  // Nothing longer than PATH_MAX can be opened, which keeps a long letter run linear.
+  for (let i = Math.max(2, token.length - 4096); i <= letters && i < token.length; i += 1) {
+    // The trailing slash of attached prose (`-bDone/`) would otherwise name `/`.
+    if (i === 2 || !/^\/+$/.test(token.slice(i))) out.push(token.slice(i));
+  }
   const eq = token.indexOf("=");
   if (eq > 0) out.push(token.slice(eq + 1));
   for (const form of [...out]) {

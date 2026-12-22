@@ -183,7 +183,7 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
     const detail = result.refusals.map(describeSpan).join("; ");
     throw new GitHubCliEgressRuntimeError(
       `refusing to rewrite GitHub repository content: ${detail}\n` +
-        "Content fields are never scrubbed in place — a silent rewrite would corrupt the committed bytes. " +
+        "Content fields and secret or variable values are never scrubbed in place — a silent rewrite would corrupt what is stored. " +
         "Remove the credential-shaped material; if it is a test fixture, derive the value at runtime " +
         "rather than embedding a literal.",
     );

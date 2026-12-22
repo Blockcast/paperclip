@@ -392,15 +392,18 @@ export function scrubGitHubCliInvocation(
   const refusals: GitHubCliContentRefusal[] = [];
   const rewrites: GitHubCliRewrite[] = [];
 
+  const { command, flags } = parseGitHubCliArgv(argv);
+  // These commands store the value itself, so a rewrite would save the marker: refuse instead.
+  const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const record: RecordRewrite = (rewrite) => {
     for (const cls of rewrite.classes) fired.add(cls);
-    rewrites.push(rewrite);
+    (storesValue ? refusals : rewrites).push(rewrite);
   };
   const refuse = (refusal: GitHubCliContentRefusal) => {
     refusals.push(refusal);
   };
 
-  for (const { name, written, value, index, prefix } of parseGitHubCliArgv(argv).flags) {
+  for (const { name, written, value, index, prefix } of flags) {
     if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
