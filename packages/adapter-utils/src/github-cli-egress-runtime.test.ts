@@ -571,6 +571,19 @@ describe("PEN-6243: a seat's rate-limit refusal is counted, and nothing else is"
     expect(notices).toEqual([]);
   });
 
+  it("counts each invocation once, with a constant line the caller never sees (BLO-64503)", async () => {
+    const fixture = makeSplittingFixture([]);
+    const notices: string[] = [];
+    const counted: string[] = [];
+    await runGitHubCliEgressRuntime({
+      target: fixture.target,
+      argv: ["api", "repos/Blockcast/onprem-k8s/pulls"],
+      io: { notify: (message) => notices.push(message), countCall: (message) => counted.push(message) },
+    });
+    expect(counted).toEqual(["[paperclip] github-cli-call"]);
+    expect(notices).toEqual([]);
+  });
+
   it("carries no argv, repository or payload in the notice", () => {
     const stderr = "gh: API rate limit exceeded for installation ID 138085375.\n";
     const notice = formatGitHubCliRefusalNotice("rate_limit", stderr);
