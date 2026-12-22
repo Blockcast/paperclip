@@ -410,9 +410,10 @@ async function probeOne(
       // `surfaces.comments` alone left the carried-finding rules computed over a
       // list that is EMPTY on exactly the PRs that have a finding to carry, and
       // a red the merge gate publishes could read `clean` here. Mirror the
-      // gate's own row filter: `githubListPrReviewsWithTimestamps` drops
-      // DISMISSED and any row with no `submitted_at`, and keys `createdAt` off
-      // it. Surface 2 below keeps reading `surfaces.reviews` separately — it
+      // gate's own row filter: `githubListPrReviewsWithTimestamps` drops any row
+      // with no `submitted_at`, and DISMISSED ones except the stale-approval
+      // sweep's own (carried-finding history), and keys `createdAt` off
+      // `submitted_at`. Surface 2 below keeps reading `surfaces.reviews` separately — it
       // asks a question only it can (the bodyless CHANGES_REQUESTED veto, keyed
       // on review STATE rather than on grammar).
       // Each row is tagged with the surface it came off (PEN-4431). It is not
