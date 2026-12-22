@@ -5890,7 +5890,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
-  // Called as soon as the branch exists: provisioning may still throw, and a retry then reuses the worktree.
+  // Called before the branch is recreated: after any later throw, a retry reuses the worktree and never re-detects.
   onRecordedHeadRedetected?: (baseRef: string) => Promise<unknown>;
 }): Promise<RealizedExecutionWorkspace | null> {
   const cwd = asString(input.workspace.cwd ?? input.workspace.providerRef, "").trim();
@@ -6132,6 +6132,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       restoreRefreshWarnings.push(...await refreshDetectedBaseRef(repoRoot, baseRef));
     }
     if (input.workspace.baseRef === "HEAD") redetectedBaseRef = baseRef;
+    if (redetectedBaseRef && redetectedBaseRef !== "HEAD") {
+      await input.onRecordedHeadRedetected?.(redetectedBaseRef);
+    }
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -6150,9 +6153,6 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     created = true;
-    if (redetectedBaseRef && redetectedBaseRef !== "HEAD") {
-      await input.onRecordedHeadRedetected?.(redetectedBaseRef);
-    }
   }
 
   // The reattached worktree is a fresh registration, so it needs its ownership
