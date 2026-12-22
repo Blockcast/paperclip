@@ -108,7 +108,7 @@ platform cannot resolve automatically. Each runbook should be:
   `parkedWakeFiredAt` is a per-PARK claim marker, not a per-row audit field: a
   re-park clears it, and a park wake that works dispatches a run that routinely
   re-parks, so the column deletes its own positive cases (measured 7 of 7 fired,
-  0 of 7 still recorded 45 minutes later). Covers the three meanings of `null`,
+  0 of 7 still recorded 45 minutes later). Covers the four causes of `null`,
   the bounds of the wake-diagnostics endpoint that replaces it, and why the
   activity feed carries no park wake at all. No alert: the symptom is a
   reassuring `null` you are about to believe.

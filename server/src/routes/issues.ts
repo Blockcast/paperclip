@@ -5015,11 +5015,15 @@ export function issueRoutes(
         const agentId = payload.agentId;
         if (typeof agentId !== "string" || !payload.wakeup) throw new Error("Wake effect payload is invalid");
         const wakeup = payload.wakeup as IssueWakeupRequest;
-        // BLO-64841: a wake this old is stale news, and dropping it lets the
-        // later effects queued behind it run.
-        if (Date.now() - effect.createdAt.getTime() > COMMENT_WAKE_MAX_AGE_MS) {
-          return { wakeSkipped: "stale" };
-        }
+        const skip = (wakeSkipped: string) => {
+          logger.info(
+            { commentId: comment.id, agentId, wakeSkipped, lastError: effect.lastError },
+            "issue comment wake dropped",
+          );
+          return { wakeSkipped };
+        };
+        // BLO-64841: a wake this old is stale news, including one held over a pause.
+        if (Date.now() - effect.createdAt.getTime() > COMMENT_WAKE_MAX_AGE_MS) return skip("stale");
         // `heartbeat.wakeup` is the one sink here that is not naturally
         // idempotent across "executed, then died before the ledger recorded it".
         // Its own coalescing only merges a wake into a still-queued/running run,
@@ -5039,14 +5043,19 @@ export function issueRoutes(
           });
           if (receipt) return { wakeSkipped: "already_accepted", wakeupRequestId: receipt.id };
         }
+        // BLO-64841: every refused `wakeup` writes a `skipped` row, so a retry asks
+        // first and stays queued while the agent is paused or over budget.
+        if (effect.attempts > 1) {
+          const hold = await heartbeat.getWakeHold(agentId, { issueId: issue.id, projectId: issue.projectId });
+          if (hold === "terminated") return skip(hold);
+          if (hold) throw new Error(`Wake held: ${hold}`);
+        }
         try {
           await heartbeat.wakeup(agentId, wakeup);
         } catch (err) {
-          // BLO-64841: an agent that cannot be invoked is an answer, not a failure
-          // to retry. Retrying wrote a `skipped` wake row every few minutes forever.
-          const code = err instanceof HttpError ? (err.details as { code?: unknown } | undefined)?.code : undefined;
-          if (code !== "agent.not_invokable") throw err;
-          return { wakeSkipped: code };
+          const details = err instanceof HttpError ? (err.details as { reason?: unknown } | undefined) : undefined;
+          if (details?.reason !== "terminated") throw err;
+          return skip("terminated");
         }
         return;
       }

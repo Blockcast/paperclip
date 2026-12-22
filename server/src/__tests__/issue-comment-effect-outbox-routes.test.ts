@@ -53,6 +53,7 @@ const mockCommentEffects = vi.hoisted(() => ({
 }));
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(async () => undefined),
+  getWakeHold: vi.fn(async (): Promise<string | null> => null),
   reportRunActivity: vi.fn(async () => undefined),
   getRun: vi.fn(async () => null),
   getActiveRunForAgent: vi.fn(async () => null),
@@ -388,34 +389,46 @@ describe("issue comment effect outbox routes", () => {
   });
 
   it.each([
-    ["completes a wake to a non-invokable agent", 0, "agent.not_invokable", 1],
-    ["drops a wake effect older than a day without enqueueing it", 25 * 60 * 60 * 1000, "stale", 0],
-  ])("%s", async (_name, ageMs, wakeSkipped, wakeupCalls) => {
-    mockIssueService.getById.mockResolvedValue(makeIssue());
-    const { db, reconcile } = await createApp();
-    const { conflict } = await vi.importActual<typeof import("../errors.js")>("../errors.js");
-    mockHeartbeatService.wakeup.mockRejectedValue(conflict("Agent is paused", { code: "agent.not_invokable" }));
-    Object.assign(db, {
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [makeComment()] }) }) }),
-    });
-    let result: unknown;
-    mockCommentEffects.processCommentEffects.mockImplementation(async (...args: any[]) => {
-      result = await args[2]({
-        id: "effect-1",
-        commentId: COMMENT_ID,
-        issueId: ISSUE_ID,
-        effectKind: "wake",
-        createdAt: new Date(Date.now() - ageMs),
-        payload: { agentId: MENTIONED_AGENT_ID, wakeup: {} },
+    ["keeps a refused wake owed", { attempts: 1, refusal: "paused" }, { error: "Agent is paused" }, 1],
+    ["completes a wake to a terminated agent", { attempts: 1, refusal: "terminated" }, "terminated", 1],
+    ["holds a retry without enqueueing while the gate is closed", { attempts: 2, hold: "paused" }, { error: "Wake held: paused" }, 0],
+    ["completes a held wake whose agent was terminated", { attempts: 2, hold: "terminated" }, "terminated", 0],
+    ["delivers a held wake once the gate opens", { attempts: 2 }, undefined, 1],
+    ["drops a wake effect older than a day without enqueueing it", { attempts: 1, ageMs: 25 * 60 * 60 * 1000 }, "stale", 0],
+  ] as Array<[string, { attempts: number; ageMs?: number; refusal?: string; hold?: string }, unknown, number]>)(
+    "%s",
+    async (_name, { attempts, ageMs = 0, refusal, hold }, outcome, wakeupCalls) => {
+      mockIssueService.getById.mockResolvedValue(makeIssue());
+      const { db, reconcile } = await createApp();
+      const { conflict } = await vi.importActual<typeof import("../errors.js")>("../errors.js");
+      mockHeartbeatService.wakeup.mockReset();
+      mockHeartbeatService.wakeup.mockImplementation(async () => {
+        if (refusal) throw conflict("Agent is paused", { code: "agent.not_invokable", reason: refusal });
       });
-      return true;
-    });
+      mockHeartbeatService.getWakeHold.mockResolvedValue(hold ?? null);
+      Object.assign(db, {
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [makeComment()] }) }) }),
+      });
+      let result: unknown;
+      mockCommentEffects.processCommentEffects.mockImplementation(async (...args: any[]) => {
+        result = await args[2]({
+          id: "effect-1",
+          commentId: COMMENT_ID,
+          issueId: ISSUE_ID,
+          effectKind: "wake",
+          attempts,
+          createdAt: new Date(Date.now() - ageMs),
+          payload: { agentId: MENTIONED_AGENT_ID, wakeup: {} },
+        }).catch((err: Error) => ({ error: err.message }));
+        return true;
+      });
 
-    await reconcile(COMMENT_ID);
+      await reconcile(COMMENT_ID);
 
-    expect(result).toEqual({ wakeSkipped });
-    expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(wakeupCalls);
-  });
+      expect(result).toEqual(typeof outcome === "string" ? { wakeSkipped: outcome } : outcome);
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(wakeupCalls);
+    },
+  );
 
   it("ignores the hoisted mention context when the insert deduplicated onto another request's comment", async () => {
     // Two concurrent same-key requests can both miss the out-of-transaction

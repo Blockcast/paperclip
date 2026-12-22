@@ -379,6 +379,42 @@ describeEmbeddedPostgres("issue comment effect ledger", () => {
     expect(row.result).toBeNull();
   }, 60_000);
 
+  it("runs the effects behind a wake that fails or is not yet due (BLO-64841)", async () => {
+    await seed();
+    await enqueueCommentEffects(db as never, {
+      companyId,
+      issueId,
+      commentId,
+      effects: [
+        { effectKind: "wake", effectKey: "wake:held", payload: {} },
+        { effectKind: "wake", effectKey: "wake:open", payload: {} },
+        { effectKind: "watchdog_evaluation", effectKey: "watchdog_evaluation", payload: {} },
+      ],
+    });
+    const executed: string[] = [];
+    const execute = async (effect: { effectKey: string }) => {
+      executed.push(effect.effectKey);
+      if (effect.effectKey === "wake:held") throw new Error("Wake held: paused");
+    };
+
+    await expect(processCommentEffects(db as never, commentId, execute)).rejects.toThrow("Wake held");
+    expect(executed).toEqual(["wake:held", "wake:open", "watchdog_evaluation"]);
+    expect((await listUnfinishedEffects(db as never, commentId)).map((row) => row.effectKey)).toEqual(["wake:held"]);
+
+    // Still in backoff: a later pass must not stop at it either.
+    const [held] = await listUnfinishedEffects(db as never, commentId);
+    await db.update(issueCommentEffects).set({ nextAttemptAt: sql`now() + interval '1 hour'` })
+      .where(eq(issueCommentEffects.id, held.id));
+    await enqueueCommentEffects(db as never, {
+      companyId,
+      issueId,
+      commentId,
+      effects: [{ effectKind: "run_activity", effectKey: "run_activity", payload: {} }],
+    });
+    expect(await processCommentEffects(db as never, commentId, execute)).toBe(false);
+    expect(executed.at(-1)).toBe("run_activity");
+  }, 60_000);
+
   it("stops the pipeline on lost ownership instead of running later effects", async () => {
     await seed();
     await enqueueCommentEffects(db as never, { companyId, issueId, commentId, effects: intents });
