@@ -164,6 +164,34 @@ const SWITCHES: Record<string, string> = {
   "repo create": "c",
 };
 
+// Their long spellings, per command: `--comment` takes a value on `issue close`,
+// and `--template` is a switch on `repo edit` alone.
+const LONG_SWITCHES: Record<string, string> = {
+  api: "--allow-escape-sequences --include --paginate --silent --slurp --verbose",
+  "pr create": "--draft --dry-run --editor --fill --fill-first --fill-verbose --no-maintainer-edit --web",
+  "pr edit": "--remove-milestone",
+  "pr comment": "--create-if-none --delete-last --edit-last --editor --web --yes",
+  "pr review": "--approve --comment --request-changes",
+  "pr merge": "--admin --auto --delete-branch --disable-auto --merge --rebase --squash",
+  "pr close": "--delete-branch",
+  "pr revert": "--draft",
+  "issue create": "--editor --web",
+  "issue edit": "--remove-milestone --remove-parent --remove-type",
+  "issue comment": "--create-if-none --delete-last --edit-last --editor --web --yes",
+  "release create": "--draft --fail-on-no-commits --generate-notes --latest --notes-from-tag --prerelease --verify-tag",
+  "release edit": "--draft --latest --prerelease --verify-tag",
+  "discussion comment": "--delete --edit --yes",
+  "gist create": "--public --web",
+  "label create": "--force",
+  "repo create":
+    "--add-readme --clone --disable-issues --disable-wiki --include-all-branches --internal --private --public --push",
+  "repo edit":
+    "--accept-visibility-change-consequences --allow-forking --allow-update-branch --delete-branch-on-merge " +
+    "--enable-advanced-security --enable-auto-merge --enable-discussions --enable-issues --enable-merge-commit " +
+    "--enable-projects --enable-rebase-merge --enable-secret-scanning --enable-secret-scanning-push-protection " +
+    "--enable-squash-merge --enable-wiki --template",
+};
+
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
 
@@ -209,6 +237,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
 
   const shorthands = SHORTHANDS[command.join(" ")] ?? COMMON_SHORTHANDS;
   const switches = SWITCHES[command.join(" ")] ?? "";
+  const longSwitches = LONG_SWITCHES[command.join(" ")]?.split(" ") ?? [];
   const passThrough = PASSTHROUGH_COMMANDS.test(command.join(" "));
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
@@ -235,7 +264,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       if (equals >= 0) {
         name = written = arg.slice(0, equals);
         start = equals + 1;
-      } else if (LONG_VALUE_FLAGS.has(arg) || Object.values(shorthands).includes(arg)) {
+      } else if (!longSwitches.includes(arg) && (LONG_VALUE_FLAGS.has(arg) || Object.values(shorthands).includes(arg))) {
         name = arg;
       }
     } else if (arg.startsWith("-") && arg.length > 1) {
@@ -252,7 +281,10 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       positionals.push(arg);
     }
     if (!name) {
-      afterUnknownFlag = arg.length > 1 && arg.startsWith("-") && !arg.includes("=");
+      const knownSwitch = arg.startsWith("--")
+        ? longSwitches.includes(arg)
+        : [...arg.slice(1)].every((letter) => switches.includes(letter));
+      afterUnknownFlag = !knownSwitch && arg.length > 1 && arg.startsWith("-") && !arg.includes("=");
       continue;
     }
 

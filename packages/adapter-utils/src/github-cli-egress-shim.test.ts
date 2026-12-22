@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   hasGitHubCliAttachment,
   hasGitHubCliStdinTextFile,
+  parseGitHubCliArgv,
   scrubGitHubCliInvocation,
   type GitHubCliScrubIo,
 } from "./github-cli-egress-shim.js";
@@ -61,12 +62,22 @@ describe("scrubGitHubCliInvocation", () => {
     ["repo", "edit", "o/r", "--remove-topic", "-d", "--description"],
     ["pr", "edit", "1", "--a-switch", "-b", "--", "--title"],
     ["pr", "review", "1", "--approve", "--body"],
+    ["repo", "edit", "o/r", "--template", "--description"],
   ])("scrubs the text after %s %s %s %s", (...flags) => {
     const argv = [...flags, `- ${redactable}`];
     const result = scrubGitHubCliInvocation(argv, makeIo());
 
     expect(result.redacted).toBe(true);
     expect(result.argv.join("\n")).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+  });
+
+  it.each([
+    ["pr", "review", "1", "--approve", "--body", "-Fixed the race"],
+    ["pr", "review", "1", "-a", "--body", "-Removed the lock"],
+    ["pr", "review", "1", "-ac", "--body", "-Fixed the race"],
+    ["pr", "comment", "1", "--edit-last", "--body", "-Removed the lock"],
+  ])("takes a value starting with - after a switch: %s %s %s %s", (...argv) => {
+    expect(parseGitHubCliArgv(argv).flags.map((flag) => [flag.name, flag.value])).toEqual([["--body", argv.at(-1)]]);
   });
 
   describe("pass-through", () => {
