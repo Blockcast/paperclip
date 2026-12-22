@@ -30,7 +30,17 @@ const repoRoot = path.resolve(testsDir, "../../../..");
 
 const hasPromtool = spawnSync("promtool", ["--version"], { stdio: "ignore" }).status === 0;
 
-test("the measured incident replay passes against the rendered rule (BLO-32638)", { skip: hasPromtool ? false : "promtool not installed" }, () => {
+const skip = hasPromtool ? false : "promtool not installed";
+
+test("the measured incident replay passes against the rendered rule (BLO-32638)", { skip }, () => {
+  replay("routine-fire-gap.promtool.yaml", "PaperclipRoutineFireGap");
+});
+
+test("the base-ref alert survives a scrape gap and a restart (BLO-64231)", { skip }, () => {
+  replay("base-ref-refresh.promtool.yaml", "PaperclipWorkspaceBaseRefRefreshFailing");
+});
+
+function replay(fixtureName, alertName) {
   const rendered = execFileSync(
     "helm",
     [
@@ -67,8 +77,8 @@ test("the measured incident replay passes against the rendered rule (BLO-32638)"
   // this rule produced four confident false results.
   assert.match(
     body,
-    /alert: PaperclipRoutineFireGap$/m,
-    "PaperclipRoutineFireGap is absent from the render; the replay below would pass vacuously",
+    new RegExp(`alert: ${alertName}$`, "m"),
+    `${alertName} is absent from the render; the replay below would pass vacuously`,
   );
 
   const tmp = mkdtempSync(path.join(os.tmpdir(), "routine-fire-gap-"));
@@ -79,8 +89,8 @@ test("the measured incident replay passes against the rendered rule (BLO-32638)"
     // names. It warns (`no file match pattern ...`) rather than failing when
     // it cannot find one, and then every alert expectation reports `got:[]` —
     // a mis-sited fixture looks exactly like a rule that never fires.
-    const fixture = path.join(tmp, "routine-fire-gap.promtool.yaml");
-    copyFileSync(path.join(testsDir, "routine-fire-gap.promtool.yaml"), fixture);
+    const fixture = path.join(tmp, fixtureName);
+    copyFileSync(path.join(testsDir, fixtureName), fixture);
     const result = spawnSync("promtool", ["test", "rules", fixture], {
       cwd: tmp,
       encoding: "utf8",
@@ -98,4 +108,4 @@ test("the measured incident replay passes against the rendered rule (BLO-32638)"
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-});
+}

@@ -20,6 +20,7 @@
  * @module server/services/metrics
  */
 
+import { randomUUID } from "node:crypto";
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "prom-client";
 // Value imports, deliberately: the zero-inits below need the actual member lists, and a
 // second copy of either here would be free to drift from the map that decides which kinds the
@@ -6800,7 +6801,7 @@ function ensureRegistry(): {
   recoveryHorizonExpiredCounter: Counter<"delivery">;
   recoveryActionAutoDischargedCounter: Counter<"kind">;
   workerTierProxyFailuresCounter: Counter<"reason" | "route" | "hop">;
-  baseRefRefreshFailuresCounter: Counter<"repo_root">;
+  baseRefRefreshFailuresCounter: Counter<"repo_root" | "process">;
   isolationReaperScannedCounter: Counter<"dry_run">;
   isolationReaperDeletedCounter: Counter<"dry_run">;
   isolationReaperSkippedLayoutCounter: Counter<"dry_run">;
@@ -10151,7 +10152,7 @@ function ensureRegistry(): {
       help:
         "Fetches of an execution workspace's remote base ref that failed, by clone path. "
         + "Workspaces are still prepared, from a base that may be stale (BLO-64231).",
-      labelNames: ["repo_root"],
+      labelNames: ["repo_root", "process"],
       registers: [registry],
     });
     // Process/runtime metrics make the scrape target carry meaningful data even
@@ -13802,13 +13803,16 @@ export function recordExecutionWorkspaceCollectorPass(
   }
 }
 
+// A restarted container keeps its pod labels; this keeps its counts in a new series.
+const PROCESS_SERIES_ID = randomUUID().slice(0, 8);
+
 /**
  * Count one failed base-ref fetch for a clone (BLO-64231). The series is born at
  * its first failure, so the alert must read new series raw, not via `increase()`.
  */
 export function recordBaseRefRefreshFailure(repoRoot: string): void {
   try {
-    ensureRegistry().baseRefRefreshFailuresCounter.inc({ repo_root: repoRoot });
+    ensureRegistry().baseRefRefreshFailuresCounter.inc({ repo_root: repoRoot, process: PROCESS_SERIES_ID });
   } catch (error) {
     logger.error({ err: error, repoRoot }, "failed to record base-ref refresh metric");
   }

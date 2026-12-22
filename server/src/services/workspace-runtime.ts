@@ -1452,16 +1452,27 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
     const message = error instanceof Error ? error.message : String(error);
     // A branch the remote does not have and we never tracked is a config fallback (BLO-48207).
     // A tracked one was deleted or renamed upstream, so the local ref is frozen.
-    const trackingRef = `refs/remotes/${remoteTracking.remote}/${remoteTracking.branch}`;
     if (
       countFailure
-      && (!gitErrorIncludes(error, "couldn't find remote ref") || await resolveBaseRefSha(repoRoot, trackingRef))
+      && (
+        !gitErrorIncludes(error, "couldn't find remote ref")
+        || await wasRemoteBranchTracked(repoRoot, remoteTracking.remote, remoteTracking.branch)
+      )
     ) {
-      // Label by owner clone: reuse and restore pass a linked worktree, which would split the count.
-      recordBaseRefRefreshFailure(await resolveGitOwnerRepoRoot(repoRoot).catch(() => repoRoot));
+      // Label by the owner clone's real path: a linked worktree or a symlink would split the count.
+      const ownerRoot = await resolveGitOwnerRepoRoot(repoRoot).catch(() => repoRoot);
+      recordBaseRefRefreshFailure(await fs.realpath(ownerRoot).catch(() => ownerRoot));
     }
     return [`Could not refresh base ref ${baseRef} before preparing the execution workspace: ${message}`];
   }
+}
+
+async function wasRemoteBranchTracked(repoRoot: string, remote: string, branch: string): Promise<boolean> {
+  if (await resolveBaseRefSha(repoRoot, `refs/remotes/${remote}/${branch}`)) return true;
+  // The upstream config of a local branch survives `git fetch --prune`.
+  // shortcut: a stale local branch with no upstream config is not counted; only the run warning shows it.
+  const read = (key: string) => runGit(["config", "--get", `branch.${branch}.${key}`], repoRoot).catch(() => null);
+  return await read("remote") === remote && await read("merge") === `refs/heads/${branch}`;
 }
 
 async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<string | null> {
@@ -3320,13 +3331,18 @@ export async function ensureGitWorktreeBranchCoherent(input: {
     if (!evidence.provenance.expectedBranchExists) {
       const remoteExpected = `origin/${expectedBranchName}`;
       const remoteSha = await resolveBaseRefSha(input.repoRoot, remoteExpected);
-      // Callers pass an already-resolved base; only the default-branch fallback is detected here (no fetch).
+      // Callers pass an already-resolved base; only the default-branch fallback is detected here.
       const configuredBaseRef = input.baseRef?.trim();
-      const baseRef = remoteSha
-        ? remoteExpected
-        : configuredBaseRef && configuredBaseRef !== "HEAD"
-          ? configuredBaseRef
-          : (await resolveAuthoritativeBaseRef(input.repoRoot, null)).baseRef;
+      let baseRef = remoteExpected;
+      if (!remoteSha) {
+        if (configuredBaseRef && configuredBaseRef !== "HEAD") {
+          baseRef = configuredBaseRef;
+        } else {
+          baseRef = (await resolveAuthoritativeBaseRef(input.repoRoot, null)).baseRef;
+          // Detection does not count its own fetches, and nothing refetches this ref (BLO-64231).
+          await refreshRemoteTrackingBaseRef(input.repoRoot, baseRef);
+        }
+      }
       const sha = remoteSha ?? await resolveBaseRefSha(input.repoRoot, baseRef);
       if (!sha) {
         evidence.safeRepair.reason =
@@ -6094,6 +6110,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       throw error;
     }
     const baseRef = input.workspace.baseRef ?? await detectDefaultBranch(repoRoot) ?? "HEAD";
+    // With no restoreBaseRef nothing above fetched, so this is the fetch that counts (BLO-64231).
+    if (!restoreBaseRef) restoreRefreshWarnings.push(...await refreshRemoteTrackingBaseRef(repoRoot, baseRef));
     const recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",

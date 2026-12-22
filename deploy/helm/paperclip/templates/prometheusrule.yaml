@@ -1499,17 +1499,16 @@ spec:
       rules:
         - alert: PaperclipWorkspaceBaseRefRefreshFailing
           # BLO-64231. A failed base-ref fetch does not fail the run: the worktree
-          # is cut from whatever the clone already has. One preparation counts
-          # once, so > 2 rides out one-off fetch errors (network, ref lock).
-          # Not increase(): it drops a new series' first value. max-min counts
-          # series older than 6h; newer (or short-lived pod) series count raw.
+          # is cut from whatever the clone already has. A preparation counts
+          # once, twice if it also tries the workspace ref, so > 2 rides out a
+          # single preparation's errors. Not increase(): it drops a new series'
+          # first value. Each process has its own series, so a series never
+          # resets: subtract its last value before the window, or read it raw
+          # if it is new.
           expr: |
             sum by (repo_root) (
-              (
-                max_over_time(paperclip_workspace_base_ref_refresh_failures_total[6h])
-                - (min_over_time(paperclip_workspace_base_ref_refresh_failures_total[6h])
-                   and paperclip_workspace_base_ref_refresh_failures_total offset 6h)
-              )
+              max_over_time(paperclip_workspace_base_ref_refresh_failures_total[6h])
+                - last_over_time(paperclip_workspace_base_ref_refresh_failures_total[1d] offset 6h)
               or max_over_time(paperclip_workspace_base_ref_refresh_failures_total[6h])
             ) > 2
           labels:
@@ -1517,7 +1516,7 @@ spec:
             service: paperclip
           annotations:
             summary: "Paperclip cannot refresh the base ref in {{`{{ $labels.repo_root }}`}}"
-            description: "git fetch of the base ref failed more than twice in 6h in clone {{`{{ $labels.repo_root }}`}} (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error (`--prune` drops a base branch deleted or renamed upstream); `git fsck` if it names a corrupt or empty object or ref."
+            description: "git fetch of the base ref failed more than twice in 6h in clone {{`{{ $labels.repo_root }}`}} (BLO-64231), so new worktrees there may be cut from a stale base. Run `git fetch --prune origin` in that clone and read the error; `git fsck` if it names a corrupt or empty object or ref. If it is \"couldn't find remote ref\", the base branch was deleted or renamed upstream: repoint the workspace base ref."
     - name: paperclip-external-runtime-reservation-stranded
       rules:
         - alert: PaperclipExternalRuntimeReservationStranded

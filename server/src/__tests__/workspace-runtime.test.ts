@@ -942,6 +942,62 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
+  it("still counts a deleted base branch after a prune, via the local branch's upstream (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    await runGit(remotePath, ["update-ref", "-d", "refs/heads/master"]);
+    await runGit(repoRoot, ["fetch", "--prune", "origin"]);
+
+    await realizeWorktreeForTest(repoRoot, "master");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
+  it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    const link = path.join(await makeTempDir("paperclip-worktree-link-"), "clone");
+    await fs.symlink(repoRoot, link);
+    await fs.rm(remotePath, { recursive: true, force: true });
+
+    await realizeWorktreeForTest(link, "origin/master");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
+  it("counts a failed fetch when a lost worktree is recreated from the detected branch (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, null);
+    await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
+    await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
+    await fs.rm(remotePath, { recursive: true, force: true });
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: {
+        baseCwd: repoRoot,
+        source: "task_session",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: null,
+      },
+      workspace: {
+        id: "execution-workspace-1",
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: workspace.cwd,
+        providerRef: workspace.cwd,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: null,
+        branchName: workspace.branchName,
+      },
+      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
   it("labels a failed fetch from a linked worktree with its owner clone (BLO-64231)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
@@ -8533,6 +8589,22 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     expect(restored?.branchName).toBe(expectedBranch);
     expect(restored?.warnings.join("\n")).toContain(`recreated from origin/${expectedBranch}`);
     await expect(readGit(worktreePath, ["rev-parse", "HEAD"])).resolves.toBe(pushedSha);
+  }, 20_000);
+
+  it("counts a failed fetch when the recorded branch is recreated from the detected branch (BLO-64231)", async () => {
+    const expectedBranch = "PAP-463-recorded-missing";
+    const actualBranch = "PAP-463-live";
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["branch", "-D", expectedBranch]);
+    await runGit(repoRoot, ["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    await runGit(repoRoot, ["remote", "add", "origin", path.join(repoRoot, "no-such-remote")]);
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-463", claimant: "none",
+    });
+
+    await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids });
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   }, 20_000);
 
   it("refuses and leaves the dirty tree untouched when the recorded branch and base ref are both missing", async () => {
