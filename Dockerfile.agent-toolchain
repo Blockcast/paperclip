@@ -276,9 +276,12 @@ RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/tmp/kubelogin-bin /usr/local/g
 # NodeUnstageVolume a whole node's blast radius. Originally pinned to the PVC's
 # v4.44.3 (inventoried 2026-10-28); bumped because that build is go1.22.5 and
 # carries stdlib CVE-2025-68121 (BLO-56939).
+# Bump the sha256 with the version (upstream: the release's `checksums` asset).
 ARG YQ_VERSION=v4.55.1
+ARG YQ_SHA256=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
 RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
        -o /usr/local/bin/yq \
+  && printf '%s  %s\n' "${YQ_SHA256}" /usr/local/bin/yq | sha256sum -c - \
   && chmod +x /usr/local/bin/yq \
   && yq --version | grep -Fq "${YQ_VERSION}"
 
