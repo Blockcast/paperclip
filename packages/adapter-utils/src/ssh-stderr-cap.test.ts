@@ -45,21 +45,27 @@ describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap
     await chmod(path.join(root, name), 0o755);
   }
 
-  async function errorLength(run: Promise<unknown>) {
+  // Overflow cuts back to half the cap, so a capped message lands between the two.
+  function expectCapped(message: string) {
+    expect(message.length).toBeGreaterThanOrEqual(CAP / 2);
+    expect(message.length).toBeLessThanOrEqual(CAP);
+  }
+
+  async function errorMessage(run: Promise<unknown>) {
     const error = await run.then(() => null, (reason: Error) => reason);
-    return error?.message.length;
+    return error?.message ?? "";
   }
 
   it("caps ssh stderr from the file transfer", async () => {
     await fakeBin("ssh", FLOOD);
     await fakeBin("tar", "cat >/dev/null");
-    expect(await errorLength(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }))).toBe(CAP);
+    expectCapped(await errorMessage(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })));
   });
 
   it("caps tar stderr", async () => {
     await fakeBin("ssh", "exit 0");
     await fakeBin("tar", `cat >/dev/null; ${FLOOD}`);
-    expect(await errorLength(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }))).toBe(CAP);
+    expectCapped(await errorMessage(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })));
   });
 
   it("keeps the first and last lines, and marks the cut", async () => {
@@ -72,7 +78,7 @@ printf ': Cannot open: File exists\\nfatal line' >&2; exit 1`,
     );
     const error = await syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }).catch((reason: Error) => reason);
     const message = (error as Error).message;
-    expect(message.length).toBe(CAP);
+    expectCapped(message);
     expect(message.startsWith("first line\n")).toBe(true);
     expect(message.endsWith("fatal line")).toBe(true);
     expect(message).toContain("[stderr truncated: middle omitted]");
@@ -89,11 +95,11 @@ printf ': Cannot open: File exists\\nfatal line' >&2; exit 1`,
 
   it("caps ssh stderr from the git history export", async () => {
     await initRepo();
-    expect(await errorLength(restoreWorkspaceFromSshExecution({ spec, localDir }))).toBe(CAP);
+    expectCapped(await errorMessage(restoreWorkspaceFromSshExecution({ spec, localDir })));
   });
 
   it("caps ssh stderr from the git history import", async () => {
     await initRepo();
-    expect(await errorLength(prepareWorkspaceForSshExecution({ spec, localDir }))).toBe(CAP);
+    expectCapped(await errorMessage(prepareWorkspaceForSshExecution({ spec, localDir })));
   });
 });
