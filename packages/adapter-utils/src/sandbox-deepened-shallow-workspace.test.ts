@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareSandboxManagedRuntime, type SandboxManagedRuntimeClient } from "./sandbox-managed-runtime.js";
 
 const execFile = promisify(execFileCallback);
@@ -31,6 +31,7 @@ describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox
   let root: string | undefined;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     // git may still be running background maintenance here after a fetch.
     if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -96,5 +97,18 @@ describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox
 
     expect(git(local, "log", "-1", "--pretty=%s")).toBe("merge upstream");
     expect(git(local, "log", "--pretty=%s")).toContain("local only");
+  });
+
+  it("does not blame shallow history for a bundle that fails for another reason", async () => {
+    const { remote, prepared } = await deepenedSandbox();
+    git(remote, "commit", "--allow-empty", "-m", "from sandbox");
+    const readRemote = client.readFile;
+    vi.spyOn(client, "readFile").mockImplementation(async (remotePath) =>
+      remotePath.endsWith("git-delta.bundle") ? Buffer.from("corrupt") : await readRemote(remotePath));
+
+    const error = await prepared.restoreWorkspace().then(() => "", String);
+
+    expect(error).toContain("git-delta.bundle");
+    expect(error).not.toContain("Shallow-boundary");
   });
 });
