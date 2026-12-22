@@ -259,8 +259,8 @@ export const EXPECTED_WRAPPER_CONFIG_FLAGS = new Map([
 ]);
 
 // The system scope, as `Dockerfile.runtime` writes it and as the built image
-// must carry it. Byte-exact: this is the whole file, and it is 77 bytes --
-// one section, one key -- which is both the declared surface and the
+// must carry it. Byte-exact: this is the whole file, and two sections,
+// one key each -- which is both the declared surface and the
 // wrong-machine detector for the image-level check. A CI runner's own
 // /etc/gitconfig does not look like this, so a check that accidentally read the
 // runner instead of the agent image fails here rather than passing forever.
@@ -273,7 +273,7 @@ export const EXPECTED_SYSTEM_GITCONFIG =
 export const EXPECTED_DOCKERFILE_GIT_CONFIG =
   "git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential' && git config --system core.fsync added,reference";
 
-// The single key that scope may define, in `git config --list` spelling.
+// The only two keys that scope may define, in `git config --list` spelling.
 export const EXPECTED_SYSTEM_CONFIG_ENTRIES = [
   "credential.https://github.com.helper=!/usr/bin/gh auth git-credential",
   "core.fsync=added,reference",

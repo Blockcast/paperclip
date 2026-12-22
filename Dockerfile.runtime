@@ -85,7 +85,7 @@ RUN mv /usr/bin/gh /usr/bin/gh.real \
 # /etc/gitconfig rather than ~/.gitconfig because each agent run gets a fresh
 # HOME, so a per-user config would not survive.
 #
-# GUARDED (PEN-4541). This line is the ONLY write to the agent image's system
+# GUARDED (PEN-4541). This RUN is the ONLY write to the agent image's system
 # git scope, and two checks hold it that way: assertion (a) in
 # deploy/helm/paperclip/tests/agent-egress-path.test.mjs asserts this exact
 # invocation is the only `git config` in the whole build chain, and assertion

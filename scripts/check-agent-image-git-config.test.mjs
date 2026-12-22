@@ -146,7 +146,7 @@ test("the image checker reds on an extra system-scope key the repo never declare
   });
   assert.equal(status, 1, out);
   assert.match(out, /is exactly the declared system scope/);
-  assert.match(out, /defines exactly one key/);
+  assert.match(out, /defines exactly the declared keys/);
 });
 
 test("the image checker reds when the shipped wrapper is not the repo's wrapper", () => {

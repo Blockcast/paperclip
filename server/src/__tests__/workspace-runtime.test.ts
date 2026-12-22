@@ -930,7 +930,58 @@ describe("realizeExecutionWorkspace", () => {
 
     await realizeWorktreeForTest(repoRoot, "local-only");
 
-    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(0);
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBeUndefined();
+  });
+
+  it("counts a tracked base branch that was deleted or renamed upstream (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    await runGit(remotePath, ["update-ref", "-d", "refs/heads/master"]);
+
+    await realizeWorktreeForTest(repoRoot, "origin/master");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
+  it("labels a failed fetch from a linked worktree with its owner clone (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+    await fs.rm(remotePath, { recursive: true, force: true });
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: {
+        baseCwd: workspace.cwd,
+        source: "task_session",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "origin/master",
+      },
+      workspace: {
+        id: "execution-workspace-1",
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: workspace.cwd,
+        providerRef: workspace.cwd,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "origin/master",
+        branchName: workspace.branchName,
+      },
+      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
+  });
+
+  it("counts one outage once when the base ref is detected (BLO-64231)", async () => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    await fs.rm(remotePath, { recursive: true, force: true });
+
+    await realizeWorktreeForTest(repoRoot, "HEAD");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
   it("defaults new git worktrees to freshly fetched origin/master", async () => {

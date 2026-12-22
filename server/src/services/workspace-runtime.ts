@@ -1430,7 +1430,8 @@ function parseRemoteTrackingRef(ref: string): { remote: string; branch: string }
   return { remote, branch };
 }
 
-async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string): Promise<string[]> {
+// `countFailure` is false for default-branch probes: the chosen ref is fetched again, so one outage counts once.
+async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, countFailure = true): Promise<string[]> {
   const remoteTracking = parseRemoteTrackingRef(baseRef);
   if (!remoteTracking) return [];
 
@@ -1439,7 +1440,6 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string): 
     .catch(() => false);
   if (!remoteExists) return [];
 
-  recordBaseRefRefreshFailure(repoRoot, 0);
   try {
     await runGit([
       "fetch",
@@ -1450,8 +1450,16 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string): 
     return [];
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    // A branch the remote does not have is a config fallback (BLO-48207), not a stale base.
-    if (!gitErrorIncludes(error, "couldn't find remote ref")) recordBaseRefRefreshFailure(repoRoot, 1);
+    // A branch the remote does not have and we never tracked is a config fallback (BLO-48207).
+    // A tracked one was deleted or renamed upstream, so the local ref is frozen.
+    const trackingRef = `refs/remotes/${remoteTracking.remote}/${remoteTracking.branch}`;
+    if (
+      countFailure
+      && (!gitErrorIncludes(error, "couldn't find remote ref") || await resolveBaseRefSha(repoRoot, trackingRef))
+    ) {
+      // Label by owner clone: reuse and restore pass a linked worktree, which would split the count.
+      recordBaseRefRefreshFailure(await resolveGitOwnerRepoRoot(repoRoot).catch(() => repoRoot));
+    }
     return [`Could not refresh base ref ${baseRef} before preparing the execution workspace: ${message}`];
   }
 }
@@ -4410,7 +4418,7 @@ async function ensureGitSubmodulesReady(input: {
 
 async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
   const originMasterRef = "origin/master";
-  await refreshRemoteTrackingBaseRef(repoRoot, originMasterRef);
+  await refreshRemoteTrackingBaseRef(repoRoot, originMasterRef, false);
   if (await resolveBaseRefSha(repoRoot, originMasterRef)) {
     return originMasterRef;
   }
@@ -4422,7 +4430,7 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
       repoRoot,
     );
     if (remoteHead) {
-      await refreshRemoteTrackingBaseRef(repoRoot, remoteHead);
+      await refreshRemoteTrackingBaseRef(repoRoot, remoteHead, false);
       if (await resolveBaseRefSha(repoRoot, remoteHead)) return remoteHead;
     }
   } catch {
@@ -4432,7 +4440,7 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
   // Fallback: check for common default branch names on the remote
   for (const candidate of ["origin/master", "origin/main", "main", "master"]) {
     try {
-      await refreshRemoteTrackingBaseRef(repoRoot, candidate);
+      await refreshRemoteTrackingBaseRef(repoRoot, candidate, false);
       await runGit(["rev-parse", "--verify", `${candidate}^{commit}`], repoRoot);
       return candidate;
     } catch {

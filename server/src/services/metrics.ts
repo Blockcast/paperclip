@@ -13803,12 +13803,12 @@ export function recordExecutionWorkspaceCollectorPass(
 }
 
 /**
- * Count failed base-ref fetches for one clone (BLO-64231). Pass 0 before the
- * fetch so the series exists and `increase()` sees the first failure.
+ * Count one failed base-ref fetch for a clone (BLO-64231). The series is born at
+ * its first failure, so the alert must read new series raw, not via `increase()`.
  */
-export function recordBaseRefRefreshFailure(repoRoot: string, count: 0 | 1): void {
+export function recordBaseRefRefreshFailure(repoRoot: string): void {
   try {
-    ensureRegistry().baseRefRefreshFailuresCounter.inc({ repo_root: repoRoot }, count);
+    ensureRegistry().baseRefRefreshFailuresCounter.inc({ repo_root: repoRoot });
   } catch (error) {
     logger.error({ err: error, repoRoot }, "failed to record base-ref refresh metric");
   }
