@@ -5520,15 +5520,22 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // on the reduced count or it fires.
     //
     // BLO-51422 CTO ruling (2026-12-09, option 1): a run superseded by a
-    // coalescing wake (`cancelled`, liveness null) carries no conduct
-    // either, so it leaves the all-`advanced` test too (superseded runs are
-    // unclassified: `livenessState` null). Any classified run, `blocked` and
-    // `failed` included, stays disqualifying. At least one run must still be `advanced`, so an
-    // all-cancelled sample does not suppress.
+    // coalescing wake carries no conduct either, so it leaves the
+    // all-`advanced` test too. At least one run must still be `advanced`, so
+    // an all-cancelled sample does not suppress.
+    //
+    // BLO-61946: liveness null alone only means "not yet classified", which an
+    // operator or watchdog kill of a running run also writes. Supersedes are
+    // cancelled before they start; `external_wait_yield` is the agent parking
+    // itself. Every other cancelled run stays disqualifying.
     const turnExecutingRuns = latestRuns.filter(
       (run) =>
         !isZeroTurnRun(run) &&
-        !(run.status === "cancelled" && run.livenessState == null),
+        !(
+          run.status === "cancelled" &&
+          run.livenessState == null &&
+          (!run.startedAt || run.errorCode === "external_wait_yield")
+        ),
     );
     const progressBurst =
       isProgressPullRequest(latestPullRequest) &&
