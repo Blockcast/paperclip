@@ -1302,9 +1302,6 @@ async function importGitWorkspaceToSsh(input: {
       'trap \'rm -f "$tmp_bundle"\' EXIT',
       'cat > "$tmp_bundle"',
       `if [ ! -d ${shellQuote(path.posix.join(input.remoteDir, ".git"))} ]; then git init ${shellQuote(input.remoteDir)} >/dev/null; fi`,
-      ...(shallow
-        ? [`printf %s ${shellQuote(shallow)} > ${shellQuote(path.posix.join(input.remoteDir, ".git", "shallow"))}`]
-        : []),
       `git -C ${shellQuote(input.remoteDir)} fetch --force "$tmp_bundle" '${tempRef}:${tempRef}' >/dev/null`,
       input.snapshot.branchName
         ? `git -C ${shellQuote(input.remoteDir)} checkout --force -B ${shellQuote(input.snapshot.branchName)} ${shellQuote(input.snapshot.headCommit)} >/dev/null`
@@ -1329,6 +1326,14 @@ async function importGitWorkspaceToSsh(input: {
       : null;
 
     try {
+      if (shallow) {
+        // Over stdin: inside the script it is one argv string, which Linux caps at 128 KiB.
+        await runSshCommand(
+          input.spec,
+          `{ [ -d ${shellQuote(path.posix.join(input.remoteDir, ".git"))} ] || git init ${shellQuote(input.remoteDir)} >/dev/null; } && cat > ${shellQuote(path.posix.join(input.remoteDir, ".git", "shallow"))}`,
+          { stdin: shallow, timeoutMs: 60_000 },
+        );
+      }
       await streamLocalFileToSsh({
         spec: input.spec,
         localFile: bundlePath,
