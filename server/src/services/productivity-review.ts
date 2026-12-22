@@ -2593,6 +2593,15 @@ const notPreDispatchCancelledSql = or(
   notInArray(heartbeatRuns.errorCode, PRE_DISPATCH_CANCELLED_RUN_ERROR_CODES),
 );
 
+// Cancels that carry no conduct even with `startedAt` set: the claim stamps it
+// before its last gates, and `external_wait_yield` is the agent parking itself.
+const NO_CONDUCT_CANCELLED_RUN_ERROR_CODES = new Set([
+  "routine_execution_duplicate_suppressed",
+  "issue_execution_lock_not_acquired",
+  "agent_not_invokable",
+  "external_wait_yield",
+]);
+
 // True when no adapter container was ever created for this run, so nothing
 // capable of writing a comment ever existed (BLO-23096: `preferred_workspace_
 // unrealizable` / `adapter_failed` pre-adapter setup failures, observed at
@@ -5525,16 +5534,16 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // an all-cancelled sample does not suppress.
     //
     // BLO-61946: liveness null alone only means "not yet classified", which an
-    // operator or watchdog kill of a running run also writes. Supersedes are
-    // cancelled before they start; `external_wait_yield` is the agent parking
-    // itself. Every other cancelled run stays disqualifying.
+    // operator or watchdog kill of a running run also writes. So a cancelled run
+    // is exempt only if it never started or its code is in
+    // `NO_CONDUCT_CANCELLED_RUN_ERROR_CODES`.
     const turnExecutingRuns = latestRuns.filter(
       (run) =>
         !isZeroTurnRun(run) &&
         !(
           run.status === "cancelled" &&
           run.livenessState == null &&
-          (!run.startedAt || run.errorCode === "external_wait_yield")
+          (!run.startedAt || NO_CONDUCT_CANCELLED_RUN_ERROR_CODES.has(run.errorCode ?? ""))
         ),
     );
     const progressBurst =
