@@ -91,7 +91,7 @@ export function stripSharedHomeEnv(env: Record<string, string>): void {
 
 // Bash, not sh: the file may define functions with names POSIX sh rejects.
 const SOURCE_HOST_PENSTOCK_ENV =
-  'f="$HOME/.config/penstock/env"; if [ -f "$f" ]; then . "$f" >/dev/null 2>&1; fi; exec "$0" "$@"';
+  'f="$HOME/.config/penstock/env"; if [ -f "$f" ]; then set -a; . "$f" >/dev/null 2>&1; set +a; fi; exec "$0" "$@"';
 
 /**
  * Loads the host user's Penstock env on the host, right before Codex, so their
