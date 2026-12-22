@@ -3716,6 +3716,39 @@ async function resolveAuthoritativeBaseRef(
   return { baseRef: configured, warnings, refreshed: false };
 }
 
+// The project-wide ref first, then the workspace's own: one project can hold several repos with
+// different default branches (hindsight is `main`, paperclip is `master`), so a project ref that
+// does not exist in this repo must not fail every run (BLO-48207).
+async function resolveConfiguredBaseRef(
+  repoRoot: string,
+  configuredBaseRef: string | null,
+  workspaceRepoRef: string | null,
+  alreadyRefreshed: string | null = null,
+): Promise<{ baseRef: string; warnings: string[]; sha: string | null }> {
+  const resolveBase = async (ref: string | null) => {
+    const resolved = await resolveAuthoritativeBaseRef(repoRoot, ref);
+    const warnings = [
+      ...resolved.warnings,
+      ...(resolved.refreshed || resolved.baseRef === alreadyRefreshed
+        ? []
+        : await refreshRemoteTrackingBaseRef(repoRoot, resolved.baseRef)),
+    ];
+    return { baseRef: resolved.baseRef, warnings, sha: await resolveBaseRefSha(repoRoot, resolved.baseRef) };
+  };
+  const primary = await resolveBase(configuredBaseRef);
+  if (primary.sha || !workspaceRepoRef || workspaceRepoRef === configuredBaseRef) return primary;
+  const fallback = await resolveBase(workspaceRepoRef);
+  if (!fallback.sha) return primary;
+  return {
+    ...fallback,
+    warnings: [
+      ...primary.warnings,
+      ...fallback.warnings,
+      `Configured base ref "${primary.baseRef}" does not resolve in ${repoRoot}; using the workspace ref "${fallback.baseRef}" instead.`,
+    ],
+  };
+}
+
 // Auto-refresh a reused worktree to the latest base only when it is provably
 // unstarted: no task commits past the base and a clean tree (including untracked
 // files). This pulls an idle worktree forward to the freshest `origin/master`
@@ -5590,32 +5623,11 @@ export async function realizeExecutionWorkspace(input: {
   const configuredBaseRef = typeof rawStrategy.baseRef === "string" && rawStrategy.baseRef.length > 0
     ? rawStrategy.baseRef
     : input.base.repoRef ?? null;
-  const resolveBase = async (ref: string | null) => {
-    const resolved = await resolveAuthoritativeBaseRef(repoRoot, ref);
-    const warnings = [
-      ...resolved.warnings,
-      ...(resolved.refreshed ? [] : await refreshRemoteTrackingBaseRef(repoRoot, resolved.baseRef)),
-    ];
-    return { baseRef: resolved.baseRef, warnings, sha: await resolveBaseRefSha(repoRoot, resolved.baseRef) };
-  };
-  let { baseRef, warnings: baseRefreshWarnings, sha: currentBaseRefSha } = await resolveBase(configuredBaseRef);
-  // BLO-48207: `workspaceStrategy.baseRef` is project-wide, but a project can hold
-  // several repos with different default branches (hindsight is `main`, paperclip
-  // is `master`). When the project ref does not exist in this repo, base the
-  // worktree on the workspace's own ref instead of failing every run.
-  const workspaceRepoRef = input.base.repoRef?.trim() || null;
-  if (!currentBaseRefSha && workspaceRepoRef && workspaceRepoRef !== configuredBaseRef) {
-    const fallback = await resolveBase(workspaceRepoRef);
-    if (fallback.sha) {
-      baseRefreshWarnings = [
-        ...baseRefreshWarnings,
-        ...fallback.warnings,
-        `Configured base ref "${baseRef}" does not resolve in ${repoRoot}; using the workspace ref "${fallback.baseRef}" instead.`,
-      ];
-      baseRef = fallback.baseRef;
-      currentBaseRefSha = fallback.sha;
-    }
-  }
+  const { baseRef, warnings: baseRefreshWarnings, sha: currentBaseRefSha } = await resolveConfiguredBaseRef(
+    repoRoot,
+    configuredBaseRef,
+    input.base.repoRef?.trim() || null,
+  );
 
   await fs.mkdir(worktreeParentDir, { recursive: true });
 
@@ -5890,8 +5902,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
+  // The strategy's `baseRef`, read only when the branch is recreated and no base was recorded.
+  strategyBaseRef?: string | null;
   // Called before the branch is recreated: after any later throw, a retry reuses the worktree and never re-detects.
-  onRecordedHeadRedetected?: (baseRef: string) => Promise<unknown>;
+  onBaseRefRedetected?: (baseRef: string, previousBaseRef: string | null) => Promise<unknown>;
 }): Promise<RealizedExecutionWorkspace | null> {
   const cwd = asString(input.workspace.cwd ?? input.workspace.providerRef, "").trim();
   if (!cwd) return null;
@@ -6115,7 +6129,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
 
   let created = false;
   let recreatedBaseRefSha: string | null = null;
-  // Set when no usable base was recorded: the ref the branch was actually cut from.
+  // Set when no usable base was recorded: the ref to record from now on.
   let redetectedBaseRef: string | null = null;
   try {
     await recordGitOperation(input.recorder, {
@@ -6144,21 +6158,35 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     }
     let baseRef = input.workspace.baseRef;
     if (!baseRef || baseRef === "HEAD") {
-      // As for a fresh worktree: the workspace's ref, and detection when that is unset or `HEAD`.
-      let resolved = await resolveAuthoritativeBaseRef(repoRoot, baseRef ?? input.base.repoRef);
+      // A recorded `HEAD` means "detect", as on reuse. An unset base is chosen as for a fresh worktree.
+      const workspaceRef = baseRef ? null : input.base.repoRef?.trim() || null;
+      const configured = baseRef ?? (input.strategyBaseRef || workspaceRef);
+      let resolved = await resolveConfiguredBaseRef(repoRoot, configured, workspaceRef, restoreBaseRef);
       restoreRefreshWarnings.push(...resolved.warnings);
-      if (!await resolveBaseRefSha(repoRoot, resolved.baseRef)) {
-        const missingRef = resolved.baseRef;
-        resolved = await resolveAuthoritativeBaseRef(repoRoot, null);
-        restoreRefreshWarnings.push(
-          ...resolved.warnings,
-          `Base ref "${missingRef}" does not resolve in ${repoRoot}; recreating from "${resolved.baseRef}" instead.`,
-        );
+      let record = resolved.baseRef;
+      const wanted = workspaceRef ?? configured;
+      if (!resolved.sha && wanted) {
+        // Unlike a fresh worktree, a restore does not fail here: try origin's branch, then detect.
+        if (!wanted.startsWith("origin/")) {
+          resolved = await resolveConfiguredBaseRef(repoRoot, `origin/${wanted}`, null);
+          restoreRefreshWarnings.push(...resolved.warnings);
+          record = resolved.baseRef;
+        }
+        if (!resolved.sha) {
+          resolved = await resolveConfiguredBaseRef(repoRoot, null, null);
+          restoreRefreshWarnings.push(
+            ...resolved.warnings,
+            `Base ref "${wanted}" does not resolve in ${repoRoot}; recreating from "${resolved.baseRef}" instead.`,
+          );
+          // Keep the configured ref recorded, so a later fetch can still find it.
+          record = wanted;
+        }
       }
-      baseRef = redetectedBaseRef = resolved.baseRef;
-    }
-    if (input.workspace.baseRef === "HEAD" && baseRef !== "HEAD") {
-      await input.onRecordedHeadRedetected?.(baseRef);
+      baseRef = resolved.baseRef;
+      redetectedBaseRef = record;
+      if (record !== input.workspace.baseRef) {
+        await input.onBaseRefRedetected?.(record, input.workspace.baseRef ?? null);
+      }
     }
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {
