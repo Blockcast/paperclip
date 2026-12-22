@@ -1436,7 +1436,8 @@ async function exportGitWorkspaceFromSsh(input: {
         if (recovery?.found === false) throw retryError;
         const label = recovery ? "Shallow-boundary recovery failed" : "Reading remote shallow boundaries failed";
         const cause = recovery?.fetchError ?? retryError;
-        throw new Error(`${String(bundleError)}\n${label}: ${String(cause)}`, { cause });
+        const retry = recovery?.fetchError ? `\nRetried bundle fetch failed: ${String(retryError)}` : "";
+        throw new Error(`${String(bundleError)}\n${label}: ${String(cause)}${retry}`, { cause });
       }
     });
     if (input.resetLocalWorkspace !== false) {
