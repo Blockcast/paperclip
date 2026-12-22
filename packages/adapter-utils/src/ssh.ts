@@ -1418,9 +1418,29 @@ async function exportGitWorkspaceFromSsh(input: {
       throw error;
     }
 
-    await runLocalGit(input.localDir, ["fetch", "--force", bundlePath, `refs/paperclip/ssh-sync/export:${importedRef}`], {
-      timeout: 60_000,
-      maxBuffer: 1024 * 1024,
+    const fetchBundle = () =>
+      runLocalGit(input.localDir, ["fetch", "--force", bundlePath, `refs/paperclip/ssh-sync/export:${importedRef}`], {
+        timeout: 60_000,
+        maxBuffer: 1024 * 1024,
+      });
+    await fetchBundle().catch(async () => {
+      // A `fetch --depth` on the remote during the run leaves parents out of the
+      // bundle and only the upstream has them, so fetch the boundaries (BLO-64407).
+      const shallow = await runSshScript(
+        input.spec,
+        `cat ${shellQuote(path.posix.join(input.remoteDir, ".git", "shallow"))} 2>/dev/null || true`,
+        { timeoutMs: 30_000, maxBuffer: 1024 * 1024 },
+      );
+      // Object ids only: this is remote content headed for a local git argv.
+      for (const sha of shallow.stdout.split("\n").filter((line) => /^[0-9a-f]{40,64}$/.test(line))) {
+        // No `cat-file` pre-check: the failed fetch already stored the boundary commit, without parents.
+        // shortcut: only `origin` is tried; a boundary fetched from elsewhere still fails below.
+        await runLocalGit(input.localDir, ["fetch", "--no-tags", "origin", sha], {
+          timeout: 60_000,
+          maxBuffer: 1024 * 1024,
+        }).catch(() => undefined);
+      }
+      await fetchBundle();
     });
     if (input.resetLocalWorkspace !== false) {
       await runLocalGit(input.localDir, ["reset", "--hard", importedRef], {
