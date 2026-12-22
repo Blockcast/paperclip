@@ -1430,15 +1430,18 @@ function parseRemoteTrackingRef(ref: string): { remote: string; branch: string }
   return { remote, branch };
 }
 
+async function countBaseRefRefreshFailure(repoRoot: string): Promise<void> {
+  // Label by the owner clone's real path: a linked worktree or a symlink would split the count.
+  const ownerRoot = await resolveGitOwnerRepoRoot(repoRoot).catch(() => repoRoot);
+  recordBaseRefRefreshFailure(await fs.realpath(ownerRoot).catch(() => ownerRoot));
+}
+
 // `countFailure` is false for default-branch probes: the chosen ref is fetched again, so one outage counts once.
 async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, countFailure = true): Promise<string[]> {
   const remoteTracking = parseRemoteTrackingRef(baseRef);
   if (!remoteTracking) return [];
 
-  const remoteExists = await runGit(["remote", "get-url", remoteTracking.remote], repoRoot)
-    .then(() => true)
-    .catch(() => false);
-  if (!remoteExists) return [];
+  if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
 
   try {
     await runGit([
@@ -1459,9 +1462,7 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
         || await wasRemoteBranchTracked(repoRoot, remoteTracking.remote, remoteTracking.branch)
       )
     ) {
-      // Label by the owner clone's real path: a linked worktree or a symlink would split the count.
-      const ownerRoot = await resolveGitOwnerRepoRoot(repoRoot).catch(() => repoRoot);
-      recordBaseRefRefreshFailure(await fs.realpath(ownerRoot).catch(() => ownerRoot));
+      await countBaseRefRefreshFailure(repoRoot);
     }
     return [`Could not refresh base ref ${baseRef} before preparing the execution workspace: ${message}`];
   }
@@ -3666,6 +3667,14 @@ function originRefOfDetected(detected: string): string {
   return detected === "HEAD" || parseRemoteTrackingRef(detected) ? detected : `origin/${detected}`;
 }
 
+// `HEAD` here means detection found no default branch of origin, and nothing fetches it (BLO-64339).
+async function refreshDetectedBaseRef(repoRoot: string, detected: string): Promise<string[]> {
+  if (detected !== "HEAD") return refreshRemoteTrackingBaseRef(repoRoot, originRefOfDetected(detected));
+  if (!await remoteExists(repoRoot, "origin")) return [];
+  await countBaseRefRefreshFailure(repoRoot);
+  return ["Could not refresh base ref HEAD before preparing the execution workspace: no default branch of origin was found, so the base is this clone's HEAD, which is never fetched."];
+}
+
 // Resolve the authoritative base ref for a fresh worktree. A configured local
 // branch is mapped to its `origin/<branch>` counterpart so unpushed local
 // divergence never leaks into the task branch; remote-tracking refs, SHAs, and
@@ -3680,7 +3689,7 @@ async function resolveAuthoritativeBaseRef(
   if (!configured || configured === "HEAD") {
     const detected = (await detectDefaultBranch(repoRoot)) ?? "HEAD";
     // Detection does not count its own fetches, so this is the one that counts (BLO-64231).
-    warnings.push(...await refreshRemoteTrackingBaseRef(repoRoot, originRefOfDetected(detected)));
+    warnings.push(...await refreshDetectedBaseRef(repoRoot, detected));
     return { baseRef: detected, warnings, refreshed: true };
   }
 
@@ -6085,6 +6094,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   const restoreCurrentBaseRefSha = restoreBaseRef ? await resolveBaseRefSha(repoRoot, restoreBaseRef) : null;
 
   let created = false;
+  let recreatedBaseRefSha: string | null = null;
   try {
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -6110,13 +6120,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     ) {
       throw error;
     }
-    const baseRef = input.workspace.baseRef ?? await detectDefaultBranch(repoRoot) ?? "HEAD";
+    // A recorded `HEAD` means "detect", as it does for a fresh worktree.
+    const recordedBaseRef = input.workspace.baseRef === "HEAD" ? null : input.workspace.baseRef;
+    const baseRef = recordedBaseRef ?? await detectDefaultBranch(repoRoot) ?? "HEAD";
     // Fetch a detected ref with counting on, unless the restore fetch above already covered it (BLO-64231).
-    const refetchRef = input.workspace.baseRef ? baseRef : originRefOfDetected(baseRef);
-    if (refetchRef !== restoreBaseRef) {
-      restoreRefreshWarnings.push(...await refreshRemoteTrackingBaseRef(repoRoot, refetchRef));
+    if (!recordedBaseRef && (baseRef === "HEAD" || originRefOfDetected(baseRef) !== restoreBaseRef)) {
+      restoreRefreshWarnings.push(...await refreshDetectedBaseRef(repoRoot, baseRef));
     }
-    const recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
+    recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
       args: ["worktree", "add", "-b", branchName, worktreePath, baseRef],
@@ -6182,10 +6193,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       ...identityWarnings,
     ],
     created,
-    baseRefSha:
-      recordedBaseRefSha
-      ?? (created ? restoreCurrentBaseRefSha : baseDrift.branchBaseRefSha)
-      ?? baseDrift.currentBaseRefSha,
+    // A recreated branch starts at the ref it was just cut from, not at the recorded SHA or `repoRef`.
+    baseRefSha: created
+      ? recreatedBaseRefSha
+      : recordedBaseRefSha ?? baseDrift.branchBaseRefSha ?? baseDrift.currentBaseRefSha,
   };
 }
 
