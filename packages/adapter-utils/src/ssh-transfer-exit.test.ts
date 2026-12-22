@@ -4,7 +4,12 @@ import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { restoreWorkspaceFromSshExecution, syncDirectoryFromSsh, syncDirectoryToSsh } from "./ssh.js";
+import {
+  restoreWorkspaceFromSshExecution,
+  runSshCommand,
+  syncDirectoryFromSsh,
+  syncDirectoryToSsh,
+} from "./ssh.js";
 
 // A fake `ssh` on PATH that dies mid-transfer; no sshd needed (BLO-58597).
 describe.skipIf(process.platform === "win32")("ssh directory sync when one side dies", () => {
@@ -95,5 +100,26 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
     await fakeBin("ssh", `tar -C '${path.join(root, "remote")}' -cf - .; kill -9 $$`);
     await expect(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })).rejects.toThrow(/code -1/);
     expect(await readdir(localDir)).toEqual(["big.bin"]);
+  });
+
+  // "é" is the two bytes C3 A9; the sleep makes them arrive as separate chunks.
+  const splitChar = "printf '\\303' >&2; sleep 0.3; printf '\\251' >&2";
+  const drain = "cat >/dev/null";
+
+  it.each([
+    ["upload, from ssh", `${drain}; ${splitChar}; exit 3`, undefined, () => syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })],
+    ["upload, from tar", drain, `${splitChar}; exit 2`, () => syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })],
+    ["restore, from ssh", `${splitChar}; exit 3`, drain, () => syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })],
+    ["restore, from tar", "printf x", `${drain}; ${splitChar}; exit 2`, () => syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })],
+    ["command with stdin", `${drain}; ${splitChar}; exit 3`, undefined, () => runSshCommand(spec, "true", { stdin: "x" })],
+  ])("keeps a multibyte character split across stderr chunks (%s)", async (_name, ssh, tar, run) => {
+    await fakeBin("ssh", ssh);
+    if (tar) await fakeBin("tar", tar);
+    const error = await run().then(
+      () => null,
+      (e: Error & { stderr?: string }) => e,
+    );
+    expect(`${error?.message}${error?.stderr ?? ""}`).toContain("é");
+    expect(`${error?.message}${error?.stderr ?? ""}`).not.toContain("\uFFFD");
   });
 });
