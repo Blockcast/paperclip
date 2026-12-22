@@ -338,7 +338,8 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               projectId: existing.projectId,
               workspaceId: existing.projectWorkspaceId,
               repoUrl: existing.repoUrl,
-              repoRef: existing.baseRef,
+              // With no recorded base, a recreated worktree is cut from the project workspace's ref, as in a heartbeat.
+              repoRef: existing.baseRef ?? projectWorkspace?.repoRef ?? null,
             },
             workspace: {
               mode: existing.mode,

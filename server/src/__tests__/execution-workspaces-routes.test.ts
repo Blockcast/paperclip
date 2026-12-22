@@ -52,14 +52,14 @@ function createApp(actor: Record<string, unknown> = {
   companyIds: ["company-1"],
   source: "session",
   isInstanceAdmin: false,
-}) {
+}, db: object = {}) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     (req as any).actor = actor;
     next();
   });
-  app.use("/api", executionWorkspaceRoutes({} as any));
+  app.use("/api", executionWorkspaceRoutes(db as any));
   app.use(errorHandler);
   return app;
 }
@@ -480,5 +480,34 @@ describe.sequential("execution workspace routes", () => {
     expect(
       mockLogActivity.mock.calls.filter((call: unknown[]) => (call[1] as { action: string }).action === "execution_workspace.updated"),
     ).toHaveLength(stillHead ? 1 : 0);
+  });
+
+  it("restores a workspace with no recorded base from the project workspace's ref (BLO-64470)", async () => {
+    mockExecutionWorkspaceService.getById.mockResolvedValue({
+      id: "workspace-1",
+      companyId: "company-1",
+      name: "Alpha",
+      mode: "isolated_workspace",
+      status: "active",
+      cwd: "/tmp/workspace-1",
+      projectWorkspaceId: "project-workspace-1",
+      baseRef: null,
+      config: { workspaceRuntime: { commands: [{ id: "build", name: "build", kind: "job", command: "true" }] } },
+    });
+    mockWorkspaceOperationService.createRecorder.mockReturnValue({
+      recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
+    });
+    mockEnsureWorkspace.mockResolvedValue(null);
+    const db = {
+      select: () => ({ from: () => ({ where: async () => [{ cwd: "/tmp/repo", repoRef: "origin/release" }] }) }),
+    };
+
+    await request(createApp(undefined, db))
+      .post("/api/execution-workspaces/workspace-1/runtime-commands/run")
+      .send({ workspaceCommandId: "build" });
+
+    expect(mockEnsureWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ base: expect.objectContaining({ repoRef: "origin/release" }) }),
+    );
   });
 });
