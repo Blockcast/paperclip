@@ -302,6 +302,68 @@ describe("sandbox managed runtime", () => {
     ))).toBe(true);
   }, 60_000);
 
+  it.each([
+    ["amended", false],
+    ["amended and pruned", true],
+  ])("restores uncommitted sandbox changes when the host has %s the base commit", async (_, prune) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-lost-base-"));
+    cleanupDirs.push(rootDir);
+    const localWorkspaceDir = path.join(rootDir, "local-workspace");
+    const remoteWorkspaceDir = path.join(rootDir, "remote-workspace");
+    await mkdir(localWorkspaceDir, { recursive: true });
+    await git(localWorkspaceDir, ["init", "-b", "main"]);
+    await git(localWorkspaceDir, ["config", "user.name", "Paperclip Test"]);
+    await git(localWorkspaceDir, ["config", "user.email", "test@paperclip.dev"]);
+    await git(localWorkspaceDir, ["commit", "--allow-empty", "-m", "root"]);
+    await writeFile(path.join(localWorkspaceDir, "tracked.txt"), "base\n", "utf8");
+    await git(localWorkspaceDir, ["add", "tracked.txt"]);
+    await git(localWorkspaceDir, ["commit", "-m", "base"]);
+    const base = await git(localWorkspaceDir, ["rev-parse", "HEAD"]);
+
+    const prepared = await prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: remoteWorkspaceDir,
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client: {
+        makeDir: async (remotePath) => {
+          await mkdir(remotePath, { recursive: true });
+        },
+        writeFile: async (remotePath, bytes) => {
+          await writeFile(remotePath, Buffer.from(bytes));
+        },
+        readFile: async (remotePath) => await readFile(remotePath),
+        listFiles: async () => [],
+        remove: async (remotePath) => {
+          await rm(remotePath, { recursive: true, force: true });
+        },
+        run: async (command) => {
+          await execFile("sh", ["-c", command]);
+        },
+      },
+      workspaceLocalDir: localWorkspaceDir,
+    });
+    await writeFile(path.join(remoteWorkspaceDir, "tracked.txt"), "from sandbox\n", "utf8");
+    await git(localWorkspaceDir, ["commit", "--amend", "-m", "rewritten"]);
+    const hostHead = await git(localWorkspaceDir, ["rev-parse", "HEAD"]);
+    expect(hostHead).not.toBe(base);
+    if (prune) {
+      await git(localWorkspaceDir, ["reflog", "expire", "--expire=now", "--all"]);
+      await git(localWorkspaceDir, ["gc", "--prune=now", "--quiet"]);
+      await expect(git(localWorkspaceDir, ["cat-file", "-e", base])).rejects.toThrow();
+    }
+
+    await prepared.restoreWorkspace();
+
+    await expect(readFile(path.join(localWorkspaceDir, "tracked.txt"), "utf8")).resolves.toBe("from sandbox\n");
+    expect(await git(localWorkspaceDir, ["rev-parse", "HEAD"])).toBe(hostHead);
+  });
+
   it("repairs stale host index deletions when the sandbox restores a clean git worktree", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-clean-restore-"));
     cleanupDirs.push(rootDir);

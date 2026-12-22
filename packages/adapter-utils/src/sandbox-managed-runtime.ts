@@ -746,7 +746,8 @@ export async function prepareSandboxManagedRuntime(input: {
             archivePath: localArchivePath,
             localDir: extractedDir,
           });
-          const gitHeadToIntegrate = importedHead;
+          // No sandbox commits: merging the base back would undo the host's own changes, and fails if it pruned it.
+          const gitHeadToIntegrate = importedHead === gitSnapshot?.headCommit ? null : importedHead;
           await mergeDirectoryWithBaseline({
             baseline: baselineSnapshot,
             sourceDir: extractedDir,
