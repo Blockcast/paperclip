@@ -129,7 +129,7 @@ unguarded git **can authenticate** — and it does so *by itself*, with no crede
 the caller at all. Measured today:
 
 - The agent image's **system** git scope carries a credential helper for github.com.
-  `Dockerfile.runtime:98-99` writes, as the only `git config --system` in the whole build chain:
+  `Dockerfile.runtime:101-102` (`!/usr/bin/gh auth git-credential`) writes, in the only `RUN` in the whole build chain that calls `git config --system`:
 
   ```
   git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential'
@@ -231,7 +231,7 @@ The boundary must therefore hold the credential and **perform the publish itself
   `~/.config/gh/hosts.yml` — the unmaintained state BLO-13241 wrapped `gh` to stop using in the
   first place. Either one re-authenticates the unguarded binary with the mount already gone.
   Prefer removing the helper from the image's system scope outright; if it stays (the wrapped
-  doors still need it), D1 must assert it yields no credential. Note `Dockerfile.runtime:98`
+  doors still need it), D1 must assert it yields no credential. Note `Dockerfile.runtime:101`
   (`credential.https://github.com.helper`) is
   guarded by two equality checks (`scripts/check-agent-image-git-config.mjs` and assertion (a) in
   `agent-egress-path.test.mjs`) whose expectations live in `scripts/git-config-surface.mjs` —
@@ -976,7 +976,7 @@ Four things a reader should not infer from that paragraph:
    (`Dockerfile:709` (`/usr/local/libexec/paperclip/bin/`)) and is reached through `PATH`
    — which is precisely what
    bypass 4 sidesteps. The system helper is `!/usr/bin/gh auth git-credential`
-   (`Dockerfile.runtime:99` (`!/usr/bin/gh auth git-credential`)), an **absolute** path,
+   (`Dockerfile.runtime:102` (`!/usr/bin/gh auth git-credential`)), an **absolute** path,
    so `PATH` is not consulted
    and no egress wrapper is involved; and the broker is never asked, because
    nothing on this path speaks to it. Pointing an assertion at the documented
