@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -31,6 +31,9 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     git(source, "commit", "--allow-empty", "-m", "one");
     git(source, "commit", "--allow-empty", "-m", "two");
     git(root, "clone", "--depth=1", pathToFileURL(source).href, local);
+    // Push the shallow list past Linux's 128 KiB single-argument limit.
+    const padding = Array.from({ length: 4000 }, (_, i) => `${(i + 1).toString(16).padStart(40, "0")}\n`);
+    await appendFile(path.join(local, ".git", "shallow"), padding.join(""));
 
     await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
     await chmod(path.join(root, "ssh"), 0o755);
