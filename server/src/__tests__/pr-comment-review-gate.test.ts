@@ -4227,3 +4227,27 @@ describe("PEN-4431 — what may CREDIT a head", () => {
     expect(withSelfLedger.outcome).not.toBe("clean");
   });
 });
+
+describe("approvals dismissed by the stale-approval sweep (BLO-64489)", () => {
+  const finding = allyComment(blockingReview(OLD_HEAD), "2026-08-04T20:09:19Z");
+  const dismissed = (body: string) => ({
+    ...allyComment(body, "2026-08-04T21:09:19Z"),
+    sweepDismissed: true as const,
+  });
+  const evaluate = (headSha: string, ...comments: Parameters<typeof evaluateCommentReviewGate>[0]["comments"]) =>
+    evaluateCommentReviewGate({ comments, headSha, prAuthorLogin: DISTINCT_PR_AUTHOR, prAuthorLane: null });
+
+  it.each([
+    ["a ledger retirement", dispositioningReview(INTERMEDIATE_HEAD, OLD_HEAD, "fixed")],
+    ["a clean re-review of the finding's head", cleanReview(OLD_HEAD)],
+  ])("still credits %s", (_name, body) => {
+    expect(evaluate(CURRENT_HEAD, finding)).toMatchObject({ outcome: "carried_finding" });
+    expect(evaluate(CURRENT_HEAD, finding, dismissed(body))).toMatchObject({ outcome: "not_evaluated" });
+  });
+
+  it("never attests the current head", () => {
+    expect(evaluate(CURRENT_HEAD, dismissed(cleanReview(CURRENT_HEAD)))).toMatchObject({
+      outcome: "not_evaluated",
+    });
+  });
+});

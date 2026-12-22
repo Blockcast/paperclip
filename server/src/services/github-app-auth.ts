@@ -1857,6 +1857,7 @@ export interface ReviewerReview {
   state: string;
   commitId: string | null;
   submittedAt: string | null;
+  sweepDismissed?: true;
 }
 
 /** One issue comment by the configured reviewer App. */
@@ -1961,6 +1962,7 @@ async function listReviewerReviews(input: {
       state: review.state,
       commitId: review.commitId,
       submittedAt: review.submittedAt,
+      sweepDismissed: review.sweepDismissed,
     });
   }
   return out;
@@ -2366,13 +2368,18 @@ export async function githubListIssueCommentsWithTimestamps(input: {
  * dispositions findings it no longer vouches for. Not theoretical —
  * `Blockcast/paperclip#937` carries six DISMISSED head-attested Ally reviews.
  *
+ * `includeSweepDismissed` adds back, flagged, the approvals that
+ * {@link githubDismissStaleReviewerApprovals} dismissed. They are not operative
+ * verdicts; only the gate's carried-finding history may read them.
+ *
  * Returns null on any unreadable page so callers leave the prior status
  * untouched rather than publishing a verdict from partial history.
  */
 export async function githubListPrReviewsWithTimestamps(input: {
   repoFullName: string;
   prNumber: number;
-}): Promise<Array<{ login: string | null; body: string; createdAt: string }> | null> {
+  includeSweepDismissed?: boolean;
+}): Promise<Array<{ login: string | null; body: string; createdAt: string; sweepDismissed?: true }> | null> {
   const token = await getInstallationToken();
   if (!token) return null;
   // PEN-6341 item 2: GraphQL, sharing `ghGraphQlPullRequestReviews` with the
@@ -2386,23 +2393,29 @@ export async function githubListPrReviewsWithTimestamps(input: {
   });
   if (!result.ok) return null;
 
-  const reviews: Array<{ login: string | null; body: string; createdAt: string }> = [];
+  const reviews: Array<{ login: string | null; body: string; createdAt: string; sweepDismissed?: true }> = [];
   for (const review of result.reviews) {
-    if (review.state === "PENDING" || review.state === "DISMISSED") continue;
+    const sweepDismissed = input.includeSweepDismissed ? review.sweepDismissed : undefined;
+    if (review.state === "PENDING" || (review.state === "DISMISSED" && !sweepDismissed)) continue;
     // No `submittedAt` is an unsubmitted draft, which the PENDING guard above
     // has already dropped; kept as a second, independent refusal because the
     // timestamp is what every caller dates the verdict from.
     if (review.submittedAt === null) continue;
-    reviews.push({ login: review.login, body: review.body, createdAt: review.submittedAt });
+    reviews.push({ login: review.login, body: review.body, createdAt: review.submittedAt, sweepDismissed });
   }
   return reviews;
 }
 
+/** Dismissal-message marker by which readers recognise this sweep's own dismissals. */
+const STALE_APPROVAL_DISMISSAL_PREFIX = "Stale approval (re-anchored head):";
+
 /**
  * BLO-64489: GitHub re-anchors an `APPROVED` review onto a pushed head, and a
  * later non-approving review does not supersede it. Dismiss the reviewer App's
- * own earlier approvals whose body attests any head but `headSha`. This can only
- * remove approvals. Returns null when the reviews could not be read.
+ * own earlier approvals whose body does not attest `headSha`. That includes a
+ * body with no readable attestation, even one made on `headSha`: `commit_id`
+ * cannot tell it from a re-anchored one. This can only remove approvals.
+ * Returns null when the reviews could not be read.
  */
 export async function githubDismissStaleReviewerApprovals(input: {
   repoFullName: string;
@@ -2434,7 +2447,7 @@ export async function githubDismissStaleReviewerApprovals(input: {
       : [],
   );
   const message = scrubOutboundGitHubText(
-    `Stale approval: it does not attest ${input.headSha}, where the current review does not approve.`,
+    `${STALE_APPROVAL_DISMISSAL_PREFIX} it does not attest ${input.headSha}, where the current review does not approve.`,
     "review-dismissal message",
   );
   const outcome: { dismissed: string[]; failed: string[] } = { dismissed: [], failed: [] };
@@ -3108,6 +3121,8 @@ export async function ghGraphQlPullRequestFields(input: {
  * as a FAILURE, and every caller maps that onto the value it already used for
  * an unreadable REST response.
  */
+// shortcut: only the newest 100 dismissals are read; an older sweep dismissal
+// stops being credited, which can only make the gate redder.
 const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -3122,6 +3137,9 @@ const PULL_REQUEST_REVIEWS_QUERY = `query($owner: String!, $name: String!, $numb
           commit { oid }
         }
       }
+      dismissals: timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], last: 100) {
+        nodes { ... on ReviewDismissedEvent { dismissalMessage review { fullDatabaseId } } }
+      }
     }
   }
 }`;
@@ -3135,6 +3153,8 @@ export type GraphQlPullRequestReview = {
   state: string;
   commitId: string | null;
   submittedAt: string | null;
+  /** Dismissed by {@link githubDismissStaleReviewerApprovals}, not by a retraction. */
+  sweepDismissed?: true;
 };
 
 type PullRequestReviewNode = {
@@ -3152,7 +3172,14 @@ type PullRequestReviewsConnection = {
 };
 
 type PullRequestReviewsResponse = {
-  repository?: { pullRequest?: { reviews?: PullRequestReviewsConnection | null } | null } | null;
+  repository?: {
+    pullRequest?: {
+      reviews?: PullRequestReviewsConnection | null;
+      dismissals?: {
+        nodes?: Array<{ dismissalMessage?: unknown; review?: { fullDatabaseId?: unknown } | null } | null> | null;
+      } | null;
+    } | null;
+  } | null;
 };
 
 export type PullRequestReviewsResult =
@@ -3260,9 +3287,19 @@ export async function ghGraphQlPullRequestReviews(input: {
       return { ok: false, reason: "pull_request_absent" };
     }
     if (!Array.isArray(connection.nodes)) return { ok: false, reason: "payload_malformed" };
+    const swept = new Set<unknown>(
+      (result.data.repository?.pullRequest?.dismissals?.nodes ?? []).flatMap((event) =>
+        typeof event?.dismissalMessage === "string" &&
+        event.dismissalMessage.startsWith(STALE_APPROVAL_DISMISSAL_PREFIX)
+          ? [event.review?.fullDatabaseId]
+          : [],
+      ),
+    );
     for (const node of connection.nodes) {
       if (!node || typeof node !== "object") continue;
-      reviews.push(readGraphQlPullRequestReview(node as PullRequestReviewNode));
+      const review = readGraphQlPullRequestReview(node as PullRequestReviewNode);
+      const sweepDismissed = review.state === "DISMISSED" && review.id !== null && swept.has(review.id);
+      reviews.push(sweepDismissed ? { ...review, sweepDismissed: true } : review);
     }
 
     if (connection.pageInfo?.hasNextPage !== true) return { ok: true, reviews };

@@ -430,12 +430,17 @@ async function probeOne(
           surface: "issue_comment" as const,
         })),
         ...surfaces.reviews
-          .filter((r) => (r.state ?? "").trim().toUpperCase() !== "DISMISSED" && typeof r.submittedAt === "string")
+          .filter(
+            (r) =>
+              ((r.state ?? "").trim().toUpperCase() !== "DISMISSED" || r.sweepDismissed) &&
+              typeof r.submittedAt === "string",
+          )
           .map((r) => ({
             authorLogin: r.login,
             body: r.body,
             createdAt: r.submittedAt as string,
             surface: "pull_request_review" as const,
+            sweepDismissed: r.sweepDismissed,
           })),
       ],
       headSha: normalizedHead,
