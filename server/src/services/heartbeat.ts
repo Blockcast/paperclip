@@ -17292,6 +17292,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .then((rows) => rows[0] ?? null);
   }
 
+  /**
+   * BLO-64841: would `enqueueWakeup` refuse this wake for invokability or budget? Unlike it,
+   * writes no `skipped` row. Invokability is read first so a terminated agent reads as such.
+   */
+  async function getWakeHold(agentId: string, context: { issueId: string; projectId: string | null }) {
+    const agent = await getAgent(agentId);
+    if (!agent) return null;
+    const invokability = await getAgentInvokability(agent);
+    if (!invokability.invokable) return invokability.reason;
+    const budgetBlock = await budgets.getInvocationBlock(agent.companyId, agentId, context);
+    return budgetBlock ? "budget.blocked" : null;
+  }
+
   async function getAgentInvokability(agent: typeof agents.$inferSelect | null | undefined) {
     return evaluateAgentInvokabilityFromDb(db, agent);
   }
@@ -49976,6 +49989,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }),
 
     wakeup: wakeupWithDispatchRetry,
+    getWakeHold,
     reconcileFailedWakeDispatches,
     triggerIssueMonitor,
 

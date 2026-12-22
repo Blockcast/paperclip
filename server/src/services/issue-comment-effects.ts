@@ -507,11 +507,17 @@ export async function processCommentEffects(
   leaseMs: number = DEFAULT_CLAIM_LEASE_MS,
 ): Promise<boolean> {
   const effects = await listUnfinishedEffects(db, commentId);
+  let wakeFailure: { err: unknown } | null = null;
+  // Nothing reads a wake's result, so a wake that cannot run yet never holds the
+  // effects behind it (BLO-64841). Every other effect stops here to keep order.
   for (const effect of effects) {
     const claimed = await claimEffect(db, effect.id, leaseMs);
     // Someone else owns this effect. Stopping here (rather than skipping ahead)
     // is what preserves execution order: later effects may read this one's result.
-    if (!claimed) return false;
+    if (!claimed) {
+      if (effect.effectKind === "wake") continue;
+      return false;
+    }
     const claimToken = claimed.claimToken;
     if (!claimToken) return false;
 
@@ -536,11 +542,13 @@ export async function processCommentEffects(
       if (!await completeEffect(db, claimed, result ?? null)) return false;
     } catch (err) {
       await releaseEffect(db, claimed, err);
-      throw err;
+      if (claimed.effectKind !== "wake") throw err;
+      wakeFailure ??= { err };
     } finally {
       clearInterval(renewalTimer);
     }
   }
+  if (wakeFailure) throw wakeFailure.err;
   return markCommentProcessedIfSettled(db, commentId);
 }
 

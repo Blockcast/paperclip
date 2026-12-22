@@ -33,7 +33,10 @@ To ask whether park wakes fired, read `agent_wakeup_requests` — see
    `parkedByAgentId`, `parkedAt`) through the `parkedDisposition` PATCH input.
    A live park **suppresses** wakes; that is the whole point of it.
 2. `tickExpiredIssueParks` sweeps rows whose `parkedUntil` has lapsed and that
-   still owe a release wake (`issueParkOwesReleaseWake`).
+   still owe a release wake (`issueParkOwesReleaseWake`). It leaves out rows
+   whose assignee is `paused`, `terminated` or `pending_approval` (BLO-64841):
+   they are not claimed or enqueued, and no wake request is written. The park
+   fires on a later tick once the assignee is invokable.
 3. For each, it **claims** the park with a conditional
    `UPDATE issues SET parked_wake_fired_at = now()` guarded on
    `parked_wake_fired_at IS NULL OR parked_wake_fired_at < parked_at`. A row
@@ -89,7 +92,7 @@ Two things to carry:
 
 ## Why the stamp is usually gone anyway
 
-Three independent things set the column back to `null`, and only the first is
+Four independent things leave the column `null`, and only the first is
 obvious:
 
 | # | what | where | how often |
@@ -97,14 +100,16 @@ obvious:
 | a | never fired — the park is still live, or the row never owed a wake | — | the honest case |
 | b | **fired, then the row was re-parked** | `services/issues.ts`, `patch.parkedWakeFiredAt = null` on **both** arms of the `parkedDisposition` derivation | **the common case** |
 | c | claim written, `enqueueWakeup` **threw**, claim rolled back | `services/heartbeat.ts`, the `catch` around the enqueue, guarded on `eq(parkedWakeFiredAt, now)` | rare but real |
+| d | **owed but not claimed**: the assignee is `paused`, `terminated` or `pending_approval` | `services/heartbeat.ts`, the candidate query in `tickExpiredIssueParks` | for as long as the assignee stays so |
 
 (b) is the one that makes the field useless as an audit record, and it is
 *structural*, not incidental: a park wake that **works** dispatches a run, and
 that run routinely re-parks the row before it ends. **The field deletes its own
 positive cases.**
 
-⇒ `null` means *"no release wake is owed for the park on this row right now"*.
-It never means *"this row's park never woke"*.
+⇒ On a lapsed park, check the assignee's status before reading `null`: under
+(d) a wake is still owed to a paused or pending-approval agent (a terminated one
+never gets it). `null` never means *"this row's park never woke"*.
 
 ### The measurement (2026-10-28)
 
@@ -136,9 +141,10 @@ the table there does not cover, because every row in it is about the stamp going
 **away**.
 
 The sweep stamps the claim **before** calling `enqueueWakeup`, and rolls it back
-only when that call **throws**. A `null` return is not a throw — it is
-`enqueueWakeup` deciding to suppress (budget, invokability, a dependency-blocked
-park), which it records in `agent_wakeup_requests` itself. The sweep leaves the
+only when that call **throws**, which budget and invokability suppressions do. A
+`null` return is not a throw — it is `enqueueWakeup` deciding to suppress
+(wake-on-demand off, a dependency-blocked park), which it records in
+`agent_wakeup_requests` itself. The sweep leaves the
 claim standing on purpose: *"the edge fired; the platform declined it"*
 (`tickExpiredIssueParks`). Re-firing on the next tick would be polling a
 decision.

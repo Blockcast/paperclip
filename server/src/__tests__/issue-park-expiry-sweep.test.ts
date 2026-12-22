@@ -315,6 +315,19 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
     expect(await parkWakesFor(parked.issueId)).toHaveLength(1);
   }, 120_000);
 
+  it("reports why a wake would be refused without writing a row (BLO-64841)", async () => {
+    const parked = await seedParkedIssue();
+    const heartbeat = createHeartbeat();
+    const hold = () => heartbeat.getWakeHold(parked.agentId, { issueId: parked.issueId, projectId: null });
+
+    expect(await hold()).toBeNull();
+    for (const status of ["paused", "terminated"] as const) {
+      await db.update(agents).set({ status }).where(eq(agents.id, parked.agentId));
+      expect(await hold()).toBe(status);
+    }
+    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
+  }, 120_000);
+
   it("does not wake a row whose park is still live (PEN-4114 window unchanged)", async () => {
     const live = await seedParkedIssue({ parkedUntil: new Date(Date.now() + 60 * 60 * 1000) });
     const heartbeat = createHeartbeat();
