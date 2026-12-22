@@ -778,3 +778,132 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     expect(notices).toEqual([NOTICE]);
   });
 });
+
+// Grouped, attached and reordered spellings, run through the real entry point.
+describe("gh argv spellings (BLO-64621)", () => {
+  function run(args: (directory: string) => string[], options: { file?: string; input?: string; piped?: string } = {}) {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "paperclip-gh-argv-"));
+    temporaryDirectories.push(directory);
+    const target = path.join(directory, "gh-target.mjs");
+    const record = path.join(directory, "seen.txt");
+    // What GitHub would receive: argv, plus every file argv names.
+    writeFileSync(
+      target,
+      [
+        "#!/usr/bin/env node",
+        'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+        "const argv = process.argv.slice(2);",
+        'const files = argv.map((a) => a.replace(/^-[A-Za-z]+(?=\\/)/, "")).filter((a) => a.startsWith("/") && existsSync(a));',
+        `writeFileSync(${JSON.stringify(record)}, [...argv, ...files.map((f) => readFileSync(f, "utf8"))].join("\\n"));`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(directory, "body.md"), options.file ?? "");
+    const command = [process.execPath, "--import", "tsx", runtimeEntryPoint, target, ...args(directory)];
+    // A real shell pipe: spawnSync's own `input` is a socket, which /dev/stdin cannot reopen.
+    const [program, ...rest] =
+      options.piped === undefined ? command : ["sh", "-c", 'printf %s "$0" | "$@"', options.piped, ...command];
+    const result = spawnSync(program as string, rest, { cwd: repositoryRoot, encoding: "utf8", input: options.input });
+    let seen: string | null = null;
+    try {
+      seen = readFileSync(record, "utf8");
+    } catch {
+      // gh was never started.
+    }
+    return { status: result.status, stderr: result.stderr, seen };
+  }
+
+  it.each([
+    "pr comment 1 -F-",
+    "pr comment 1 -F -",
+    "pr comment 1 -F=-",
+    "pr comment 1 -wF-",
+    "pr comment 1 --body-file=-",
+    "issue create -t x -F-",
+    "pr create -t x -F-",
+    "pr create -t x -fF-",
+    "pr review 1 --approve -F-",
+    "pr review 1 -aF -",
+    "pr merge 1 -sF-",
+    "release create v1 -F-",
+    "release new v1 -dF -",
+    "api repos/o/r/issues -Fbody=@-",
+    "api repos/o/r/issues -iF body=@-",
+    "api repos/o/r/issues --input -",
+    "workflow run x.yml --json",
+  ])("refuses stdin text: gh %s", (command) => {
+    const result = run(() => command.split(" "), { input: syntheticCredential });
+
+    expect(result.stderr).toMatch(/stdin-backed/);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  const body = (directory: string) => path.join(directory, "body.md");
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["-F file", (d) => ["pr", "comment", "1", "-F", body(d)]],
+    ["-Ffile", (d) => ["pr", "comment", "1", `-F${body(d)}`]],
+    ["-cF file", (d) => ["pr", "review", "1", "-cF", body(d)]],
+    ["notes -F file", (d) => ["release", "create", "v1", "-F", body(d)]],
+    ["-cbTEXT", () => ["pr", "review", "1", `-cb${syntheticCredential}`]],
+    ["flag before subcommand", () => ["pr", "-R", "o/r", "review", "1", "-b", syntheticCredential]],
+    ["merge -m is a switch", () => ["pr", "merge", "1", "-m", "-b", syntheticCredential]],
+    ["release -n", () => ["release", "create", "v1", "-n", syntheticCredential]],
+    ["full api URL", () => ["api", "https://api.github.com/repos/o/r/pulls/1/reviews", "-f", `body=${syntheticCredential}`]],
+  ])("scrubs like the plain form: %s", (_name, args) => {
+    const result = run(args, { file: `text ${syntheticCredential}` });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it("replays a clean piped body file that the scrubber has already consumed", () => {
+    const result = run(() => ["pr", "comment", "1", "-F", "/dev/stdin"], { piped: "clean piped text" });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("clean piped text");
+  });
+
+  it("replays a piped review body that the guard read first", () => {
+    const result = run(() => ["pr", "review", "1", "-cF", "/dev/stdin"], { piped: "clean piped review" });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("clean piped review");
+  });
+
+  // Letters inside another flag's value are not flags.
+  it.each([
+    ["issue", "close", "5", "-cFixed in #3"],
+    ["issue", "close", "5", "--comment", "- Fixed"],
+    ["run", "list", "-wFuzz"],
+    ["pr", "list", "-SFix"],
+    ["secret", "set", "X", "-rFoo,bar"],
+  ])("passes through untouched: gh %s %s %s", (...args) => {
+    const result = run(() => args);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toBe(args.join("\n"));
+  });
+
+  const malformed = "Reviewed head: deadbeef";
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["-cF file", (d) => ["pr", "review", "1", "-cF", body(d)]],
+    ["flag before subcommand", () => ["pr", "-R", "o/r", "review", "1", "-b", malformed]],
+    ["full api URL", () => ["api", "https://api.github.com/repos/o/r/pulls/1/reviews", "-f", `body=${malformed}`]],
+    ["empty argument first", () => ["", "pr", "review", "-R", "o/r", "-b", malformed]],
+    ["GHES URL with query", () => ["api", "https://ghe.example/api/v3/repos/o/r/pulls/1/reviews?x=1", "-f", `body=${malformed}`]],
+    ["--hostname before path", () => ["api", "--hostname", "github.com", "repos/o/r/pulls/1/reviews", "-f", `body=${malformed}`]],
+    ["--input beats a body field", (d) => ["api", "repos/o/r/pulls/1/reviews", "--input", body(d), "-f", "body=clean"]],
+  ])("applies the attestation guard: %s", (name, args) => {
+    const file = name.startsWith("--input") ? JSON.stringify({ body: malformed }) : malformed;
+    const result = run(args, { file });
+
+    expect(result.stderr).toMatch(/malformed-attestation/);
+    expect(result.status).toBe(65);
+    expect(result.seen).toBeNull();
+  });
+});

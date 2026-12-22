@@ -21,6 +21,7 @@
 
 import path from "node:path";
 
+import { parseGitHubCliArgv } from "./github-cli-egress-shim.js";
 import { classifyGitInvocation, type GitEgressEnv } from "./github-git-egress-shim.js";
 import type { BrokeredTool } from "./github-publish-broker-protocol.js";
 import { EGRESS_ENFORCEMENT_BOUNDARY_DECISION_URL } from "./security-decision-records.js";
@@ -275,7 +276,7 @@ export function stripGitConfigAssignments(argv: readonly string[]): string[] {
  * weaker form acceptable: the two code-execution verbs above are refused AND
  * have nothing to execute from.
  */
-export const REFUSED_GH_SUBCOMMANDS: readonly string[] = ["auth", "alias", "extension", "extensions"];
+export const REFUSED_GH_SUBCOMMANDS: readonly string[] = ["auth", "alias", "extension", "extensions", "ext"];
 
 /**
  * Admit a `gh` request, or refuse it.
@@ -287,8 +288,11 @@ export const REFUSED_GH_SUBCOMMANDS: readonly string[] = ["auth", "alias", "exte
  * another route and is closed by the broker building its own environment.
  */
 export function admitGhInvocation(argv: readonly string[]): void {
-  const verb = argv.find((token) => !token.startsWith("-"));
-  if (verb !== undefined && REFUSED_GH_SUBCOMMANDS.includes(verb.toLowerCase())) {
+  // Two readings, because a flag's value can precede the subcommand.
+  const verb = [argv.find((token) => !token.startsWith("-")), parseGitHubCliArgv(argv).command[0]].find(
+    (candidate) => candidate !== undefined && REFUSED_GH_SUBCOMMANDS.includes(candidate.toLowerCase()),
+  );
+  if (verb !== undefined) {
     // PEN-4939: ABSOLUTE URL, deliberately. The agent reading this refusal is
     // working in some other repository entirely, where `docs/security/` does
     // not exist; a reviewer tidying this back to a repo-relative path restores
@@ -395,11 +399,12 @@ function isUnderRoot(candidate: string, root: string): boolean {
 /**
  * Every spelling of a filesystem path a single argv token could be.
  *
- * Three forms, because `gh` accepts all three and the token is one string:
+ * Four forms, because `gh` accepts all of them and the token is one string:
  *
  *  - `--body-file /tmp/b.md` — the path IS the token.
  *  - `--body-file=/tmp/b.md` — the path follows an `=`.
  *  - `-F body=@/tmp/b.md`    — the path follows an `@`, and `gh api` reads it.
+ *  - `-F/tmp/b.md`           — the path follows the short flag directly.
  *
  * Returned as CANDIDATES rather than as "the path argument", because this
  * module deliberately does not model which `gh` flags take files. A denylist
@@ -411,6 +416,9 @@ function isUnderRoot(candidate: string, root: string): boolean {
  */
 export function filePathCandidates(token: string): string[] {
   const out = [token];
+  // `-F/tmp/b.md`, `-cF/tmp/b.md`: a short flag's value needs no separator.
+  const letters = /^-[A-Za-z]+/.exec(token)?.[0].length ?? 0;
+  for (let i = 2; i <= letters && i < token.length; i += 1) out.push(token.slice(i));
   const eq = token.indexOf("=");
   if (eq > 0) out.push(token.slice(eq + 1));
   for (const form of [...out]) {

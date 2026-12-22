@@ -25,14 +25,12 @@ function locateContent(key: string | null, value: string): GitHubCliContentLocat
   return locateGitHubEgressMatches(value).map((location) => ({ ...location, key }));
 }
 
-/** Flags whose value is agent-authored text carried inline in argv. */
+/** Flags whose value is agent-authored text carried inline in argv. Long names
+ *  only: parseGitHubCliArgv resolves every short spelling to one of these. */
 const INLINE_TEXT_FLAGS = new Set([
   "--body",
-  "-b",
   "--title",
-  "-t",
   "--message",
-  "-m",
   "--notes",
   "--subject",
 ]);
@@ -45,8 +43,162 @@ const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input"]);
 /** `gh api` fields are request payload values. Scrub every field, rather than
  *  only the conventional `body` key: nested issue/PR/comment payloads and
  *  tenant-specific text fields can all reach a public GitHub endpoint. */
-const FIELD_FLAGS = new Set(["--raw-field", "-f", "--field", "-F"]);
-const TYPED_FIELD_FLAGS = new Set(["--field", "-F"]);
+const FIELD_FLAGS = new Set(["--raw-field", "--field"]);
+
+/** Long flags that consume the next argv element when no `=` is attached. */
+const LONG_VALUE_FLAGS = new Set([
+  ...INLINE_TEXT_FLAGS,
+  ...FILE_TEXT_FLAGS,
+  ...FIELD_FLAGS,
+  "--repo",
+  "--method",
+  "--header",
+  "--hostname",
+  "--cache",
+  "--jq",
+  "--preview",
+  "--template",
+]);
+
+// Shorthands per command, from `gh <command> --help` (2.104). The same letter
+// differs between commands (`-F` is a file, a typed field or a notes file; `-m`
+// is a switch in `pr merge`). In a group, a letter that is neither listed here
+// nor a switch takes the rest of the group as its value, so parsing stops.
+const COMMON_SHORTHANDS: Record<string, string> = {
+  F: "--body-file",
+  b: "--body",
+  t: "--title",
+  m: "--message",
+  R: "--repo",
+};
+const RELEASE_SHORTHANDS = { F: "--notes-file", n: "--notes", t: "--title", R: "--repo" };
+const SHORTHANDS: Record<string, Record<string, string>> = {
+  api: { F: "--field", f: "--raw-field", H: "--header", q: "--jq", X: "--method", p: "--preview", t: "--template" },
+  "workflow run": { F: "--field", f: "--raw-field", r: "--ref", R: "--repo" },
+  "pr create": {
+    ...COMMON_SHORTHANDS,
+    a: "--assignee",
+    B: "--base",
+    H: "--head",
+    l: "--label",
+    p: "--project",
+    r: "--reviewer",
+    T: "--template",
+  },
+  "pr edit": { ...COMMON_SHORTHANDS, B: "--base" },
+  "pr merge": { F: "--body-file", b: "--body", t: "--subject", A: "--author-email", R: "--repo" },
+  "issue create": { ...COMMON_SHORTHANDS, a: "--assignee", l: "--label", p: "--project", T: "--template" },
+  "discussion create": { ...COMMON_SHORTHANDS, c: "--category", l: "--label" },
+  "discussion edit": { ...COMMON_SHORTHANDS, c: "--category" },
+  "release create": RELEASE_SHORTHANDS,
+  "release edit": RELEASE_SHORTHANDS,
+};
+
+const SWITCHES: Record<string, string> = {
+  api: "i",
+  "pr create": "defw",
+  "pr comment": "ew",
+  "pr review": "acr",
+  "pr merge": "dmrs",
+  "pr close": "d",
+  "pr revert": "d",
+  "issue create": "ew",
+  "issue comment": "ew",
+  "release create": "dp",
+};
+
+/** One value-taking flag occurrence, under its long name. */
+export interface GitHubCliFlag {
+  name: string;
+  /** As the caller spelled it: `-F` or `--body-file`. */
+  written: string;
+  value: string;
+  /** The argv element holding the value, and what precedes the value in it. */
+  index: number;
+  prefix: string;
+}
+
+export interface GitHubCliArgv {
+  command: string[];
+  flags: GitHubCliFlag[];
+  positionals: string[];
+}
+
+/**
+ * Read a `gh` argv the way cobra/pflag does: flags may precede the subcommand,
+ * short flags group (`-cF body.md`) and take attached values (`-F-`).
+ *
+ * Every consumer of argv goes through this, so they agree on what a flag is.
+ */
+export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
+  const command: string[] = [];
+  const commandIndexes = new Set<number>();
+  for (let i = 0; i < argv.length && command.length < 2 && argv[i] !== "--"; i += 1) {
+    const arg = argv[i] as string;
+    if (arg === "") continue; // cobra ignores it when finding the subcommand
+    if (!arg.startsWith("-")) {
+      command.push(arg);
+      commandIndexes.add(i);
+      if (arg === "api") break;
+    } else if (arg.length === 2 || (arg.startsWith("--") && !arg.includes("="))) {
+      // Before the subcommand is known, cobra assumes such a flag takes a value.
+      i += 1;
+    }
+  }
+  if (command[1] === "new") command[1] = "create";
+
+  const shorthands = SHORTHANDS[command.join(" ")] ?? COMMON_SHORTHANDS;
+  const switches = SWITCHES[command.join(" ")] ?? "";
+  const flags: GitHubCliFlag[] = [];
+  const positionals: string[] = [];
+  const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
+
+  for (let r = 0; r < rest.length; r += 1) {
+    let index = rest[r] as number;
+    const arg = argv[index] as string;
+    let name: string | undefined;
+    let written = arg;
+    /** Where an attached value starts, or -1 when it is the next element. */
+    let start = -1;
+
+    if (arg === "--") {
+      positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
+      break;
+    } else if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=");
+      if (equals >= 0) {
+        name = written = arg.slice(0, equals);
+        start = equals + 1;
+      } else if (LONG_VALUE_FLAGS.has(arg)) {
+        name = arg;
+      }
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      for (let j = 1; j < arg.length && arg[j] !== "="; j += 1) {
+        const letter = arg[j] as string;
+        if (switches.includes(letter)) continue;
+        name = shorthands[letter];
+        if (!name) break;
+        written = `-${arg[j]}`;
+        if (j + 1 < arg.length) start = arg[j + 1] === "=" && j + 2 < arg.length ? j + 2 : j + 1;
+        break;
+      }
+    } else {
+      positionals.push(arg);
+    }
+    if (!name) continue;
+
+    if (start < 0) {
+      if (r + 1 >= rest.length) break;
+      r += 1;
+      index = rest[r] as number;
+    }
+    const element = argv[index] as string;
+    const from = Math.max(start, 0);
+    flags.push({ name, written, index, prefix: element.slice(0, from), value: element.slice(from) });
+  }
+
+  return { command, flags, positionals };
+}
 
 /** BLO-33171: request fields that carry REPOSITORY FILE BYTES rather than
  *  authored prose. `content` is GitHub's field name for file bytes on every
@@ -97,6 +249,8 @@ export interface GitHubCliScrubIo {
   readText(path: string): string;
   /** Persist scrubbed content somewhere `gh` can read it; return the new path. */
   writeTempText(contents: string): string;
+  /** False for a pipe or device, which `gh` cannot read again after us. */
+  isRegularFile?(path: string): boolean;
 }
 
 /** Where inside a refused content value a detector fired. `key` is the JSON
@@ -170,8 +324,7 @@ export interface GitHubCliScrubResult {
 
 /**
  * Return true when a GitHub CLI text/request flag asks `gh` to read from
- * stdin. This covers `gh api --input -` and typed `gh api --field key=@-` in
- * addition to the review/PR `--body-file -` form.
+ * stdin, in any spelling.
  *
  * The runtime wrapper rejects this form before starting `gh`: stdin is an
  * agent-authored egress channel too, but a child process cannot be safely
@@ -180,24 +333,12 @@ export interface GitHubCliScrubResult {
  * from drifting on which flags carry authored text.
  */
 export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i] as string;
-    const fused = splitLongOption(arg);
-    if (fused) {
-      const { flag, value } = fused;
-      if (FILE_TEXT_FLAGS.has(flag) && value === "-") return true;
-      if (FIELD_FLAGS.has(flag) && typedFieldUsesStdin(flag, value)) return true;
-      continue;
-    }
-
-    const shortFused = splitShortFieldOption(arg);
-    if (shortFused && typedFieldUsesStdin(shortFused.flag, shortFused.value)) return true;
-
-    const next = argv[i + 1];
-    if (FILE_TEXT_FLAGS.has(arg) && next === "-") return true;
-    if (FIELD_FLAGS.has(arg) && next !== undefined && typedFieldUsesStdin(arg, next)) return true;
-  }
-  return false;
+  const { command, flags } = parseGitHubCliArgv(argv);
+  // `gh workflow run --json` reads the workflow inputs from stdin.
+  if (command.join(" ") === "workflow run" && argv.some((arg) => /^--json(=|$)/.test(arg))) return true;
+  return flags.some(({ name, value }) =>
+    FILE_TEXT_FLAGS.has(name) ? value === "-" : name === "--field" && typedFieldUsesStdin(value),
+  );
 }
 
 /** `--attach` uploads a file, plus alt text from its `#` suffix, neither of
@@ -230,80 +371,23 @@ export function scrubGitHubCliInvocation(
     refusals.push(refusal);
   };
 
-  for (let i = 0; i < out.length; i += 1) {
-    const arg = out[i] as string;
-
-    // Long options such as `--body=<text>`, `--input=<path>`, and
-    // `--raw-field=body=<text>` carry their value in the same argv element.
-    const fused = splitLongOption(arg);
-    if (fused) {
-      const { flag, value } = fused;
-      if (INLINE_TEXT_FLAGS.has(flag)) {
-        const scrubbed = scrubGitHubEgressText(value);
-        if (scrubbed.redacted) {
-          out[i] = `${flag}=${scrubbed.text}`;
-          record({
-            field: flag,
-            path: null,
-            classes: scrubbed.classes,
-            locations: locateContent(null, value),
-          });
-        }
-        continue;
-      }
-      if (FILE_TEXT_FLAGS.has(flag)) {
-        const rewritten = scrubTextFile(value, flag, io, record, refuse);
-        if (rewritten !== null) out[i] = `${flag}=${rewritten}`;
-        continue;
-      }
-      if (FIELD_FLAGS.has(flag)) {
-        const rewritten = scrubField(value, TYPED_FIELD_FLAGS.has(flag), io, record, refuse);
-        if (rewritten !== value) out[i] = `${flag}=${rewritten}`;
-        continue;
-      }
-      continue;
-    }
-
-    // The short `-fbody=...` / `-Fbody=...` spellings are accepted by gh too.
-    // Preserve whether the original used `-f=...` or `-f...` when clean.
-    const shortFused = splitShortFieldOption(arg);
-    if (shortFused) {
-      const rewritten = scrubField(shortFused.value, shortFused.typed, io, record, refuse);
-      if (rewritten !== shortFused.value) {
-        out[i] = `${shortFused.flag}${shortFused.separator}${rewritten}`;
-      }
-      continue;
-    }
-
-    const next = out[i + 1];
-    if (next === undefined) continue;
-
-    if (INLINE_TEXT_FLAGS.has(arg)) {
-      const scrubbed = scrubGitHubEgressText(next);
-      if (scrubbed.redacted) {
-        out[i + 1] = scrubbed.text;
-        record({
-          field: arg,
-          path: null,
-          classes: scrubbed.classes,
-          locations: locateContent(null, next),
-        });
-      }
-      i += 1;
-      continue;
-    }
-
-    if (FILE_TEXT_FLAGS.has(arg)) {
-      const rewritten = scrubTextFile(next, arg, io, record, refuse);
-      if (rewritten !== null) out[i + 1] = rewritten;
-      i += 1;
-      continue;
-    }
-
-    if (FIELD_FLAGS.has(arg)) {
-      const rewritten = scrubField(next, TYPED_FIELD_FLAGS.has(arg), io, record, refuse);
-      out[i + 1] = rewritten;
-      i += 1;
+  for (const { name, written, value, index, prefix } of parseGitHubCliArgv(argv).flags) {
+    if (INLINE_TEXT_FLAGS.has(name)) {
+      const scrubbed = scrubGitHubEgressText(value);
+      if (!scrubbed.redacted) continue;
+      out[index] = `${prefix}${scrubbed.text}`;
+      record({
+        field: written,
+        path: null,
+        classes: scrubbed.classes,
+        locations: locateContent(null, value),
+      });
+    } else if (FILE_TEXT_FLAGS.has(name)) {
+      const rewritten = scrubTextFile(value, written, io, record, refuse);
+      if (rewritten !== null) out[index] = `${prefix}${rewritten}`;
+    } else if (FIELD_FLAGS.has(name)) {
+      const rewritten = scrubField(value, name === "--field", io, record, refuse);
+      if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
     }
   }
 
@@ -340,6 +424,8 @@ function scrubTextFile(
   if (path === "-") return null;
 
   const contents = io.readText(path);
+  // Reading a pipe consumes it, so a clean one still has to be replayed.
+  const unchanged = () => (io.isRegularFile?.(path) === false ? io.writeTempText(contents) : null);
 
   if (field === "--input") {
     const split = splitRequestBody(contents);
@@ -353,7 +439,7 @@ function scrubTextFile(
         });
         return null;
       }
-      if (split.proseClasses.length === 0) return null;
+      if (split.proseClasses.length === 0) return unchanged();
       record({
         field,
         path,
@@ -365,7 +451,7 @@ function scrubTextFile(
   }
 
   const scrubbed = scrubGitHubEgressText(contents);
-  if (!scrubbed.redacted) return null;
+  if (!scrubbed.redacted) return unchanged();
 
   record({
     field,
@@ -463,29 +549,7 @@ function splitRequestBody(body: string): {
   };
 }
 
-function splitLongOption(arg: string): { flag: string; value: string } | null {
-  const match = /^(--[a-z-]+)=([\s\S]*)$/.exec(arg);
-  if (!match) return null;
-  return { flag: match[1] as string, value: match[2] as string };
-}
-
-function splitShortFieldOption(arg: string): {
-  flag: "-f" | "-F";
-  value: string;
-  separator: "" | "=";
-  typed: boolean;
-} | null {
-  if ((arg.startsWith("-f") || arg.startsWith("-F")) && arg.length > 2) {
-    const flag = arg.slice(0, 2) as "-f" | "-F";
-    const separator = arg[2] === "=" ? "=" : "";
-    const value = arg.slice(separator === "=" ? 3 : 2);
-    return { flag, value, separator, typed: flag === "-F" };
-  }
-  return null;
-}
-
-function typedFieldUsesStdin(flag: string, expression: string): boolean {
-  if (!TYPED_FIELD_FLAGS.has(flag)) return false;
+function typedFieldUsesStdin(expression: string): boolean {
   const equals = expression.indexOf("=");
   return equals >= 0 && expression.slice(equals + 1) === "@-";
 }

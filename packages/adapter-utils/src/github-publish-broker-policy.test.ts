@@ -12,6 +12,7 @@ import {
   BROKER_INJECTED_GIT_CONFIG,
   brokerGitConfigForCwd,
   filePathCandidates,
+  admitInvocation,
   gitConfigAssignments,
   PublishBrokerRefusal,
   resolveBrokerCwd,
@@ -317,6 +318,9 @@ describe("file-argument confinement", () => {
     // gh's stdin spellings are not paths.
     expect(filePathCandidates("-")).toEqual([]);
     expect(filePathCandidates("body=@-")).not.toContain("-");
+    expect(filePathCandidates("-F/tmp/b.md")).toContain("/tmp/b.md");
+    expect(filePathCandidates("-cF/tmp/b.md")).toContain("/tmp/b.md");
+    expect(filePathCandidates("-Fsecrets/token")).toContain("secrets/token");
   });
 });
 
@@ -426,4 +430,14 @@ describe("exec routes the broker relies on but does not itself close", () => {
     // earlier caller-supplied spelling must not be the one git reads.
     expect(argv.lastIndexOf("core.hooksPath=/hooks")).toBe(injected);
   });
+});
+
+// BLO-64621
+describe("refused gh verbs behind a leading flag", () => {
+  it.each(["-h github.com auth token", "auth -h github.com token", "-R o/r alias set x y", "ext install o/gh-x"])(
+    "refuses gh %s",
+    (command) => {
+      expect(() => admitInvocation("gh", command.split(" "))).toThrow(/refusing `gh/);
+    },
+  );
 });
