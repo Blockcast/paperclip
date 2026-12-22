@@ -1101,7 +1101,7 @@ describe("realizeExecutionWorkspace", () => {
       },
     } as unknown as WorkspaceOperationRecorder;
 
-    await expect(
+    const ensure = (failure: { recorder: WorkspaceOperationRecorder | null; provisionCommand: string | null }) =>
       ensurePersistedExecutionWorkspaceAvailable({
         base: {
           baseCwd: repoRoot,
@@ -1122,18 +1122,24 @@ describe("realizeExecutionWorkspace", () => {
           repoUrl: null,
           baseRef: "HEAD",
           branchName: workspace.branchName,
-          config: { provisionCommand: "exit 1" },
+          config: { provisionCommand: failure.provisionCommand },
         },
         issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
-        recorder: failing === "recorder" ? recorder : null,
+        recorder: failure.recorder,
         onRecordedHeadRedetected,
-      }),
+      });
+
+    await expect(
+      ensure({ recorder: failing === "recorder" ? recorder : null, provisionCommand: "exit 1" }),
     ).rejects.toThrow();
 
     expect(onRecordedHeadRedetected).toHaveBeenCalledWith("origin/master");
-    // A failed store must not leave a worktree behind: the reuse path never locks one.
-    if (failing === "store") await expect(fs.stat(workspace.cwd)).rejects.toThrow();
+    // A failed store must not leave a worktree behind: a retry would reuse it and never re-detect.
+    if (failing === "store") return expect(fs.stat(workspace.cwd)).rejects.toThrow();
+    // The retry reuses the directory, so it has to lock it (BLO-64470).
+    await ensure({ recorder: null, provisionCommand: null });
+    expect(await readGit(repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked ");
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {

@@ -444,9 +444,14 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       baseRef: "HEAD",
     });
 
-    expect(await svc.replaceRecordedHeadBaseRef(id, "origin/trunk")).toBe(true);
-    expect(await svc.replaceRecordedHeadBaseRef(id, "origin/other")).toBe(false);
+    expect(await svc.replaceRecordedBaseRef(id, "origin/trunk")).toBe(true);
+    expect(await svc.replaceRecordedBaseRef(id, "origin/other")).toBe(false);
     expect((await svc.getById(id))?.baseRef).toBe("origin/trunk");
+    // An explicit expected value, including a null one (BLO-64470).
+    expect(await svc.replaceRecordedBaseRef(id, "origin/next", null)).toBe(false);
+    expect(await svc.replaceRecordedBaseRef(id, "origin/next", "origin/trunk")).toBe(true);
+    await db.update(executionWorkspaces).set({ baseRef: null }).where(eq(executionWorkspaces.id, id));
+    expect(await svc.replaceRecordedBaseRef(id, "origin/filled", null)).toBe(true);
   });
 
   it("limits reusable summaries to open non-shared execution workspaces", async () => {

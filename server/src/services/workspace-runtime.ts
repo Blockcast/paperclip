@@ -6032,6 +6032,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         },
       );
     }
+    // As on a fresh reuse: a throw after `git worktree add` leaves the directory unlocked.
+    const reuseOwnershipWarnings = await stampGitWorktreeOwnership({
+      repoRoot,
+      worktreePath: reuseWorktreePath,
+      branchName: realized.branchName,
+      executionWorkspaceId: input.workspace.id ?? null,
+      runId: input.heartbeatRunId ?? null,
+    });
     const baseRefreshWarnings = redetected
       ? redetected.warnings
       : reuseBaseRef
@@ -6056,7 +6064,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       recordedBaseRefSha,
       skipRefresh: true,
     });
-    realized.warnings = [...repairWarnings, ...baseRefreshWarnings, ...baseDrift.warnings];
+    realized.warnings = [...repairWarnings, ...reuseOwnershipWarnings, ...baseRefreshWarnings, ...baseDrift.warnings];
     realized.baseRefSha = refresh.baseRefSha ?? recordedBaseRefSha ?? baseDrift.branchBaseRefSha ?? baseDrift.currentBaseRefSha;
     // Unconditional, unlike the previous `if (provisionCommand)` guard: this is
     // the reuse path for an *already existing* worktree, which is exactly the

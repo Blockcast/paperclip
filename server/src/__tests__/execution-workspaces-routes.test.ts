@@ -12,7 +12,7 @@ const mockExecutionWorkspaceService = vi.hoisted(() => ({
   getCloseReadiness: vi.fn(),
   reconcileExecutionWorkspaceBranch: vi.fn(),
   update: vi.fn(),
-  replaceRecordedHeadBaseRef: vi.fn(),
+  replaceRecordedBaseRef: vi.fn(),
 }));
 
 const mockWorkspaceOperationService = vi.hoisted(() => ({
@@ -460,7 +460,7 @@ describe.sequential("execution workspace routes", () => {
       baseRef: "HEAD",
       config: { workspaceRuntime: { commands: [{ id: "build", name: "build", kind: "job", command: "true" }] } },
     });
-    mockExecutionWorkspaceService.replaceRecordedHeadBaseRef.mockResolvedValue(stillHead);
+    mockExecutionWorkspaceService.replaceRecordedBaseRef.mockResolvedValue(stillHead);
     mockWorkspaceOperationService.createRecorder.mockReturnValue({
       recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
     });
@@ -475,7 +475,7 @@ describe.sequential("execution workspace routes", () => {
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockRunJob).toHaveBeenCalled();
-    expect(mockExecutionWorkspaceService.replaceRecordedHeadBaseRef).toHaveBeenCalledWith("workspace-1", "origin/trunk");
+    expect(mockExecutionWorkspaceService.replaceRecordedBaseRef).toHaveBeenCalledWith("workspace-1", "origin/trunk");
     expect(mockExecutionWorkspaceService.update).not.toHaveBeenCalled();
     expect(
       mockLogActivity.mock.calls.filter((call: unknown[]) => (call[1] as { action: string }).action === "execution_workspace.updated"),
