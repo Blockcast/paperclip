@@ -1166,6 +1166,7 @@ async function streamLocalFileToSsh(input: {
     });
     source.on("error", fail);
     ssh.on("error", fail);
+    ssh.stdin?.on("error", () => {}); // EPIPE: the close handler reports the failure
     if (input.progress) {
       input.progress.counter.on("error", fail);
       source.pipe(input.progress.counter).pipe(ssh.stdin ?? null);
@@ -1173,9 +1174,10 @@ async function streamLocalFileToSsh(input: {
       source.pipe(ssh.stdin ?? null);
     }
     ssh.on("close", (code) => {
+      source.destroy();
       if (settled) return;
       settled = true;
-      if ((code ?? 0) !== 0) {
+      if (code !== 0) {
         reject(new Error(sshStderr.trim() || `ssh exited with code ${code ?? -1}`));
         return;
       }
@@ -1866,6 +1868,7 @@ export async function syncDirectoryToSsh(input: {
       const next = current + String(chunk);
       return next.length > STDERR_CAP_BYTES ? next.slice(0, STDERR_CAP_BYTES) : next;
     };
+    ssh.stdin?.on("error", () => {}); // EPIPE: the close handlers report the failure
     tar.stdout?.pipe(ssh.stdin ?? null);
     tar.stderr?.on("data", (chunk) => {
       tarStderr = appendCapped(tarStderr, chunk);
@@ -1878,12 +1881,16 @@ export async function syncDirectoryToSsh(input: {
     ssh.on("error", fail);
     tar.on("close", (code) => {
       tarExited = true;
-      tarExitCode = code;
+      // A signal we did not send leaves a null code, which must not read as success.
+      tarExitCode = code ?? (tar.killed ? 0 : -1);
       maybeFinish();
     });
     ssh.on("close", (code) => {
+      // Without a consumer the pipe stays paused and tar never exits (BLO-58597).
+      tar.kill("SIGTERM");
+      tar.stdout?.destroy();
       sshExited = true;
-      sshExitCode = code;
+      sshExitCode = code ?? -1;
       maybeFinish();
     });
     }).finally(auth.cleanup);
@@ -1972,6 +1979,7 @@ export async function syncDirectoryFromSsh(input: {
         reject(error);
       };
 
+      tar.stdin?.on("error", () => {}); // EPIPE: the close handlers report the failure
       if (progress) {
         progress.counter.on("error", fail);
         ssh.stdout?.pipe(progress.counter).pipe(tar.stdin ?? null);
@@ -1989,12 +1997,17 @@ export async function syncDirectoryFromSsh(input: {
       tar.on("error", fail);
       ssh.on("close", (code) => {
         sshExited = true;
-        sshExitCode = code;
+        // A signal we did not send means a truncated stream; restore must not apply it.
+        sshExitCode = code ?? (ssh.killed ? 0 : -1);
         maybeFinish();
       });
       tar.on("close", (code) => {
+        // Without a consumer the pipe stays paused and ssh never exits (BLO-58597).
+        if (code !== 0) ssh.kill("SIGTERM");
+        ssh.stdout?.unpipe();
+        ssh.stdout?.resume();
         tarExited = true;
-        tarExitCode = code;
+        tarExitCode = code ?? -1;
         maybeFinish();
       });
     });
