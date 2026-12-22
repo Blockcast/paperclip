@@ -55,5 +55,10 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     git(remote, "commit", "--allow-empty", "-m", "from remote");
     await restoreWorkspaceFromSshExecution({ spec, localDir: local });
     expect(git(local, "log", "--pretty=%s")).toBe("from remote\ntwo");
+
+    // A shallow file that exists but cannot be read is an error, not "not shallow".
+    // `source` has full history, so git still bundles it and only our read fails.
+    await mkdir(path.join(source, ".git", "shallow"));
+    await expect(prepareWorkspaceForSshExecution({ spec, localDir: source })).rejects.toThrow(/EISDIR/);
   });
 });

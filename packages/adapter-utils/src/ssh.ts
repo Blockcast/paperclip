@@ -787,15 +787,20 @@ async function spawnText(
       finishReject(Object.assign(error, { code: null }));
     });
 
+    let stdinError: Error | undefined;
+
     child.on("close", (code, signal) => {
       clearTimers();
       if (settled) return;
       settled = true;
-      if (code === 0) {
+      if (code === 0 && !stdinError) {
         resolve({ stdout, stderr });
         return;
       }
-      reject(Object.assign(new Error(stderr.trim() || stdout.trim() || `Process exited with code ${code ?? -1}`), {
+      const message = code === 0 && stdinError
+        ? `Input was not fully delivered: ${stdinError.message}`
+        : stderr.trim() || stdout.trim() || `Process exited with code ${code ?? -1}`;
+      reject(Object.assign(new Error(message), {
         stdout,
         stderr,
         code,
@@ -805,7 +810,7 @@ async function spawnText(
     });
 
     if (options.stdin != null && child.stdin) {
-      child.stdin.on("error", () => {}); // EPIPE: the close handler reports the failure
+      child.stdin.on("error", (error) => { stdinError = error; }); // EPIPE: the close handler reports it
       child.stdin.end(options.stdin);
     }
   });
@@ -1294,7 +1299,10 @@ async function importGitWorkspaceToSsh(input: {
     });
     const shallow = await fs
       .readFile(path.resolve(input.localDir, shallowPath.stdout.trim()), "utf8")
-      .catch(() => "");
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
 
     const remoteSetupScript = [
       "set -e",

@@ -54,10 +54,13 @@ describe.skipIf(process.platform === "win32")("ssh directory sync when one side 
     await expect(syncDirectoryToSsh({ spec, localDir, remoteDir: "/r" })).rejects.toThrow(message);
   });
 
-  it("command with stdin settles with a failure when ssh exits without reading it", async () => {
-    await fakeBin("ssh", "exit 3");
+  it.each([
+    ["exit 3", /code 3/],
+    ["exit 0", /not fully delivered/],
+  ])("command with stdin settles with a failure when ssh does `%s` without reading it", async (script, message) => {
+    await fakeBin("ssh", script);
     const stdin = "x".repeat(8 * 1024 * 1024);
-    await expect(runSshCommand(spec, "true", { stdin })).rejects.toThrow(/code 3/);
+    await expect(runSshCommand(spec, "true", { stdin })).rejects.toThrow(message);
   });
 
   it("upload reports a tar failure that arrives after ssh already succeeded", async () => {
