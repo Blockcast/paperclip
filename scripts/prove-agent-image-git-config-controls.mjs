@@ -92,7 +92,7 @@ const CONTROLS = [
     // stands in for the class assertion (b) exists for -- a base-image bump or
     // toolchain layer writing the system scope outside this repo's declared
     // lines.
-    asserts: "the system scope is exactly the declared one / defines exactly one key",
+    asserts: "the system scope is exactly the declared one / defines exactly the declared keys",
     dockerfile: [
       "ARG BASE",
       "FROM ${BASE}",

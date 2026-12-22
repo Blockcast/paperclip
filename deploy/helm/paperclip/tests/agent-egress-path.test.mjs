@@ -1093,8 +1093,8 @@ test("the agent image's build chain writes exactly one system git config (PEN-45
 // pair of checks becomes one check.
 //
 // So derive it: run the declared command and compare the bytes. This is also
-// where the 77-byte figure measured on PEN-4541 comes from, rather than being
-// restated from the issue.
+// where the expected file content is proven, rather than being restated from
+// an issue.
 test("the declared Dockerfile line produces the declared /etc/gitconfig (PEN-4541)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pen4541-"));
   try {

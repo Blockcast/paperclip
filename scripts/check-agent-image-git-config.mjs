@@ -142,7 +142,7 @@ try {
     // a process reading its OWN /etc/gitconfig measures its own container, not
     // the agent image, and reports a confident wrong answer forever. That
     // failure mode is cheap to exclude here: the agent image's system scope is
-    // 77 bytes, one section, one key, and no CI runner's own /etc/gitconfig
+    // two sections of one key each, and no CI runner's own /etc/gitconfig
     // looks like that. So a read that drifted onto the runner fails here
     // instead of passing silently.
     //
@@ -193,7 +193,7 @@ try {
     // Belt to the regex's braces: git resolves the key set, so a rule written
     // in a spelling `insteadOfOccurrences` does not anticipate still shows up
     // as an extra entry here.
-    check(`${SYSTEM_GITCONFIG} defines exactly one key`, () => {
+    check(`${SYSTEM_GITCONFIG} defines exactly the declared keys`, () => {
       const entries = String(
         execFileSync("git", ["config", "--file", gitconfigPath, "--list"], {
           encoding: "utf8",
@@ -208,7 +208,7 @@ try {
       assert.ok(
         entries.length === EXPECTED_SYSTEM_CONFIG_ENTRIES.length &&
           entries.every((entry, i) => entry === EXPECTED_SYSTEM_CONFIG_ENTRIES[i]),
-        `the agent image's system git scope is no longer one section with one key: ${redactCredentials(entries.join(" | "))}`,
+        `the agent image's system git scope no longer defines exactly the declared keys: ${redactCredentials(entries.join(" | "))}`,
       );
     });
 
