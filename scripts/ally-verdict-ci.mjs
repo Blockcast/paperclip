@@ -483,6 +483,8 @@ export function attestationLagFindings(
       // at this head -- reported rather than dropped, so absent evidence reads
       // as absent rather than as "released".
       lock,
+      // A `do-not-merge` head cannot land, so nobody can be asked to release it: report, never alarm.
+      held: (pr.labels?.nodes ?? []).some((label) => label?.name === "do-not-merge"),
     });
   }
   return findings.sort((a, b) => b.strandedSeconds - a.strandedSeconds || a.number - b.number);
@@ -495,6 +497,7 @@ export const ATTESTATION_LAG_QUERY = `query($owner: String!, $name: String!, $cu
       pageInfo { hasNextPage endCursor }
       nodes {
         number isDraft headRefOid baseRefName
+        labels(first: 100) { nodes { name } }
         headRepository { nameWithOwner }
         reviews(last: 20) { nodes { submittedAt author { login __typename } commit { oid } body } }
         commits(last: 1) { nodes { commit {
@@ -754,11 +757,14 @@ async function attestationLag() {
     );
   }
   const worst = findings[0];
-  const over = findings.filter((f) => f.strandedSeconds >= alarm);
+  const past = findings.filter((f) => f.strandedSeconds >= alarm);
+  const over = past.filter((f) => !f.held);
+  const held = past.filter((f) => f.held).map((f) => `#${f.number}`);
   await summary(
     `Ally attestation-lag: ${nodes.length} open PR(s) read; **${findings.length}** head(s) carry an Ally review ` +
       `with no attestation behind it. Worst: #${worst.number} at ${worst.head.slice(0, 9)}, stranded ` +
-      `${worst.strandedSeconds}s. ${over.length} at or past the ${alarm}s alarm.`,
+      `${worst.strandedSeconds}s. ${over.length} at or past the ${alarm}s alarm.` +
+      (held.length > 0 ? ` Past it but held by \`do-not-merge\`, so not alarming: ${held.join(", ")}.` : ""),
   );
   // AC4, the same escalation review-gate-sweep.yml's sweep job uses: a stranded
   // head must become visible without a human reading timestamps by hand, and a
