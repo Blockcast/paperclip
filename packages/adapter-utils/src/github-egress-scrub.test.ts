@@ -3141,6 +3141,8 @@ describe("BLO-64350: CDN delivery-service hostnames", () => {
     `probe_success{hostname="${fqdn("cdn." + "pz-abc-io-caa065")}"}`,
     `hostname: ${host}`,
     `- targets: ["${host}:443"]`,
+    // The recorded residual: a flat mixed prefix at the 10-char segment cap.
+    `hostname="${fqdn("9f3ab21c4d")}"`,
   ])("passes byte-exact: %s", (line) => {
     const result = scrubGitHubEgressText(line);
     expect(result.redacted).toBe(false);
@@ -3151,6 +3153,7 @@ describe("BLO-64350: CDN delivery-service hostnames", () => {
     ["an opaque token", `hostname="${SYNTHETIC_OPAQUE_VALUE}"`],
     ["an opaque token as a label inside the zone", `hostname="${fqdn(SYNTHETIC_OPAQUE_VALUE)}"`],
     ["a hex run as a label inside the zone", `hostname="${fqdn("cdn." + "9f".repeat(8) + "3a1c")}"`],
+    ["a flat mixed prefix one over the segment cap", `hostname="${fqdn("9f3ab21c4d7")}"`],
     ["another binding name", `token="${host}"`],
     ["another zone", `hostname="${[service, "public-st", "cdn", "example", "net"].join(".")}"`],
     ["a tail after the zone", `hostname="${host}.${SYNTHETIC_OPAQUE_VALUE}"`],

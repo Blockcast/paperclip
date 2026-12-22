@@ -892,10 +892,13 @@ const K8S_OBJECT_NAME_VALUE_NAMES = new Set([
  *  caps, so only the part in front of the fixed delivery zone is held to the
  *  Kubernetes structure and opaque budget. The zone itself supplies the word
  *  mass. Name AND zone anchored; other names and zones keep the entropy test.
- *  Residual, 20,000 random prefixes per family through the whole scanner: with
- *  no word floor on the prefix, 14-28% of hyphen- or dot-grouped base36 newly
- *  passes (flat base36/base62/hex: 0). Nearly all the hyphen-grouped ones
- *  already pass under `name=`; the dot-grouped ones exceed its 5-label cap.
+ *  Residual: with no word floor, EVERY prefix k8sNameParts accepts passes: at
+ *  most 64 chars and 5 labels, at most 2 mixed letter-digit segments of at
+ *  most 10 chars each and 16 together; all-letter and all-digit segments are
+ *  not counted. So the worst shapes are admitted in full (a flat mixed prefix
+ *  of up to 10, digits of any length); a flat mixed prefix over 10 stays
+ *  refused. `name=` already passes all of these that fit its own 64-char,
+ *  5-label cap on the whole value.
  *  Accepted because an accidental leak chooses neither the binding name nor
  *  the delivery zone (PEN-3920 section 4). */
 const CDN_DELIVERY_ZONE_RE = /\.public-(?:pr|st)\.cdn\.blockcast\.net$/;
