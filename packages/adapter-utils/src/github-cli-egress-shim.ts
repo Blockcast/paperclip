@@ -63,6 +63,34 @@ const LONG_VALUE_FLAGS = new Set([
   "--jq",
   "--preview",
   "--template",
+  // `issue`/`pr` `create`/`edit`. Unlisted, `-b` or `--` as their value reads as a flag.
+  "--add-assignee",
+  "--add-blocked-by",
+  "--add-blocking",
+  "--add-label",
+  "--add-project",
+  "--add-reviewer",
+  "--add-sub-issue",
+  "--assignee",
+  "--attach",
+  "--base",
+  "--blocked-by",
+  "--blocking",
+  "--head",
+  "--label",
+  "--milestone",
+  "--parent",
+  "--project",
+  "--recover",
+  "--remove-assignee",
+  "--remove-blocked-by",
+  "--remove-blocking",
+  "--remove-label",
+  "--remove-project",
+  "--remove-reviewer",
+  "--remove-sub-issue",
+  "--reviewer",
+  "--type",
 ]);
 
 // Shorthands per command, from `gh <command> --help` (2.104). The same letter
@@ -182,7 +210,11 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
   const positionals: string[] = [];
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
 
+  // The last element was a flag we do not know: `gh` may take the next as its value.
+  let afterUnknownFlag = false;
   for (let r = 0; r < rest.length; r += 1) {
+    const mayBeValue = afterUnknownFlag;
+    afterUnknownFlag = false;
     let index = rest[r] as number;
     const arg = argv[index] as string;
     let name: string | undefined;
@@ -191,6 +223,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     let start = -1;
 
     if (arg === "--") {
+      if (mayBeValue) continue; // ending here would leave a later --body unread
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
@@ -214,7 +247,10 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     } else {
       positionals.push(arg);
     }
-    if (!name) continue;
+    if (!name) {
+      afterUnknownFlag = arg.startsWith("-") && !arg.includes("=");
+      continue;
+    }
 
     if (start < 0) {
       if (r + 1 >= rest.length) break;

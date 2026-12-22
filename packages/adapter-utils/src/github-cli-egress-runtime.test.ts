@@ -282,6 +282,32 @@ describe("github-cli-egress-runtime", () => {
     expect(recorded.fieldArgs.join("\n")).not.toContain(syntheticCredential);
   });
 
+  it.each([
+    ["issue", "--remove-assignee", "--"],
+    ["issue", "--remove-assignee", "-b"],
+    ["pr", "--add-reviewer", "--"],
+    ["issue", "--a-flag-added-later", "--"],
+  ])("reads the body after %s edit %s %s", (kind, flag, value) => {
+    const fixture = makeFixture();
+    const argv = [kind, "edit", "1", flag, value, "--body", `leak ${syntheticCredential}`];
+
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", runtimeEntryPoint, fixture.target, ...argv],
+      { cwd: repositoryRoot, encoding: "utf8" },
+    );
+
+    expect(result.status).toBe(0);
+    const recorded = JSON.parse(readFileSync(fixture.record, "utf8")) as { argv: string[] };
+    expect(recorded.argv.join("\n")).not.toContain(syntheticCredential);
+    expect(() =>
+      prepareGitHubCliInvocation({
+        target: fixture.target,
+        argv: [kind, "edit", "1", flag, value, "--body-file", "-"],
+      }),
+    ).toThrow("stdin-backed GitHub text/request body is disabled");
+  });
+
   it("scrubs a file-backed body before the target GitHub CLI reads it", () => {
     const fixture = makeFixture();
     const bodyPath = path.join(fixture.directory, "review.md");
