@@ -1435,10 +1435,15 @@ describeEmbeddedPostgres("productivity review service", () => {
       });
 
       // BLO-51422 CTO ruling (option 1): a run superseded by a coalescing wake
-      // (`cancelled`, liveness null, executed turns) carries no conduct.
+      // (`cancelled` before it started, liveness null) carries no conduct.
       async function supersededRun(
         seeded: Awaited<ReturnType<typeof seedAssignedIssue>>,
-        extra: { status?: string; livenessState?: string | null } = {},
+        extra: {
+          status?: string;
+          livenessState?: string | null;
+          startedAt?: Date | null;
+          errorCode?: string;
+        } = {},
       ) {
         await insertRuns({
           companyId: seeded.companyId,
@@ -1449,7 +1454,9 @@ describeEmbeddedPostgres("productivity review service", () => {
           withRunComments: true,
           status: extra.status ?? "cancelled",
           livenessState: extra.livenessState === undefined ? null : extra.livenessState,
-          usageJson: { inputTokens: 1200, outputTokens: 300 },
+          startedAt: extra.startedAt === undefined ? null : extra.startedAt,
+          errorCode: extra.errorCode ?? "duplicate_dispatch_suppressed",
+          usageJson: null,
         });
       }
       // Guard: the cancelled/unclassified exclusion from the all-`advanced` test.
@@ -1457,6 +1464,22 @@ describeEmbeddedPostgres("productivity review service", () => {
         const seeded = await freshMergedPr();
         await churn(seeded, new Date(now.getTime() - 60 * 1000));
         await supersededRun(seeded);
+        const result = await reconcile(seeded.companyId);
+        expect(result.created).toBe(0);
+      });
+
+      // BLO-61946: a killed runaway is unclassified too, but it did start.
+      it("still fires when a started run was cancelled by the operator and is unclassified", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded, { startedAt: now, errorCode: "cancelled" });
+        await expectHighChurn(seeded.companyId);
+      });
+
+      it("does not generate when the only non-advanced run yielded on an external wait", async () => {
+        const seeded = await freshMergedPr();
+        await churn(seeded, new Date(now.getTime() - 60 * 1000));
+        await supersededRun(seeded, { startedAt: now, errorCode: "external_wait_yield" });
         const result = await reconcile(seeded.companyId);
         expect(result.created).toBe(0);
       });
@@ -1507,7 +1530,8 @@ describeEmbeddedPostgres("productivity review service", () => {
           withRunComments: true,
           status: "cancelled",
           livenessState: null,
-          usageJson: { inputTokens: 1200, outputTokens: 300 },
+          startedAt: null,
+          usageJson: null,
         });
         await expectHighChurn(seeded.companyId);
       });
