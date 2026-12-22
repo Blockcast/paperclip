@@ -45,7 +45,7 @@ describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap
     await chmod(path.join(root, name), 0o755);
   }
 
-  // Overflow cuts back to half the cap, so a capped message lands between the two.
+  // Overflow cuts back to three quarters of the cap, so a capped message lands between the two.
   function expectCapped(message: string) {
     expect(message.length).toBeGreaterThanOrEqual(CAP / 2);
     expect(message.length).toBeLessThanOrEqual(CAP);
@@ -73,13 +73,15 @@ describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap
     // Head ends inside a `tar:` line, so a marker without a colon would be read as part of a path.
     await fakeBin(
       "tar",
-      `cat >/dev/null; printf 'first line\\ntar: ' >&2; head -c 2000000 /dev/zero | tr '\\0' x >&2
+      `cat >/dev/null; printf 'first line\\n' >&2; head -c 200000 /dev/zero | tr '\\0' x >&2
+printf '\\nline at 200 KB\\ntar: ' >&2; head -c 2000000 /dev/zero | tr '\\0' x >&2
 printf ': Cannot open: File exists\\nfatal line' >&2; exit 1`,
     );
     const error = await syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir }).catch((reason: Error) => reason);
     const message = (error as Error).message;
     expectCapped(message);
     expect(message.startsWith("first line\n")).toBe(true);
+    expect(message).toContain("\nline at 200 KB\n");
     expect(message.endsWith("fatal line")).toBe(true);
     expect(message).toContain("[stderr truncated: middle omitted]");
     expect(extractTarConflictPaths(message)).toEqual([]);

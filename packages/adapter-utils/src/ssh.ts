@@ -1136,15 +1136,14 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
 // until OOM. 512 KiB is well above what a real conflict report produces; past
 // the cap we keep the head (where conflict signatures start) and the tail (where
 // the fatal line is) and drop the middle. The marker's colon stops the `[^:]+`
-// conflict patterns from matching across the cut. Cutting back to half the cap
-// means the string is rebuilt once per 256 KiB of output, not once per chunk.
+// conflict patterns from matching across the cut. Keeping 256 KiB of head and
+// 128 KiB of tail rebuilds once per 128 KiB of output, not once per chunk.
 const STDERR_CAP_BYTES = 512 * 1024;
 const STDERR_CUT = "\n[stderr truncated: middle omitted]\n";
 function appendCapped(current: string, chunk: unknown): string {
   const next = current + String(chunk);
   if (next.length <= STDERR_CAP_BYTES) return next;
-  const quarter = STDERR_CAP_BYTES / 4;
-  return next.slice(0, quarter) + STDERR_CUT + next.slice(STDERR_CUT.length - quarter);
+  return next.slice(0, STDERR_CAP_BYTES / 2) + STDERR_CUT + next.slice(STDERR_CUT.length - STDERR_CAP_BYTES / 4);
 }
 
 async function streamLocalFileToSsh(input: {
