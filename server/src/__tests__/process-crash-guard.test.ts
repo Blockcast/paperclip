@@ -253,3 +253,23 @@ describe("installProcessCrashGuard (BLO-19722)", () => {
     expect(exit).not.toHaveBeenCalled();
   });
 });
+
+describe("installProcessCrashGuard: broken pipe writes", () => {
+  it("logs a write EPIPE and keeps running, but still exits on other socket errors", () => {
+    const processRef = fakeProcess();
+    const logger = fakeLogger();
+    const exit = vi.fn();
+    const uninstall = installProcessCrashGuard({ logger, processRef, exit, setExitCode: vi.fn() });
+
+    processRef.emit("uncaughtException", Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" }));
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(uninstall.waitForCrashExit()).toBeNull();
+    expect(logger.error).toHaveBeenCalledTimes(1);
+
+    processRef.emit("uncaughtException", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" }));
+
+    expect(uninstall.waitForCrashExit()).not.toBeNull();
+    uninstall();
+  });
+});
