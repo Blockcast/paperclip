@@ -366,25 +366,79 @@ describeEmbeddedPostgres("start-lock orphan reap coalescing (BLO-36922)", () => 
     expect(calls).toBe(3);
   });
 
-  it("abandons a sweep that never settles so a later caller gets a fresh one (BLO-49197)", async () => {
+  /** Every sweep hangs until its gate is resolved; `later()` ages the in-flight one past the abandon age. */
+  async function withHangingSweeps(
+    boundMs: number,
+    run: (gates: Array<ReturnType<typeof deferred<null>>>, later: () => void) => Promise<void>,
+  ) {
     await seedFleet(1);
-    process.env.AGENT_START_LOCK_REAP_WAIT_BOUND_MS = "500";
-    const heartbeat = heartbeatService(db);
-    const wedged = deferred<null>();
-    listManagedAgentJobsMock.mockImplementationOnce(() => wedged.promise);
-
-    expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("timed_out");
-
+    process.env.AGENT_START_LOCK_REAP_WAIT_BOUND_MS = String(boundMs);
+    const gates: Array<ReturnType<typeof deferred<null>>> = [];
+    listManagedAgentJobsMock.mockImplementation(() => {
+      const gate = deferred<null>();
+      gates.push(gate);
+      return gate.promise;
+    });
     const realNow = Date.now.bind(Date);
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+    let offsetMs = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
     try {
-      expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("ran");
-      expect(listManagedAgentJobsMock).toHaveBeenCalledTimes(2);
+      await run(gates, () => {
+        offsetMs += 60_000;
+      });
     } finally {
       clock.mockRestore();
-      // Let the abandoned sweep finish before teardown.
-      wedged.resolve(null);
-      await heartbeat.reapOrphanedRunsForStartLock();
+      // Let the parked sweeps finish before teardown.
+      listManagedAgentJobsMock.mockResolvedValue(null);
+      for (const gate of gates) gate.resolve(null);
     }
+  }
+
+  it("abandons a sweep that never settles so a later caller gets a fresh one (BLO-49197)", async () => {
+    const heartbeat = heartbeatService(db);
+    await withHangingSweeps(1_000, async (gates, later) => {
+      const reap = () => heartbeat.reapOrphanedRunsForStartLock();
+      expect(await reap()).toBe("timed_out");
+      // Chained behind the wedged sweep, so abandoning must drop this one too.
+      expect(await reap()).toBe("timed_out");
+
+      later();
+      const replacement = reap();
+      await vi.waitFor(() => expect(gates).toHaveLength(2));
+      const chained = reap();
+
+      // The abandoned sweep settles late and its chained sweep starts. It must
+      // not displace the replacement's chain from the latches.
+      gates[0].resolve(null);
+      await vi.waitFor(() => expect(gates).toHaveLength(3));
+      const joiner = reap();
+      listManagedAgentJobsMock.mockResolvedValue(null);
+      gates[1].resolve(null);
+
+      expect(await Promise.all([replacement, chained, joiner])).toEqual(["ran", "ran", "joined"]);
+    });
+  });
+
+  it("stops replacing hung sweeps at the cap until one settles (BLO-49197)", async () => {
+    const heartbeat = heartbeatService(db);
+    await withHangingSweeps(100, async (gates, later) => {
+      const reapLater = async () => {
+        later();
+        expect(await heartbeat.reapOrphanedRunsForStartLock()).toBe("timed_out");
+      };
+      for (let sweeps = 1; sweeps <= 4; sweeps += 1) {
+        await reapLater();
+        await vi.waitFor(() => expect(gates).toHaveLength(sweeps));
+      }
+
+      await reapLater();
+      expect(gates).toHaveLength(4);
+
+      gates[0].resolve(null);
+      await vi.waitFor(async () => {
+        await reapLater();
+        expect(gates).toHaveLength(5);
+      });
+    });
   });
 });
