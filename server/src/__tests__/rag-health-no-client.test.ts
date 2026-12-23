@@ -79,7 +79,11 @@ describeDb("rag-health OAuth no-client skips", () => {
     const failed = ragHealthBucketCache.get("no-client-fails");
     expect(failed?.result).toEqual([{ status: "error", count: 1 }, { status: "skipped", count: 3 }]);
     expect(failed?.oauthNoClientSkips).toBeUndefined();
-    expect(failed?.failedAt).toBeUndefined();
+    expect(failed?.failedAt).toBeGreaterThan(0);
+
+    // The failure pauses this window: the healthy db is not queried again yet.
+    await refreshRagHealthBuckets(db, companyId, 7, "no-client-fails");
+    expect(ragHealthBucketCache.get("no-client-fails")).toBe(failed);
   });
 
   it("keeps the core buckets when the deadline passes during the no-client count", async () => {
@@ -98,7 +102,7 @@ describeDb("rag-health OAuth no-client skips", () => {
 
       const entry = ragHealthBucketCache.get("no-client-hangs");
       expect(entry?.ts).toBeGreaterThan(0);
-      expect(entry?.failedAt).toBeUndefined();
+      expect(entry?.failedAt).toBeGreaterThan(0);
       expect(entry?.oauthNoClientSkips).toBeUndefined();
     } finally {
       vi.useRealTimers();
