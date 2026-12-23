@@ -80,6 +80,18 @@ describe("scrubGitHubCliInvocation", () => {
     expect(parseGitHubCliArgv(argv).flags.map((flag) => [flag.name, flag.value])).toEqual([["--body", argv.at(-1)]]);
   });
 
+  it.each([
+    ["rest", "repos/o/r/issues", "-f", `body=${redactable}`],
+    ["rest", "repos/o/r/issues", `-fbody=${redactable}`],
+    ["rest", "repos/o/r/issues", `-f=body=${redactable}`],
+    ["rest", "repos/o/r/issues", "-f", "-b", redactable],
+  ])("scrubs a -f field behind an alias: %s %s %s", (...argv) => {
+    const result = scrubGitHubCliInvocation(argv, makeIo());
+
+    expect(result.redacted).toBe(true);
+    expect(result.argv.join("\n")).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+  });
+
   describe("pass-through", () => {
     it("leaves a clean invocation byte-identical", () => {
       const argv = ["pr", "review", "1435", "--comment", "--body", "LGTM, shipping."];
