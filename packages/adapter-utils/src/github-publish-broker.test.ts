@@ -270,6 +270,8 @@ describe("the broker performs the publish and never emits the credential", () =>
     ["ssh://git@gh-alias/acme/widget", undefined],
     ["https://ssh.github.com/acme/widget", "me/fork"],
     ["/srv/mirror.git", "me/fork"],
+    ["https://me@corp.com@github.com/acme/widget", "acme/widget"],
+    ["https://github.com/acme/widget//", "acme/widget"],
     ["g:acme/widget", undefined],
     // A repository on another host drops the remote, push URL included.
     ["https://gitlab.com/x/y", "me/fork", "https://github.com/acme/widget"],
@@ -297,8 +299,9 @@ describe("the broker performs the publish and never emits the credential", () =>
 
   it("falls back to the push URL, and orders gh-resolved remotes by name like gh", () => {
     const checkout = path.join(workdir, "checkout");
+    writeFakeTool("ssh", '[ "$2" = work ] && echo "hostname github.com" || echo "hostname $2"');
     const env = {
-      PATH: process.env.PATH,
+      PATH: `${wrapperDir}:${process.env.PATH}`,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       PAPERCLIP_GITHUB_BROKER_SOCKET: process.env.PAPERCLIP_GITHUB_BROKER_SOCKET,
@@ -315,6 +318,9 @@ describe("the broker performs the publish and never emits the credential", () =>
     git("remote", "add", "upstream", "work:acme/aliased");
     git("config", "remote.upstream.gh-resolved", "acme/chosen");
     expect(callerGhRepo(checkout, env)).toBe("acme/chosen");
+    // A host that is not github.com: the name alone would point the write at github.com.
+    git("remote", "set-url", "upstream", "git@codeberg.org:acme/aliased");
+    expect(callerGhRepo(checkout, env)).toBeUndefined();
     // The last push URL wins, as in `gh`.
     git("config", "--unset", "remote.upstream.gh-resolved");
     git("remote", "remove", "upstream");
