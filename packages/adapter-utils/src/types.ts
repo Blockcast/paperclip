@@ -240,7 +240,7 @@ export interface AdapterExecutionContext {
    * Report a failed teardown workspace restore and still return the run's result, so its
    * session, usage and cost are recorded. Without it the adapter rejects.
    */
-  onWorkspaceRestoreFailure?: (error: unknown) => void;
+  onWorkspaceRestoreFailure?: (error: unknown) => void | Promise<void>;
   /** Stage a private rendered prompt for an out-of-process adapter runtime. */
   stageRuntimePrompt?: (prompt: string) => Promise<string>;
   onSpawn?: (meta: { pid: number; processGroupId: number | null; startedAt: string }) => Promise<void>;
