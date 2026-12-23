@@ -5076,6 +5076,57 @@ describe("realizeExecutionWorkspace", () => {
     //
     // The cases that do not touch the probe knobs run in under ~1.1s and carry
     // no explicit cap at all: the global already gives them ~55x.
+    it("repairs a de-initialized submodule whose gitdir still points at its old remote", async () => {
+      const oldRemote = await createTempRepo("main");
+      const newRemote = await makeTempDir("paperclip-submodule-moved-");
+      await runGit(newRemote, ["clone", "-q", oldRemote, "."]);
+      await runGit(newRemote, ["config", "user.email", "paperclip@example.com"]);
+      await runGit(newRemote, ["config", "user.name", "Paperclip Test"]);
+      await fs.writeFile(path.join(newRemote, "codec.txt"), "codec fixture\n", "utf8");
+      await runGit(newRemote, ["add", "codec.txt"]);
+      await runGit(newRemote, ["commit", "-m", "Commit the old remote does not have"]);
+      const pin = await readGit(newRemote, ["rev-parse", "HEAD"]);
+
+      // Built without `git submodule`, which the agent git wrapper refuses.
+      const repoRoot = await createTempRepo("main");
+      await fs.mkdir(path.join(repoRoot, ".git", "modules", "vendor"), { recursive: true });
+      await runGit(repoRoot, ["clone", "-q", `--separate-git-dir=.git/modules/vendor/codec`, oldRemote, "vendor/codec"]);
+      await fs.rm(path.join(repoRoot, "vendor/codec/.git"));
+      await fs.rm(path.join(repoRoot, "vendor/codec/README.md"));
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${newRemote}\n`,
+        "utf8",
+      );
+      await runGit(repoRoot, ["config", "submodule.vendor/codec.url", oldRemote]);
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${pin},vendor/codec`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin a commit that only the new remote has"]);
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        await realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-moved",
+            workspaceId: "workspace-submodule-moved",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-moved", identifier: "PAP-SUBMODULE-MOVED", title: "Moved submodule" },
+          agent: { id: "agent-submodule-moved", name: "Codex Coder", companyId: "company-submodule-moved" },
+        });
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+
+      await expect(fs.readFile(path.join(repoRoot, "vendor/codec/codec.txt"), "utf8")).resolves.toBe("codec fixture\n");
+    }, 120_000);
+
     it("repairs missing project_primary submodules before returning the workspace", async () => {
       const { repoRoot, submodulePath } = await createTempRepoWithSubmodule();
       const { recorder, operations } = createWorkspaceOperationRecorderDouble();

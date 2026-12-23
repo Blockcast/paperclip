@@ -2100,6 +2100,11 @@ export async function syncDirectoryFromSsh(input: {
   }
 }
 
+// GNU tar's warnings for a source that moved under it. The local folder can be shared
+// with another run that is restoring or repairing submodules in it (BLO-65444).
+const TAR_SOURCE_CHANGED = /: (file changed as we read it|File removed before we read it)$/m;
+const WORKSPACE_UPLOAD_ATTEMPTS = 3;
+
 export async function prepareWorkspaceForSshExecution(input: {
   spec: SshRemoteExecutionSpec;
   localDir: string;
@@ -2107,6 +2112,26 @@ export async function prepareWorkspaceForSshExecution(input: {
   onProgress?: RuntimeProgressSink;
 }): Promise<{ gitBacked: boolean; headCommit?: string }> {
   const remoteDir = input.remoteDir ?? input.spec.remoteCwd;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await uploadWorkspaceToSsh({ ...input, remoteDir });
+    } catch (error) {
+      const changed = error instanceof Error && TAR_SOURCE_CHANGED.test(error.message);
+      if (!changed || attempt >= WORKSPACE_UPLOAD_ATTEMPTS) throw error;
+      // Start empty: a file deleted locally between attempts would otherwise stay on
+      // the remote and be restored as the run's own new file.
+      await clearRemoteDirectory({ spec: input.spec, remoteDir, preserveEntries: [".paperclip-runtime"] });
+    }
+  }
+}
+
+async function uploadWorkspaceToSsh(input: {
+  spec: SshRemoteExecutionSpec;
+  localDir: string;
+  remoteDir: string;
+  onProgress?: RuntimeProgressSink;
+}): Promise<{ gitBacked: boolean; headCommit?: string }> {
+  const { remoteDir } = input;
   const gitSnapshot = await readLocalGitWorkspaceSnapshot(input.localDir);
 
   if (gitSnapshot) {
