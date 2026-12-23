@@ -15,7 +15,7 @@ import {
   overwrittenHostFilesDir,
   reportOverwrittenHostFiles,
   withHistoryError,
-  withOverwrittenHostFiles,
+  restoreFailure,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
@@ -2212,7 +2212,12 @@ export async function restoreWorkspaceFromSshExecution(input: {
           : undefined,
       });
       await reportOverwrittenHostFiles(overwritten, input.onProgress);
-      if (historyError) throw withOverwrittenHostFiles(historyError, overwritten);
+      const failure = restoreFailure(
+        historyError,
+        overwritten,
+        `still on ${input.spec.username}@${input.spec.host} in ${remoteDir}`,
+      );
+      if (failure) throw failure;
     } catch (error) {
       throw withHistoryError(error, historyError);
     } finally {

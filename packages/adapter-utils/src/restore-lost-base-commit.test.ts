@@ -60,7 +60,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
-  const prepareSsh = async () => {
+  const prepareSsh = async (onProgress?: (line: string) => void) => {
     // A fake `ssh` that runs the remote command locally; no sshd needed.
     await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
     await chmod(path.join(root, "ssh"), 0o755);
@@ -80,11 +80,12 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       runId: "run-1",
       adapterKey: "test-adapter",
       workspaceLocalDir: local,
+      onProgress,
     });
     return { prepared, remote: prepared.workspaceRemoteDir };
   };
 
-  const prepareSandbox = async () => {
+  const prepareSandbox = async (onProgress?: (line: string) => void) => {
     const remote = path.join(root, "remote");
     const prepared = await prepareSandboxManagedRuntime({
       spec: {
@@ -105,6 +106,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
         run: async (command) => void (await execFile("sh", ["-c", command])),
       },
       workspaceLocalDir: local,
+      onProgress,
     });
     return { prepared, remote };
   };
@@ -157,19 +159,42 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
   it.each(["SSH", "sandbox"])("%s: saves and logs a host file that a run directory replaces", async (transport) => {
     await mkdir(path.join(local, "d"));
     await write(local, "d/child.txt", "base\n");
-    const { prepared, remote } = await (transport === "SSH" ? prepareSsh() : prepareSandbox());
+    const lines: string[] = [];
+    // The sink is given at prepare time only, as codex-local, pi-local and opencode-local do.
+    const sink = (line: string) => void lines.push(line);
+    const { prepared, remote } = await (transport === "SSH" ? prepareSsh(sink) : prepareSandbox(sink));
     await write(remote, "d/child.txt", "from run\n");
     await rm(path.join(local, "d"), { recursive: true });
     await write(local, "d", "host file\n");
-    const lines: string[] = [];
 
-    await prepared.restoreWorkspace((line) => void lines.push(line));
+    await prepared.restoreWorkspace();
 
     expect(await read("d/child.txt")).toBe("from run\n");
     const log = lines.join("");
     expect(log).toContain("replaced host changes to: d");
     const dir = log.split("The host copies are saved in ")[1]!.split("\n")[0]!;
     expect(await readFile(path.join(dir, "d"), "utf8")).toBe("host file\n");
+  }, 60_000);
+
+  it.each(["SSH", "sandbox"])("%s: rejects when run files are left out, with no history error", async (transport) => {
+    await mkdir(path.join(local, "d"));
+    await write(local, "d/child.txt", "base\n");
+    const { prepared, remote } = await (transport === "SSH" ? prepareSsh() : prepareSandbox());
+    await write(remote, "d/child.txt", "from run\n");
+    await write(remote, "run.txt", "from run\n");
+    await rm(path.join(local, "d"), { recursive: true });
+    await write(local, "d", "host file\n");
+    // A file where the backup directory goes makes the copy fail.
+    await mkdir(path.join(local, ".git", "paperclip"), { recursive: true });
+    await write(local, ".git/paperclip/overwritten", "");
+
+    const message = await prepared.restoreWorkspace().then(() => "", String);
+
+    expect(message).toContain("restore is incomplete");
+    expect(message).toContain("could not be saved first: d");
+    expect(message).toContain(remote);
+    expect(await read("d")).toBe("host file\n");
+    expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
   it("sandbox: brings back run commits and edits after the host amended and pruned the base commit", async () => {

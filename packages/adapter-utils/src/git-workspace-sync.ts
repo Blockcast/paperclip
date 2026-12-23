@@ -364,6 +364,13 @@ export function withOverwrittenHostFiles(error: unknown, overwritten: Overwritte
   return new Error([error instanceof Error ? error.message : String(error), ...lines].join("\n"), { cause: error });
 }
 
+// What a finished restore must still throw: the history error, or run files that were left out.
+export function restoreFailure(historyError: unknown, overwritten: OverwrittenHostFiles, runCopy: string): unknown {
+  if (historyError) return withOverwrittenHostFiles(historyError, overwritten);
+  if (overwritten.skipped.length === 0) return undefined;
+  return withOverwrittenHostFiles(new Error(`The workspace restore is incomplete. The run's copy is ${runCopy}.`), overwritten);
+}
+
 // A restore that succeeds has no error to carry this, so it goes to the run log.
 export async function reportOverwrittenHostFiles(
   overwritten: OverwrittenHostFiles,

@@ -140,7 +140,7 @@ export async function prepareRemoteManagedRuntime(input: {
         baselineSnapshot,
         restoreGitHistory: preparedWorkspace.gitBacked,
         baseHeadCommit: preparedWorkspace.headCommit,
-        onProgress,
+        onProgress: onProgress ?? input.onProgress,
       });
     },
   };

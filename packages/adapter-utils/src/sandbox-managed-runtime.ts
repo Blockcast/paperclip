@@ -18,7 +18,7 @@ import {
   readGitWorkspaceSnapshot,
   resetLocalGitIndexToHead,
   runLocalGit,
-  withOverwrittenHostFiles,
+  restoreFailure,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
@@ -814,7 +814,12 @@ export async function prepareSandboxManagedRuntime(input: {
               readFile: async (remotePath) => toBuffer(await input.client.readFile(remotePath)),
             });
           }
-          if (historyError) throw withOverwrittenHostFiles(historyError, overwritten);
+          const failure = restoreFailure(
+            historyError,
+            overwritten,
+            `in the sandbox at ${workspaceRemoteDir} until the sandbox is released or reused`,
+          );
+          if (failure) throw failure;
         } catch (error) {
           throw withHistoryError(error, historyError);
         } finally {
