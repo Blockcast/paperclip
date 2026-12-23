@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   agents,
   agentRuntimeState,
@@ -14,6 +14,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.ts";
 import {
   clearAllHeartbeatRunRuntimeStatuses,
@@ -47,16 +48,18 @@ if (!embeddedPostgresSupport.supported) {
 describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  // In-flight executions are tracked per instance, so teardown must drain the one that invoked.
+  let invoker!: ReturnType<typeof heartbeatService>;
 
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("heartbeat-runtime-state-");
     db = createDb(tempDb.connectionString);
+    invoker = heartbeatService(db);
   });
 
   afterEach(async () => {
     clearAllHeartbeatRunRuntimeStatuses();
-    // An executed run writes rows (activity_log, leases, ...) that a per-table delete list misses.
-    await db.execute(sql`truncate table companies cascade`);
+    await cleanupHeartbeatTestState(db, invoker);
   });
 
   afterAll(async () => {
@@ -306,7 +309,7 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
     // Exit 0, no error, no result: the server fails this as EMPTY_RESULT.
     adapterExecute.mockResolvedValue({ exitCode: 0, signal: null, timedOut: false });
 
-    const run = await heartbeatService(db).invoke(agentId, "on_demand");
+    const run = await invoker.invoke(agentId, "on_demand");
 
     await vi.waitFor(async () => {
       const [state] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
@@ -315,12 +318,6 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
         lastRunStatus: "failed",
         lastError: "Agent exited successfully but produced no result",
       });
-    }, { timeout: 15_000 });
-
-    // finalizeAgentStatus runs after the runtime state write; let it land before teardown.
-    await vi.waitFor(async () => {
-      const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
-      expect(agent?.status).not.toBe("running");
     }, { timeout: 15_000 });
   }, 60_000);
 });
