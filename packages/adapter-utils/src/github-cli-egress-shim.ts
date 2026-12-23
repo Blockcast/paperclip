@@ -401,6 +401,12 @@ export interface GitHubCliContentRefusal {
    * does not replace.
    */
   locations: GitHubCliContentLocation[];
+  /** The `--input` body looks like JSON but does not parse, so it was not scanned. */
+  unreadable?: boolean;
+  /** An `--input` value holds a private-key header but not the end line, so redacting it is not enough. */
+  splitKey?: boolean;
+  /** Sending the `--input` body would mean rebuilding it, and a number in it would not survive. */
+  inexactNumber?: boolean;
 }
 
 /**
@@ -583,6 +589,15 @@ function scrubTextFile(
 
   if (field === "--input") {
     const split = splitRequestBody(contents);
+    if (typeof split === "string") {
+      const reason = {
+        unreadable: split === "unreadable",
+        splitKey: split === "split-key",
+        inexactNumber: split === "inexact-number",
+      };
+      refuse({ field, path, classes: [], locations: [], ...reason });
+      return null;
+    }
     if (split) {
       if (split.contentClasses.length > 0) {
         refuse({
@@ -593,7 +608,8 @@ function scrubTextFile(
         });
         return null;
       }
-      if (split.proseClasses.length === 0) return unchanged();
+      // A commented body is never sent as written: its comments were not scanned.
+      if (split.proseClasses.length === 0) return split.commented ? io.writeTempText(split.body) : unchanged();
       record({
         field,
         path,
@@ -631,11 +647,21 @@ function checkContentFile(
   return contents;
 }
 
+const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+
+// An unterminated string runs to the end, which keeps the match linear.
+const JSON_STRING_OR_COMMENT = /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/g;
+
 /**
  * Split a `gh api --input` request body into content-role and prose values.
  *
- * Returns null when the body is not JSON carrying repository bytes; the caller
- * then treats the whole document as prose, which is the pre-BLO-33171 path.
+ * Returns null when the body is not JSON, or carries no repository bytes and no
+ * detector fired; the caller then treats the whole document as prose.
+ * Returns "unreadable" when GitHub may still read a body this cannot: it looks
+ * like JSON, does not parse, and may hide text behind escapes.
+ * Returns "split-key" when one value starts a private key that it does not end.
+ * Returns "inexact-number" when the body must be rebuilt and a number would be rounded.
  *
  * Every detector match is attributed to the VALUE it fired in. Refusing on
  * any-hit-anywhere would block the documented `contents/{path}` write path
@@ -654,15 +680,25 @@ function splitRequestBody(body: string): {
   contentLocations: GitHubCliContentLocation[];
   proseClasses: GitHubEgressScrubClass[];
   proseLocations: GitHubCliContentLocation[];
-} | null {
+  commented: boolean;
+} | "unreadable" | "split-key" | "inexact-number" | null {
+  // GitHub accepts comments in a request body; JSON.parse does not.
+  const uncommented = body.replace(JSON_STRING_OR_COMMENT, (match) => (match[0] === '"' ? match : " "));
   let parsed: unknown;
+  let inexactNumber = false;
   try {
-    parsed = JSON.parse(body);
+    parsed = JSON.parse(uncommented, (_key, value) => {
+      inexactNumber ||= typeof value === "number" && !(Math.abs(value) <= Number.MAX_SAFE_INTEGER);
+      return value;
+    });
   } catch {
-    return null;
+    // Without a backslash the raw-text scan sees what GitHub would publish.
+    return /^[{[]/.test(uncommented.trimStart()) && body.includes("\\") ? "unreadable" : null;
   }
 
   let sawContent = false;
+  // A PEM header whose end line is in some other string: redacting one string leaves the rest.
+  let splitKey = false;
   const contentFired = new Set<GitHubEgressScrubClass>();
   const contentLocations: GitHubCliContentLocation[] = [];
   const proseFired = new Set<GitHubEgressScrubClass>();
@@ -671,50 +707,60 @@ function splitRequestBody(body: string): {
   // refusal path already does for content values.
   const proseLocations: GitHubCliContentLocation[] = [];
 
+  /** Scrub one string that is not repository bytes, recording what fired. */
+  const scrubProse = (key: string | null, text: string) => {
+    const scrubbed = scrubGitHubEgressText(text);
+    const afterHeaders = text.split(PRIVATE_KEY_HEADER);
+    splitKey ||= afterHeaders.length > 1 && !PRIVATE_KEY_END.test(afterHeaders.pop() ?? "");
+    for (const cls of scrubbed.classes) proseFired.add(cls);
+    if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
+    return scrubbed.text;
+  };
+
   const walk = (node: unknown): unknown => {
     // A string reaching walk() came from an ARRAY element (object properties
     // are handled by key in the loop below, which is the only place a
     // content-role key can be recognised). An array element has no key, so it
     // is prose by construction and is always scrubbed.
-    if (typeof node === "string") {
-      const scrubbed = scrubGitHubEgressText(node);
-      for (const cls of scrubbed.classes) proseFired.add(cls);
-      if (scrubbed.redacted) proseLocations.push(...locateContent(null, node));
-      return scrubbed.text;
-    }
+    if (typeof node === "string") return scrubProse(null, node);
     if (Array.isArray(node)) return node.map(walk);
     if (node === null || typeof node !== "object") return node;
 
-    const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(node)) {
+    const out = new Map<string, unknown>();
+    for (const [rawKey, value] of Object.entries(node)) {
+      // Keys are published too, and two redacted to one marker must both survive.
+      // Locations name the scrubbed key, so the notice cannot repeat a secret.
+      let key = scrubProse(null, rawKey);
+      while (out.has(key)) key += "_";
       if (typeof value !== "string") {
-        out[key] = walk(value);
-        continue;
-      }
-      const scrubbed = scrubGitHubEgressText(value);
-      if (CONTENT_FIELD_KEYS.has(key)) {
+        out.set(key, walk(value));
+      } else if (CONTENT_FIELD_KEYS.has(rawKey)) {
         sawContent = true;
+        const scrubbed = scrubGitHubEgressText(value);
         for (const cls of scrubbed.classes) contentFired.add(cls);
-        if (scrubbed.redacted) contentLocations.push(...locateContent(key, value));
-        out[key] = value; // byte-exact, always — refuse instead of rewriting
-        continue;
+        if (scrubbed.redacted) contentLocations.push(...locateContent(rawKey, value));
+        out.set(key, value); // byte-exact, always — refuse instead of rewriting
+      } else {
+        out.set(key, scrubProse(key, value));
       }
-      for (const cls of scrubbed.classes) proseFired.add(cls);
-      if (scrubbed.redacted) proseLocations.push(...locateContent(key, value));
-      out[key] = scrubbed.text;
     }
-    return out;
+    return Object.fromEntries(out);
   };
 
   const rewritten = walk(parsed);
-  if (!sawContent) return null;
+  // No one value holds a split key, so there is nothing safe to rewrite: refuse.
+  if (splitKey) return "split-key";
+  if (!sawContent && proseFired.size === 0) return null;
+  if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
   return {
+    // Never rescan the serialized document: one match could span fields and drop them.
     body: JSON.stringify(rewritten),
     contentClasses: orderedClasses(contentFired),
     contentLocations,
     proseClasses: orderedClasses(proseFired),
     proseLocations,
+    commented: uncommented !== body,
   };
 }
 

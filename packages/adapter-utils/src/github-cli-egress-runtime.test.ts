@@ -803,6 +803,100 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     ).resolves.toBeTypeOf("number");
     expect(notices).toEqual([NOTICE]);
   });
+
+  const tail = syntheticCredential.slice(1);
+  it.each([
+    ["an escaped newline before the value", `{"body":"line\\n${syntheticCredential}"}`],
+    ["a unicode escape", `{"body":"\\u0067${tail}"}`],
+    ["an escaped key", `{"\\u0067${tail}":1}`],
+    ["a block comment", `{/* c */"body":"\\u0067${tail}"}`],
+    ["an unterminated comment", `{"body":"\\u0067${tail}"} /* c`],
+    ["a line comment", `// c\n{"body":"\\u0067${tail}"}`],
+    ["a comment beside file content", `{"content":"aGk=","message":"ok"} /* ${syntheticCredential} */`],
+  ])("scrubs a gh api --input body with %s", async (_shape, body) => {
+    const fixture = makeFixture();
+    const requestPath = path.join(fixture.directory, "request.json");
+    writeFileSync(requestPath, body);
+
+    const exitCode = await runGitHubCliEgressRuntime({
+      target: fixture.target,
+      argv: ["api", "repos/acme/widget/issues/7/comments", "--input", requestPath],
+    });
+
+    expect(exitCode).toBe(0);
+    const recorded = JSON.parse(readFileSync(fixture.record, "utf8")) as { inputBody: string };
+    expect(recorded.inputBody).not.toContain(syntheticCredential.slice(4));
+  });
+
+  const runInput = async (body: string) => {
+    const fixture = makeFixture();
+    const requestPath = path.join(fixture.directory, "request.json");
+    writeFileSync(requestPath, body);
+    await runGitHubCliEgressRuntime({
+      target: fixture.target,
+      argv: ["api", "repos/acme/widget/issues/7/comments", "--input", requestPath],
+    });
+    return (JSON.parse(readFileSync(fixture.record, "utf8")) as { inputBody: string }).inputBody;
+  };
+
+  it.each([
+    ["a missing closing brace", `{"body":"line\\n${syntheticCredential}"`],
+    ["a comment that swallows the brace", `{"body":"line\\n${syntheticCredential}" /* c }`],
+    ["a form feed as whitespace", `{\f"body":"line\\n${syntheticCredential}"}`],
+  ])("refuses a gh api --input body with %s", async (_shape, body) => {
+    await expect(runInput(body)).rejects.toThrow("does not parse");
+  });
+
+  // Built at runtime so no key literal sits in the repository.
+  const pemEdge = (edge: string) => `-----${edge} ${"PRIVATE"} KEY-----`;
+  const keyLine = "MIIE".repeat(8);
+  const splitLines = [pemEdge("BEGIN"), keyLine, pemEdge("END")];
+  it.each([
+    ["line by line", { lines: splitLines }],
+    ["beside file content", { content: "", lines: splitLines }],
+    ["after a foreign end line", { lines: [`${pemEdge("BEGIN")}\n-----END CERTIFICATE-----`, keyLine] }],
+    ["after a second header", { lines: [`${pemEdge("BEGIN")}\n${pemEdge("END")}\n${pemEdge("BEGIN")}`, keyLine] }],
+  ])("refuses a private key split %s", async (_shape, body) => {
+    await expect(runInput(JSON.stringify(body))).rejects.toThrow("no private-key end line");
+  });
+
+  // 2^53 + 1, written as text because a number literal would already be rounded.
+  const big = "9007199254740993";
+  it.each([
+    ["a redacted value", `{"client_payload":{"id":${big}},"body":"${syntheticCredential}"}`],
+    ["a comment beside file content", `/* c */{"content":"aGk=","id":${big}}`],
+  ])("refuses to round a large integer when rewriting for %s", async (_shape, body) => {
+    await expect(runInput(body)).rejects.toThrow("would round it");
+  });
+
+  it("sends a large integer untouched when nothing is rewritten", async () => {
+    const body = `{"id":${big},"body":"ok"}`;
+    expect(await runInput(body)).toBe(body);
+  });
+
+  it("redacts a private key held whole in one value", async () => {
+    const sent = await runInput(JSON.stringify({ body: splitLines.join("\n") }));
+    expect(sent).not.toContain(keyLine);
+  });
+
+  it("scrubs object keys beside file content in a commented body", async () => {
+    const other = `${syntheticCredential.slice(0, -1)}e`;
+    const sent = await runInput(
+      `/* c */{"files":{"${syntheticCredential}":{"content":"aGk="},"${other}":{"content":"aG8="}}}`,
+    );
+    expect(sent).not.toContain(syntheticCredential.slice(4, -1));
+    const files = Object.values((JSON.parse(sent) as { files: object }).files);
+    expect(files).toEqual([{ content: "aGk=" }, { content: "aG8=" }]);
+  });
+
+  const clean = { homepage: "http://localhost:3000", email: "dev@example.com" };
+  it("leaves clean fields alone", async () => {
+    const body = JSON.stringify(clean, null, 2);
+    expect(await runInput(body)).toBe(body);
+    const sent = await runInput(JSON.stringify({ ...clean, body: syntheticCredential }, null, 2));
+    expect(JSON.parse(sent)).toMatchObject(clean);
+    expect(sent).not.toContain(syntheticCredential);
+  });
 });
 
 // Grouped, attached and reordered spellings, run through the real entry point.

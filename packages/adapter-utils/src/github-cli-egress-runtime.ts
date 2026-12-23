@@ -183,6 +183,27 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   // stdin rejection above: refuse, and say exactly what to fix.
   if (result.refusals.length > 0) {
     if (temporaryDirectory) rmSync(temporaryDirectory, { recursive: true, force: true });
+    const unreadable = result.refusals.find((refusal) => refusal.unreadable);
+    if (unreadable) {
+      throw new GitHubCliEgressRuntimeError(
+        `refusing an --input body that looks like JSON but does not parse (${unreadable.path}): ` +
+          "GitHub may still read it, and its escaped text cannot be scanned. Fix the JSON and retry.",
+      );
+    }
+    const splitKey = result.refusals.find((refusal) => refusal.splitKey);
+    if (splitKey) {
+      throw new GitHubCliEgressRuntimeError(
+        `refusing an --input body with a private-key header and no private-key end line in the same value (${splitKey.path}): ` +
+          "redacting that value alone could send the rest of the key. Remove the key material, or reword the header mention.",
+      );
+    }
+    const inexact = result.refusals.find((refusal) => refusal.inexactNumber);
+    if (inexact) {
+      throw new GitHubCliEgressRuntimeError(
+        `refusing an --input body that must be rewritten and holds a number too large to keep exactly (${inexact.path}): ` +
+          "rewriting would round it. Remove the redacted material and any comments, or send the number as a string.",
+      );
+    }
     const detail = result.refusals.map(describeSpan).join("; ");
     throw new GitHubCliEgressRuntimeError(
       `refusing to rewrite GitHub repository content: ${detail}\n` +
