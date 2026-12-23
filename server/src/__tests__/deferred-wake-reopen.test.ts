@@ -38,6 +38,15 @@ describe("classifyDeferredWakeReopen close-time screen (BLO-65061)", () => {
     expect(classify({ a: before, b: before }, { completedAt: null })).toBe("reopen");
   });
 
+  it("still reopens for the assignee's follow-up that the closing run never read", () => {
+    expect(classify({ a: before, b: before }, { wakeReason: "issue_commented" })).toBe("reopen");
+  });
+
+  it("does not reopen twice for a comment that already reopened the issue once", () => {
+    const wake = { wakeReason: "issue_reopened_via_comment" };
+    expect(classify({ a: before, b: before }, wake)).toBe("predates_close");
+  });
+
   it("stays ineligible for a system wake however old its comments are", () => {
     expect(classify({ a: before, b: before }, { requestedByActorType: "system" })).toBe("ineligible");
   });
