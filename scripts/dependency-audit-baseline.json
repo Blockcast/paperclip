@@ -38,7 +38,7 @@
       "introducedVia": null,
       "verdict": "not-applicable",
       "reviewBy": "2027-05-01",
-      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth@1.7.14 declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
+      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
     },
     {
       "ghsa": "GHSA-qxg6-89mg-rqv8",
@@ -53,7 +53,7 @@
       "introducedVia": null,
       "verdict": "not-applicable",
       "reviewBy": "2027-05-01",
-      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth@1.7.14 declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
+      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
     },
     {
       "ghsa": "GHSA-jggr-w7fw-pc2j",
@@ -520,7 +520,7 @@
       "introducedVia": null,
       "verdict": "not-applicable",
       "reviewBy": "2027-05-01",
-      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth@1.7.14 declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
+      "reason": "Not in any shipped path: `server/package.json` declares vitest only in devDependencies, and the ONLY edge that puts it in `pnpm audit --prod` scope is better-auth declaring `vitest` a peerDependency with peerDependenciesMeta.vitest.optional = true. With autoInstallPeers: true, pnpm records the dev-installed vitest in better-auth's peer-resolution key and --prod walks that edge. This is a scoping artefact of optional peers, not a claim the advisory is wrong. It flips the moment vitest becomes a real runtime dependency of anything, which is what the review-by date is for."
     },
     {
       "ghsa": "GHSA-c859-jr93-m5j4",
