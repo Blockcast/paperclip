@@ -311,6 +311,8 @@ type RagHealthBucketCacheEntry = {
   result: RagHealthGbrainBucket[];
   /** Per-hour coverage (check 3b), driven from heartbeat_runs so zero-row hours appear. */
   hourly?: RagHealthHour[];
+  /** Skipped rows whose note says the agent has no gbrain OAuth client, per agent. */
+  oauthNoClientSkips?: Array<{ agentId: string; count: number }>;
   ts: number;
   loading: boolean;
   /** Set by a failed refresh; holds off the next attempt for one TTL. */
@@ -318,7 +320,7 @@ type RagHealthBucketCacheEntry = {
 };
 export const ragHealthBucketCache = new Map<string, RagHealthBucketCacheEntry>();
 const RAG_HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
-// Two statements of up to 180 s each, plus the wait for a pool connection.
+// Three statements of up to 180 s each, plus the wait for a pool connection.
 const RAG_HEALTH_REFRESH_DEADLINE_MS = 10 * 60 * 1000;
 // Bounds a company's backlog. The default window is exempt, so a sweep of `days` cannot crowd it out.
 const RAG_HEALTH_MAX_PENDING_WINDOWS = 4;
@@ -663,7 +665,7 @@ export function refreshRagHealthBuckets(
     logger.info({ cacheKey }, "rag-health window refresh skipped: queue full");
     return Promise.resolve();
   }
-  ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
+  ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, oauthNoClientSkips: entry?.oauthNoClientSkips, ts: entry?.ts ?? 0, loading: true });
   queue.pending += 1;
   queue.tail = queue.tail
     .then(() => loadRagHealthBuckets(db, companyId, days, cacheKey))
@@ -718,7 +720,21 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
         ))
         .groupBy(hour, gbrainStatus)
         .orderBy(hour, gbrainStatus);
-      return { statusRows, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
+      stopIfAbandoned();
+      // A separate query so only the small skipped rows have their note read.
+      const noClientRows = await tx.execute(sql`
+        select ${heartbeatRuns.agentId} as agent_id, count(*)::int as count
+        from ${pluginState}
+        inner join ${heartbeatRuns} on ${pluginState.scopeId}::uuid = ${heartbeatRuns.id}
+        where ${pluginState.stateKey} = 'gbrain-context' and ${pluginState.scopeKind} = 'run'
+          and ${pluginState.valueJson}->>'status' = 'skipped'
+          and ${pluginState.valueJson}->>'note' like '%gbrain OAuth: no client configured for agentId %'
+          and ${pluginState.updatedAt} >= ${since.toISOString()}::timestamptz
+          and ${heartbeatRuns.companyId} = ${companyId}
+        group by 1 order by 1`);
+      const oauthNoClientSkips = (noClientRows as unknown as Array<{ agent_id: string; count: number }>)
+        .map((r) => ({ agentId: r.agent_id, count: Number(r.count) }));
+      return { statusRows, oauthNoClientSkips, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
     })]);
     const totals = new Map<string, number>();
     const hours = new Map<string, RagHealthHour>();
@@ -735,6 +751,7 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
     ragHealthBucketCache.set(cacheKey, {
       result: [...totals].sort(([a], [b]) => (a < b ? -1 : 1)).map(([status, count]): RagHealthGbrainBucket => ({ status, count })),
       hourly: [...hours.values()].sort((a, b) => (a.hour < b.hour ? -1 : 1)),
+      oauthNoClientSkips: rows.oauthNoClientSkips,
       ts: startedAt,
       loading: false,
     });
@@ -1376,6 +1393,8 @@ export function pluginRoutes(
       gbrainContextBuckets,
       // When the bucket and hourly data were read; it can be far older than checkedAt if refreshes fail.
       snapshotAt: cached?.ts ? new Date(cached.ts).toISOString() : null,
+      // Subset of the `skipped` bucket: agents with no gbrain OAuth client. [] when none, null before first load.
+      oauthNoClientSkips: cached?.oauthNoClientSkips ?? null,
       // Check 3b. zeroSuccessHours excludes the in-flight partial hour (BLO-37478).
       // zeroCoverageHours: runs>0 with no gbrain-context rows (prefetch never ran).
       // zeroSuccessHours: rows>0 but none ok/empty/island.
