@@ -330,32 +330,43 @@ export function buildRemoteGitDeltaBundleScript(input: {
   ].filter(Boolean).join("\n");
 }
 
-// Returns the merged tree id. On failure the run's commits stay reachable under a ref named in the error.
+async function keepRunCommits(localDir: string, importedHead: string, reason: string, cause?: unknown): Promise<Error> {
+  const keptRef = `refs/paperclip/git-sync/conflict/${importedHead}`;
+  // A failed ref write must not replace the reason we are here.
+  const kept = await runLocalGit(localDir, ["update-ref", keptRef, importedHead]).then(() => true, () => false);
+  return new Error(kept ? `${reason}\nThe run's commits are kept at ${keptRef}.` : reason, { cause });
+}
+
+// Returns the merged tree id, or an Error to report once the run's files are restored.
 export async function mergeImportedGitTree(input: {
   localDir: string;
   currentHead: string;
   importedHead: string;
   baseCommit?: string;
-}): Promise<string> {
+}): Promise<string | Error> {
   const { localDir, currentHead, importedHead, baseCommit } = input;
-  // If the host rewrote the run's starting commit, git would pick an older merge base and
-  // conflict on host changes the run never touched. `--merge-base` needs git 2.40.
-  const hostRewroteBase = baseCommit
+  // The host amended, rebased, reset or switched away from the run's starting commit. A merge
+  // would bring back what it dropped, or record it as merged without its content.
+  const hostDroppedBase = baseCommit
     ? await runLocalGit(localDir, ["merge-base", "--is-ancestor", baseCommit, currentHead])
       .then(() => false, (error: { code?: unknown }) => error.code === 1)
     : false;
-  try {
-    const merged = await runLocalGit(
+  if (hostDroppedBase) {
+    return await keepRunCommits(
       localDir,
-      ["merge-tree", "--write-tree", ...(hostRewroteBase ? [`--merge-base=${baseCommit}`] : []), currentHead, importedHead],
-      { timeout: 60_000, maxBuffer: 256 * 1024 },
+      importedHead,
+      `The host HEAD no longer contains the run's starting commit, so the run's commits were not merged.`,
     );
+  }
+  try {
+    const merged = await runLocalGit(localDir, ["merge-tree", "--write-tree", currentHead, importedHead], {
+      timeout: 60_000,
+      maxBuffer: 256 * 1024,
+    });
     return merged.stdout.trim().split("\n")[0]?.trim() ?? "";
   } catch (error) {
-    const keptRef = `refs/paperclip/git-sync/conflict/${importedHead}`;
-    await runLocalGit(localDir, ["update-ref", keptRef, importedHead]);
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${reason}\nThe run's commits are kept at ${keptRef}.`, { cause: error });
+    throw await keepRunCommits(localDir, importedHead, reason, error);
   }
 }
 
@@ -363,7 +374,7 @@ export async function integrateImportedGitHead(input: {
   localDir: string;
   importedHead: string;
   baseCommit?: string;
-}): Promise<void> {
+}): Promise<Error | undefined> {
   const isConcurrentRefUpdateError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     return message.includes("cannot lock ref") && message.includes("expected");
@@ -409,6 +420,7 @@ export async function integrateImportedGitHead(input: {
         `Failed to merge concurrent remote git histories for ${currentHead.slice(0, 12)} and ${input.importedHead.slice(0, 12)}: ${reason}`,
       );
     }
+    if (mergedTreeId instanceof Error) return mergedTreeId;
     if (!mergedTreeId) {
       throw new Error("Failed to compute a merged git tree for workspace restore.");
     }
