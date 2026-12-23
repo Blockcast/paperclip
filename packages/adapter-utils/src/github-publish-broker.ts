@@ -177,6 +177,7 @@ export function brokerChildEnv(
   // the agent would see a hung command rather than a refusal.
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_ASKPASS = "";
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
   // Outranks any `protocol.*` config, wherever that config came from.
   env.GIT_ALLOW_PROTOCOL = "https";
   env[BROKER_ROLE_ENV] = BROKER_ROLE_SERVER;
@@ -237,50 +238,45 @@ export function prepareBrokeredInvocation(options: {
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 
-  // The image's HOME is on the shared volume, so a global git config there is agent-written.
+  // A fresh, empty HOME per run, and for `gh` its config directory too. The image's HOME is on the shared
+  // volume, and brokered tools can write into the private directory, so neither may be reused: an alias or a
+  // config file left there would be obeyed beside the credential. It must not be under the shared `/tmp`,
+  // whose entries the agent can rename and replace (see {@link BROKER_PRIVATE_DIR}).
   const privateDir = options.privateDir ?? BROKER_PRIVATE_DIR;
-  const extraEnv: Record<string, string> = { HOME: privateDir };
-  let cleanup = (): void => {};
+  const makeTempDir =
+    options.makeTempDir ??
+    (() => {
+      mkdirSync(privateDir, { recursive: true, mode: 0o700 });
+      return mkdtempSync(path.join(privateDir, "home-"));
+    });
+  const home = makeTempDir();
+  const removeHome = (): void => rmSync(home, { recursive: true, force: true });
+  const extraEnv: Record<string, string> = { HOME: home };
+  if (options.request.tool === "gh") {
+    extraEnv.GH_CONFIG_DIR = home;
+    // `gh` would otherwise run git in a checkout this uid does not own, and be refused.
+    if (options.request.repo) extraEnv.GH_REPO = options.request.repo;
+  }
+  let cleanup = removeHome;
   let changes: PreparedInvocation["changes"];
   let childCwd = cwd;
 
   if (git) {
-    const repo = createBrokerGitDir({
-      cwd,
-      workspaceRoot: options.workspaceRoot,
-      privateDir,
-      pushArgs: git.rest,
-    });
+    let repo: ReturnType<typeof createBrokerGitDir>;
+    try {
+      repo = createBrokerGitDir({ cwd, workspaceRoot: options.workspaceRoot, privateDir, pushArgs: git.rest });
+    } catch (error) {
+      removeHome();
+      throw error;
+    }
     childCwd = repo.gitDir;
     extraEnv.GIT_DIR = repo.gitDir;
     extraEnv.GIT_NO_REPLACE_OBJECTS = "1";
     changes = () => ({ ...repo.changes(), cwd });
-    cleanup = repo.cleanup;
-  }
-  if (options.request.tool === "gh") {
-    // A fresh, empty config directory per invocation. `gh` reads aliases,
-    // extensions and `hosts.yml` from here; an empty one means there is no
-    // alias to execute and no stored credential to find, and because it is
-    // per-invocation nothing a previous request wrote can persist into the
-    // next. Paired with the `alias`/`extension` refusals in the admission
-    // policy — neither is load-bearing alone.
-    //
-    // Created under {@link BROKER_PRIVATE_DIR}, NOT under `TMPDIR`/`os.tmpdir()`.
-    // Those both resolve to the shared `/tmp` in the deployed pod, whose parent
-    // the agent can write — and a 0700 directory inside a writable parent can
-    // be renamed away and replaced. See the constant for why that would undo
-    // the pairing above outright.
-    const makeTempDir =
-      options.makeTempDir ??
-      (() => {
-        mkdirSync(privateDir, { recursive: true, mode: 0o700 });
-        return mkdtempSync(path.join(privateDir, "gh-"));
-      });
-    const configDir = makeTempDir();
-    extraEnv.GH_CONFIG_DIR = configDir;
-    // `gh` would otherwise run git in a checkout this uid does not own, and be refused.
-    if (options.request.repo) extraEnv.GH_REPO = options.request.repo;
-    cleanup = () => rmSync(configDir, { recursive: true, force: true });
+    cleanup = () => {
+      repo.cleanup();
+      removeHome();
+    };
   }
 
   return {

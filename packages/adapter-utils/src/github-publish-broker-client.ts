@@ -162,8 +162,10 @@ function environmentNamesAnotherRepository(argv: readonly string[], cwd: string)
   if (!GIT_DIR && !GIT_COMMON_DIR) return false;
   const chdir = splitGitGlobals(argv).directories.flatMap((directory) => ["-C", directory]);
   const args = [...chdir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
-  const find = (env: NodeJS.ProcessEnv) => spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 }).stdout;
-  return find(process.env) !== find(plain);
+  const find = (env: NodeJS.ProcessEnv) => spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 });
+  const named = find(process.env);
+  // A lookup that failed or timed out says nothing about which repository is meant, so it refuses too.
+  return named.status !== 0 || named.stdout !== find(plain).stdout;
 }
 
 /** Record in the checkout what a push from the broker's copy of it changed. Returns why it could not. */
