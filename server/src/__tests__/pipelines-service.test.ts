@@ -2052,6 +2052,63 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(freshGrandchild!.retiredReason).toBe("automation_retry");
   });
 
+  it.each([
+    { before: "todo", cancelledBefore: null },
+    { before: "cancelled", cancelledBefore: new Date("2026-01-01T00:00:00.000Z") },
+  ])("stamps cancelledAt when a current-stage retry cancels a $before automation issue", async ({ before, cancelledBefore }) => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Retry current stage");
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "retry-current-stage",
+      name: "Retry current stage",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "drafting", name: "Drafting", kind: "working", config: { onEnter: { type: "run_routine", routineId: routine.id } } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "retry-current-stage",
+      title: "Retry current stage",
+      actor: userActor,
+    });
+    const entered = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "drafting",
+      expectedVersion: created.case.version,
+      actor: userActor,
+    });
+    const issueId = entered.automationExecution.status === "succeeded"
+      ? entered.automationExecution.execution.executionIssueId!
+      : "";
+    await db.update(issues).set({ status: before, cancelledAt: cancelledBefore }).where(eq(issues.id, issueId));
+
+    const startedAt = Date.now();
+    await svc.retryStageAutomation({
+      companyId: company.id,
+      caseId: created.case.id,
+      scope: "current_stage",
+      expectedVersion: entered.case.version,
+      cleanup: {
+        retireDirectChildren: false,
+        retireDescendants: false,
+        cancelLinkedAutomationIssues: true,
+      },
+      actor: userActor,
+    });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue!.status).toBe("cancelled");
+    if (cancelledBefore) expect(issue!.cancelledAt).toEqual(cancelledBefore);
+    else expect(issue!.cancelledAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
+  });
+
   it("retires an exited stage generation, cancels its wakes, and interrupts its running owner", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Exit generation");

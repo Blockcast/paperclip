@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { restoreWithheldPipelineStageConfig } from "../redaction.js";
 import type { Db, DbTransaction } from "@paperclipai/db";
@@ -5507,11 +5507,12 @@ export function pipelineService(
         if (!exitsCurrentStage && issueIdsToCancel.length > 0) {
           const cancelledIssues = await tx
             .update(issues)
-            .set({ status: "cancelled", updatedAt: now })
+            .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
             .where(and(
               eq(issues.companyId, input.companyId),
               inArray(issues.id, issueIdsToCancel),
-              ne(issues.status, "done"),
+              // An already-cancelled issue keeps its own close time.
+              notInArray(issues.status, ["done", "cancelled"]),
             ))
             .returning({
               id: issues.id,
