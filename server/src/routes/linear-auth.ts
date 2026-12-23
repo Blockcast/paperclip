@@ -11,7 +11,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, companies, labels, issueLabels, projects, cycles, issueCycles } from "@paperclipai/db";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, lt } from "drizzle-orm";
 import type { SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logActivity, secretService } from "../services/index.js";
@@ -29,33 +29,40 @@ const LINEAR_REVOKE_URL = "https://api.linear.app/oauth/revoke";
 const LINEAR_SECRET_NAME = "linear-oauth-token";
 const SCOPES = ["read", "write", "initiative:read", "initiative:write"];
 const LINEAR_OAUTH_ACTOR = "app";
+// Longer than Linear's retry schedule (1m, 1h, 6h): it is not documented whether a retry is re-stamped.
+const LINEAR_WEBHOOK_MAX_AGE_MS = 8 * 60 * 60_000;
+const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 
-/**
- * A trimmed string from this company's Linear plugin config, when installed.
- * Best effort: a missing plugin or unreadable config reads as unset.
- */
+type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret";
+
+/** A trimmed string from this company's Linear plugin config. Throws on a database error. */
+async function queryLinearPluginSetting(
+  db: Db,
+  companyId: string,
+  key: LinearPluginSettingKey,
+): Promise<string | null> {
+  const [plugin] = await db
+    .select()
+    .from(plugins)
+    .where(eq(plugins.pluginKey, "paperclip-plugin-linear"))
+    .limit(1);
+  if (!plugin) return null;
+  const [cfg] = await db
+    .select()
+    .from(pluginConfig)
+    .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)))
+    .limit(1);
+  const configured = (cfg?.configJson as Record<string, unknown> | null | undefined)?.[key];
+  return typeof configured === "string" && configured.trim() ? configured.trim() : null;
+}
+
+/** Best effort: a missing plugin or unreadable config reads as unset. */
 async function readLinearPluginSetting(
   db: Db,
   companyId: string,
-  key: "teamId" | "linearWebhookSigningSecret",
+  key: LinearPluginSettingKey,
 ): Promise<string | null> {
-  try {
-    const [plugin] = await db
-      .select()
-      .from(plugins)
-      .where(eq(plugins.pluginKey, "paperclip-plugin-linear"))
-      .limit(1);
-    if (!plugin) return null;
-    const [cfg] = await db
-      .select()
-      .from(pluginConfig)
-      .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)))
-      .limit(1);
-    const configured = (cfg?.configJson as Record<string, unknown> | null | undefined)?.[key];
-    return typeof configured === "string" && configured.trim() ? configured.trim() : null;
-  } catch {
-    return null;
-  }
+  return queryLinearPluginSetting(db, companyId, key).catch(() => null);
 }
 
 /** The first company with both a Linear token and a teamId; every value is that company's own. */
@@ -67,9 +74,9 @@ export async function findLinearTunnelTarget(
   for (const companyId of companyIds) {
     const linearToken = await readToken(companyId);
     if (!linearToken) continue;
-    const teamId = await readLinearPluginSetting(db, companyId, "teamId");
+    const teamId = await queryLinearPluginSetting(db, companyId, "teamId");
     if (!teamId) continue;
-    const webhookSecret = (await readLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
+    const webhookSecret = (await queryLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
     return { linearToken, teamId, webhookSecret };
   }
   return null;
@@ -1634,10 +1641,10 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     const signedCompanies = signedCompanyIds.map((id) => ({ id }));
 
     const payload = req.body as Record<string, unknown>;
-    // Same rule as Linear's SDK. The timestamp is inside the signed body, so a captured delivery expires.
+    // The timestamp is inside the signed body, so a captured delivery expires.
     const sentAt = payload?.webhookTimestamp;
-    if (typeof sentAt !== "number" || !(Math.abs(Date.now() - sentAt) <= 60_000)) {
-      console.warn("[linear-webhook] refused: webhookTimestamp is missing or more than 60s from server time");
+    if (typeof sentAt !== "number" || !(Date.now() - sentAt <= LINEAR_WEBHOOK_MAX_AGE_MS)) {
+      console.warn("[linear-webhook] refused: webhookTimestamp is missing or too old");
       res.status(401).json({ error: "Stale Linear webhook delivery" });
       return;
     }
@@ -1670,6 +1677,20 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
       if (!plugin) {
         console.log(`[linear-webhook] no Linear plugin installed, skipping`);
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      // The body hash is signed content; the Linear-Delivery header is not.
+      const deliveryKey = crypto.createHash("sha256").update((req as unknown as { rawBody: Buffer }).rawBody).digest("hex");
+      const deliveries = and(
+        eq(pluginStateTable.pluginId, plugin.id),
+        eq(pluginStateTable.namespace, LINEAR_DELIVERY_NAMESPACE),
+      );
+      const [processed] = await db.select().from(pluginStateTable)
+        .where(and(deliveries, eq(pluginStateTable.stateKey, deliveryKey)))
+        .limit(1);
+      if (processed) {
         res.status(200).json({ ok: true });
         return;
       }
@@ -2136,6 +2157,19 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           }
         }
       }
+
+      // Recorded only after processing succeeds, so a delivery that failed midway can be retried.
+      await db.delete(pluginStateTable).where(
+        and(deliveries, lt(pluginStateTable.updatedAt, new Date(Date.now() - 2 * LINEAR_WEBHOOK_MAX_AGE_MS))),
+      );
+      await db.insert(pluginStateTable).values({
+        pluginId: plugin.id,
+        scopeKind: "instance",
+        scopeId: null,
+        namespace: LINEAR_DELIVERY_NAMESPACE,
+        stateKey: deliveryKey,
+        valueJson: true,
+      }).onConflictDoNothing();
     } catch (err) {
       console.error("[linear-webhook] error:", err);
     }

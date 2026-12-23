@@ -137,12 +137,21 @@ function useConnectionStatus() {
   }};
 }
 
+// The server's PLUGIN_CONFIG_SECRET_MASK: a stored secret is returned as this, and posting it back keeps it.
+const SECRET_MASK = "__redacted__";
+
 function useSettingsConfig(companyId: string | null) {
   const [configJson, setConfigJson] = useState<Record<string, unknown>>({ ...DEFAULT_CONFIG });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [hasStoredSecret, setHasStoredSecret] = useState(false);
+
+  function applyStored(stored: Record<string, unknown> | undefined) {
+    setConfigJson({ ...DEFAULT_CONFIG, ...(stored ?? {}) });
+    setHasStoredSecret(stored?.linearWebhookSigningSecret === SECRET_MASK);
+  }
 
   useEffect(() => {
     if (!companyId) {
@@ -158,7 +167,7 @@ function useSettingsConfig(companyId: string | null) {
       })
       .then((result: any) => {
         if (cancelled) return;
-        setConfigJson({ ...DEFAULT_CONFIG, ...(result?.configJson ?? {}) });
+        applyStored(result?.configJson);
         setLoaded(true);
       })
       .catch((err) => {
@@ -187,7 +196,8 @@ function useSettingsConfig(companyId: string | null) {
         body: JSON.stringify({ companyId, configJson: next }),
       });
       if (!res.ok) throw new Error(await res.text());
-      setConfigJson(next);
+      const saved = (await res.json()) as { configJson?: Record<string, unknown> } | null;
+      applyStored(saved?.configJson ?? next);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -197,7 +207,7 @@ function useSettingsConfig(companyId: string | null) {
     }
   }
 
-  return { configJson, setConfigJson, loading, saving, error, save };
+  return { configJson, setConfigJson, loading, saving, error, save, hasStoredSecret };
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +264,7 @@ export function LinearSettingsPage(props: PluginSettingsPageProps) {
 }
 
 function LinearSettingsForm({ context }: PluginSettingsPageProps) {
-  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save } = useSettingsConfig(context.companyId);
+  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save, hasStoredSecret } = useSettingsConfig(context.companyId);
   const conn = useConnectionStatus();
   const oauthStart = usePluginAction(ACTION_KEYS.oauthStart);
   const oauthCallback = usePluginAction(ACTION_KEYS.oauthCallback);
@@ -1034,9 +1044,9 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
             <input
               type="password"
               style={inputStyle}
-              placeholder="lin_wh_..."
-              value={String(configJson.linearWebhookSigningSecret ?? "")}
-              onChange={(e) => setField("linearWebhookSigningSecret", e.target.value)}
+              placeholder={hasStoredSecret ? "Configured. Type to replace." : "lin_wh_..."}
+              value={configJson.linearWebhookSigningSecret === SECRET_MASK ? "" : String(configJson.linearWebhookSigningSecret ?? "")}
+              onChange={(e) => setField("linearWebhookSigningSecret", e.target.value || (hasStoredSecret ? SECRET_MASK : ""))}
             />
             <div style={{ fontSize: "11px", color: "var(--muted-foreground, #71717a)" }}>
               Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified and rejected on mismatch when set. The server webhook (/api/auth/linear/webhook, used by the tunnel) refuses every delivery until this is set.

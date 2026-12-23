@@ -4033,7 +4033,7 @@ export async function startServer(): Promise<StartedServer> {
             if (stopped) await stopLinearTunnel();
           }
         } catch (err) {
-          logger.info("[linear-tunnel] skipped (not connected or cloudflared unavailable)");
+          logger.warn({ err }, "[linear-tunnel] skipped (not connected or cloudflared unavailable)");
         }
       })();
       return () => {
