@@ -122,7 +122,7 @@ import {
   extractWakeCommentIds,
   isTerminalIssueStatus,
   locklessDeferredWakeTerminalError,
-  shouldReopenTerminalIssueForDeferredWake,
+  classifyDeferredWakeReopen,
   LOCKLESS_DEFERRED_WAKE_DEPENDENCY_BLOCKED_ERROR,
   LOCKLESS_DEFERRED_WAKE_PROMOTED_ERROR,
 } from "../deferred-wake-reopen.js";
@@ -16472,6 +16472,8 @@ export function recoveryService(
         requestedByActorId: agentWakeupRequests.requestedByActorId,
         issueId: issues.id,
         issueStatus: issues.status,
+        issueCompletedAt: issues.completedAt,
+        issueCancelledAt: issues.cancelledAt,
         executionRunId: issues.executionRunId,
       })
       .from(agentWakeupRequests)
@@ -16627,13 +16629,18 @@ export function recoveryService(
         // Only the terminal arm pays for this, and only when the wake names a
         // comment — the common promote path below never reaches it.
         let commentWakeIsSelfAuthored = false;
+        const commentCreatedAtById = new Map<string, Date>();
         if (commentIds.length > 0) {
           // The promoter tests `createdByRunId === run.id`. There is no
           // finalizing run here, so resolve each comment's authoring run to its
           // agent and ask the question that survives without one: is this agent
           // waking itself about its own comment?
           const commentAuthorAgentIds = await db
-            .select({ commentId: issueComments.id, runAgentId: heartbeatRuns.agentId })
+            .select({
+              commentId: issueComments.id,
+              createdAt: issueComments.createdAt,
+              runAgentId: heartbeatRuns.agentId,
+            })
             .from(issueComments)
             .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, issueComments.createdByRunId))
             .where(
@@ -16643,6 +16650,9 @@ export function recoveryService(
                 inArray(issueComments.id, commentIds),
               ),
             );
+          for (const row of commentAuthorAgentIds) {
+            commentCreatedAtById.set(row.commentId, row.createdAt);
+          }
           // Reduced over the INPUT ids, not the returned rows: reducing over the
           // rows let one resolvable self-authored id vouch for an unresolved
           // sibling, failing closed (cancel) exactly where the rule below says open.
@@ -16658,20 +16668,23 @@ export function recoveryService(
           // `false` and so reads as reopen-ELIGIBLE. The surrounding conjuncts
           // state which way each of them fails, so this one says so too. Open
           // is right here because the only wake classes that reach
-          // `shouldReopenTerminalIssueForDeferredWake` with a comment id are
+          // `classifyDeferredWakeReopen` with a comment id are
           // human follow-ups, and stranding one on the strength of a vanished
           // row is worse than reviving an issue a human just commented on.
         }
 
-        const canReopenClosedIssue = shouldReopenTerminalIssueForDeferredWake({
+        const reopenVerdict = classifyDeferredWakeReopen({
           issueStatus: candidate.issueStatus,
           commentIds,
           commentWakeIsSelfAuthored,
           requestedByActorType: candidate.requestedByActorType,
           wakeReason,
+          completedAt: candidate.issueCompletedAt,
+          cancelledAt: candidate.issueCancelledAt,
+          commentCreatedAtById,
         });
 
-        if (!canReopenClosedIssue) {
+        if (reopenVerdict === "ineligible") {
           if (await cancelWake(
             candidate.wakeId,
             locklessDeferredWakeTerminalError(candidate.issueStatus),
@@ -16681,7 +16694,9 @@ export function recoveryService(
           continue;
         }
 
-        reopenFromStatus = candidate.issueStatus;
+        // `predates_close` falls through unreopened: the mention is still owed,
+        // and its comment id exempts the run from the terminal-status prune.
+        if (reopenVerdict === "reopen") reopenFromStatus = candidate.issueStatus;
       }
 
       // Gated BEFORE the reopen below, not merely before the enqueue, and that

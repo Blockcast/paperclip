@@ -71,13 +71,26 @@ export interface DeferredWakeReopenEligibility {
   requestedByActorType: string | null | undefined;
   /** The wake's effective reason, context snapshot first. */
   wakeReason: string | null | undefined;
+  /** `issues.completed_at` / `issues.cancelled_at`: the last close. */
+  completedAt: Date | null | undefined;
+  cancelledAt: Date | null | undefined;
+  /** `issue_comments.created_at` for the ids in {@link commentIds} that resolve. */
+  commentCreatedAtById: ReadonlyMap<string, Date>;
 }
+
+/**
+ * - `reopen`: revive the closed issue and deliver the wake.
+ * - `predates_close`: a human follow-up in every other respect, but the close
+ *   already came after it. Deliver the wake; leave the issue closed.
+ * - `ineligible`: not a reopen request at all.
+ */
+export type DeferredWakeReopenVerdict = "reopen" | "predates_close" | "ineligible";
 
 /**
  * Only human/comment-reopen interactions should revive completed issues; system
  * follow-ups such as retry or cleanup wakes must not reopen closed work.
  *
- * All four conjuncts are load-bearing:
+ * All of these conjuncts are load-bearing:
  *
  * - **a comment is referenced at all.** A wake carrying no comment id is not a
  *   follow-up on a conversation, so there is no request to revive anything.
@@ -89,17 +102,29 @@ export interface DeferredWakeReopenEligibility {
  * - **terminal.** Nothing to reopen otherwise.
  * - **human or comment-reopen origin.** A `system` retry or cleanup wake is
  *   not a request to resume the work.
+ * - **newer than the close.** A wake can be delivered long after its comment was
+ *   written. When every referenced comment predates the last close, the closer
+ *   had it in front of them. An unresolved comment id or a missing close stamp
+ *   reads as newer, so the wake still reopens.
  */
-export function shouldReopenTerminalIssueForDeferredWake(
+export function classifyDeferredWakeReopen(
   input: DeferredWakeReopenEligibility,
-): boolean {
-  return (
+): DeferredWakeReopenVerdict {
+  const eligible =
     input.commentIds.length > 0 &&
     !input.commentWakeIsSelfAuthored &&
     isTerminalIssueStatus(input.issueStatus) &&
     (input.requestedByActorType === "user" ||
-      input.wakeReason === "issue_reopened_via_comment")
-  );
+      input.wakeReason === "issue_reopened_via_comment");
+  if (!eligible) return "ineligible";
+
+  const closedAt = input.issueStatus === "done" ? input.completedAt : input.cancelledAt;
+  if (!closedAt) return "reopen";
+  const predatesClose = input.commentIds.every((id) => {
+    const createdAt = input.commentCreatedAtById.get(id);
+    return createdAt !== undefined && createdAt < closedAt;
+  });
+  return predatesClose ? "predates_close" : "reopen";
 }
 
 /**
