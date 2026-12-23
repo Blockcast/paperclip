@@ -242,6 +242,7 @@ describe("the broker performs the publish and never emits the credential", () =>
         env: {},
         realpath: (p) => p,
         makeTempDir: () => path.join(workdir, "gh-config"),
+        privateDir: path.join(workdir, "private"),
       }).env;
     expect(envFor("gh").GH_REPO).toBe("acme/widget");
     expect(envFor("gh").GIT_CONFIG_COUNT).toBeUndefined();
