@@ -320,7 +320,7 @@ type RagHealthBucketCacheEntry = {
 };
 export const ragHealthBucketCache = new Map<string, RagHealthBucketCacheEntry>();
 const RAG_HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
-// Three statements of up to 180 s each, plus the wait for a pool connection.
+// Two core statements of up to 180 s each, plus the wait for a pool connection; the no-client count gets the rest.
 const RAG_HEALTH_REFRESH_DEADLINE_MS = 10 * 60 * 1000;
 // Bounds a company's backlog. The default window is exempt, so a sweep of `days` cannot crowd it out.
 const RAG_HEALTH_MAX_PENDING_WINDOWS = 4;
@@ -699,8 +699,13 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
   const stopIfAbandoned = () => {
     if (abandoned) throw new Error("rag-health refresh abandoned");
   };
+  // Set once the core reads are in, so the optional no-client count cannot discard them.
+  let core: {
+    statusRows: Array<{ hour: string; status: string; count: number }>;
+    runsPerHour: Array<{ hr: string; runs: number }>;
+  } | undefined;
   try {
-    const rows = await Promise.race([deadline, db.transaction(async (tx) => {
+    const run = db.transaction(async (tx) => {
       stopIfAbandoned();
       // SET LOCAL overrides the role-level 30 s statement_timeout for this
       // transaction only. The TOAST'd value_json aggregation can take ~115 s
@@ -727,6 +732,7 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
         ))
         .groupBy(hour, gbrainStatus)
         .orderBy(hour, gbrainStatus);
+      core = { statusRows, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
       stopIfAbandoned();
       // A separate query so only the small skipped rows have their note read.
       const noClientRows = await tx.execute(sql`
@@ -741,8 +747,13 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
         group by 1 order by 1`);
       const oauthNoClientSkips = (noClientRows as unknown as Array<{ agent_id: string; count: number }>)
         .map((r) => ({ agentId: r.agent_id, count: Number(r.count) }));
-      return { statusRows, oauthNoClientSkips, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
-    })]);
+      return { ...core, oauthNoClientSkips };
+    });
+    const rows = await Promise.race([deadline, run]).catch((err: unknown) => {
+      if (!core) throw err;
+      logger.warn({ err, cacheKey }, "rag-health no-client count failed");
+      return { ...core, oauthNoClientSkips: undefined };
+    });
     const totals = new Map<string, number>();
     const hours = new Map<string, RagHealthHour>();
     // Union of both sides: an hour with runs but zero state rows must still appear.
@@ -1403,7 +1414,7 @@ export function pluginRoutes(
       gbrainContextBuckets,
       // When the bucket and hourly data were read; it can be far older than checkedAt if refreshes fail.
       snapshotAt: cached?.ts ? new Date(cached.ts).toISOString() : null,
-      // Subset of the `skipped` bucket: agents with no gbrain OAuth client. [] when none, null before first load.
+      // Subset of the `skipped` bucket: agents with no gbrain OAuth client. [] when none, null if not loaded.
       oauthNoClientSkips: cached?.oauthNoClientSkips ?? null,
       // Check 3b. zeroSuccessHours excludes the in-flight partial hour (BLO-37478).
       // zeroCoverageHours: runs>0 with no gbrain-context rows (prefetch never ran).
