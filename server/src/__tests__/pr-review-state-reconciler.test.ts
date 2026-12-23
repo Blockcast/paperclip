@@ -121,7 +121,10 @@ function graphQlPullRequestsEnvelope(
             const isBot = typeof login === "string" && login.endsWith("[bot]");
             const prNumber = Number(r.number);
             const requests = handlers.requests?.(prNumber);
-            const events = handlers.timeline?.(prNumber) as Array<{ event: string; created_at: string }> | null | undefined;
+            const events = handlers.timeline?.(prNumber) as
+              | Array<{ event: string; created_at: string; login?: string }>
+              | null
+              | undefined;
             const statusAt = handlers.statusAt?.(prNumber);
             return {
               reviewRequests: requests === null ? null : { totalCount: requests ?? 0 },
@@ -133,6 +136,7 @@ function graphQlPullRequestsEnvelope(
                         __typename:
                           event.event === "review_request_removed" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
                         createdAt: event.created_at,
+                        requestedReviewer: event.login ? { login: event.login } : null,
                       })),
                     },
               commits: {
@@ -524,6 +528,40 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
 
     const rows = await storedRows();
     expect(rows[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-01T00:00:00.000Z");
+  });
+
+  it("ages a re-request after a submitted review from the re-request, not the answered one", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2603)]],
+      requests: () => 1,
+      // A dismissed approval still answered the request, and emits no removal.
+      reviews: () => [{ user: { login: "kkroo" }, state: "DISMISSED", submitted_at: "2026-08-02T00:00:00.000Z" }],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z", login: "kkroo" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z", login: "kkroo" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
+  });
+
+  it("keeps a team request and another reviewer's request standing when one reviewer answers", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2604)]],
+      requests: () => 2,
+      reviews: () => [{ user: { login: "kkroo" }, state: "COMMENTED", submitted_at: "2026-08-12T00:00:00.000Z" }],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-10T00:00:00.000Z", login: "kkroo" },
+        { event: "review_requested", created_at: "2026-08-11T00:00:00.000Z" },
+        { event: "review_requested", created_at: "2026-08-13T00:00:00.000Z", login: "other" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-11T00:00:00.000Z");
   });
 
   it("drops the request a removal cancelled before dating the standing one", async () => {
