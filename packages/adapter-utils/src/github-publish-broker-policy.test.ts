@@ -1,8 +1,18 @@
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import {
   admitCallerFilePaths,
@@ -262,6 +272,10 @@ describe("working directory confinement", () => {
   });
 });
 
+const noLinks = () => {
+  throw Object.assign(new Error("not a link"), { code: "EINVAL" });
+};
+
 describe("file-argument confinement", () => {
   // The broker's filesystem holds the credential and the agent's does not, so
   // "which files may a brokered tool open" is a boundary question, not a
@@ -286,7 +300,7 @@ describe("file-argument confinement", () => {
     if (hit === undefined) throw new Error(`ENOENT: ${p}`);
     return hit;
   };
-  const confinement = { allowedRoots: ["/paperclip/repo", "/tmp"], cwd: "/paperclip/repo", realpath };
+  const confinement = { allowedRoots: ["/paperclip/repo", "/tmp"], cwd: "/paperclip/repo", realpath, readlink: noLinks };
   const admit = (argv: string[]) => () => admitCallerFilePaths(argv, confinement);
 
   it("admits the shared /tmp body-file channel the broker exists to read", () => {
@@ -365,6 +379,56 @@ describe("file-argument confinement", () => {
   });
 });
 
+// Real files and links: the point is what the kernel does with them.
+describe("file-argument confinement follows paths as the tool will", () => {
+  const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "broker-paths-")));
+  const root = path.join(base, "root");
+  mkdirSync(root);
+  mkdirSync(path.join(base, "outside", "sub"), { recursive: true });
+  writeFileSync(path.join(base, "outside", "token"), "dummy");
+  writeFileSync(path.join(root, "body.md"), "hello");
+  symlinkSync(path.join(base, "outside", "sub"), path.join(root, "dir-link"));
+  symlinkSync("/proc/self/cwd/name", path.join(root, "proc-link"));
+  symlinkSync("proc-link", path.join(root, "link-to-proc-link"));
+  symlinkSync("/proc/self", path.join(root, "proc-dir"));
+  symlinkSync("/dev/fd", path.join(root, "fd-dir"));
+  symlinkSync("body.md", path.join(root, "body-link"));
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  const admit = (arg: string) => () =>
+    admitCallerFilePaths(["gist", "create", arg], {
+      allowedRoots: [root],
+      cwd: root,
+      realpath: realpathSync,
+      readlink: readlinkSync,
+    });
+
+  it.each([
+    "/proc/self/cwd/name",
+    "/proc/thread-self/cwd/name",
+    "/dev/fd/9",
+    "/dev/stdin",
+    "proc-link",
+    "link-to-proc-link",
+    "proc-dir/cwd/name",
+    "fd-dir/9",
+    "--body-file=proc-link",
+  ])("refuses %s, which means another file inside the tool", (arg) => {
+    expectRefusal(admit(arg), /\/proc or \/dev\/fd/);
+  });
+
+  it.each(["dir-link/../token", `${root}/dir-link/../token`, "-Fdir-link/../token"])(
+    "refuses %s, where `..` applies to the link's target",
+    (arg) => {
+      expectRefusal(admit(arg), /outside the shared workspace/);
+    },
+  );
+
+  it.each(["body.md", "body-link", "./body.md", "missing.md", "/repos/o/r/pulls"])("admits %s", (arg) => {
+    expect(admit(arg)).not.toThrow();
+  });
+});
+
 describe("file-argument confinement is check-then-use (residual, decision doc §7.3)", () => {
   // Admission resolves a candidate; `gh` resolves it AGAIN when it opens it,
   // and the agent owns the shared `/tmp` in between. These two tests pin that
@@ -391,6 +455,7 @@ describe("file-argument confinement is check-then-use (residual, decision doc §
   const confinementOver = (tree: Record<string, string>) => ({
     allowedRoots: ["/paperclip/repo", "/tmp"],
     cwd: "/paperclip/repo",
+    readlink: noLinks,
     realpath: (q: string) => {
       const hit = tree[q.replace(/\/+$/, "") || "/"];
       if (hit === undefined) throw new Error(`ENOENT: ${q}`);

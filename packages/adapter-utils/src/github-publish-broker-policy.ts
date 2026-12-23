@@ -502,6 +502,43 @@ export interface FilePathConfinement {
   /** Resolved working directory, for relative candidates. */
   cwd: string;
   realpath: (p: string) => string;
+  readlink: (p: string) => string;
+}
+
+/**
+ * `file` with links and `..` followed the way the tool's kernel will follow them, or null when
+ * there is nothing to open. Refuses `/proc` and `/dev/fd`: what a name there means depends on
+ * which process opens it, so the broker cannot check it for the tool.
+ */
+function followPath(file: string, readlink: FilePathConfinement["readlink"], token: string): string | null {
+  const parts = file.split("/");
+  let current = "/";
+  let links = 0;
+  while (parts.length > 0) {
+    const part = parts.shift()!;
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
+    if (/^\/(proc|dev\/fd)(\/|$)/.test(next)) {
+      throw new PublishBrokerRefusal(`refusing an argument that goes through /proc or /dev/fd: \`${token}\``);
+    }
+    let target: string;
+    try {
+      target = readlink(next);
+    } catch (error) {
+      // EINVAL: it exists and is not a link. Anything else: it cannot be opened.
+      if ((error as NodeJS.ErrnoException).code !== "EINVAL") return null;
+      current = next;
+      continue;
+    }
+    if (++links > 40) return null; // The kernel gives up here too.
+    if (path.isAbsolute(target)) current = "/";
+    parts.unshift(...target.split("/"));
+  }
+  return current;
 }
 
 /**
@@ -567,20 +604,26 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
   });
   for (const token of argv) {
     for (const candidate of filePathCandidates(token)) {
-      const absolute = path.isAbsolute(candidate) ? candidate : path.resolve(confinement.cwd, candidate);
-      let resolved: string;
-      try {
-        resolved = confinement.realpath(absolute);
-      } catch {
-        continue; // Names nothing on disk; there is no file here to read.
+      // Not `path.resolve`: it collapses `..` before the link in front of it is followed.
+      const absolute = path.isAbsolute(candidate) ? candidate : `${confinement.cwd}/${candidate}`;
+      // As written, and with `..` collapsed first: a tool may open either.
+      for (const spelling of new Set([absolute, path.resolve(absolute)])) {
+        const followed = followPath(spelling, confinement.readlink, token);
+        if (followed === null) continue;
+        let resolved: string;
+        try {
+          resolved = confinement.realpath(followed);
+        } catch {
+          continue; // Names nothing on disk; there is no file here to read.
+        }
+        if (roots.some((root) => isUnderRoot(resolved, root))) continue;
+        throw new PublishBrokerRefusal(
+          `refusing an argument that names a file outside the shared workspace: \`${token}\` resolves to ` +
+            `\`${resolved}\`. The broker's filesystem holds the push credential, so a tool it runs may only ` +
+            `read files the agent could have read too — under ${roots.map((r) => `\`${r}\``).join(" or ")}. ` +
+            "Copy what you need into the shared /tmp and name it there.",
+        );
       }
-      if (roots.some((root) => isUnderRoot(resolved, root))) continue;
-      throw new PublishBrokerRefusal(
-        `refusing an argument that names a file outside the shared workspace: \`${token}\` resolves to ` +
-          `\`${resolved}\`. The broker's filesystem holds the push credential, so a tool it runs may only ` +
-          `read files the agent could have read too — under ${roots.map((r) => `\`${r}\``).join(" or ")}. ` +
-          "Copy what you need into the shared /tmp and name it there.",
-      );
     }
   }
 }

@@ -32,7 +32,7 @@
 // contain, and the way this avoids having one is by not containing one.
 
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { EGRESS_GUARD_BIN_DIR } from "./egress-guard-path.js";
@@ -235,6 +235,7 @@ export function prepareBrokeredInvocation(options: {
     allowedRoots: options.allowedFileRoots ?? [options.workspaceRoot, SHARED_TMP_DIR],
     cwd,
     realpath,
+    readlink: readlinkSync,
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 
