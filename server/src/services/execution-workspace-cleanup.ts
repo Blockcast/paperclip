@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Db } from "@paperclipai/db";
-import { companies, executionWorkspaces, issues, projectWorkspaces } from "@paperclipai/db";
-import { and, asc, eq, isNull, lte, ne, sql } from "drizzle-orm";
+import { branchRunClaims, companies, executionWorkspaces, issues, projectWorkspaces } from "@paperclipai/db";
+import { and, asc, eq, gt, isNull, lte, ne, notExists, sql } from "drizzle-orm";
 import { logger } from "../middleware/logger.js";
 import {
   recordExecutionWorkspaceCollectorPass,
@@ -344,6 +344,40 @@ export function executionWorkspaceCleanupService(db: Db) {
     let collected = 0;
     let skipped = 0;
     let failed = 0;
+    const timedOutRegistries = new Set<string>();
+
+    /**
+     * `selectEligible`'s rule, re-stated at every write. A pass can run for hours
+     * after it selected its rows, and a run that takes a workspace up again clears
+     * the stamp.
+     */
+    const stillEligible = (id: string) => and(
+      eq(executionWorkspaces.id, id),
+      lte(executionWorkspaces.cleanupEligibleAt, now),
+      ne(executionWorkspaces.status, "archived"),
+    );
+
+    /**
+     * Also no live branch claim: a run takes that claim before it touches the
+     * worktree, and clears the stamp only afterwards. Bounded by the lease, because
+     * the claim of a cancelled run stays unreleased until another run wants it.
+     *
+     * shortcut: a run that claims while `git worktree remove` is already running is
+     * not seen. Closing that needs a claim the collector can take (a schema change,
+     * `branch_run_claims` requires a run): a row lock cannot span a removal, which
+     * may take minutes against a 30s statement timeout.
+     */
+    const stillIdle = (id: string) => and(
+      stillEligible(id),
+      notExists(db
+        .select({ id: branchRunClaims.id })
+        .from(branchRunClaims)
+        .where(and(
+          eq(branchRunClaims.executionWorkspaceId, id),
+          isNull(branchRunClaims.releasedAt),
+          gt(branchRunClaims.expiresAt, new Date()),
+        ))),
+    );
 
     /**
      * Push the stamp out by one grace window rather than clearing it: a tree
@@ -358,8 +392,8 @@ export function executionWorkspaceCleanupService(db: Db) {
      * `encodeRetainedReason`. Split the census by origin with
      * `cleanup_reason like 'retained\_%\_run\_ended'` if you need it.
      *
-     * `ne(status, 'archived')` is the same evidence rule the other two writers
-     * carry (`:124`, `:171`), applied to the third. This writer deliberately
+     * `stillEligible` carries the evidence rule of the other two writers,
+     * `ne(status, 'archived')`. This writer deliberately
      * does not set `status`, so without it a defer landing after an archive
      * leaves the row `archived` while carrying `retained_*` — a tree that was
      * provably removed, recorded in the census above as one the collector chose
@@ -384,10 +418,7 @@ export function executionWorkspaceCleanupService(db: Db) {
           cleanupReason: encodeRetainedReason(reason, origin),
           updatedAt: now,
         })
-        .where(and(
-          eq(executionWorkspaces.id, id),
-          ne(executionWorkspaces.status, "archived"),
-        ));
+        .where(stillEligible(id));
     };
 
     let scanned = 0;
@@ -478,6 +509,14 @@ export function executionWorkspaceCleanupService(db: Db) {
         const cleanup = await cleanupExecutionWorkspaceArtifacts({
           trigger: "collector",
           cleanupReason: candidateCleanupReason,
+          timedOutRegistries,
+          isStillIdle: async () => {
+            const rows = await db
+              .select({ id: executionWorkspaces.id })
+              .from(executionWorkspaces)
+              .where(stillIdle(candidate.id));
+            return rows.length > 0;
+          },
           workspace: {
             id: candidate.id,
             cwd: candidate.cwd,
@@ -528,7 +567,7 @@ export function executionWorkspaceCleanupService(db: Db) {
           continue;
         }
 
-        await db
+        const archived = await db
           .update(executionWorkspaces)
           .set({
             status: "archived",
@@ -537,7 +576,16 @@ export function executionWorkspaceCleanupService(db: Db) {
             cleanupReason: "collected",
             updatedAt: now,
           })
-          .where(eq(executionWorkspaces.id, candidate.id));
+          .where(stillIdle(candidate.id))
+          .returning({ id: executionWorkspaces.id });
+        if (archived.length === 0) {
+          skipped += 1;
+          logger.warn(
+            { executionWorkspaceId: candidate.id, worktreePath },
+            "reconcileExecutionWorkspaceCleanup: a run took the workspace up during its removal; left the row to the run",
+          );
+          continue;
+        }
 
         // BLO-42036: drop the now-dangling pointer from every issue bound to
         // this row. `isClosedIsolatedExecutionWorkspace` refuses comments,

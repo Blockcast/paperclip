@@ -6381,6 +6381,8 @@ const WORKTREE_LIST_GIT_OPTIONS = {
  * the worktree for another day: on 2026-12-23 onprem-k8s (about 1,340 worktrees)
  * hit 30s on 5 of 8 removals in 3h. Dispatch keeps 30s: there a run is waiting,
  * and validation falls back to reading the one registration when the list stalls.
+ * An operator archive also keeps 30s: it runs inside an HTTP request. The row it
+ * leaves at `cleanup_failed` is still the collector's to retry.
  */
 const WORKTREE_CLEANUP_LIST_TIMEOUT_MS = 5 * 60_000;
 
@@ -6629,6 +6631,14 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
    * run-attributable work arrives here as `trigger="collector"`.
    */
   cleanupReason?: ExecutionWorkspaceCleanupReason;
+  /** Asked right before the removal, after the slow checks; `false` keeps the worktree. */
+  isStillIdle?: () => Promise<boolean>;
+  /**
+   * Repo roots whose worktree list ran out of time earlier in this pass: added to
+   * here, and not listed again. Never a successful list, because a stale one could
+   * authorize a removal.
+   */
+  timedOutRegistries?: Set<string>;
 }) {
   const trigger = input.trigger ?? "unknown";
   const cleanupReason = input.cleanupReason ?? "not_applicable";
@@ -6688,15 +6698,20 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
       warnings.push(`Could not stat "${workspacePath}": ${(err as NodeJS.ErrnoException)?.code ?? String(err)}.`);
       return false;
     });
+    let worktreeKept = worktreeExists || worktreeStatExpired;
     if (worktreeExists) {
       if (!repoRoot) {
         warnings.push(`Could not resolve git repo root for "${workspacePath}".`);
+      } else if (input.timedOutRegistries?.has(repoRoot)) {
+        warnings.push(
+          `Refusing to clean up git worktree "${workspacePath}": listing the worktrees of "${repoRoot}" already timed out in this pass.`,
+        );
       } else {
         // Teardown must prove the registration is this workspace's own before
         // removing it; an unowned or foreign-owned entry is reported instead of
         // destroyed (BLO-19607).
         const authorization = await authorizeOwnedGitWorktreeCleanup({
-          ...gitWorktreeOwnershipContext(repoRoot, WORKTREE_CLEANUP_LIST_TIMEOUT_MS),
+          ...gitWorktreeOwnershipContext(repoRoot, trigger === "operator" ? undefined : WORKTREE_CLEANUP_LIST_TIMEOUT_MS),
           worktreePath: workspacePath,
           token: {
             branchName: asString(input.workspace.branchName, "").trim(),
@@ -6705,6 +6720,9 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           },
         });
         warnings.push(...authorization.warnings);
+        if (!authorization.authorized && authorization.registryError instanceof GitCommandTimeoutError) {
+          input.timedOutRegistries?.add(repoRoot);
+        }
         // BLO-45629: ownership is proven by the lock's branch string, and nothing
         // re-stamps that lock when an agent switches a reused worktree to another
         // branch in place. A stale row whose `branchName` still equals the lock
@@ -6738,6 +6756,8 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           warnings.push(
             `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${safety?.detail}).`,
           );
+        } else if (authorization.authorized && input.isStillIdle && !(await input.isStillIdle())) {
+          warnings.push(`Refusing to remove git worktree "${workspacePath}": its workspace is no longer idle.`);
         } else if (authorization.authorized) {
           // Monotonic, for the reason given at `inspectWorktreeReclaimSafety`.
           const startedAt = performance.now();
@@ -6762,6 +6782,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
               failureLabel: `git worktree remove ${workspacePath}`,
             });
             removalSucceeded = true;
+            worktreeKept = false;
           } catch (err) {
             warnings.push(err instanceof Error ? err.message : String(err));
           } finally {
@@ -6781,7 +6802,8 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         }
       }
     }
-    if (createdByRuntime && input.workspace.branchName) {
+    // A kept worktree can be on another branch, where git no longer protects this one.
+    if (createdByRuntime && input.workspace.branchName && !worktreeKept) {
       if (!repoRoot) {
         warnings.push(`Could not resolve git repo root to delete branch "${input.workspace.branchName}".`);
       } else {

@@ -435,6 +435,8 @@ export async function pruneOwnStaleGitWorktree(input: {
 export type WorktreeCleanupAuthorization = {
   authorized: false;
   warnings: string[];
+  /** Set only when the registry itself could not be read. */
+  registryError?: unknown;
 } | {
   authorized: true;
   warnings: string[];
@@ -465,6 +467,7 @@ export async function authorizeOwnedGitWorktreeCleanup(input: {
     return {
       authorized: false,
       warnings: [describeUnreadableRegistry("clean up", input.worktreePath, error)],
+      registryError: error,
     };
   }
   // Nothing registered at this path: leave the decision to the caller, which
