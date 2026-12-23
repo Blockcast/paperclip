@@ -112,11 +112,70 @@ describe("workspace restore merge", () => {
       baseline,
       sourceDir,
       targetDir,
-      replacedBackupDir: async () => path.join(rootDir, "backup"),
+      // Nothing needs saving, so a backup directory that cannot be made must not matter.
+      replacedBackupDir: async () => {
+        throw new Error("no git dir");
+      },
     });
 
     await expect(readFile(path.join(targetDir, "d"), "utf8")).resolves.toBe("from run\n");
     expect(result.saved).toEqual([]);
+  });
+
+  it.each([[[]], [["added.txt"]]])("replaces a host directory holding a socket, saving only %j", async (files) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    const backupDir = path.join(rootDir, "backup");
+    await mkdir(path.join(targetDir, "d"), { recursive: true });
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(sourceDir);
+    await writeFile(path.join(sourceDir, "d"), "from run\n", "utf8");
+    for (const file of files) await writeFile(path.join(targetDir, "d", file), "host\n", "utf8");
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(path.join(targetDir, "d", "s"), resolve));
+
+    try {
+      const result = await mergeDirectoryWithBaseline({
+        baseline,
+        sourceDir,
+        targetDir,
+        replacedBackupDir: async () => backupDir,
+      });
+
+      expect(result).toMatchObject({ saved: files.length ? ["d"] : [], skipped: [] });
+      await expect(readFile(path.join(targetDir, "d"), "utf8")).resolves.toBe("from run\n");
+      if (files.length) await expect(readdir(path.join(backupDir, "d"))).resolves.toEqual(files);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("uses one backup directory for every path it saves", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir, { recursive: true });
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(sourceDir);
+    for (const name of ["a", "b"]) {
+      await writeFile(path.join(sourceDir, name), "from run\n", "utf8");
+      await mkdir(path.join(targetDir, name));
+      await writeFile(path.join(targetDir, name, "added.txt"), "host\n", "utf8");
+    }
+    let calls = 0;
+
+    const result = await mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      replacedBackupDir: async () => path.join(rootDir, `backup-${++calls}`),
+    });
+
+    expect(result).toMatchObject({ saved: ["a", "b"], backupDir: path.join(rootDir, "backup-1") });
+    expect(calls).toBe(1);
   });
 
   it("preserves sibling files when sequential stale-baseline restores create the same nested directory tree", async () => {
