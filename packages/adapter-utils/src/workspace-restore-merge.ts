@@ -217,9 +217,11 @@ export async function mergeDirectoryWithBaseline(input: {
   // May return a directory: host changes the source is about to replace are copied there.
   beforeApply?: () => Promise<string | void>;
   afterApply?: () => Promise<void>;
-}): Promise<string[]> {
+}): Promise<{ saved: string[]; skipped: string[] }> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
   const saved: string[] = [];
+  // Host paths left as they were because they could not be copied aside first.
+  const skipped: string[] = [];
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
@@ -245,6 +247,7 @@ export async function mergeDirectoryWithBaseline(input: {
       .sort(([left], [right]) => left.localeCompare(right));
 
     for (const [relative, entry] of changedSourceEntries) {
+      if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
       const host = current.entries.get(relative);
       // A directory about to be replaced may hold host files, so it always counts as changed.
       if (
@@ -254,7 +257,15 @@ export async function mergeDirectoryWithBaseline(input: {
         const hostPath = path.join(input.targetDir, relative);
         // An emptied directory was already removed above.
         if (await fs.lstat(hostPath).catch(() => null)) {
-          await fs.cp(hostPath, path.join(backupDir, relative), { recursive: true, verbatimSymlinks: true });
+          const backupPath = path.join(backupDir, relative);
+          try {
+            await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true });
+          } catch {
+            // Drop the partial copy, so a full disk does not also fail the remaining paths.
+            await fs.rm(backupPath, { recursive: true, force: true }).catch(() => undefined);
+            skipped.push(relative);
+            continue;
+          }
           saved.push(relative);
         }
       }
@@ -263,7 +274,7 @@ export async function mergeDirectoryWithBaseline(input: {
 
     await input.afterApply?.();
   });
-  return saved;
+  return { saved, skipped };
 }
 
 export async function directoryEntryMatchesBaseline(

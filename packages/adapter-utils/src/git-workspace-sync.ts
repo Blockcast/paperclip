@@ -343,13 +343,22 @@ export async function overwrittenHostFilesDir(localDir: string): Promise<string>
   return path.resolve(localDir, stdout.trim(), "paperclip", "overwritten", randomUUID());
 }
 
-export function withOverwrittenHostFiles(error: unknown, saved: string[], backupDir: string): unknown {
-  if (saved.length === 0) return error;
-  const reason = error instanceof Error ? error.message : String(error);
-  return new Error(
-    `${reason}\nThe run's files replaced host changes to: ${saved.join(", ")}\nThe host copies are saved in ${backupDir}`,
-    { cause: error },
-  );
+export function withOverwrittenHostFiles(
+  error: unknown,
+  { saved, skipped }: { saved: string[]; skipped: string[] },
+  backupDir: string,
+): unknown {
+  if (saved.length === 0 && skipped.length === 0) return error;
+  const lines = [error instanceof Error ? error.message : String(error)];
+  if (skipped.length > 0) {
+    lines.push(
+      `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
+    );
+  }
+  if (saved.length > 0) {
+    lines.push(`The run's files replaced host changes to: ${saved.join(", ")}`, `The host copies are saved in ${backupDir}`);
+  }
+  return new Error(lines.join("\n"), { cause: error });
 }
 
 // Returns the merged tree id, or an Error to report once the run's files are restored.

@@ -194,6 +194,29 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await read("new.txt")).toBe("from run\n");
     }, 60_000);
 
+    it(`${name}: restores the other files when a host copy cannot be saved`, async () => {
+      const { prepared, remote } = await prepare();
+      await mkdir(path.join(remote, "d"));
+      await commit(remote, "d/child.txt", "from run\n");
+      await commit(remote, "host.txt", "from run\n");
+      await commit(remote, "new.txt", "from run\n");
+      const runHead = await git(remote, "rev-parse", "HEAD");
+      await git(local, "commit", "--amend", "-m", "amended");
+      await write(local, "d", "untracked\n");
+      await write(local, "host.txt", "uncommitted\n");
+      // A file where the backup directory goes makes every copy fail.
+      await mkdir(path.join(local, ".git", "paperclip"), { recursive: true });
+      await write(local, ".git/paperclip/overwritten", "");
+
+      const message = await prepared.restoreWorkspace().then(() => "", String);
+
+      expect(message).toContain(`refs/paperclip/git-sync/conflict/${runHead}`);
+      expect(message).toContain("could not be saved first: d, host.txt");
+      expect(await read("d")).toBe("untracked\n");
+      expect(await read("host.txt")).toBe("uncommitted\n");
+      expect(await read("new.txt")).toBe("from run\n");
+    }, 60_000);
+
     for (const [change, rewrite] of [
       ["amended the base commit", async () => {
         await write(local, "host.txt", "v2\n");
