@@ -174,11 +174,17 @@ export async function withDirectoryMergeLock<T>(
 async function holdsFiles(dir: string): Promise<boolean> {
   try {
     const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
-    return entries.some((entry) => !entry.isDirectory());
+    return entries.some((entry) => entry.isFile() || entry.isSymbolicLink());
   } catch (error) {
     // Unreadable means not shown to be empty, so try to save it.
     return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
+}
+
+// `fs.cp` throws on sockets and FIFOs, which hold no content and which snapshots skip too.
+async function isCopyable(source: string): Promise<boolean> {
+  const stats = await fs.lstat(source);
+  return stats.isDirectory() || stats.isFile() || stats.isSymbolicLink();
 }
 
 async function copySnapshotEntry(sourceDir: string, targetDir: string, relative: string, entry: SnapshotEntry): Promise<void> {
@@ -233,7 +239,7 @@ export async function mergeDirectoryWithBaseline(input: {
 }): Promise<{ saved: string[]; skipped: string[]; backupDir: string }> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
   const saved: string[] = [];
-  // Host paths left as they were because they could not be copied aside first.
+  // Host paths not replaced because they could not be copied aside first.
   const skipped: string[] = [];
   let usedBackupDir = "";
   await withDirectoryMergeLock(input.targetDir, async () => {
@@ -272,12 +278,7 @@ export async function mergeDirectoryWithBaseline(input: {
           [...changed].some((relative) => relative === dir || relative.startsWith(`${dir}/`));
       })
       .map(([dir]) => dir);
-    // A run file or link over a host directory removes everything in it.
-    const replacesHostDir = [...changed].some((relative) =>
-      source.entries.get(relative)?.kind !== "dir" && current.entries.get(relative)?.kind === "dir");
-    const replacedBackupDir =
-      backupDir || (replacedDirs.length > 0 || replacesHostDir ? await input.replacedBackupDir?.() : undefined);
-    usedBackupDir = replacedBackupDir || "";
+    usedBackupDir = backupDir || "";
     const changedSourceEntries = [...source.entries.entries()]
       .filter(([relative]) =>
         changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
@@ -286,18 +287,20 @@ export async function mergeDirectoryWithBaseline(input: {
     for (const [relative, entry] of changedSourceEntries) {
       if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
       const host = current.entries.get(relative);
-      const copyTo =
-        backupDir || (host?.kind === "dir" || replacedDirs.includes(relative) ? replacedBackupDir : undefined);
-      if (copyTo && host && !entriesMatch(host, entry)) {
+      // A run file or link over a host directory removes everything in it.
+      const mayRemoveHostContent = backupDir || host?.kind === "dir" || replacedDirs.includes(relative);
+      if (mayRemoveHostContent && host && !entriesMatch(host, entry)) {
         const hostPath = path.join(input.targetDir, relative);
         // Unchanged files were already deleted above, so whatever a directory still holds is the host's.
         const holdsHostContent = host.kind === "dir"
           ? await holdsFiles(hostPath)
           : !entriesMatch(host, input.baseline.entries.get(relative)) && await fs.lstat(hostPath).catch(() => null);
-        if (holdsHostContent) {
-          const backupPath = path.join(copyTo, relative);
+        // Asked for only once something needs saving. Each call makes a new directory, so keep the first.
+        if (holdsHostContent) usedBackupDir ||= (await input.replacedBackupDir?.()) ?? "";
+        if (holdsHostContent && usedBackupDir) {
+          const backupPath = path.join(usedBackupDir, relative);
           try {
-            await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true });
+            await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true, filter: isCopyable });
           } catch {
             // Drop the partial copy, so a full disk does not also fail the remaining paths.
             await fs.rm(backupPath, { recursive: true, force: true }).catch(() => undefined);
