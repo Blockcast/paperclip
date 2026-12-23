@@ -17,7 +17,7 @@ vi.doMock("../adapters/index.js", () => ({
   runningProcesses: new Map(),
 }));
 
-const { heartbeatService } = await import("../services/heartbeat.ts");
+const { heartbeatService } = await import("../services/heartbeat.js");
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
