@@ -348,7 +348,7 @@ describe.sequential("plugin install and upgrade authz", () => {
         }),
       };
       const db = { transaction: async (fn: (t: unknown) => unknown) => fn(tx) } as any;
-      await refreshRagHealthBuckets(db, companyA, new Date(t0 - 86_400_000), "k");
+      await refreshRagHealthBuckets(db, companyA, 1, "k");
       const entry = ragHealthBucketCache.get("k")!;
       expect(entry.ts).toBe(t0);
       expect(entry.result).toEqual([{ status: "empty", count: 4 }, { status: "error", count: 1 }, { status: "ok", count: 2 }]);
@@ -403,25 +403,68 @@ describe.sequential("plugin install and upgrade authz", () => {
     }
   }, 20_000);
 
-  it("bounds RAG health cache entries and aggregations per company across days values", async () => {
-    const transaction = vi.fn(() => new Promise<never>(() => {}));
-    const select = () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) });
-    const { app } = await createApp(agentActor(), {}, { db: { select, transaction } });
-    const windowDays = async (days: string) =>
-      (await request(app).get(`/api/plugins/rag-health?days=${days}`)).body.windowDays;
+  it("bounds RAG health cache entries and runs one aggregation per company, queueing other windows", async () => {
+    const t0 = Date.parse("2026-01-01T00:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+    try {
+      const finish: Array<() => void> = [];
+      const transaction = vi.fn(
+        () => new Promise((resolve) => finish.push(() => resolve({ statusRows: [], runsPerHour: [] }))),
+      );
+      const select = () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) });
+      const { app } = await createApp(agentActor(), {}, { db: { select, transaction } });
+      const windowDays = async (days: string) =>
+        (await request(app).get(`/api/plugins/rag-health?days=${days}`)).body.windowDays;
 
-    expect(await windowDays("1.2")).toBe(2);
-    expect(await windowDays("1.7")).toBe(2);
-    expect(await windowDays("14")).toBe(14);
-    expect(await windowDays("0.001")).toBe(1);
+      expect(await windowDays("1.2")).toBe(2);
+      expect(await windowDays("1.7")).toBe(2);
+      expect(await windowDays("14")).toBe(14);
+      expect(await windowDays("14")).toBe(14);
+      expect(await windowDays("0.001")).toBe(1);
 
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect([...ragHealthBucketCache.keys()]).toEqual([`${companyA}:2`]);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect([...ragHealthBucketCache.keys()]).toEqual([`${companyA}:2`, `${companyA}:14`, `${companyA}:1`]);
 
-    // Another company is not held up by this one.
-    void refreshRagHealthBuckets({ transaction } as any, companyB, new Date(), `${companyB}:7`);
-    expect(transaction).toHaveBeenCalledTimes(2);
+      // Another company is not held up by this one.
+      void refreshRagHealthBuckets({ transaction } as any, companyB, 7, `${companyB}:7`);
+      await vi.waitFor(() => expect(transaction).toHaveBeenCalledTimes(2));
+
+      // Each skipped window runs, once, when the one before it ends, and is dated from then.
+      vi.setSystemTime(t0 + 60_000);
+      for (let i = 0; i < 4; i += 1) {
+        await vi.waitFor(() => expect(finish.length).toBeGreaterThan(i));
+        finish[i]!();
+      }
+      await vi.waitFor(() =>
+        expect([...ragHealthBucketCache.values()].map((e) => e.loading)).toEqual([false, false, false, false]),
+      );
+      expect(transaction).toHaveBeenCalledTimes(4);
+      expect(ragHealthBucketCache.get(`${companyA}:14`)!.ts).toBeGreaterThanOrEqual(t0 + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 20_000);
+
+  it("abandons a RAG health refresh that never settles so queued windows still run", async () => {
+    vi.useFakeTimers();
+    try {
+      const transaction = vi.fn()
+        .mockImplementationOnce(() => new Promise<never>(() => {}))
+        .mockImplementation(async () => ({ statusRows: [], runsPerHour: [] }));
+      const db = { transaction } as any;
+      void refreshRagHealthBuckets(db, companyA, 7, "hung");
+      const queued = refreshRagHealthBuckets(db, companyA, 30, "queued");
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await queued;
+
+      expect(ragHealthBucketCache.get("hung")).toMatchObject({ loading: false, ts: 0, failedAt: expect.any(Number) });
+      expect(ragHealthBucketCache.get("queued")!.ts).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
     const ts = Date.parse("2026-01-01T02:30:00Z");

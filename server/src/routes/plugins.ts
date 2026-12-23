@@ -318,6 +318,10 @@ type RagHealthBucketCacheEntry = {
 };
 export const ragHealthBucketCache = new Map<string, RagHealthBucketCacheEntry>();
 const RAG_HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
+// Two statements of up to 180 s each, plus the wait for a pool connection.
+const RAG_HEALTH_REFRESH_DEADLINE_MS = 10 * 60 * 1000;
+/** Tail of each company's refresh chain: one aggregation at a time, other windows wait their turn. */
+const ragHealthRefreshQueue = new Map<string, Promise<void>>();
 const PLUGIN_SCOPED_API_RESPONSE_HEADER_ALLOWLIST = new Set([
   "cache-control",
   "etag",
@@ -642,21 +646,34 @@ export function ragHealthZeroHours(hourly: RagHealthHour[] | undefined, snapshot
   };
 }
 
-export async function refreshRagHealthBuckets(
+export function refreshRagHealthBuckets(
   db: Db,
   companyId: string,
-  since: Date,
+  days: number,
   cacheKey: string,
 ): Promise<void> {
   const entry = ragHealthBucketCache.get(cacheKey);
-  // One aggregation per company at a time, whatever windows are requested.
-  if ([...ragHealthBucketCache].some(([k, e]) => e.loading && k.startsWith(`${companyId}:`))) return;
-  if (Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return;
+  // `loading` covers queued as well as running, so a window is queued at most once.
+  if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return Promise.resolve();
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
+  const run = (ragHealthRefreshQueue.get(companyId) ?? Promise.resolve())
+    .then(() => loadRagHealthBuckets(db, companyId, days, cacheKey));
+  ragHealthRefreshQueue.set(companyId, run);
+  return run;
+}
+
+/** Never rejects: a rejection would stall the company's refresh chain. */
+async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cacheKey: string): Promise<void> {
   // Snapshot time = when the reads began, so an hour in flight at start is never judged complete.
   const startedAt = Date.now();
+  const since = new Date(startedAt - days * 24 * 60 * 60 * 1000);
+  // A query that never settles is abandoned here; its late result is ignored.
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("rag-health refresh deadline exceeded")), RAG_HEALTH_REFRESH_DEADLINE_MS);
+  });
   try {
-    const rows = await db.transaction(async (tx) => {
+    const rows = await Promise.race([deadline, db.transaction(async (tx) => {
       // SET LOCAL overrides the role-level 30 s statement_timeout for this
       // transaction only. The TOAST'd value_json aggregation can take ~115 s
       // on large datasets; 180 s gives comfortable headroom.
@@ -682,7 +699,7 @@ export async function refreshRagHealthBuckets(
         .groupBy(hour, gbrainStatus)
         .orderBy(hour, gbrainStatus);
       return { statusRows, runsPerHour: runsPerHour as unknown as Array<{ hr: string; runs: number }> };
-    });
+    })]);
     const totals = new Map<string, number>();
     const hours = new Map<string, RagHealthHour>();
     // Union of both sides: an hour with runs but zero state rows must still appear.
@@ -705,6 +722,8 @@ export async function refreshRagHealthBuckets(
     logger.warn({ err, cacheKey }, "rag-health bucket refresh failed");
     const cur = ragHealthBucketCache.get(cacheKey);
     if (cur) ragHealthBucketCache.set(cacheKey, { ...cur, loading: false, failedAt: Date.now() });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1317,7 +1336,7 @@ export function pluginRoutes(
     const cacheKey = `${companyId}:${days}`;
     const cached = ragHealthBucketCache.get(cacheKey);
     if (!cached || (Date.now() - cached.ts) > RAG_HEALTH_CACHE_TTL_MS) {
-      void refreshRagHealthBuckets(db, companyId, since, cacheKey);
+      void refreshRagHealthBuckets(db, companyId, days, cacheKey);
     }
     // ts stays 0 until a refresh succeeds: the placeholder's [] is not a real empty result.
     const gbrainContextBuckets = cached?.ts ? cached.result : null;
