@@ -37,6 +37,9 @@ const INLINE_TEXT_FLAGS = new Set([
   "--readme",
   "--text",
   "--value",
+  // `gh project field-create`; `--name` is also `gh label edit`'s new name.
+  "--name",
+  "--single-select-options",
 ]);
 
 /** Flags whose value is a path to a file holding agent-authored text. This is
@@ -237,8 +240,8 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       command.push(arg);
       commandIndexes.add(i);
       if (arg === "api") break;
-    } else if (arg.length === 2 || (arg.startsWith("--") && !arg.includes("="))) {
-      // Before the subcommand is known, cobra assumes such a flag takes a value.
+    } else if (arg.length === 2 || (arg.startsWith("--") && arg !== "--help" && !arg.includes("="))) {
+      // Before the subcommand is known, cobra assumes such a flag takes a value; gh's `--help` is a bool.
       i += 1;
     }
   }
@@ -465,6 +468,16 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
   return flags.some(({ name, value }) =>
     FILE_TEXT_FLAGS.has(name) ? value === "-" : name === "--field" && typedFieldUsesStdin(value),
   );
+}
+
+/** Commands whose input is meant to arrive on stdin. Any other `gh` run gets none, so a command
+ *  we misread, or an alias, has nothing unchecked to publish.
+ *  shortcut: extensions get no stdin either; list one here if it turns out to need it. */
+const STDIN_COMMANDS =
+  /^((secret|variable) set|auth (login|git-credential)|(ssh|gpg)-key add|repo deploy-key|(codespace|cs) (ssh|cp))$/;
+
+export function gitHubCliReadsStdin(argv: readonly string[]): boolean {
+  return STDIN_COMMANDS.test(parseGitHubCliArgv(argv).command.join(" "));
 }
 
 /** `--attach` uploads a file, plus alt text from its `#` suffix, neither of
@@ -741,7 +754,8 @@ function scrubField(
 
   const key = expression.slice(0, equals);
   const value = expression.slice(equals + 1);
-  const isContent = CONTENT_FIELD_KEYS.has(key);
+  // `gh api` nests `files[a.txt][content]`, so the last segment names the field.
+  const isContent = CONTENT_FIELD_KEYS.has(/\[([^\]]*)\]$/.exec(key)?.[1] ?? key);
 
   if (typed && value.startsWith("@") && value.length > 1) {
     const filePath = value.slice(1);

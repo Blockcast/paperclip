@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import {
   type GitHubCliContentRefusal,
   type GitHubCliRewrite,
+  gitHubCliReadsStdin,
   hasGitHubCliAttachment,
   GitHubCliInputRefusal,
   hasGitHubCliStdinTextFile,
@@ -590,9 +591,11 @@ export async function runGitHubCliEgressRuntime(
   // wrapper in a terminal. It also fails in the safe direction — when in
   // doubt we inherit, so the series under-reports and no behaviour changes.
   const teeStderr = !process.stderr.isTTY;
+  // A TTY is a person answering prompts, so it stays attached.
+  const stdin = process.stdin.isTTY || gitHubCliReadsStdin(invocation.argv) ? "inherit" : "ignore";
   return new Promise((resolve, reject) => {
     const child = spawn(options.target, invocation.argv, {
-      stdio: teeStderr ? ["inherit", "inherit", "pipe"] : "inherit",
+      stdio: [stdin, "inherit", teeStderr ? "pipe" : "inherit"],
     });
     let refusalNotice: string | null = null;
     let refusalScanTail = "";
