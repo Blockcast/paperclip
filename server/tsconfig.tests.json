@@ -113,6 +113,7 @@
     "src/__tests__/process-mapping-metrics.test.ts",
     "src/__tests__/pull-request-work-product-review-state.test.ts",
     "src/__tests__/queued-run-claim-refusal-instrumentation.test.ts",
+    "src/__tests__/rag-health-no-client.test.ts",
     "src/__tests__/reconciler-tick-phase.test.ts",
     "src/__tests__/recovery-actions-route-query-params.test.ts",
     "src/__tests__/recovery-chain-pass-timing-wiring.test.ts",
