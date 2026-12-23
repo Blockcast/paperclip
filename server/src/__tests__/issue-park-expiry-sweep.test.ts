@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentWakeupRequests,
   agents,
@@ -21,6 +21,25 @@ import {
   buildIssueParkExpiredWakeIdempotencyKey,
   issueParkOwesReleaseWake,
 } from "../services/issue-park-expiry.js";
+
+// Lets one test make the budget check throw for a chosen agent; everything else is real.
+const budgetCheckFailsFor = vi.hoisted(() => new Set<string>());
+vi.mock("../services/budgets.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/budgets.js")>();
+  return {
+    ...actual,
+    budgetService: (...args: Parameters<typeof actual.budgetService>) => {
+      const service = actual.budgetService(...args);
+      return {
+        ...service,
+        getInvocationBlock: async (...call: Parameters<typeof service.getInvocationBlock>) => {
+          if (budgetCheckFailsFor.has(call[1])) throw new Error("budget check failed");
+          return service.getInvocationBlock(...call);
+        },
+      };
+    },
+  };
+});
 
 /**
  * PEN-4420: the park's release edge.
@@ -350,6 +369,21 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
     await db.update(companies).set({ status: "paused", pauseReason: "manual" })
       .where(eq(companies.id, retried.companyId));
     expect(await hold()).toBe("company.paused");
+  }, 120_000);
+
+  it("keeps sweeping when the budget check throws for one paused assignee (BLO-64841)", async () => {
+    const healthy = await seedParkedIssue();
+    const broken = await seedParkedIssue();
+    await db.update(agents).set(expiredBudgetPause).where(eq(agents.id, broken.agentId));
+    budgetCheckFailsFor.add(broken.agentId);
+
+    const swept = await createHeartbeat().__test_tickExpiredIssueParks();
+    budgetCheckFailsFor.clear();
+    await waitForHeartbeatIdle();
+
+    expect(swept.woken).toBe(1);
+    expect(await parkWakesFor(healthy.issueId)).toHaveLength(1);
+    expect((await readParkState(broken.issueId))?.parkedWakeFiredAt).toBeNull();
   }, 120_000);
 
   it("does not wake a row whose park is still live (PEN-4114 window unchanged)", async () => {

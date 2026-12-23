@@ -521,7 +521,12 @@ export async function processCommentEffects(
     // is what preserves execution order: later effects may read this one's result.
     if (!claimed) {
       if (effect.effectKind !== "wake") return false;
-      wakeOutstanding ||= effect.status === "processing" || !effect.lastError?.includes(WAKE_HELD_PREFIX);
+      // Re-read: another worker may have claimed it since the listing above.
+      const [current] = await db
+        .select({ status: issueCommentEffects.status, lastError: issueCommentEffects.lastError })
+        .from(issueCommentEffects)
+        .where(eq(issueCommentEffects.id, effect.id));
+      wakeOutstanding ||= current?.status === "processing" || !current?.lastError?.includes(WAKE_HELD_PREFIX);
       continue;
     }
     const claimToken = claimed.claimToken;
