@@ -16236,6 +16236,8 @@ function startLockReapWaitBoundMs() {
  * replacement runs beside it, as the periodic reaper already does.
  */
 const START_LOCK_REAP_ABANDON_AFTER_BOUNDS = 5;
+/** So a hang that also takes every replacement cannot pile sweeps up. At the cap, callers just wait the bound. */
+const START_LOCK_REAP_MAX_ABANDONED = 3;
 
 const START_LOCK_REAP_WAIT_TIMED_OUT = Symbol("start_lock_reap_wait_timed_out");
 
@@ -31793,6 +31795,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   let joinableStartLockReap: Promise<unknown> | null = null;
   let inFlightStartLockReap: Promise<unknown> | null = null;
   let inFlightStartLockReapStartedAtMs = 0;
+  let abandonedStartLockReaps = 0;
   let sharedStartLockReapCompletedAtMs = 0;
   /**
    * Marks the async scope of a shared start-lock sweep (BLO-35940). The sweep
@@ -31803,20 +31806,26 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    * sweep it is running inside, because that sweep is waiting for it.
    */
   function scheduleStartLockReap(after: Promise<unknown>) {
-    const sweep = after.then(() => {
+    const sweep: Promise<unknown> = after.then(() => {
       // The sweep reads fleet state from here on, so a later arrival must not
       // join it. `.finally` stamps the completion time on failure too, so with
       // a TTL set a failing sweep backs off instead of being retried by every
       // waking agent.
-      joinableStartLockReap = null;
+      // A sweep chained behind an abandoned one still runs for its waiters, but
+      // the latches now belong to the replacement.
+      const current = joinableStartLockReap === sweep;
+      if (current) joinableStartLockReap = null;
       const running: Promise<unknown> = agentStartLockSweepContext.run(true, () =>
         reapOrphanedRuns({ suppressDispatchAfterReap: true }),
       ).finally(() => {
+        if (inFlightStartLockReap !== running) return;
         sharedStartLockReapCompletedAtMs = Date.now();
-        if (inFlightStartLockReap === running) inFlightStartLockReap = null;
+        inFlightStartLockReap = null;
       });
-      inFlightStartLockReap = running;
-      inFlightStartLockReapStartedAtMs = Date.now();
+      if (current) {
+        inFlightStartLockReap = running;
+        inFlightStartLockReapStartedAtMs = Date.now();
+      }
       return running;
     });
     // Assigned before any await, so callers arriving in the same tick join
@@ -31893,8 +31902,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const waitBoundMs = startLockReapWaitBoundMs();
     const timedOut = (outcome: unknown) => outcome === START_LOCK_REAP_WAIT_TIMED_OUT;
     const inFlightAgeMs = Date.now() - inFlightStartLockReapStartedAtMs;
-    if (inFlightStartLockReap && waitBoundMs > 0 && inFlightAgeMs >= waitBoundMs * START_LOCK_REAP_ABANDON_AFTER_BOUNDS) {
+    if (
+      inFlightStartLockReap &&
+      waitBoundMs > 0 &&
+      inFlightAgeMs >= waitBoundMs * START_LOCK_REAP_ABANDON_AFTER_BOUNDS &&
+      abandonedStartLockReaps < START_LOCK_REAP_MAX_ABANDONED
+    ) {
       logger.error({ inFlightAgeMs }, "abandoning a start-lock orphan reap sweep that has not settled");
+      abandonedStartLockReaps += 1;
+      const release = () => {
+        abandonedStartLockReaps -= 1;
+      };
+      // The slot is held until the sweep and anything chained behind it settle.
+      void (joinableStartLockReap ?? inFlightStartLockReap).then(release, release);
       inFlightStartLockReap = null;
       // Chained behind the abandoned sweep, so it is just as stuck.
       joinableStartLockReap = null;
