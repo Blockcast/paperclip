@@ -520,6 +520,14 @@ describe.sequential("execution workspace routes", () => {
       "workspace-1",
       { metadata: expect.objectContaining({ baseRefSnapshot: snapshot }) },
     );
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "execution_workspace.updated",
+      details: {
+        changedKeys: ["metadata.baseRefSnapshot"],
+        previousResolvedSha: "0".repeat(40),
+        resolvedSha: snapshot.resolvedSha,
+      },
+    }));
   });
 
   it.each([null, "gone"])("passes the project workspace's ref to a restore with recorded base %s (BLO-64470)", async (baseRef) => {

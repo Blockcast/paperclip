@@ -374,7 +374,28 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             },
             recorder,
             strategyBaseRef: projectPolicy?.workspaceStrategy?.baseRef ?? null,
-            onBranchRecreated: (snapshot) => svc.recordBaseRefSnapshot(existing.id, snapshot),
+            onBranchRecreated: async (snapshot) => {
+              await svc.recordBaseRefSnapshot(existing.id, snapshot);
+              const recorded = (existing.metadata as Record<string, unknown> | null)?.baseRefSnapshot as
+                | { resolvedSha?: string }
+                | undefined;
+              await logActivity(db, {
+                companyId: existing.companyId,
+                actorType: actor.actorType,
+                actorId: actor.actorId,
+                agentId: actor.agentId,
+                runId: actor.runId,
+                agentApiKeyId: actor.agentApiKeyId,
+                action: "execution_workspace.updated",
+                entityType: "execution_workspace",
+                entityId: existing.id,
+                details: {
+                  changedKeys: ["metadata.baseRefSnapshot"],
+                  previousResolvedSha: recorded?.resolvedSha ?? null,
+                  resolvedSha: snapshot.resolvedSha,
+                },
+              });
+            },
             onBaseRefRedetected: async (baseRef, previousBaseRef) => {
               if (!(await svc.replaceRecordedBaseRef(existing.id, baseRef, previousBaseRef))) return;
               await logActivity(db, {
