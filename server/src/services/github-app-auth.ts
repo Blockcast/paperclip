@@ -3401,7 +3401,7 @@ export type GraphQlPullRequestPage =
       hasNextPage: boolean;
       endCursor: string | null;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; errorTypes?: readonly (string | null)[] };
 
 /**
  * ⚠ GraphQL SPLITS `CLOSED` and `MERGED`; REST FOLDS merged into `?state=closed`.
@@ -3603,7 +3603,7 @@ export async function ghGraphQlListPullRequests(input: {
     },
     signal: input.signal,
   });
-  if (!result.ok) return { ok: false, reason: result.reason };
+  if (!result.ok) return result;
 
   const connection = result.data.repository?.pullRequests;
   // A null connection is NOT an empty page: REST answered 404 for a repository
