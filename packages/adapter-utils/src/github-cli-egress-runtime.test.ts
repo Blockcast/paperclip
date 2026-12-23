@@ -1089,4 +1089,65 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.status).toBe(65);
     expect(result.seen).toBeNull();
   });
+
+  it.each<[string, string[]]>([
+    ["field name", ["project", "field-create", "1", "--name", syntheticCredential]],
+    ["field name, fused", ["project", "field-create", "1", `--name=${syntheticCredential}`]],
+    ["field options", ["project", "field-create", "1", "--single-select-options", `a,${syntheticCredential}`]],
+    ["label rename", ["label", "edit", "bug", "--name", syntheticCredential]],
+    ["label rename, short", ["label", "edit", "bug", "-n", syntheticCredential]],
+  ])("scrubs a new name or option: %s", (_name, args) => {
+    const result = run(() => args);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  // gh's `--help` is a bool, so it does not swallow the subcommand after it.
+  it.each(["gist --help create --help=false", "--help gist create --help=false"])(
+    "refuses stdin gist content: gh %s",
+    (command) => {
+      const result = run(() => command.split(" "), { input: syntheticCredential });
+
+      expect(result.stderr).toMatch(/stdin-backed/);
+      expect(result.status).toBe(64);
+      expect(result.seen).toBeNull();
+    },
+  );
+
+  it.each(["files[a.txt][content]", "tree[][content]"])("refuses a nested content field: %s", (key) => {
+    const result = run(() => ["api", "gists", "-f", `${key}=${syntheticCredential}`]);
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  // What the fake gh reads from stdin is what a real one could publish.
+  it.each([
+    ["an alias", ["mygist"], ""],
+    ["a command that takes no input", ["pr", "list"], ""],
+    ["secret set", ["secret", "set", "X"], "piped"],
+    ["variable set", ["variable", "set", "X"], "piped"],
+    ["auth login", ["auth", "login", "--with-token"], "piped"],
+    ["ssh-key add", ["ssh-key", "add"], "piped"],
+  ])("gives gh stdin only where it is needed: %s", (_name, args, received) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "paperclip-gh-stdin-"));
+    temporaryDirectories.push(directory);
+    const target = path.join(directory, "gh-target.mjs");
+    writeFileSync(
+      target,
+      '#!/usr/bin/env node\nimport { readFileSync } from "node:fs";\nprocess.stdout.write(readFileSync(0));\n',
+      { mode: 0o755 },
+    );
+    const result = spawnSync(process.execPath, ["--import", "tsx", runtimeEntryPoint, target, ...args], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      input: "piped",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(received);
+  });
 });
