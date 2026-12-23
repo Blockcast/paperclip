@@ -545,9 +545,8 @@ describe("scrubGitHubCliInvocation", () => {
 
     it("leaves the documented base64 fleet write path working", () => {
       // AGENTS.md:467 — `contents/{path}` PUT with base64 content and a prose
-      // commit message. Standard base64 has no `-`, so `sk-` cannot survive the
-      // encoding; the message beside it is prose and must still be scrubbed.
-      const encoded = Buffer.from(SOURCE_WITH_FIXTURE, "utf8").toString("base64");
+      // commit message. Clean bytes pass; the message beside them is prose and must still be scrubbed.
+      const encoded = Buffer.from("export const x = 1;\n", "utf8").toString("base64");
       const result = scrubGitHubCliInvocation(
         [
           "api", "repos/o/r/contents/src/a.ts", "-X", "PUT",
@@ -562,6 +561,52 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.argv[7]).toBe(`content=${encoded}`); // content untouched
       expect(result.argv[5]).toContain(redactionMarker("vendor-key"));
     });
+  });
+
+  // BLO-65565: `contents/{path}` and `git/blobs` take base64, which is what GitHub decodes and publishes.
+  describe("base64 file content", () => {
+    const secret = `notes\n${redactable}\n`;
+    const encoded = Buffer.from(secret, "utf8").toString("base64");
+    const wrapped = encoded.replace(/.{20}/g, "$&\n");
+    const body = (value: unknown) => makeIo({ "/tmp/b.json": JSON.stringify(value) });
+    const input = ["api", "repos/o/r/contents/a", "-X", "PUT", "--input", "/tmp/b.json"];
+
+    it.each([
+      ["a field", ["api", "repos/o/r/contents/a", "-X", "PUT", "-f", `content=${encoded}`], makeIo()],
+      ["a blob", ["api", "repos/o/r/git/blobs", "-f", `content=${wrapped}`, "-f", "encoding=base64"], makeIo()],
+      ["a file", ["api", "repos/o/r/contents/a", "-F", "content=@/tmp/c"], makeIo({ "/tmp/c": wrapped })],
+      ["a request body", input, body({ message: "x", content: encoded })],
+      ["a GraphQL addition", input, body({ variables: { additions: [{ path: "a", contents: encoded }] } })],
+    ])("refuses a credential sent as %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.argv).toEqual(argv);
+      expect(io.written).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+    });
+  });
+
+  // BLO-65565: both are published, and neither was scanned.
+  it.each([
+    ["repo", "edit", "o/r", "--homepage"],
+    ["repo", "edit", "o/r", "-h"],
+    ["repo", "create", "o/r", "--public", "--homepage"],
+  ])("scrubs the URL after %s %s %s %s", (...argv) => {
+    const password = ["hunter2", "synthetic"].join("-");
+    const url = ["https://admin", `${password}@example.com/`].join(":");
+    const result = scrubGitHubCliInvocation([...argv, url], makeIo());
+
+    expect(result.redacted).toBe(true);
+    expect(result.argv.join(" ")).not.toContain(password);
+  });
+
+  it("refuses a label whose name carries a credential, and passes an ordinary one", () => {
+    const refused = scrubGitHubCliInvocation(["label", "create", redactable, "-c", "ff0000"], makeIo());
+    expect(refused.refusals.map((refusal) => refusal.field)).toEqual(["label name"]);
+    expect(JSON.stringify(refused.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+
+    expect(scrubGitHubCliInvocation(["label", "create", "needs-review"], makeIo()).refusals).toEqual([]);
   });
 
   it("does not write refused piped content to a temp copy", () => {

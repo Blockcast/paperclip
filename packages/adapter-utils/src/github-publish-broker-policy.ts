@@ -323,6 +323,14 @@ export function admitGhInvocation(argv: readonly string[]): void {
     }
   }
   refuseGhFilePatterns(argv);
+  // `clone`, `fork` and `codespace` hand what follows `--` to git or ssh, whose options can name a
+  // program to run beside the token. Refused everywhere, so this never depends on finding the command.
+  if (argv.includes("--")) {
+    throw new PublishBrokerRefusal(
+      "refusing a `gh` invocation containing `--`: what follows it can reach git or ssh, which would run " +
+        "programs it names beside the push credential. Drop it, and apply git options in your own container.",
+    );
+  }
 }
 
 /**
