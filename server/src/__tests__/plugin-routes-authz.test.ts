@@ -1,7 +1,12 @@
 import express from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ragHealthBucketCache, ragHealthZeroHours, refreshRagHealthBuckets } from "../routes/plugins.js";
+import {
+  ragHealthBucketCache,
+  ragHealthRefreshQueue,
+  ragHealthZeroHours,
+  refreshRagHealthBuckets,
+} from "../routes/plugins.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -205,6 +210,7 @@ describe.sequential("plugin install and upgrade authz", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ragHealthBucketCache.clear();
+    ragHealthRefreshQueue.clear();
   });
 
   it("lists bundled monorepo plugin packages", async () => {
@@ -390,12 +396,14 @@ describe.sequential("plugin install and upgrade authz", () => {
       expect(transaction).toHaveBeenCalledTimes(2);
 
       // A failed refresh keeps serving old data, dated by when it was read, not by this request.
+      vi.setSystemTime(t0 + 10 * 60 * 1000);
       ragHealthBucketCache.set(`${companyA}:7`, { result: [], ts: t0 - 60 * 60 * 1000, loading: false });
       await read();
       expect(await read()).toMatchObject({
         gbrainContextBuckets: [],
+        since: "2025-12-24T23:00:00.000Z",
         snapshotAt: "2025-12-31T23:00:00.000Z",
-        checkedAt: "2026-01-01T00:05:00.000Z",
+        checkedAt: "2026-01-01T00:10:00.000Z",
       });
       expect(transaction).toHaveBeenCalledTimes(3);
     } finally {
@@ -456,11 +464,36 @@ describe.sequential("plugin install and upgrade authz", () => {
       void refreshRagHealthBuckets(db, companyA, 7, "hung");
       const queued = refreshRagHealthBuckets(db, companyA, 30, "queued");
 
-      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      // the deadline, then the pause that follows a failure
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
       await queued;
 
       expect(ragHealthBucketCache.get("hung")).toMatchObject({ loading: false, ts: 0, failedAt: expect.any(Number) });
       expect(ragHealthBucketCache.get("queued")!.ts).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses a company's RAG health refreshes after a failure without dropping the waiting window", async () => {
+    vi.useFakeTimers();
+    try {
+      const transaction = vi.fn()
+        .mockRejectedValueOnce(new Error("canceling statement due to statement timeout"))
+        .mockResolvedValue({ statusRows: [], runsPerHour: [] });
+      const db = { transaction } as any;
+      await refreshRagHealthBuckets(db, companyA, 90, "long");
+      const short = refreshRagHealthBuckets(db, companyA, 7, "short");
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 - 1);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      // Another company is not paused.
+      await refreshRagHealthBuckets(db, companyB, 7, "other");
+      expect(transaction).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await short;
+      expect(ragHealthBucketCache.get("short")!.ts).toBeGreaterThan(0);
     } finally {
       vi.useRealTimers();
     }
@@ -522,7 +555,7 @@ describe.sequential("plugin install and upgrade authz", () => {
       await expect(lateStart()).rejects.toThrow("abandoned");
       expect(notStarted.execute).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
       await second;
       releaseRuns([]);
       await expect(midway).rejects.toThrow("abandoned");
