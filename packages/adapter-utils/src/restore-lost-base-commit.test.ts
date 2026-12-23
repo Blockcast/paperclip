@@ -336,7 +336,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await read("host.txt")).toBe("uncommitted\n");
       expect(await read("new.txt")).toBe("from run\n");
       // The run's versions of the skipped paths outlive the restore.
-      const runCopy = message.split("The run's files are kept for 7 days in ")[1]!.split("\n")[0]!;
+      const runCopy = message.split("The run's files are in ")[1]!.split(" until this host restarts")[0]!;
       expect(await readFile(path.join(runCopy, "host.txt"), "utf8")).toBe("from run\n");
       expect(await readFile(path.join(runCopy, "d/child.txt"), "utf8")).toBe("from run\n");
       await rm(path.dirname(runCopy), { recursive: true, force: true });
