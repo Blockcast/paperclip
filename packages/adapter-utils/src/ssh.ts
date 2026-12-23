@@ -2102,7 +2102,8 @@ export async function syncDirectoryFromSsh(input: {
 
 // GNU tar's warnings for a source that moved under it. The local folder can be shared
 // with another run that is restoring or repairing submodules in it (BLO-65444).
-const TAR_SOURCE_CHANGED = /: (file changed as we read it|File removed before we read it)$/m;
+const TAR_SOURCE_CHANGED =
+  /: (file changed as we read it|File removed before we read it|File shrank by \d+ bytes?; padding with zeros)$/m;
 const WORKSPACE_UPLOAD_ATTEMPTS = 3;
 
 export async function prepareWorkspaceForSshExecution(input: {
@@ -2121,6 +2122,8 @@ export async function prepareWorkspaceForSshExecution(input: {
       // Start empty: a file deleted locally between attempts would otherwise stay on
       // the remote and be restored as the run's own new file.
       await clearRemoteDirectory({ spec: input.spec, remoteDir, preserveEntries: [".paperclip-runtime"] });
+      // Give the other writer time to finish: 2 s, then 4 s.
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2_000));
     }
   }
 }
