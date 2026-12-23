@@ -3528,10 +3528,12 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
       companyId: string;
       issueId: string;
       createdByRunId?: string | null;
+      createdAt?: Date;
     }) {
       const commentId = randomUUID();
       await db.insert(issueComments).values({
         id: commentId,
+        ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         companyId: input.companyId,
         issueId: input.issueId,
         body: "Please pick this back up.",
@@ -3546,10 +3548,14 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
       companyId: string;
       agentId: string;
       status?: "todo" | "in_progress" | "done" | "cancelled";
+      closedAt?: Date;
+      executionRunId?: string;
     }) {
       const issueId = randomUUID();
       await db.insert(issues).values({
         id: issueId,
+        completedAt: input.status === "done" ? (input.closedAt ?? null) : null,
+        cancelledAt: input.status === "cancelled" ? (input.closedAt ?? null) : null,
         companyId: input.companyId,
         title: "Quiet issue with a stranded deferred wake",
         status: input.status ?? "in_progress",
@@ -3562,10 +3568,88 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
         responsibleUserId: "pen-3739-responsible-user",
         // The whole point: no lock for the sweep's candidate scan to find.
         checkoutRunId: null,
-        executionRunId: null,
-        executionLockedAt: null,
+        executionRunId: input.executionRunId ?? null,
+        executionLockedAt: input.executionRunId ? new Date() : null,
       });
       return issueId;
+    }
+
+    // Closed an hour ago, with a user comment on either side of the close.
+    async function seedMentionAroundClose(input: {
+      status: "done" | "cancelled";
+      comment: "before" | "after";
+      executionRunId?: string;
+      companyId: string;
+      agentId: string;
+    }) {
+      const closedAt = new Date(Date.now() - 60 * 60 * 1000);
+      const mentionedAgentId = randomUUID();
+      await db.insert(agents).values({
+        id: mentionedAgentId,
+        companyId: input.companyId,
+        name: "Mentioned Coder",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      const issueId = await seedLocklessIssue({ ...input, closedAt });
+      const commentId = await seedIssueComment({
+        companyId: input.companyId,
+        issueId,
+        createdAt: new Date(closedAt.getTime() + (input.comment === "before" ? -60_000 : 60_000)),
+      });
+      const wakeId = await seedDeferredWake({
+        companyId: input.companyId,
+        agentId: mentionedAgentId,
+        issueId,
+        reason: "issue_comment_mentioned",
+        requestedByActorType: "user",
+        wakeCommentIds: [commentId],
+      });
+      return { issueId, wakeId, mentionedAgentId };
+    }
+
+    const runsFor = (agentId: string) =>
+      db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.agentId, agentId));
+
+    for (const status of ["done", "cancelled"] as const) {
+      for (const comment of ["before", "after"] as const) {
+        const expected = comment === "before" ? status : "todo";
+
+        it(`drain: a mention ${comment} the close leaves a ${status} issue ${expected} and is delivered (BLO-65061)`, async () => {
+          const { companyId, agentId } = await seed();
+          const seeded = await seedMentionAroundClose({ companyId, agentId, status, comment });
+
+          const result = await drainSweep().sweepStaleIssueLocks();
+
+          expect(result.drainedDeferredWakePromotionWakeIds).toEqual([seeded.wakeId]);
+          expect((await readIssue(seeded.issueId))?.status).toBe(expected);
+          expect(await runsFor(seeded.mentionedAgentId)).toHaveLength(1);
+        });
+
+        it(`promoter: a mention ${comment} the close leaves a ${status} issue ${expected} and is delivered (BLO-65061)`, async () => {
+          const { companyId, agentId, runningRunId } = await seed();
+          const seeded = await seedMentionAroundClose({
+            companyId,
+            agentId,
+            status,
+            comment,
+            executionRunId: runningRunId,
+          });
+
+          await drainSweep().cancelRun(runningRunId);
+
+          expect((await readWake(seeded.wakeId))?.status).toBe("queued");
+          expect((await readIssue(seeded.issueId))?.status).toBe(expected);
+          expect(await runsFor(seeded.mentionedAgentId)).toHaveLength(1);
+        });
+      }
     }
 
     const readWake = (wakeId: string) =>

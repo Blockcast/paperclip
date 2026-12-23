@@ -541,7 +541,7 @@ import {
 import {
   WAKE_COMMENT_IDS_KEY,
   extractWakeCommentIds,
-  shouldReopenTerminalIssueForDeferredWake,
+  classifyDeferredWakeReopen,
 } from "./deferred-wake-reopen.js";
 import {
   allowsIssueInteractionWake,
@@ -43919,9 +43919,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // Suppress reopen only when every referenced comment came from this run;
         // mixed batches must still reopen because they contain a real follow-up.
         let deferredCommentWakeIsSelfAuthored = false;
+        const deferredCommentCreatedAtById = new Map<string, Date>();
         if (deferredCommentIds.length > 0) {
           const deferredComments = await tx
-            .select({ createdByRunId: issueComments.createdByRunId })
+            .select({
+              id: issueComments.id,
+              createdAt: issueComments.createdAt,
+              createdByRunId: issueComments.createdByRunId,
+            })
             .from(issueComments)
             .where(
               and(
@@ -43934,6 +43939,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           deferredCommentWakeIsSelfAuthored =
             deferredComments.length > 0 &&
             deferredComments.every((comment) => comment.createdByRunId === run.id);
+          for (const comment of deferredComments) {
+            deferredCommentCreatedAtById.set(comment.id, comment.createdAt);
+          }
         }
         // BLO-23206: drop a wake that is BOTH self-authored and self-directed on
         // an issue that is already terminal — a run waking ITSELF about ITS OWN
@@ -43982,13 +43990,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // promotes these same wakes when no run will ever finalize on the
         // issue. The two sites disagreed on this predicate once (PEN-3739); the
         // helper is what stops that recurring.
-        const shouldReopenDeferredCommentWake = shouldReopenTerminalIssueForDeferredWake({
+        const shouldReopenDeferredCommentWake = classifyDeferredWakeReopen({
           issueStatus: issue.status,
           commentIds: deferredCommentIds,
           commentWakeIsSelfAuthored: deferredCommentWakeIsSelfAuthored,
           requestedByActorType: deferred.requestedByActorType,
           wakeReason: deferredWakeReason,
-        });
+          completedAt: issue.completedAt,
+          cancelledAt: issue.cancelledAt,
+          commentCreatedAtById: deferredCommentCreatedAtById,
+        }) === "reopen";
         let reopenedActivity: LogActivityInput | null = null;
 
         if (shouldReopenDeferredCommentWake) {
