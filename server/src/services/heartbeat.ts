@@ -41658,8 +41658,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 onLog,
                 onMeta: onAdapterMeta,
                 onEvent: onAdapterEvent,
-                onWorkspaceRestoreFailure: (err) => {
+                onWorkspaceRestoreFailure: async (err) => {
                   workspaceRestoreError = err instanceof Error ? err.message : String(err);
+                  await onLog("stderr", `[paperclip] Workspace restore failed: ${workspaceRestoreError}\n`).catch(
+                    (logErr) => logger.warn({ err: logErr, runId: run.id }, "failed to log workspace restore failure"),
+                  );
                 },
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
@@ -41851,12 +41854,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             if (workspaceRestoreError === null) {
               await recordWorkspaceFinalize("succeeded");
             } else {
-              // The workspace is incomplete, so the run still fails; the result
-              // is kept for its session, usage and cost.
-              adapterResult = {
-                ...adapterResult,
-                errorMessage: adapterResult.errorMessage ?? workspaceRestoreError,
-              };
               await recordWorkspaceFinalize("failed", { errorMessage: workspaceRestoreError });
             }
           }
@@ -42095,6 +42092,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         isHintlessTransientUpstreamFault(adapterResult.resultJson, {
           errorMessage: adapterResult.errorMessage,
         });
+      // The workspace is incomplete, so the run fails. Applied after the provider-fault
+      // classifiers: a local restore fault must not read as an upstream one.
+      const restoreFailedSuccessfulRun = workspaceRestoreError !== null && outcome === "succeeded";
+      if (restoreFailedSuccessfulRun) outcome = "failed";
       // BLO-18278: recover the capacity-reset horizon a throttle fault stated in
       // prose. Only consulted when the adapter did not already hand back a
       // structured `retryNotBefore` (claude-local/codex-local do), and only for
@@ -42356,7 +42357,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   : outcome === "succeeded"
                     ? null
                     : redactCurrentUserText(
-                        silentFailureMessage ?? adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
+                        silentFailureMessage ??
+                          (restoreFailedSuccessfulRun ? null : adapterResult.errorMessage) ??
+                          workspaceRestoreError ??
+                          (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
                         currentUserRedactionOptions,
                       );
       const recordedResponsibleUserDenialCode =
@@ -42387,7 +42391,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     : outcome === "failed"
                       ? (silentFailureMessage
                           ? "silent_failure"
-                          : adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
+                          : (restoreFailedSuccessfulRun ? null : adapterResult.errorCode) ??
+                            recordedResponsibleUserDenialCode ??
+                            "adapter_failed")
                       : null;
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
@@ -42813,7 +42819,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // retirement won the terminal CAS. Keep that accounting, but never
         // let the superseded adapter result become the runtime state's last
         // error/result for a cancelled stage-owned run.
-        const runtimeResult = terminalDecision.pipelineStageExited
+        const runtimeResult = terminalDecision.pipelineStageExited || workspaceRestoreError !== null
           ? {
               ...adapterResult,
               errorCode: terminalDecision.errorCode ?? adapterResult.errorCode,

@@ -538,14 +538,40 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     });
   }, 90_000);
 
-  it("records the result but fails finalization when the workspace restore rejects", async () => {
+  it.each([
+    { name: "a successful run", restoreError: "restore rejected", result: {}, errorCode: "adapter_failed", error: "restore rejected", errorFamily: null },
+    {
+      name: "a restore error that reads like a provider fault",
+      restoreError: "fork: Resource temporarily unavailable",
+      result: {},
+      errorCode: "adapter_failed",
+      error: "fork: Resource temporarily unavailable",
+      errorFamily: null,
+    },
+    {
+      name: "a false adapter timeout",
+      restoreError: "restore rejected",
+      result: { timedOut: true, errorCode: "timeout", errorMessage: "Timed out" },
+      errorCode: "adapter_failed",
+      error: "restore rejected",
+      errorFamily: null,
+    },
+    {
+      name: "a run that also hit a real provider fault",
+      restoreError: "restore rejected",
+      result: { exitCode: 1, resultJson: {}, errorMessage: "503 Service Unavailable" },
+      errorCode: "provider_transient_upstream",
+      error: "503 Service Unavailable",
+      errorFamily: "transient_upstream",
+    },
+  ])("keeps the result but fails finalization when the restore rejects after $name", async (scenario) => {
     const repoRoot = await createGitRepo();
     tempRoots.push(repoRoot);
     const { agentId, issueId } = await seedRunTarget(db, repoRoot);
 
     adapterExecute.mockImplementationOnce(async (input) => {
       await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
-      input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+      await input.onWorkspaceRestoreFailure!(new Error(scenario.restoreError));
       return {
         exitCode: 0,
         signal: null,
@@ -557,6 +583,7 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
         costUsd: 0.25,
         provider: "test",
         model: "test-model",
+        ...scenario.result,
       };
     });
 
@@ -564,10 +591,12 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     const run = await wakeIssue(heartbeat, agentId, issueId);
 
     const finishedRun = await waitForRunToFinish(heartbeat, run!.id, 30_000);
+    expect(finishedRun?.resultJson?.errorFamily ?? null).toBe(scenario.errorFamily);
+    expect(finishedRun?.stderrExcerpt).toContain(`Workspace restore failed: ${scenario.restoreError}`);
     expect(finishedRun).toMatchObject({
       status: "failed",
-      errorCode: "adapter_failed",
-      error: "restore rejected",
+      errorCode: scenario.errorCode,
+      error: scenario.error,
       sessionIdAfter: "session-after-restore-failure",
       usageJson: { inputTokens: 11, outputTokens: 7, costUsd: 0.25 },
     });
