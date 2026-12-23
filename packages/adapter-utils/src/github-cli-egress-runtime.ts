@@ -203,14 +203,15 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
     const splitKey = result.refusals.find((refusal) => refusal.splitKey);
     if (splitKey) {
       throw new GitHubCliEgressRuntimeError(
-        `refusing an --input body with a private-key header and no private-key end line in the same value (${splitKey.path}): ` +
+        `refusing ${splitKey.field}: a private-key header and no private-key end line in the same value` +
+          `${splitKey.path === null ? "" : ` (${splitKey.path})`}: ` +
           "redacting that value alone could send the rest of the key. Remove the key material, or reword the header mention.",
       );
     }
     const inexact = result.refusals.find((refusal) => refusal.inexactNumber);
     if (inexact) {
       throw new GitHubCliEgressRuntimeError(
-        `refusing an --input body that must be rewritten and holds a number too large to keep exactly (${inexact.path}): ` +
+        `refusing an --input body that must be rewritten and holds a number too large or too precise to keep exactly (${inexact.path}): ` +
           "rewriting would round it. Remove the redacted material and any comments, or send the number as a string.",
       );
     }

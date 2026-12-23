@@ -18,6 +18,7 @@ import { basename } from "node:path";
 import {
   type GitHubEgressMatchLocation,
   type GitHubEgressScrubClass,
+  hasSplitPrivateKey,
   locateGitHubEgressMatches,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
@@ -430,7 +431,7 @@ export interface GitHubCliContentRefusal {
   sentAsWritten?: true;
   /** The `--input` body looks like JSON but does not parse, so it was not scanned. */
   unreadable?: boolean;
-  /** An `--input` value holds a private-key header but not the end line, so redacting it is not enough. */
+  /** An `--input` or field value holds a private-key header but not the end line, so redacting it is not enough. */
   splitKey?: boolean;
   /** Sending the `--input` body would mean rebuilding it, and a number in it would not survive. */
   inexactNumber?: boolean;
@@ -730,21 +731,29 @@ function checkContentFile(
   return contents;
 }
 
-const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
-const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
-
 // An unterminated string runs to the end, which keeps the match linear.
 const JSON_STRING_OR_COMMENT = /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/g;
+
+/** One spelling per decimal value (sign, significant digits, exponent), so `1.50e2` equals `150`. */
+function decimalValue(literal: string): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(literal);
+  if (!match) return literal;
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  const digits = `${whole}${fraction}`.replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (!significant) return "0";
+  return `${sign}${significant}e${Number(exponent) - fraction.length + digits.length - significant.length}`;
+}
 
 /**
  * Split a `gh api --input` request body into content-role and prose values.
  *
- * Returns null when the body is not JSON, or carries no repository bytes and no
- * detector fired; the caller then treats the whole document as prose.
+ * Returns null when the body is not JSON, or only a string the parser dropped
+ * fires; the caller then treats the whole document as prose.
  * Returns "unreadable" when GitHub may still read a body this cannot: it looks
  * like JSON, does not parse, and may hide text behind escapes.
  * Returns "split-key" when one value starts a private key that it does not end.
- * Returns "inexact-number" when the body must be rebuilt and a number would be rounded.
+ * Returns "inexact-number" when the body must be rebuilt and a number would change value.
  *
  * Every detector match is attributed to the VALUE it fired in. Refusing on
  * any-hit-anywhere would block the documented `contents/{path}` write path
@@ -768,16 +777,15 @@ function splitRequestBody(body: string): {
   // GitHub accepts comments in a request body; JSON.parse does not.
   const uncommented = body.replace(JSON_STRING_OR_COMMENT, (match) => (match[0] === '"' ? match : " "));
   let parsed: unknown;
-  let inexactNumber = false;
   try {
-    parsed = JSON.parse(uncommented, (_key, value) => {
-      inexactNumber ||= typeof value === "number" && !(Math.abs(value) <= Number.MAX_SAFE_INTEGER);
-      return value;
-    });
+    parsed = JSON.parse(uncommented);
   } catch {
     // Without a backslash the raw-text scan sees what GitHub would publish.
     return /^[{[]/.test(uncommented.trimStart()) && body.includes("\\") ? "unreadable" : null;
   }
+  // The body parsed, so a digit outside a string belongs to a number literal.
+  const numbers = uncommented.replace(JSON_STRING_OR_COMMENT, '""').match(/-?\d[\d.eE+-]*/g) ?? [];
+  const inexactNumber = numbers.some((literal) => decimalValue(literal) !== decimalValue(String(Number(literal))));
 
   let sawContent = false;
   // A PEM header whose end line is in some other string: redacting one string leaves the rest.
@@ -796,8 +804,7 @@ function splitRequestBody(body: string): {
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
     const scrubbed = scrubGitHubEgressText(text);
-    const afterHeaders = text.split(PRIVATE_KEY_HEADER);
-    splitKey ||= afterHeaders.length > 1 && !PRIVATE_KEY_END.test(afterHeaders.pop() ?? "");
+    splitKey ||= hasSplitPrivateKey(text);
     for (const cls of scrubbed.classes) proseFired.add(cls);
     if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
     return scrubbed.text;
@@ -842,7 +849,12 @@ function splitRequestBody(body: string): {
   const rewritten = walk(parsed);
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey) return "split-key";
-  if (!sawContent && proseFired.size === 0) return null;
+  // A duplicate key hides its first value from walk(). Check each string alone:
+  // one scan of the document matches across fields and reads `\n` as a letter.
+  if (!sawContent && proseFired.size === 0) {
+    const strings = uncommented.match(JSON_STRING_OR_COMMENT) ?? [];
+    if (strings.some((literal) => scrubGitHubEgressText(JSON.parse(literal)).redacted)) return null;
+  }
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
   // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
@@ -896,9 +908,15 @@ function scrubField(
   const value = expression.slice(equals + 1);
   // `gh` builds `files[a][content]` into nested objects, so any bracket part counts.
   const isContent = key.split(/[[\]]/).some((part) => CONTENT_FIELD_KEYS.has(part) || FILE_NAME_KEYS.has(part));
+  const filePath = typed && value.startsWith("@") && value.length > 1 ? value.slice(1) : null;
 
-  if (typed && value.startsWith("@") && value.length > 1) {
-    const filePath = value.slice(1);
+  // A key split over `lines[]` fields would have only its header redacted.
+  if (hasSplitPrivateKey(filePath === null ? value : io.readText(filePath))) {
+    refuse({ field: key, path: filePath, classes: [], locations: [], splitKey: true });
+    return expression;
+  }
+
+  if (filePath !== null) {
     if (isContent) {
       // The whole file IS the committed bytes.
       let refused = false;
