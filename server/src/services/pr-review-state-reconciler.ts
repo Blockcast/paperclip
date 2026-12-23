@@ -5,29 +5,14 @@
  * can be a pure DB read. All GitHub I/O happens here, on this module's own
  * interval — never inside the digest's per-company advisory lock.
  *
- * ## Why the dedicated requested-reviewers endpoint, and not the list payload
+ * ## Where the per-PR facts come from (BLO-64503)
  *
- * `pr-review-request-ageing.ts` rules out "REST `requested_reviewers`" in its
- * docblock, on the evidence that 135 of 145 apparent-zeros were live-but-
- * unreadable team requests. That finding is real, but it is a property of the
- * **list** payload, not of REST and not of the token. Re-measured on
- * `Blockcast/onprem-k8s` 2026-08-29 across the full population of 114 App-authored
- * open PRs that the list payload calls zero-reviewer:
- *
- * | source | result |
- * |---|---|
- * | list payload `requested_reviewers + requested_teams` | 0 for all 114 |
- * | dedicated `GET /pulls/{n}/requested_reviewers` | **97 live team requests**, 17 genuinely unrouted, 0 errors |
- *
- * Same installation token. So presence is sourced from the dedicated endpoint,
- * and {@link listOpenPullRequests} deliberately does **not** read the pending
- * arrays off the list page even though they are sitting right there.
- *
- * The timeline is still consulted — but for the *clock*, not for presence. The
- * dedicated endpoint returns no timestamp, so without it every PR would age from
- * its creation date, over-stating any PR whose review was requested later than it
- * was opened. It is fetched only for PRs that already have a pending request, so
- * the common case costs two calls per PR rather than three.
+ * The GraphQL enumeration carries the pending-request count, the request events
+ * and the gate status, so a sweep costs no per-PR REST call. Measured
+ * 2026-12-23 on 95 open `Blockcast/onprem-k8s` PRs under the App token:
+ * `reviewRequests.totalCount` equalled users + teams from
+ * `GET /pulls/{n}/requested_reviewers` on all 95 (79 team requests). The team
+ * itself reads `null`, so only presence and the request time are stored.
  *
  * ## Readability is recorded, never defaulted
  *
@@ -47,8 +32,9 @@ import {
   ghGraphQlListPullRequests,
   ghGraphQlPullRequestReviews,
   type GraphQlPullRequestPage,
+  type GraphQlPullRequestReviewState,
 } from "./github-app-auth.js";
-import { ghFetch, gitHubApiBase } from "./github-fetch.js";
+import { loadConfig } from "../config.js";
 import {
   emptyGateRedriveResult,
   mergeSweepCounters,
@@ -58,21 +44,18 @@ import {
 } from "./pr-comment-review-gate-redrive.js";
 import { logger as defaultLogger } from "../middleware/logger.js";
 
-const GITHUB_HOST = "github.com";
-const GITHUB_API_HEADERS = { accept: "application/vnd.github+json" } as const;
-
 /** Pages of 100 open PRs per repo. 10 pages = 1000 PRs, well past any real repo. */
 const MAX_OPEN_PR_PAGES = 10;
 
 /** GitHub's per-page maximum, matching the `per_page=100` the REST pager sent. */
 const OPEN_PR_PAGE_SIZE = 100;
-/** Timeline pages probed per PR when dating a pending request. */
-const MAX_TIMELINE_PAGES = 10;
+/** Review pages read per PR. */
+const MAX_REVIEW_PAGES = 10;
 
 /**
  * PRs probed per repo per sweep.
  *
- * Each costs 2–3 API calls, so this is the rate-limit budget. Truncation is
+ * Each costs one GraphQL call for its reviews, so this bounds the budget. Truncation is
  * always reported by {@link reconcileRepoReviewState} and always suppresses the
  * prune — a truncated enumeration is not evidence that the unseen PRs closed.
  */
@@ -93,6 +76,7 @@ type OpenPullRequest = {
    * field only the gate re-drive reads has no business doing that.
    */
   headSha: string | null;
+  reviewState: GraphQlPullRequestReviewState;
 };
 
 /**
@@ -122,10 +106,6 @@ export type ReviewStateReconcileResult = {
 };
 
 type Logger = { info: (o: unknown, m?: string) => void; warn: (o: unknown, m?: string) => void };
-
-function githubHeaders(token: string) {
-  return { ...GITHUB_API_HEADERS, authorization: `Bearer ${token}` };
-}
 
 /**
  * Repos to poll, per company.
@@ -188,6 +168,7 @@ export async function listOpenPullRequests(input: {
         states: ["OPEN"],
         first: OPEN_PR_PAGE_SIZE,
         cursor,
+        reviewStateStatusContext: loadConfig().prCommentReviewGateStatusContext.trim(),
       });
       // An unreadable page is not an empty one. Treating it as one would report
       // a complete enumeration of zero open PRs and prune the entire repo.
@@ -214,6 +195,7 @@ export async function listOpenPullRequests(input: {
           createdAt: pr.createdAt,
           isDraft: pr.isDraft,
           headSha: pr.headRefOid,
+          reviewState: pr.reviewState!,
         });
         if (pullRequests.length >= input.maxPullRequests) {
           return { pullRequests, truncated: true, malformed };
@@ -232,44 +214,6 @@ export async function listOpenPullRequests(input: {
     // `ghGraphQlListPullRequests` documents a never-throws contract; kept so
     // that any breach of it still fails closed into "unreadable" rather than
     // propagating into a sweep whose next act is a prune.
-    return null;
-  }
-}
-
-/**
- * Pending review requests from the dedicated endpoint — the one surface that
- * resolves team requests under an App token. `null` means unreadable.
- *
- * A 200 is not by itself a readable answer. If either `users` or `teams` is
- * absent or not an array, the payload is not the documented shape and we do not
- * know what is pending — so it returns `null` (unreadable) rather than coercing
- * the missing field to `[]`. Coercing would turn a malformed response into a
- * confident "nobody is requested", which is the same false all-clear the list
- * payload produces and the exact thing this module exists to refuse.
- */
-export async function fetchPendingReviewRequests(input: {
-  repoFullName: string;
-  prNumber: number;
-  token: string;
-}): Promise<Array<{ reviewerLogin?: string | null; reviewerSlug?: string | null }> | null> {
-  const apiBase = gitHubApiBase(GITHUB_HOST);
-  try {
-    const response = await ghFetch(
-      `${apiBase}/repos/${input.repoFullName}/pulls/${input.prNumber}/requested_reviewers`,
-      { headers: githubHeaders(input.token) },
-    );
-    if (!response.ok) return null;
-    const body = (await response.json()) as {
-      users?: Array<{ login?: string | null }> | null;
-      teams?: Array<{ slug?: string | null }> | null;
-    } | null;
-    if (body === null || typeof body !== "object") return null;
-    if (!Array.isArray(body.users) || !Array.isArray(body.teams)) return null;
-    return [
-      ...body.users.map((user) => ({ reviewerLogin: user?.login ?? null })),
-      ...body.teams.map((team) => ({ reviewerSlug: team?.slug ?? null })),
-    ];
-  } catch {
     return null;
   }
 }
@@ -295,7 +239,7 @@ export async function fetchPullRequestReviews(input: {
     token: input.token,
     repoFullName: input.repoFullName,
     prNumber: input.prNumber,
-    maxPages: MAX_TIMELINE_PAGES,
+    maxPages: MAX_REVIEW_PAGES,
   });
   if (!result.ok) return null;
 
@@ -314,62 +258,18 @@ export async function fetchPullRequestReviews(input: {
 }
 
 /**
- * Timestamp of the oldest still-standing `review_requested` event.
+ * Time of the oldest still-standing review request, or `null` (the caller then
+ * ages from PR creation).
  *
- * Oldest, not newest, for the same reason `reviewRequestClockAt` prefers it:
- * stacking a second request onto a PR must not reset its age, or the
- * re-request reflex this escalation exists to discourage would double as a way
- * to silence it. `review_request_removed` events cancel a matching request.
- *
- * `null` means "no readable request timestamp" — the caller then falls back to
- * PR creation, which is a safe floor.
+ * Oldest, not newest: stacking a second request must not reset the age. Each
+ * removal is paired positionally against the oldest request, because the
+ * requestee is unreadable for teams. That can only return a newer time than the
+ * truth, which delays the escalation rather than inventing one.
  */
-export async function fetchOldestReviewRequestedAt(input: {
-  repoFullName: string;
-  prNumber: number;
-  token: string;
-}): Promise<string | null> {
-  const apiBase = gitHubApiBase(GITHUB_HOST);
-  const headers = githubHeaders(input.token);
-  const requested: string[] = [];
-  let removedCount = 0;
-  try {
-    for (let page = 1; page <= MAX_TIMELINE_PAGES; page += 1) {
-      const url = `${apiBase}/repos/${input.repoFullName}/issues/${input.prNumber}/timeline?per_page=100&page=${page}`;
-      const response = await ghFetch(url, {
-        headers: { ...headers, accept: "application/vnd.github+json" },
-      });
-      if (!response.ok) return null;
-      const payload = await response.json();
-      if (!Array.isArray(payload)) return null;
-      const batch = payload as Array<{ event?: string | null; created_at?: string | null }>;
-      for (const entry of batch) {
-        if (typeof entry.created_at !== "string") continue;
-        if (entry.event === "review_requested") requested.push(entry.created_at);
-        else if (entry.event === "review_request_removed") removedCount += 1;
-      }
-      if (batch.length < 100) break;
-      if (page === MAX_TIMELINE_PAGES) return null;
-    }
-  } catch {
-    return null;
-  }
-  requested.sort();
-  // Each removal is paired against the oldest outstanding request. This is
-  // positional, not identity-matched: the timeline's `requested_team` /
-  // `requested_reviewer` fields are subject to the same App-token unreadability
-  // as everything else here, so pairing on them would work only for the cases
-  // that were never the problem.
-  //
-  // Failure direction, stated because it is not obvious: on a PR that had a
-  // request removed, this can pair the wrong one and return a *newer* timestamp
-  // than the truth, which **under-states** the age and delays the escalation. It
-  // cannot invent a request that does not exist, and it cannot over-state age
-  // past the PR's creation floor. Delay is the milder failure — but it is still
-  // a failure, and if re-requests turn out to be common on aged PRs this should
-  // become identity-matched with an unreadable-pair fallback to `null`.
-  const standing = requested.slice(removedCount);
-  return standing[0] ?? null;
+function oldestStandingRequestAt(events: GraphQlPullRequestReviewState["requestEvents"]): string | null {
+  if (events === null) return null;
+  const requested = events.filter((event) => !event.removed).map((event) => event.createdAt).sort();
+  return requested[events.length - requested.length] ?? null;
 }
 
 /** Probe and persist one repo's open-PR review state. */
@@ -405,30 +305,17 @@ export async function reconcileRepoReviewState(
   for (const pr of listed.pullRequests) {
     observedNumbers.push(pr.number);
 
-    const pending = await fetchPendingReviewRequests({
-      repoFullName: input.repoFullName,
-      prNumber: pr.number,
-      token: input.token,
-    });
+    const { pendingRequestCount, requestEvents, statusCreatedAt } = pr.reviewState;
     const reviews = await fetchPullRequestReviews({
       repoFullName: input.repoFullName,
       prNumber: pr.number,
       token: input.token,
     });
 
-    // Dating the request only matters when there is one. Skipping the timeline
-    // otherwise is what keeps the common case at two calls per PR.
-    let requestedAt: string | null = null;
-    if (pending !== null && pending.length > 0) {
-      requestedAt = await fetchOldestReviewRequestedAt({
-        repoFullName: input.repoFullName,
-        prNumber: pr.number,
-        token: input.token,
-      });
-    }
+    const requestedAt = oldestStandingRequestAt(requestEvents);
 
     const reasons: string[] = [];
-    if (pending === null) reasons.push("requested_reviewers probe failed");
+    if (pendingRequestCount === null) reasons.push("review request read failed");
     if (reviews === null) reasons.push("reviews probe failed");
     if (reasons.length > 0) unreadable += 1;
 
@@ -441,8 +328,8 @@ export async function reconcileRepoReviewState(
       title: pr.title,
       url: pr.url,
       isDraft: pr.isDraft,
-      requestsReadable: pending !== null,
-      pendingReviewRequests: (pending ?? []).map((request) => ({ ...request, requestedAt })),
+      requestsReadable: pendingRequestCount !== null,
+      pendingReviewRequests: Array.from({ length: pendingRequestCount ?? 0 }, () => ({ requestedAt })),
       reviewsReadable: reviews !== null,
       reviews: (reviews ?? []).map((review) => ({
         authorLogin: review.authorLogin,
@@ -489,6 +376,7 @@ export async function reconcileRepoReviewState(
       prNumber: pr.number,
       headSha: pr.headSha,
       prUrl: pr.url,
+      statusCreatedAt,
       reviewsReadable: reviews !== null,
       reviews: (reviews ?? []).map((review) => ({
         authorLogin: review.authorLogin,

@@ -100,6 +100,7 @@ function graphQlPullRequestsEnvelope(
   rows: unknown[],
   hasNextPage: boolean,
   endCursor: string | null,
+  handlers: GithubHandlers = {},
 ): unknown {
   return {
     data: {
@@ -118,7 +119,33 @@ function graphQlPullRequestsEnvelope(
             };
             const login = r.user?.login ?? null;
             const isBot = typeof login === "string" && login.endsWith("[bot]");
+            const prNumber = Number(r.number);
+            const requests = handlers.requests?.(prNumber);
+            const events = handlers.timeline?.(prNumber) as Array<{ event: string; created_at: string }> | null | undefined;
+            const statusAt = handlers.statusAt?.(prNumber);
             return {
+              reviewRequests: requests === null ? null : { totalCount: requests ?? 0 },
+              timelineItems:
+                events === null
+                  ? null
+                  : {
+                      pageInfo: { hasNextPage: false },
+                      nodes: (events ?? []).map((event) => ({
+                        __typename:
+                          event.event === "review_request_removed" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
+                        createdAt: event.created_at,
+                      })),
+                    },
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: r.head?.sha ?? null,
+                      status: statusAt ? { context: { createdAt: statusAt } } : null,
+                    },
+                  },
+                ],
+              },
               number: r.number ?? null,
               title: r.title ?? null,
               url: r.html_url ?? null,
@@ -175,29 +202,22 @@ function graphQlReviewsEnvelope(rows: unknown[]): unknown {
   };
 }
 
-/** Route a mocked GitHub call by URL shape. */
-function routeGithub(handlers: {
+type GithubHandlers = {
   openPrPages?: unknown[][];
-  requestedReviewers?: (prNumber: number) => unknown;
+  /** Pending-request count; `null` = unreadable. */
+  requests?: (prNumber: number) => number | null;
   reviews?: (prNumber: number) => unknown;
   timeline?: (prNumber: number) => unknown;
-}) {
-  ghFetchMock.mockImplementation(async (url: string, init?: unknown) => {
-    const prMatch = /\/pulls\/(\d+)\//.exec(url) ?? /\/issues\/(\d+)\//.exec(url);
-    const prNumber = prMatch ? Number(prMatch[1]) : 0;
+  statusAt?: (prNumber: number) => string | null;
+};
 
+/** Route a mocked GitHub call. Everything the sweep reads is GraphQL. */
+function routeGithub(handlers: GithubHandlers) {
+  ghFetchMock.mockImplementation(async (url: string, init?: unknown) => {
     if (url.endsWith("/graphql") && isReviewsQuery(init)) {
       const number = Number(graphQlVariables(init).number ?? 0);
       const result = handlers.reviews?.(number);
       return result === null ? jsonResponse(null, false) : jsonResponse(graphQlReviewsEnvelope((result as unknown[]) ?? []));
-    }
-    if (url.includes("/requested_reviewers")) {
-      const result = handlers.requestedReviewers?.(prNumber);
-      return result === null ? jsonResponse(null, false) : jsonResponse(result ?? { users: [], teams: [] });
-    }
-    if (url.includes("/timeline")) {
-      const result = handlers.timeline?.(prNumber);
-      return result === null ? jsonResponse(null, false) : jsonResponse(result ?? []);
     }
     // Open-PR enumeration. Cursor-paged: the reader sends `cursor: null` for
     // the first page and whatever `endCursor` it was handed thereafter, so the
@@ -211,7 +231,7 @@ function routeGithub(handlers: {
       if (body === null) return jsonResponse(null, false);
       const hasNextPage = index + 1 < pages.length;
       return jsonResponse(
-        graphQlPullRequestsEnvelope(body, hasNextPage, hasNextPage ? String(index + 1) : null),
+        graphQlPullRequestsEnvelope(body, hasNextPage, hasNextPage ? String(index + 1) : null, handlers),
       );
     }
     return jsonResponse(null, false);
@@ -269,6 +289,15 @@ describe("open-PR enumeration: head sha capture (BLO-39871)", () => {
     expect(listed?.pullRequests[0]?.authorLogin).toBe("kkroo");
   });
 
+  it("carries the gate status time at the head, and null when there is none", async () => {
+    routeGithub({
+      openPrPages: [[openPr(1, { head: { sha: "a" } }), openPr(2, { head: { sha: "b" } })]],
+      statusAt: (n) => (n === 1 ? "2026-08-20T00:00:00Z" : null),
+    });
+    const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
+    expect(listed?.pullRequests.map((pr) => pr.reviewState.statusCreatedAt)).toEqual(["2026-08-20T00:00:00Z", null]);
+  });
+
   it("keeps a PR with no readable head sha, and does not call it malformed", async () => {
     routeGithub({ openPrPages: [[openPr(2023, { head: null })]] });
     const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
@@ -315,10 +344,10 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
       .where(eq(pullRequestReviewState.companyId, companyId));
   }
 
-  it("persists a live team request from the dedicated endpoint", async () => {
+  it("persists a live request and dates it, with no REST call", async () => {
     routeGithub({
       openPrPages: [[openPr(2478)]],
-      requestedReviewers: () => ({ users: [], teams: [{ slug: "onprem-k8s-ally-reviewer" }] }),
+      requests: () => 1,
       reviews: () => [],
       timeline: () => [{ event: "review_requested", created_at: "2026-08-11T00:00:00.000Z" }],
     });
@@ -330,17 +359,16 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.requestsReadable).toBe(true);
     expect(rows[0]?.reviewsReadable).toBe(true);
-    expect(rows[0]?.pendingReviewRequests).toEqual([
-      { reviewerSlug: "onprem-k8s-ally-reviewer", requestedAt: "2026-08-11T00:00:00.000Z" },
-    ]);
+    expect(rows[0]?.pendingReviewRequests).toEqual([{ requestedAt: "2026-08-11T00:00:00.000Z" }]);
+    expect(ghFetchMock.mock.calls.map(([url]) => url).filter((url) => !String(url).endsWith("/graphql"))).toEqual([]);
     // The clock is dated from the timeline, not from PR creation.
     expect(rows[0]?.prCreatedAt.toISOString()).toBe("2026-08-05T00:00:00.000Z");
   });
 
-  it("records a failed requested-reviewers probe as unreadable, never as an empty request list", async () => {
+  it("records an unreadable request count as unreadable, never as an empty request list", async () => {
     routeGithub({
       openPrPages: [[openPr(2500)]],
-      requestedReviewers: () => null,
+      requests: () => null,
       reviews: () => [],
     });
 
@@ -349,13 +377,13 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
     expect(result.unreadable).toBe(1);
     const rows = await storedRows();
     expect(rows[0]?.requestsReadable).toBe(false);
-    expect(rows[0]?.unreadableReason).toContain("requested_reviewers probe failed");
+    expect(rows[0]?.unreadableReason).toContain("review request read failed");
   });
 
   it("records a failed reviews probe as unreadable", async () => {
     routeGithub({
       openPrPages: [[openPr(2501)]],
-      requestedReviewers: () => ({ users: [], teams: [{ slug: "team" }] }),
+      requests: () => 1,
       reviews: () => null,
       timeline: () => [],
     });
@@ -368,12 +396,12 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   });
 
   it("prunes rows for PRs that have left the open set", async () => {
-    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requests: () => 0 });
     await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
     expect(await storedRows()).toHaveLength(2);
 
     // #2 merged; only #1 is still open.
-    routeGithub({ openPrPages: [[openPr(1)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 0 });
     const result = await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
 
     expect(result.pruned).toBe(1);
@@ -382,13 +410,13 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   });
 
   it("does NOT prune when the enumeration was truncated", async () => {
-    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requests: () => 0 });
     await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
     expect(await storedRows()).toHaveLength(2);
 
     // A budget of 1 sees only #1. #2 has not closed — it was simply not reached,
     // so deleting it here would silently shrink the digest population.
-    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1), openPr(2)]], requests: () => 0 });
     const result = await reconcileRepoReviewState(db, {
       companyId,
       repoFullName: REPO,
@@ -404,7 +432,7 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   });
 
   it("throws rather than pruning when the open-PR enumeration itself fails", async () => {
-    routeGithub({ openPrPages: [[openPr(1)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 0 });
     await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
     expect(await storedRows()).toHaveLength(1);
 
@@ -419,7 +447,7 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   it("ages a re-request from the OLDEST standing request, so stacking cannot reset the clock", async () => {
     routeGithub({
       openPrPages: [[openPr(2600)]],
-      requestedReviewers: () => ({ users: [], teams: [{ slug: "team" }] }),
+      requests: () => 1,
       reviews: () => [],
       timeline: () => [
         { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z" },
@@ -433,28 +461,20 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
     expect(rows[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-01T00:00:00.000Z");
   });
 
-  // Review finding, head a47830df #1. A 200 with a payload that is not the
-  // documented shape is NOT an answer. Coercing a missing `users`/`teams` to `[]`
-  // turns a malformed response into a confident "nobody is requested" — the same
-  // false all-clear the list payload produces.
-  it.each([
-    ["missing both fields", {}],
-    ["null fields", { users: null, teams: null }],
-    ["users present, teams missing", { users: [], teams: undefined }],
-    ["non-array field", { users: "nope", teams: [] }],
-  ])("treats a malformed requested_reviewers payload (%s) as unreadable, not as no-request", async (_label, payload) => {
+  it("drops the request a removal cancelled before dating the standing one", async () => {
     routeGithub({
-      openPrPages: [[openPr(2700)]],
-      requestedReviewers: () => payload,
-      reviews: () => [],
+      openPrPages: [[openPr(2601)]],
+      requests: () => 1,
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z" },
+        { event: "review_request_removed", created_at: "2026-08-02T00:00:00.000Z" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z" },
+      ],
     });
 
-    const result = await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
 
-    expect(result.unreadable).toBe(1);
-    const rows = await storedRows();
-    expect(rows[0]?.requestsReadable).toBe(false);
-    expect(rows[0]?.unreadableReason).toContain("requested_reviewers probe failed");
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
   });
 
   // Review finding, head a47830df #2. A skipped list entry is still an open PR;
@@ -463,7 +483,7 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   it("does NOT prune when a list entry was malformed, because that PR is still open", async () => {
     routeGithub({
       openPrPages: [[openPr(1), openPr(2)]],
-      requestedReviewers: () => ({ users: [], teams: [] }),
+      requests: () => 0,
     });
     await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
     expect(await storedRows()).toHaveLength(2);
@@ -471,7 +491,7 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
     // #2 comes back unparseable — no `created_at`. It has NOT closed.
     routeGithub({
       openPrPages: [[openPr(1), { ...openPr(2), created_at: null }]],
-      requestedReviewers: () => ({ users: [], teams: [] }),
+      requests: () => 0,
     });
     const result = await reconcileRepoReviewState(db, {
       companyId,
@@ -487,7 +507,7 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
   });
 
   it("treats a non-array open-PR page as unreadable rather than as zero open PRs", async () => {
-    routeGithub({ openPrPages: [[openPr(1)]], requestedReviewers: () => ({ users: [], teams: [] }) });
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 0 });
     await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
     expect(await storedRows()).toHaveLength(1);
 
@@ -612,8 +632,6 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
         ));
       }
       if (url.endsWith("/graphql")) return jsonResponse(graphQlReviewsEnvelope([]));
-      if (url.includes("/requested_reviewers")) return jsonResponse({ users: [], teams: [] });
-      if (url.includes("/timeline")) return jsonResponse([]);
       return jsonResponse(null, false);
     });
 

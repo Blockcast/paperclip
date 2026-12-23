@@ -3373,6 +3373,17 @@ export type GraphQlPullRequestSummary = {
   mergeCommitSha: string | null;
   /** `[bot]` re-attached -- see {@link withBotLoginSuffix}. */
   authorLogin: string | null;
+  /** Present only when the caller passed `reviewStateStatusContext`. */
+  reviewState?: GraphQlPullRequestReviewState;
+};
+
+export type GraphQlPullRequestReviewState = {
+  /** Pending user and team requests; `null` when unreadable. */
+  pendingRequestCount: number | null;
+  /** Request and removal events; `null` when unreadable or past the first 100. */
+  requestEvents: Array<{ removed: boolean; createdAt: string }> | null;
+  /** Newest status for the context at the head: `null` = none, `undefined` = unknown. */
+  statusCreatedAt: string | null | undefined;
 };
 
 export type GraphQlPullRequestPage =
@@ -3424,6 +3435,8 @@ query(
   $headRefName: String
   $first: Int!
   $cursor: String
+  $withReviewState: Boolean!
+  $statusContext: String!
 ) {
   repository(owner: $owner, name: $name) {
     pullRequests(
@@ -3448,12 +3461,34 @@ query(
         headRepositoryOwner { login }
         mergeCommit { oid }
         author { login __typename }
+        reviewRequests @include(if: $withReviewState) { totalCount }
+        timelineItems(first: 100, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) @include(if: $withReviewState) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on ReviewRequestedEvent { createdAt }
+            ... on ReviewRequestRemovedEvent { createdAt }
+          }
+        }
+        commits(last: 1) @include(if: $withReviewState) {
+          nodes { commit { oid status { context(name: $statusContext) { createdAt } } } }
+        }
       }
     }
   }
 }`;
 
 type PullRequestListNode = {
+  reviewRequests?: { totalCount?: unknown } | null;
+  timelineItems?: {
+    pageInfo?: { hasNextPage?: unknown } | null;
+    nodes?: Array<{ __typename?: unknown; createdAt?: unknown } | null> | null;
+  } | null;
+  commits?: {
+    nodes?: Array<{
+      commit?: { oid?: unknown; status?: { context?: { createdAt?: unknown } | null } | null } | null;
+    } | null> | null;
+  } | null;
   number?: unknown;
   title?: unknown;
   url?: unknown;
@@ -3474,6 +3509,26 @@ type PullRequestsConnection = {
 };
 
 type PullRequestsResponse = { repository?: { pullRequests?: PullRequestsConnection | null } | null };
+
+function readGraphQlReviewState(node: PullRequestListNode): GraphQlPullRequestReviewState {
+  const count = node.reviewRequests?.totalCount;
+  const events = node.timelineItems;
+  const commit = node.commits?.nodes?.[0]?.commit;
+  const statusAt = commit?.status?.context?.createdAt;
+  return {
+    pendingRequestCount: typeof count === "number" ? count : null,
+    requestEvents:
+      Array.isArray(events?.nodes) && events.pageInfo?.hasNextPage === false
+        ? events.nodes.flatMap((event) =>
+            typeof event?.createdAt === "string"
+              ? [{ removed: event.__typename === "ReviewRequestRemovedEvent", createdAt: event.createdAt }]
+              : [],
+          )
+        : null,
+    statusCreatedAt:
+      !commit || commit.oid !== node.headRefOid ? undefined : typeof statusAt === "string" ? statusAt : null,
+  };
+}
 
 /**
  * Total over anything the API can return except an unreadable `number`, which
@@ -3526,6 +3581,8 @@ export async function ghGraphQlListPullRequests(input: {
   headRefName?: string | null;
   first: number;
   cursor?: string | null;
+  /** Also read review requests and this commit status context per PR. */
+  reviewStateStatusContext?: string;
   signal?: AbortSignal;
 }): Promise<GraphQlPullRequestPage> {
   const [owner, name, ...rest] = input.repoFullName.split("/");
@@ -3542,6 +3599,9 @@ export async function ghGraphQlListPullRequests(input: {
       headRefName: input.headRefName ?? null,
       first: input.first,
       cursor: input.cursor ?? null,
+      // Always sent: GitHub rejects an omitted non-null variable even with a default.
+      withReviewState: input.reviewStateStatusContext !== undefined,
+      statusContext: input.reviewStateStatusContext ?? "",
     },
     signal: input.signal,
   });
@@ -3564,6 +3624,9 @@ export async function ghGraphQlListPullRequests(input: {
     if (summary === null) {
       malformed += 1;
       continue;
+    }
+    if (input.reviewStateStatusContext !== undefined) {
+      summary.reviewState = readGraphQlReviewState(node as PullRequestListNode);
     }
     pullRequests.push(summary);
   }

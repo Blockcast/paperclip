@@ -97,6 +97,8 @@ export type GateRedriveCandidate = {
   /** Head sha from the open-PR list payload. `null` disqualifies: nothing to probe. */
   headSha: string | null;
   prUrl: string | null;
+  /** From the enumeration: `null` = no status, `undefined` = not read. */
+  statusCreatedAt?: string | null;
   /** False means the reviews probe failed — absence of reviews is then unproven. */
   reviewsReadable: boolean;
   reviews: Array<{ authorLogin: string | null; submittedAt: string }>;
@@ -336,6 +338,10 @@ export async function redriveStaleCommentReviewGates(input: {
     }
     const latestReviewAt = latestReviewerReviewAt(candidate.reviews, reviewerBotLogin);
     if (!latestReviewAt) continue;
+    // A status the enumeration already shows as current needs no REST read.
+    if (candidate.statusCreatedAt !== undefined && !gateStatusIsStale(candidate.statusCreatedAt, latestReviewAt)) {
+      continue;
+    }
 
     // Keyed on attempts, not on publishes. A `runGateCheck` that returns
     // `posted: false` has already spent a full gate evaluation, so counting
