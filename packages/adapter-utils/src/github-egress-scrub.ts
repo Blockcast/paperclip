@@ -1419,16 +1419,22 @@ function isContentDigestAssignment(name: string, value: string): boolean {
   return DIGEST_NAME_RE.test(name) && HEX_DIGEST_RE.test(value);
 }
 
-/** BLO-65142: a camelCase identifier on a markup attribute, as AngularJS views carry on
- *  `name`, `for`, `ui-view` and `ng-click`. ASSIGNMENT_RE sees `ui-view` as `view` (`-` is
- *  outside its name alphabet), so the whole listed attribute is checked behind whitespace.
- *  The value needs a quote, then the matching quote or `(` (a call), and a shape: letters
- *  only, two or more words, every capital followed by at least two lowercase letters.
+/** BLO-65142: a camelCase identifier under an attribute name AngularJS views use (`name`,
+ *  `for`, `ui-view`, `ng-click`, `ng-model`, `ng-show`). The anchor is that name after
+ *  whitespace or start of text, not a markup tag: the push door sees only added lines, so a
+ *  multi-line tag has no `<`. An unspaced quoted `name` or `for` on a shell, config or
+ *  keyword-argument line is therefore exempt too. ASSIGNMENT_RE sees `ui-view` as `view`
+ *  (`-` is outside its name alphabet), so the whole attribute is matched here.
+ *  The value needs a quote, then the matching quote, or `(` on `ng-click` and `ng-show` only
+ *  (a call; its arguments are not judged here), and a shape: letters only, two or more words,
+ *  every capital followed by at least two lowercase letters.
  *  Residual under the anchor, 500k random mixed-case letters-only tokens per length:
- *  1.8e-3 at 16, 1.5e-4 at 24, 1.2e-5 at 32. */
+ *  1.8e-3 at 16, 1.5e-4 at 24, 1.2e-5 at 32. Those rates do not cover word-built
+ *  passphrases, which fit the shape by construction. */
 const MARKUP_IDENTIFIER_RE = /^[a-z]{2,}(?:[A-Z][a-z]{2,})+$/;
 const MARKUP_IDENTIFIER_MAX_LENGTH = 48;
 const MARKUP_ATTRIBUTE_RE = /(?:^|\s)(?:name|for|ui-view|ng-(?:click|model|show))=$/;
+const MARKUP_CALL_ATTRIBUTE_RE = /(?:^|\s)ng-(?:click|show)=$/;
 function isMarkupIdentifierBinding(name: string, quote: string, value: string, whole: string, offset: number): boolean {
   const valueStart = offset + name.length + 1;
   const after = whole.charAt(valueStart + quote.length + value.length);
@@ -1437,7 +1443,9 @@ function isMarkupIdentifierBinding(name: string, quote: string, value: string, w
     (after === quote || after === "(") &&
     value.length <= MARKUP_IDENTIFIER_MAX_LENGTH &&
     MARKUP_IDENTIFIER_RE.test(value) &&
-    MARKUP_ATTRIBUTE_RE.test(whole.slice(Math.max(0, offset - 4), valueStart))
+    (after === "(" ? MARKUP_CALL_ATTRIBUTE_RE : MARKUP_ATTRIBUTE_RE).test(
+      whole.slice(Math.max(0, offset - 4), valueStart),
+    )
   );
 }
 

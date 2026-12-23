@@ -3074,6 +3074,7 @@ describe("BLO-65142: camelCase identifiers on markup attributes", () => {
     attr("ng-show", "tlsVersionHasPropertyError"),
     attr("ng-model", "currentDeliveryServicesPage"),
     attr("ng-click", "confirmQueueServerUpdates", '(cdn)"'),
+    attr("ng-show", "tlsVersionHasPropertyError", '(ds)"'),
     `name='${id}'`,
   ])("passes byte-exact: %s", (line) => {
     const result = scrubGitHubEgressText(line);
@@ -3085,6 +3086,10 @@ describe("BLO-65142: camelCase identifiers on markup attributes", () => {
     ["opaque token under name", attr("name", opaque)],
     ["opaque token under ui-view", attr("ui-view", opaque)],
     ["opaque token called under ng-click", attr("ng-click", opaque, '()"')],
+    ["a call under name", attr("name", id, `(${opaque})"`)],
+    ["a call under for", attr("for", id, '()"')],
+    ["a call under ui-view", attr("ui-view", id, '()"')],
+    ["a call under ng-model", attr("ng-model", id, '()"')],
     ["a digit in the identifier", attr("name", id + "7")],
     ["a one-lowercase-letter word", attr("name", "anonymousBlockingXyEnabled")],
     ["over the length cap", attr("name", id + "Enabled".repeat(4))],
