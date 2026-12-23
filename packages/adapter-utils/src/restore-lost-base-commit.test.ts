@@ -42,7 +42,8 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
 
   afterEach(async () => {
     process.env.PATH = originalPath;
-    await rm(root, { recursive: true, force: true });
+    // git may still be running background maintenance here.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("SSH: a run with no commits leaves an amended host HEAD alone and applies the file edits", async () => {
