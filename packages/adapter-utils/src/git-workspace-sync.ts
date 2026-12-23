@@ -361,6 +361,19 @@ export function withOverwrittenHostFiles(
   return new Error(lines.join("\n"), { cause: error });
 }
 
+// The host amended, rebased, reset or switched away from the run's starting commit, so merging
+// or fast-forwarding to the run's commits would bring back what it dropped.
+export async function hostDroppedBaseCommit(
+  localDir: string,
+  baseCommit: string | undefined,
+  currentHead: string,
+): Promise<boolean> {
+  if (!baseCommit) return false;
+  return await runLocalGit(localDir, ["merge-base", "--is-ancestor", baseCommit, currentHead])
+    // Any failure counts: a commit the host no longer has (exit 128) was dropped too.
+    .then(() => false, () => true);
+}
+
 // Returns the merged tree id, or an Error to report once the run's files are restored.
 export async function mergeImportedGitTree(input: {
   localDir: string;
@@ -369,14 +382,7 @@ export async function mergeImportedGitTree(input: {
   baseCommit?: string;
 }): Promise<string | Error> {
   const { localDir, currentHead, importedHead, baseCommit } = input;
-  // The host amended, rebased, reset or switched away from the run's starting commit. A merge
-  // would bring back what it dropped, or record it as merged without its content.
-  const hostDroppedBase = baseCommit
-    ? await runLocalGit(localDir, ["merge-base", "--is-ancestor", baseCommit, currentHead])
-      // Any failure counts: a commit the host no longer has (exit 128) was dropped too.
-      .then(() => false, () => true)
-    : false;
-  if (hostDroppedBase) {
+  if (await hostDroppedBaseCommit(localDir, baseCommit, currentHead)) {
     return await keepRunCommits(
       localDir,
       importedHead,
@@ -423,7 +429,7 @@ export async function integrateImportedGitHead(input: {
       return;
     }
 
-    if (mergeBaseHead === currentHead) {
+    if (mergeBaseHead === currentHead && !(await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead))) {
       try {
         await runLocalGit(input.localDir, ["update-ref", headRef, input.importedHead, currentHead], {
           timeout: 10_000,

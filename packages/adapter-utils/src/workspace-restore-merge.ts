@@ -239,11 +239,28 @@ export async function mergeDirectoryWithBaseline(input: {
       .sort(([left], [right]) => right.length - left.length);
 
     for (const [relative] of deletedDirs) {
+      // The snapshot does not follow links, so this never removes through a host symlink.
+      if (current.entries.get(relative)?.kind !== "dir") continue;
       await fs.rmdir(path.join(input.targetDir, relative)).catch(() => undefined);
     }
 
+    const changed = new Set(
+      [...source.entries]
+        .filter(([relative, entry]) => !entriesMatch(input.baseline.entries.get(relative), entry))
+        .map(([relative]) => relative),
+    );
+    // Where the host put a file or symlink over a directory the run changed something in, restore
+    // the run's whole directory. Copying just the changed paths would write through the link.
+    const replacedDirs = [...source.entries]
+      .filter(([dir, entry]) => {
+        const host = current.entries.get(dir);
+        return entry.kind === "dir" && host && host.kind !== "dir" &&
+          [...changed].some((relative) => relative.startsWith(`${dir}/`));
+      })
+      .map(([dir]) => dir);
     const changedSourceEntries = [...source.entries.entries()]
-      .filter(([relative, entry]) => !entriesMatch(input.baseline.entries.get(relative), entry))
+      .filter(([relative]) =>
+        changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
       .sort(([left], [right]) => left.localeCompare(right));
 
     for (const [relative, entry] of changedSourceEntries) {

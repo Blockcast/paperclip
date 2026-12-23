@@ -117,10 +117,15 @@ describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox
     git(local, "gc", "--prune=now", "--quiet");
     git(local, "remote", "add", "origin", pathToFileURL(path.join(local, "..", "source")).href);
     expect(() => git(local, "cat-file", "-e", base)).toThrow();
+    const hostHead = git(local, "rev-parse", "HEAD");
+    const runHead = git(remote, "rev-parse", "HEAD");
 
-    await prepared.restoreWorkspace();
+    // The host reset the base away, so the commits are kept, not fast-forwarded onto its HEAD.
+    const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
 
-    expect(git(local, "log", "--pretty=%s")).toBe("from sandbox\nlater\none");
+    expect(git(local, "rev-parse", "HEAD")).toBe(hostHead);
+    expect(git(local, "log", "--pretty=%s", ref)).toBe("from sandbox\nlater\none");
   });
 
   it("does not blame shallow history for a bundle that fails for another reason", async () => {
