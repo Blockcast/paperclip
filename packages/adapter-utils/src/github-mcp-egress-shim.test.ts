@@ -64,6 +64,34 @@ function frame(method: string, params: unknown, id = 1): string {
 }
 
 describe("scrubGitHubMcpClientFrame", () => {
+  describe("private keys", () => {
+    const armor = (label: string) => [
+      `-----BEGIN ${label}-----`,
+      syntheticOpaque(48, 3),
+      `-----END ${label}-----`,
+    ];
+
+    it.each([PEM_LABEL, `PGP ${PEM_LABEL.slice(4)} BLOCK`])("redacts a whole %s", (label) => {
+      const [, keyLine] = armor(label);
+      const result = scrubGitHubMcpClientFrame(frame("tools/call", { arguments: { body: armor(label).join("\n") } }));
+      expect(result.line).not.toContain(keyLine);
+    });
+
+    it.each([PEM_LABEL, `PGP ${PEM_LABEL.slice(4)} BLOCK`])("refuses a %s split over strings", (label) => {
+      const lines = armor(label);
+      const call = { jsonrpc: "2.0", id: 9, method: "tools/call", params: { arguments: { lines } } };
+
+      for (const message of [call, [call]]) {
+        const result = scrubGitHubMcpClientFrame(JSON.stringify(message));
+        expect(result.line).not.toContain(lines[1]);
+        expect(result.classes).toEqual(["private-key-block"]);
+        expect([JSON.parse(result.line)].flat()).toEqual([
+          { jsonrpc: "2.0", id: 9, method: "paperclip/refused-private-key-header-without-end-line" },
+        ]);
+      }
+    });
+  });
+
   describe("byte-exact pass-through", () => {
     it("returns the identical string when nothing matches", () => {
       const line = frame("tools/call", {

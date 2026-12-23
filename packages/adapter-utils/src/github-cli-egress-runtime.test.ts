@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -869,9 +870,46 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     await expect(runInput(body)).rejects.toThrow("would round it");
   });
 
+  it.each(["0.1000000000000000055", "3.141592653589793238", "1e400"])(
+    "refuses to rewrite a body holding the unrepresentable number %s",
+    async (literal) => {
+      await expect(runInput(`{"ratio":${literal},"body":"${syntheticCredential}"}`)).rejects.toThrow("would round it");
+    },
+  );
+
+  it("rewrites a body whose numbers are only spelled differently", async () => {
+    const sent = await runInput(`{"n":[1.50,1E2,-0.0,0.1,9007199254740991],"body":"${syntheticCredential}"}`);
+    expect(JSON.parse(sent).n).toEqual([1.5, 100, 0, 0.1, 9007199254740991]);
+    expect(sent).not.toContain(syntheticCredential);
+  });
+
   it("sends a large integer untouched when nothing is rewritten", async () => {
     const body = `{"id":${big},"body":"ok"}`;
     expect(await runInput(body)).toBe(body);
+  });
+
+  const pgpLines = splitLines.map((line) => line.replace(`${"PRIVATE"} KEY`, `PGP ${"PRIVATE"} KEY BLOCK`));
+  it.each([
+    ["PEM", splitLines],
+    ["PGP armor", pgpLines],
+  ])("refuses a %s key split over gh api fields", async (_kind, lines) => {
+    const fixture = makeFixture();
+    const filePath = path.join(fixture.directory, "line.txt");
+    writeFileSync(filePath, lines[0] as string);
+    for (const fields of [
+      lines.flatMap((line) => ["-f", `lines[]=${line}`]),
+      ["-F", `lines[]=@${filePath}`, "-F", `lines[]=${keyLine}`],
+    ]) {
+      await expect(
+        runGitHubCliEgressRuntime({ target: fixture.target, argv: ["api", "repos/acme/widget/x", ...fields] }),
+      ).rejects.toThrow("no private-key end line");
+    }
+    expect(existsSync(fixture.record)).toBe(false);
+  });
+
+  it("redacts a PGP private key held whole in one value", async () => {
+    const sent = await runInput(JSON.stringify({ body: pgpLines.join("\n") }));
+    expect(sent).not.toContain(keyLine);
   });
 
   it("redacts a private key held whole in one value", async () => {
@@ -893,6 +931,20 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
   });
 
   const clean = { homepage: "http://localhost:3000", email: "dev@example.com" };
+  // Built at runtime so no digest literal sits in the repository.
+  const digest = "0123456789abcdef".repeat(4);
+  it.each([
+    ["compact clean fields", JSON.stringify(clean)],
+    ["a digest after an escaped newline", JSON.stringify({ body: `image\nsha256=${digest}` })],
+  ])("sends a gh api --input body with %s as written", async (_shape, body) => {
+    expect(await runInput(body)).toBe(body);
+  });
+
+  it("still scrubs a value that a duplicate key hides from the parser", async () => {
+    const sent = await runInput(`{"body":"${syntheticCredential}","body":"ok"}`);
+    expect(sent).not.toContain(syntheticCredential.slice(4));
+  });
+
   it("leaves clean fields alone", async () => {
     const body = JSON.stringify(clean, null, 2);
     expect(await runInput(body)).toBe(body);

@@ -42,6 +42,7 @@
 
 import {
   type GitHubEgressScrubClass,
+  hasSplitPrivateKey,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
@@ -63,6 +64,11 @@ const ENVELOPE_MEMBERS = new Set(["jsonrpc", "id", "method"]);
  * Refusing is the fail-closed choice: see `GitHubMcpEgressFrameError`.
  */
 const MAX_DEPTH = 200;
+
+/** Sent in place of a refused frame: the server answers its id with "method not found". */
+const SPLIT_KEY_METHOD = "paperclip/refused-private-key-header-without-end-line";
+
+class SplitPrivateKey extends Error {}
 
 /** Raised when a frame cannot be scrubbed. Callers MUST NOT forward the frame. */
 export class GitHubMcpEgressFrameError extends Error {
@@ -120,7 +126,23 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
   if (typeof parsed !== "object" || parsed === null) return clean;
 
   const fired = new Set<GitHubEgressScrubClass>();
-  const scrubbed = scrubMessage(parsed, fired, 0);
+  let scrubbed: unknown;
+  try {
+    scrubbed = scrubMessage(parsed, fired, 0);
+  } catch (error) {
+    if (!(error instanceof SplitPrivateKey)) throw error;
+    // Refuse the one call, not the session. Nothing from the payload is forwarded.
+    const refuse = (message: unknown) => ({
+      jsonrpc: "2.0",
+      id: (message as { id?: unknown } | null)?.id,
+      method: SPLIT_KEY_METHOD,
+    });
+    return {
+      line: JSON.stringify(Array.isArray(parsed) ? parsed.map(refuse) : refuse(parsed)),
+      redacted: true,
+      classes: ["private-key-block"],
+    };
+  }
   if (fired.size === 0) return clean;
 
   return {
@@ -172,6 +194,7 @@ function scrubValue(
   }
 
   if (typeof value === "string") {
+    if (hasSplitPrivateKey(value)) throw new SplitPrivateKey();
     const result = scrubGitHubEgressText(value);
     if (!result.redacted) return value;
     for (const cls of result.classes) fired.add(cls);

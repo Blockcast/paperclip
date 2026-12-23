@@ -108,14 +108,31 @@ const HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5;
 
 // -- detectors ---------------------------------------------------------------
 
+// `BLOCK` is the PGP armor spelling.
+const PRIVATE_KEY_LABEL = String.raw`[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
+const PRIVATE_KEY_HEADER_RE = new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}`);
+const PRIVATE_KEY_END_RE = new RegExp(`-----END ${PRIVATE_KEY_LABEL}`);
+
 // Whole PEM envelope. `[\s\S]*?` because the body is newline-separated base64.
 // An END whose dashes the next key's BEGIN shares does not close the match.
-const PEM_BLOCK_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----(?!-{0,4}BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/g;
+const PEM_BLOCK_RE = new RegExp(
+  `${PRIVATE_KEY_HEADER_RE.source}[\\s\\S]*?${PRIVATE_KEY_END_RE.source}(?!-{0,4}BEGIN ${PRIVATE_KEY_LABEL})`,
+  "g",
+);
 
 // An envelope whose END never arrives — a dump truncated by a length cap, or a
 // key pasted into prose that ran out. Fail closed: take the rest of the text.
-const PEM_BLOCK_UNTERMINATED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
+const PEM_BLOCK_UNTERMINATED_RE = new RegExp(`${PRIVATE_KEY_HEADER_RE.source}[\\s\\S]*$`);
+
+/**
+ * True when a private-key header has no end line after it in the same text.
+ * The rest of the key may be in another field, so redacting this one is not
+ * enough: every door that scrubs values one at a time refuses on this.
+ */
+export function hasSplitPrivateKey(text: string): boolean {
+  const parts = text.split(PRIVATE_KEY_HEADER_RE);
+  return parts.length > 1 && !PRIVATE_KEY_END_RE.test(parts[parts.length - 1] as string);
+}
 
 // scheme://user:pass@host. Requires a colon-separated credential pair before
 // the @, so `git@github.com` (SSH, no secret) and a bare `https://host/path`
@@ -2407,7 +2424,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // PEM first: its base64 body would otherwise trip the JWT and entropy
   // detectors and produce a shredded, unreadable envelope instead of one marker.
   apply(PEM_BLOCK_RE, "private-key-block");
-  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) {
+  if (PRIVATE_KEY_HEADER_RE.test(text)) {
     apply(PEM_BLOCK_UNTERMINATED_RE, "private-key-block");
   }
 
