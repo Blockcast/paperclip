@@ -1947,6 +1947,17 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         return Boolean(deferred);
       });
 
+      // BLO-65061: a comment-less wake joining the deferred mention keeps the mention reason.
+      await heartbeat.wakeup(mentionedAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "approval_approved",
+        payload: { issueId },
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "approval_approved" },
+        requestedByActorType: "user",
+        requestedByActorId: "user-1",
+      });
+
       expect(gateway.getAgentPayloads()).toHaveLength(1);
 
       gateway.releaseFirstWait();

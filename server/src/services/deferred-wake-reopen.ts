@@ -108,13 +108,19 @@ export type DeferredWakeReopenVerdict = "reopen" | "predates_close" | "ineligibl
  *   written, and reopening on one the close already came after undoes that
  *   close. An unresolved comment id or a missing close stamp reads as newer.
  *
- * The close-time screen applies only to a mention of a non-assignee and to a
- * comment that already reopened the issue once. Every other wake keeps
- * reopening, for two reasons. The assignee's follow-up is usually written while
- * the closing run is in flight and never read by it, and a later mention can
- * coalesce into that wake and take over its `wakeReason`. And a `predates_close`
- * wake is delivered on a closed issue, where only an interaction wake survives
- * the claim without the execution lock.
+ * The close-time screen applies only to a mention of an agent that is not the
+ * assignee (CTO ruling on BLO-65061). If a wake reopens the assignee's issue
+ * wrongly, the assignee can close it again; a mentioned agent cannot, while a
+ * follow-up left closed is silent. So every wake to the assignee reopens,
+ * `issue_reopened_via_comment` included, even when the close was made by
+ * someone who had seen the comment.
+ *
+ * {@link DeferredWakeReopenEligibility.targetsAssignee} is the assignee at
+ * promotion, not when the wake was raised: an agent reassigned away cannot close
+ * the issue again, so its mention is screened and its unread follow-up stays
+ * closed. A `predates_close` wake is still delivered, and keeps the mention
+ * reason: only an interaction wake survives the claim without the execution
+ * lock.
  */
 export function classifyDeferredWakeReopen(
   input: DeferredWakeReopenEligibility,
@@ -128,9 +134,7 @@ export function classifyDeferredWakeReopen(
   if (!eligible) return "ineligible";
 
   const closedAt = input.issueStatus === "done" ? input.completedAt : input.cancelledAt;
-  const screened =
-    input.wakeReason === "issue_reopened_via_comment" ||
-    (input.wakeReason === "issue_comment_mentioned" && !input.targetsAssignee);
+  const screened = input.wakeReason === "issue_comment_mentioned" && !input.targetsAssignee;
   if (!screened || !closedAt) return "reopen";
   const predatesClose = input.commentIds.every((id) => {
     const createdAt = input.commentCreatedAtById.get(id);
