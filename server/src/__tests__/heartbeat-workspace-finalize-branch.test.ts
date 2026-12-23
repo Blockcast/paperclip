@@ -601,6 +601,19 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
       usageJson: { inputTokens: 11, outputTokens: 7, costUsd: 0.25 },
     });
 
+    await waitForRuntimeStateLastRun(db, agentId, run!.id);
+    const [runtimeState] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
+    expect(runtimeState?.lastError).toBe(scenario.error);
+
+    // The task session is written after the runtime state, on an already terminal run.
+    await vi.waitFor(async () => {
+      const [taskSession] = await db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, agentId));
+      expect(taskSession).toMatchObject({
+        sessionDisplayId: "session-after-restore-failure",
+        lastError: scenario.error,
+      });
+    }, { timeout: 15_000 });
+
     const finalizeOps = await listFinalizeOperations(db, run!.id);
     expect(finalizeOps.map((op) => op.status)).toEqual(["failed"]);
   }, 90_000);
