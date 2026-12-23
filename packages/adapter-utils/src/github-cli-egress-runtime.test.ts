@@ -984,6 +984,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     "gist edit abc -",
     "gist edit abc --add a.txt -",
     "gist create -d --help",
+    "gist create --help --help=false",
   ])("refuses stdin gist content: gh %s", (command) => {
     const result = run(() => command.split(" "), { input: syntheticCredential });
 

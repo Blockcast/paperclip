@@ -270,7 +270,8 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
-      if (arg === "--help") help = true;
+      // The last one wins, as in pflag; anything but a true value is not help.
+      if (arg === "--help" || arg.startsWith("--help=")) help = /^--help(=(1|t|true))?$/i.test(arg);
       const equals = arg.indexOf("=");
       if (equals >= 0) {
         name = written = arg.slice(0, equals);
@@ -746,9 +747,13 @@ function scrubField(
     const filePath = value.slice(1);
     if (isContent) {
       // The whole file IS the committed bytes.
-      const contents = checkContentFile(key, filePath, io, refuse);
-      // Reading a pipe consumed it, so `gh` needs a copy.
-      return io.isRegularFile?.(filePath) === false ? `${key}=@${io.writeTempText(contents)}` : expression;
+      let refused = false;
+      const contents = checkContentFile(key, filePath, io, (refusal) => {
+        refused = true;
+        refuse(refusal);
+      });
+      // Reading a pipe consumed it, so `gh` needs a copy, unless refused content would land on disk.
+      return !refused && io.isRegularFile?.(filePath) === false ? `${key}=@${io.writeTempText(contents)}` : expression;
     }
     const rewritten = scrubTextFile(filePath, key, io, record, refuse);
     if (rewritten !== null) return `${key}=@${rewritten}`;

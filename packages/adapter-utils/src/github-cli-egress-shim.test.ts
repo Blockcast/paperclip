@@ -564,6 +564,14 @@ describe("scrubGitHubCliInvocation", () => {
     });
   });
 
+  it("does not write refused piped content to a temp copy", () => {
+    const io = { ...makeIo({ "/dev/stdin": `key ${SYNTHETIC_PEM}` }), isRegularFile: () => false };
+    const result = scrubGitHubCliInvocation(["api", "repos/o/r/contents/a", "-F", "content=@/dev/stdin"], io);
+
+    expect(result.refusals).toHaveLength(1);
+    expect(io.written).toEqual([]);
+  });
+
   it("reports every class it removed across mixed argv", () => {
     const io = makeIo({ "/tmp/r.md": `body ${SYNTHETIC_PEM}` });
     const result = scrubGitHubCliInvocation(
