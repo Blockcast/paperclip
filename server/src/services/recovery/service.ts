@@ -16624,8 +16624,12 @@ export function recoveryService(
         // The exception is the wake class whose entire purpose is reviving
         // closed work. `releaseIssueExecutionAndPromote` reopens the issue for
         // those, and this arm must do the same rather than merely re-queueing:
-        // delivering the wake against a still-`done` issue consumes it without
+        // delivering such a wake against a still-`done` issue consumes it without
         // reviving anything, which is strictly worse than leaving it deferred.
+        //
+        // The other exception is `predates_close` (BLO-65061): the close already
+        // came after the mention, so the issue stays closed, but the mention is
+        // still owed and is delivered, not cancelled.
         const commentIds = extractWakeCommentIds(context);
         // Only the terminal arm pays for this, and only when the wake names a
         // comment — the common promote path below never reaches it.

@@ -46378,6 +46378,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 existingDeferredContext,
                 enrichedContextSnapshot,
               );
+              // BLO-65061: a comment-less wake must not take over a non-assignee's
+              // mention reason; the close-time screen and the claim both key on it.
+              if (
+                issue.assigneeAgentId !== agentId &&
+                existingDeferredContext.wakeReason === "issue_comment_mentioned" &&
+                mergeWakeCommentIds(enrichedContextSnapshot).length === 0
+              ) {
+                mergedDeferredContext.wakeReason = "issue_comment_mentioned";
+              }
               const mergedDeferredPayload = {
                 ...existingDeferredPayload,
                 ...(payload ?? {}),

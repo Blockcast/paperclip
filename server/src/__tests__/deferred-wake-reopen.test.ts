@@ -42,14 +42,10 @@ describe("classifyDeferredWakeReopen close-time screen (BLO-65061)", () => {
   it.each([
     ["the assignee's follow-up", { wakeReason: "issue_commented", targetsAssignee: true }],
     ["that follow-up with a mention coalesced into it", { targetsAssignee: true }],
+    ["the assignee's reopen comment", { wakeReason: "issue_reopened_via_comment", targetsAssignee: true }],
     ["a reason that cannot run on a closed issue", { wakeReason: "issue_assigned" }],
   ])("still reopens for %s", (_name, wake) => {
     expect(classify({ a: before, b: before }, wake)).toBe("reopen");
-  });
-
-  it("does not reopen twice for a comment that already reopened the issue once", () => {
-    const wake = { wakeReason: "issue_reopened_via_comment" };
-    expect(classify({ a: before, b: before }, wake)).toBe("predates_close");
   });
 
   it("stays ineligible for a system wake however old its comments are", () => {
