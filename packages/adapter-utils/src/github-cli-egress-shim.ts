@@ -644,7 +644,7 @@ export function hasGitHubCliStdinTextFile(argv: readonly string[]): boolean {
  *  we misread, or an alias, has nothing unchecked to publish.
  *  shortcut: extensions get no stdin either; list one here if it turns out to need it. */
 const STDIN_COMMANDS =
-  /^((secret|variable) set|auth (login|git-credential)|(ssh|gpg)-key add|repo deploy-key|(codespace|cs) (ssh|cp))$/;
+  /^(secret set|auth (login|git-credential)|(ssh|gpg)-key add|repo deploy-key|(codespace|cs) (ssh|cp))$/;
 
 export function gitHubCliReadsStdin(argv: readonly string[]): boolean {
   return STDIN_COMMANDS.test(parseGitHubCliArgv(argv).command.join(" "));
