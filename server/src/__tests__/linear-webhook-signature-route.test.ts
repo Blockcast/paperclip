@@ -61,11 +61,11 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     return { id, linearId };
   }
 
-  async function sendRemove(linearId: string, secret: string | null, ageMs = 0) {
+  async function sendRemove(linearId: string, secret: string | null, sentAt = Date.now()) {
     const app = express();
     registerBodyParsers(app);
     app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
-    const body = JSON.stringify({ type: "Issue", action: "remove", data: { id: linearId }, webhookTimestamp: Date.now() - ageMs });
+    const body = JSON.stringify({ type: "Issue", action: "remove", data: { id: linearId }, webhookTimestamp: sentAt });
     const req = request(app).post("/api/auth/linear/webhook").set("Content-Type", "application/json");
     if (secret) req.set("Linear-Signature", createHmac("sha256", secret).update(body).digest("hex"));
     return req.send(body);
@@ -87,10 +87,27 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await statusOf(issue.id)).toBe("cancelled");
   });
 
-  it("refuses a correctly signed delivery older than a minute", async () => {
+  it("accepts a delivery as old as Linear's last retry and refuses one past the window", async () => {
     const issue = await seedLinkedIssue(signingCompany);
-    expect((await sendRemove(issue.linearId, SECRET, 120_000)).status).toBe(401);
+    const hoursAgo = (hours: number) => Date.now() - hours * 60 * 60_000;
+    expect((await sendRemove(issue.linearId, SECRET, hoursAgo(9))).status).toBe(401);
     expect(await statusOf(issue.id)).toBe("todo");
+    expect((await sendRemove(issue.linearId, SECRET, hoursAgo(7))).status).toBe(200);
+    expect(await statusOf(issue.id)).toBe("cancelled");
+  });
+
+  it("applies a replayed delivery only once", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const sentAt = Date.now();
+    await sendRemove(issue.linearId, SECRET, sentAt);
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
+    expect((await sendRemove(issue.linearId, SECRET, sentAt)).status).toBe(200);
+    expect(await statusOf(issue.id)).toBe("todo");
+  });
+
+  it("fails tunnel selection on a database error instead of reading it as unset", async () => {
+    const broken = { select: () => { throw new Error("db down"); } } as never;
+    await expect(findLinearTunnelTarget(broken, [signingCompany], async () => "token")).rejects.toThrow("db down");
   });
 
   it("builds the tunnel from one company's token, team and secret", async () => {
