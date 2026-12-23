@@ -33,6 +33,7 @@ import { GITHUB_EGRESS_REGION_CLASSES } from "./github-egress-scrub.js";
 import {
   brokerSocketPath,
   callerGhRepo,
+  ghRepoFromEnv,
   isBrokerServerProcess,
   runPublishBrokerClient,
 } from "./github-publish-broker-client.js";
@@ -349,7 +350,7 @@ export function createReviewAttestationGuardIo(
     },
     resolveDefaultRepo: async () => {
       // `gh pr review` obeys GH_REPO; `gh repo view` does not.
-      if (process.env.GH_REPO) return process.env.GH_REPO.replace(/^github\.com\//i, "");
+      if (process.env.GH_REPO) return ghRepoFromEnv(process.env.GH_REPO);
       const result = await captureTarget(target, [
         "repo",
         "view",
