@@ -415,6 +415,51 @@ describeEmbeddedPostgres("issue comment effect ledger", () => {
     expect(executed.at(-1)).toBe("run_activity");
   }, 60_000);
 
+  it("keeps the watchdog queued while a wake is failing or in flight (BLO-64841)", async () => {
+    await seed();
+    await enqueueCommentEffects(db as never, {
+      companyId,
+      issueId,
+      commentId,
+      effects: [
+        { effectKind: "wake", effectKey: "wake:flaky", payload: {} },
+        { effectKind: "watchdog_evaluation", effectKey: "watchdog_evaluation", payload: {} },
+        { effectKind: "run_activity", effectKey: "run_activity", payload: {} },
+      ],
+    });
+    const executed: string[] = [];
+    const execute = async (effect: { effectKey: string }) => {
+      executed.push(effect.effectKey);
+      if (effect.effectKey === "wake:flaky") throw new Error("connection reset");
+    };
+    const setEffect = (effectKey: string, values: Record<string, unknown>) =>
+      db.update(issueCommentEffects).set(values).where(eq(issueCommentEffects.effectKey, effectKey));
+    const makeWatchdogDue = () =>
+      setEffect("watchdog_evaluation", { nextAttemptAt: sql`now() - interval '1 second'` });
+
+    // Fails in this pass.
+    await expect(processCommentEffects(db as never, commentId, execute)).rejects.toThrow("connection reset");
+    expect(executed).toEqual(["wake:flaky", "run_activity"]);
+
+    // Backing off after that failure.
+    await setEffect("wake:flaky", { nextAttemptAt: sql`now() + interval '1 hour'` });
+    await makeWatchdogDue();
+    expect(await processCommentEffects(db as never, commentId, execute)).toBe(false);
+
+    // A once-held wake being retried by another worker may be landing now.
+    await setEffect("wake:flaky", {
+      status: "processing",
+      lastError: "Error: Wake held: paused",
+      claimExpiresAt: sql`now() + interval '1 hour'`,
+    });
+    await makeWatchdogDue();
+    expect(await processCommentEffects(db as never, commentId, execute)).toBe(false);
+
+    expect(executed).toEqual(["wake:flaky", "run_activity"]);
+    expect((await listUnfinishedEffects(db as never, commentId)).map((row) => row.effectKey))
+      .toEqual(["wake:flaky", "watchdog_evaluation"]);
+  }, 60_000);
+
   it("stops the pipeline on lost ownership instead of running later effects", async () => {
     await seed();
     await enqueueCommentEffects(db as never, { companyId, issueId, commentId, effects: intents });

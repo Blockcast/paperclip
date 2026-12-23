@@ -50,6 +50,7 @@ const mockCommentEffects = vi.hoisted(() => ({
   getEffectResult: vi.fn(async () => null),
   hasCommentEffects: vi.fn(),
   processCommentEffects: vi.fn(),
+  WAKE_HELD_PREFIX: "Wake held: ",
 }));
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(async () => undefined),

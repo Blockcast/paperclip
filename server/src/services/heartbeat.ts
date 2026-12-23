@@ -17297,12 +17297,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    * writes no `skipped` row. Invokability is read first so a terminated agent reads as such.
    */
   async function getWakeHold(agentId: string, context: { issueId: string; projectId: string | null }) {
-    const agent = await getAgent(agentId);
+    let agent = await getAgent(agentId);
     if (!agent) return null;
+    const budgetHold = async (companyId: string) => {
+      const block = await budgets.getInvocationBlock(companyId, agentId, context);
+      if (!block) return null;
+      return block.kind === "paused" ? "company.paused" : "budget.blocked";
+    };
+    // Only the budget check lifts an expired budget pause, so for one it goes before invokability.
+    if (agent.status === "paused" && agent.pauseReason === "budget") {
+      const hold = await budgetHold(agent.companyId);
+      if (hold) return hold;
+      agent = await getAgent(agentId);
+      if (!agent) return null;
+    }
     const invokability = await getAgentInvokability(agent);
     if (!invokability.invokable) return invokability.reason;
-    const budgetBlock = await budgets.getInvocationBlock(agent.companyId, agentId, context);
-    return budgetBlock ? "budget.blocked" : null;
+    return budgetHold(agent.companyId);
   }
 
   async function getAgentInvokability(agent: typeof agents.$inferSelect | null | undefined) {
@@ -20489,6 +20500,35 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    */
   async function tickExpiredIssueParks(now = new Date()) {
     const nowMs = now.getTime();
+    const lapsedUnfiredPark = and(
+      eq(companies.status, "active"),
+      sql`${issues.parkedUntil} is not null`,
+      lte(issues.parkedUntil, now),
+      isNull(issues.assigneeUserId),
+      sql`${issues.assigneeAgentId} is not null`,
+      inArray(issues.status, [...ISSUE_PARK_EXPIRY_WAKE_STATUSES]),
+      // Mirrors `issueParkOwesReleaseWake`'s fire-once conjunct so an already-fired
+      // park is not re-read on every tick. The TS predicate re-checks every row below
+      // and is the decision; this clause only has to be a sound over-approximation of
+      // it. (Migration 0262 deliberately adds no index -- see its header for why.)
+      or(
+        isNull(issues.parkedWakeFiredAt),
+        lt(issues.parkedWakeFiredAt, issues.parkedAt),
+      ),
+    );
+
+    // BLO-64841: only a budget check lifts an expired budget pause, and the candidate query
+    // leaves paused agents out, so ask for those that owe a park first.
+    const budgetPaused = await db
+      .selectDistinct({ agentId: agents.id, companyId: agents.companyId })
+      .from(issues)
+      .innerJoin(companies, eq(companies.id, issues.companyId))
+      .innerJoin(agents, eq(agents.id, issues.assigneeAgentId))
+      .where(and(lapsedUnfiredPark, eq(agents.status, "paused"), eq(agents.pauseReason, "budget")));
+    for (const { companyId, agentId } of budgetPaused) {
+      await budgets.getInvocationBlock(companyId, agentId);
+    }
+
     const candidates = await db
       .select({
         id: issues.id,
@@ -20507,24 +20547,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .innerJoin(agents, eq(agents.id, issues.assigneeAgentId))
       .where(
         and(
-          eq(companies.status, "active"),
+          lapsedUnfiredPark,
           // BLO-64841: enqueueing for these writes a `skipped` row and throws, which the
           // rollback below retried every tick while holding a `limit` slot. Left unclaimed,
           // the wake fires once the agent is invokable again.
           notInArray(agents.status, [...DIRECT_NON_INVOKABLE_STATUSES]),
-          sql`${issues.parkedUntil} is not null`,
-          lte(issues.parkedUntil, now),
-          isNull(issues.assigneeUserId),
-          sql`${issues.assigneeAgentId} is not null`,
-          inArray(issues.status, [...ISSUE_PARK_EXPIRY_WAKE_STATUSES]),
-          // Mirrors `issueParkOwesReleaseWake`'s fire-once conjunct so an already-fired
-          // park is not re-read on every tick. The TS predicate re-checks every row below
-          // and is the decision; this clause only has to be a sound over-approximation of
-          // it. (Migration 0262 deliberately adds no index -- see its header for why.)
-          or(
-            isNull(issues.parkedWakeFiredAt),
-            lt(issues.parkedWakeFiredAt, issues.parkedAt),
-          ),
         ),
       )
       .orderBy(asc(issues.parkedUntil), asc(issues.id))
