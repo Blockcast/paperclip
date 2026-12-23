@@ -765,6 +765,8 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
       oauthNoClientSkips: rows.oauthNoClientSkips,
       ts: startedAt,
       loading: false,
+      // A failed no-client count still publishes, but pauses like any failed refresh.
+      failedAt: rows.oauthNoClientSkips === undefined ? Date.now() : undefined,
     });
   } catch (err) {
     logger.warn({ err, cacheKey }, "rag-health bucket refresh failed");
