@@ -482,7 +482,7 @@ describe.sequential("execution workspace routes", () => {
     ).toHaveLength(stillHead ? 1 : 0);
   });
 
-  it("restores a workspace with no recorded base from the project workspace's ref (BLO-64470)", async () => {
+  it.each([null, "gone"])("passes the project workspace's ref to a restore with recorded base %s (BLO-64470)", async (baseRef) => {
     mockExecutionWorkspaceService.getById.mockResolvedValue({
       id: "workspace-1",
       companyId: "company-1",
@@ -491,7 +491,7 @@ describe.sequential("execution workspace routes", () => {
       status: "active",
       cwd: "/tmp/workspace-1",
       projectWorkspaceId: "project-workspace-1",
-      baseRef: null,
+      baseRef,
       config: { workspaceRuntime: { commands: [{ id: "build", name: "build", kind: "job", command: "true" }] } },
     });
     mockWorkspaceOperationService.createRecorder.mockReturnValue({
