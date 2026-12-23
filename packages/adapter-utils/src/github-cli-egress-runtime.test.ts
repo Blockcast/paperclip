@@ -1102,6 +1102,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["agent-task description", () => ["agent-task", "create", syntheticCredential]],
     ["agent alias, after a flag value", () => ["agents", "create", "-a", "x", syntheticCredential]],
     ["agent-task description after --", () => ["agent", "create", "--", syntheticCredential]],
+    ["agent-task --follow before --", () => ["agent-task", "create", "--follow", "--", `- ${syntheticCredential}`]],
     ["project item-edit --text", () => ["project", "item-edit", "--id", "x", "--text", syntheticCredential]],
   ])("scrubs like the plain form: %s", (_name, args) => {
     const result = run(args, { file: `text ${syntheticCredential}` });

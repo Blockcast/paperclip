@@ -285,6 +285,7 @@ const LONG_SWITCHES: Record<string, string> = {
   "release upload": "--clobber",
   "repo fork": "--clone --default-branch-only --remote",
   "discussion comment": "--delete --edit --yes",
+  "agent-task create": "--follow",
   "gist create": "--public --web",
   "label create": "--force",
   "repo create":
