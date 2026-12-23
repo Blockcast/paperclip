@@ -323,7 +323,7 @@ const RAG_HEALTH_REFRESH_DEADLINE_MS = 10 * 60 * 1000;
 // Bounds a company's backlog. The default window is exempt, so a sweep of `days` cannot crowd it out.
 const RAG_HEALTH_MAX_PENDING_WINDOWS = 4;
 /** Each company's refresh chain: one aggregation at a time, other windows wait their turn. */
-const ragHealthRefreshQueue = new Map<string, { tail: Promise<void>; pending: number }>();
+export const ragHealthRefreshQueue = new Map<string, { tail: Promise<void>; pending: number; resumeAt: number }>();
 const PLUGIN_SCOPED_API_RESPONSE_HEADER_ALLOWLIST = new Set([
   "cache-control",
   "etag",
@@ -657,7 +657,7 @@ export function refreshRagHealthBuckets(
   const entry = ragHealthBucketCache.get(cacheKey);
   // `loading` covers queued as well as running, so a window is queued at most once.
   if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return Promise.resolve();
-  const queue = ragHealthRefreshQueue.get(companyId) ?? { tail: Promise.resolve(), pending: 0 };
+  const queue = ragHealthRefreshQueue.get(companyId) ?? { tail: Promise.resolve(), pending: 0, resumeAt: 0 };
   // A skipped window is left unmarked, so a later request can queue it.
   if (queue.pending >= RAG_HEALTH_MAX_PENDING_WINDOWS && days !== DEFAULT_RAG_HEALTH_WINDOW_DAYS) {
     logger.info({ cacheKey }, "rag-health window refresh skipped: queue full");
@@ -666,14 +666,21 @@ export function refreshRagHealthBuckets(
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
   queue.pending += 1;
   queue.tail = queue.tail
-    .then(() => loadRagHealthBuckets(db, companyId, days, cacheKey))
+    .then(async () => {
+      // A failure pauses the whole company. Waiting windows keep their turn, so none is starved.
+      const wait = queue.resumeAt - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (!(await loadRagHealthBuckets(db, companyId, days, cacheKey))) {
+        queue.resumeAt = Date.now() + RAG_HEALTH_CACHE_TTL_MS;
+      }
+    })
     .finally(() => { queue.pending -= 1; });
   ragHealthRefreshQueue.set(companyId, queue);
   return queue.tail;
 }
 
-/** Never rejects: a rejection would stall the company's refresh chain. */
-async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cacheKey: string): Promise<void> {
+/** Never rejects: a rejection would stall the company's refresh chain. Returns false on failure. */
+async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cacheKey: string): Promise<boolean> {
   // Snapshot time = when the reads began, so an hour in flight at start is never judged complete.
   const startedAt = Date.now();
   const since = new Date(startedAt - days * 24 * 60 * 60 * 1000);
@@ -738,10 +745,12 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
       ts: startedAt,
       loading: false,
     });
+    return true;
   } catch (err) {
     logger.warn({ err, cacheKey }, "rag-health bucket refresh failed");
     const cur = ragHealthBucketCache.get(cacheKey);
     if (cur) ragHealthBucketCache.set(cacheKey, { ...cur, loading: false, failedAt: Date.now() });
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -1335,7 +1344,6 @@ export function pluginRoutes(
     // Whole days only, so a company has at most 90 cache entries.
     const days = Math.ceil(requestedDays);
 
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     const checkedAt = new Date().toISOString();
 
     const pluginErrors = await db
@@ -1360,6 +1368,8 @@ export function pluginRoutes(
     }
     // ts stays 0 until a refresh succeeds: the placeholder's [] is not a real empty result.
     const gbrainContextBuckets = cached?.ts ? cached.result : null;
+    // The window the served buckets cover, which ends at snapshotAt rather than at this request.
+    const since = new Date((cached?.ts || Date.now()) - days * 24 * 60 * 60 * 1000);
 
     res.json({
       companyId,
