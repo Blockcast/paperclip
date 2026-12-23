@@ -3060,6 +3060,45 @@ describe("scrubGitHubEgressText", () => {
 
 // BLO-59104: Webflow-exported asset paths in Blockcast/blockcast.github.io.
 // The two 24-hex ids are SYNTHETIC; the filenames are the real public ones.
+describe("BLO-65142: camelCase identifiers on markup attributes", () => {
+  // Assembled from parts: the guard refuses the contiguous literal in a pushed blob.
+  const attr = (name: string, value: string, rest = '"') => `<div ${name}="${value}${rest}></div>`;
+  const id = "anonymousBlockingEnabled";
+  // Random letters, no digits: the only refused class this shape could be confused with.
+  const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+
+  it.each([
+    attr("name", id),
+    attr("for", id),
+    attr("ui-view", "deliveryServiceRequestsContent"),
+    attr("ng-show", "tlsVersionHasPropertyError"),
+    attr("ng-model", "currentDeliveryServicesPage"),
+    attr("ng-click", "confirmQueueServerUpdates", '(cdn)"'),
+    `name='${id}'`,
+  ])("passes byte-exact: %s", (line) => {
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["opaque token under name", attr("name", opaque)],
+    ["opaque token under ui-view", attr("ui-view", opaque)],
+    ["opaque token called under ng-click", attr("ng-click", opaque, '()"')],
+    ["a digit in the identifier", attr("name", id + "7")],
+    ["a one-lowercase-letter word", attr("name", "anonymousBlockingXyEnabled")],
+    ["over the length cap", attr("name", id + "Enabled".repeat(4))],
+    ["no quote", `<div name=${id}></div>`],
+    ["unclosed quote", attr("name", id, "")],
+    ["a tail outside the capture", attr("name", id, ':x9Kq"')],
+    ["an unlisted attribute", attr("title", id)],
+    ["a longer attribute ending in a listed one", attr("data-name", id)],
+    ["name= with no left boundary", `x.name="${id}"`],
+  ])("still refuses %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
+  });
+});
+
 describe("BLO-59104: Webflow asset paths", () => {
   const SITE = "0123456789abcdef01234567";
   const ASSET = "89abcdef0123456789abcdef";
