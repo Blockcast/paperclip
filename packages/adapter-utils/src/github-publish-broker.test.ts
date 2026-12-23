@@ -28,7 +28,7 @@ import {
   encodeFrame,
   encodePublishBrokerRequest,
   parsePublishBrokerRequest,
-  PUBLISH_BROKER_PROTOCOL_VERSION,
+  PUBLISH_BROKER_PROTOCOL_VERSIONS,
   ServerFrameKind,
 } from "./github-publish-broker-protocol.js";
 
@@ -163,7 +163,19 @@ describe("the broker performs the publish and never emits the credential", () =>
     // and that guarantee is only as true as this set is small.
     expect(Object.keys(ServerFrameKind).sort()).toEqual(["EXIT", "STDERR", "STDOUT"]);
     expect(Object.keys(ClientFrameKind).sort()).toEqual(["REQUEST", "STDIN", "STDIN_EOF"]);
-    expect(PUBLISH_BROKER_PROTOCOL_VERSION).toBe(2);
+  });
+
+  it("versions each tool apart, so an image skew refuses only the push", () => {
+    // The literals are the wire: 1 is what `master` speaks, and only `git` changed since.
+    expect(PUBLISH_BROKER_PROTOCOL_VERSIONS).toEqual({ git: 2, gh: 1, "github-mcp-server": 1 });
+    for (const [tool, v] of Object.entries(PUBLISH_BROKER_PROTOCOL_VERSIONS)) {
+      const request = { tool: tool as keyof typeof PUBLISH_BROKER_PROTOCOL_VERSIONS, argv: [], cwd: "/w" };
+      const sent = encodePublishBrokerRequest(request).subarray(5);
+      expect(JSON.parse(sent.toString("utf8")).v).toBe(v);
+      expect(parsePublishBrokerRequest(sent).v).toBe(v);
+      const skewed = Buffer.from(JSON.stringify({ ...request, v: v === 1 ? 2 : 1 }));
+      expect(() => parsePublishBrokerRequest(skewed)).toThrow("unsupported protocol version");
+    }
   });
 
   it("gives the brokered child a token and the caller none", () => {
@@ -181,7 +193,7 @@ describe("the broker performs the publish and never emits the credential", () =>
 
   it("runs the shipped wrapper, never a path the request chose", () => {
     const prepared = prepareBrokeredInvocation({
-      request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool: "git", argv: ["push"], cwd: workspaceRoot },
+      request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS.git, tool: "git", argv: ["push"], cwd: workspaceRoot },
       workspaceRoot,
       wrapperDir,
       env: {},
@@ -198,7 +210,7 @@ describe("the broker performs the publish and never emits the credential", () =>
     const privateDir = path.join(workdir, "private");
     const prepare = () =>
       prepareBrokeredInvocation({
-        request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool, argv: tool === "git" ? ["push"] : ["pr", "list"], cwd: workspaceRoot },
+        request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS[tool], tool, argv: tool === "git" ? ["push"] : ["pr", "list"], cwd: workspaceRoot },
         workspaceRoot,
         wrapperDir,
         env: {},
@@ -218,7 +230,7 @@ describe("the broker performs the publish and never emits the credential", () =>
   it("gives gh a fresh config directory, so no alias survives an invocation", () => {
     const made: string[] = [];
     const prepared = prepareBrokeredInvocation({
-      request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool: "gh", argv: ["pr", "list"], cwd: workspaceRoot },
+      request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS.gh, tool: "gh", argv: ["pr", "list"], cwd: workspaceRoot },
       workspaceRoot,
       wrapperDir,
       env: {},
@@ -236,7 +248,7 @@ describe("the broker performs the publish and never emits the credential", () =>
   it("tells gh the repository and never asks git to trust the checkout", () => {
     const envFor = (tool: "git" | "gh") =>
       prepareBrokeredInvocation({
-        request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool, argv: tool === "gh" ? ["pr", "review", "1"] : ["push"], cwd: workspaceRoot, repo: "acme/widget" },
+        request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS[tool], tool, argv: tool === "gh" ? ["pr", "review", "1"] : ["push"], cwd: workspaceRoot, repo: "acme/widget" },
         workspaceRoot,
         wrapperDir,
         env: {},
