@@ -3761,8 +3761,6 @@ async function refreshUnstartedWorktreeToBase(input: {
   baseRef: string;
   currentBaseRefSha: string;
   recorder?: WorkspaceOperationRecorder | null;
-  // Before, not after: once HEAD is at the base a retry skips the reset, so it would never record.
-  beforeReset?: () => Promise<unknown>;
 }): Promise<{ refreshed: boolean; baseRefSha: string | null }> {
   if (!parseRemoteTrackingRef(input.baseRef)) {
     return { refreshed: false, baseRefSha: null };
@@ -3796,7 +3794,6 @@ async function refreshUnstartedWorktreeToBase(input: {
     return { refreshed: false, baseRefSha: null };
   }
 
-  await input.beforeReset?.();
   await recordGitOperation(input.recorder, {
     phase: "worktree_prepare",
     args: ["reset", "--hard", input.currentBaseRefSha],
@@ -6077,10 +6074,13 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           baseRef: reuseBaseRef,
           currentBaseRefSha,
           recorder: input.recorder ?? null,
-          beforeReset: async () =>
-            input.onBaseShaChanged?.({ baseRef: reuseBaseRef, resolvedSha: currentBaseRefSha }),
         })
       : { refreshed: false, baseRefSha: null };
+    // Non-null only when HEAD is at the base. Recorded after the fact, so a failed reset records
+    // nothing, and a failed write is retried by the next restore.
+    if (reuseBaseRef && refresh.baseRefSha && refresh.baseRefSha !== recordedBaseRefSha) {
+      await input.onBaseShaChanged?.({ baseRef: reuseBaseRef, resolvedSha: refresh.baseRefSha });
+    }
     const baseDrift = await inspectExecutionWorkspaceBaseDrift({
       repoRoot,
       worktreePath: reuseWorktreePath,
