@@ -4025,14 +4025,16 @@ export async function startServer(): Promise<StartedServer> {
               // Get teamId from plugin config
               const [plugin] = await (db as any).select().from(plugins).where(eq(plugins.pluginKey, "paperclip-plugin-linear")).limit(1);
               let teamId = "";
+              let webhookSecret: string | undefined;
               if (plugin) {
                 const { pluginConfig: pluginConfigTable } = await import("@paperclipai/db");
                 const [cfg] = await (db as any).select().from(pluginConfigTable).where(eq(pluginConfigTable.pluginId, plugin.id));
                 teamId = (cfg?.configJson as Record<string, unknown>)?.teamId as string ?? "";
+                webhookSecret = ((cfg?.configJson as Record<string, unknown>)?.linearWebhookSigningSecret as string | undefined)?.trim() || undefined;
               }
               if (token && teamId && !stopped) {
                 const { startLinearTunnel, stopLinearTunnel } = await import("./linear-tunnel.js");
-                await startLinearTunnel({ port: listenPort, linearToken: token, teamId });
+                await startLinearTunnel({ port: listenPort, linearToken: token, teamId, webhookSecret });
                 // Lost the lease while the tunnel was coming up.
                 if (stopped) await stopLinearTunnel();
               }

@@ -21,6 +21,7 @@ export async function startLinearTunnel(opts: {
   port: number;
   linearToken: string;
   teamId: string;
+  webhookSecret?: string;
 }): Promise<string | null> {
   // Check if cloudflared is available
   try {
@@ -62,7 +63,7 @@ export async function startLinearTunnel(opts: {
         tunnelUrl = match[0];
         logger.info({ url: tunnelUrl }, "[linear-tunnel] tunnel started");
 
-        void registerLinearWebhook(tunnelUrl, opts.linearToken, opts.teamId)
+        void registerLinearWebhook(tunnelUrl, opts.linearToken, opts.teamId, opts.webhookSecret)
           .then((webhookId) => {
             linearWebhookId = webhookId;
             if (webhookId) {
@@ -104,6 +105,7 @@ async function registerLinearWebhook(
   publicUrl: string,
   token: string,
   teamId: string,
+  secret: string | undefined,
 ): Promise<string | null> {
   const webhookUrl = `${publicUrl}/api/auth/linear/webhook`;
   const label = "Paperclip Sync (auto)";
@@ -134,7 +136,7 @@ async function registerLinearWebhook(
             query: `mutation($id: String!, $input: WebhookUpdateInput!) {
               webhookUpdate(id: $id, input: $input) { webhook { id url } }
             }`,
-            variables: { id: existing.id, input: { url: webhookUrl, enabled: true } },
+            variables: { id: existing.id, input: { url: webhookUrl, enabled: true, secret } },
           }),
         });
         if (updateRes.ok) {
@@ -163,6 +165,7 @@ async function registerLinearWebhook(
             teamId,
             resourceTypes: ["Issue", "Comment", "IssueLabel"],
             enabled: true,
+            secret,
           },
         },
       }),
@@ -231,8 +234,9 @@ export async function registerWebhookWithToken(
   publicUrl: string,
   token: string,
   teamId: string,
+  webhookSecret?: string,
 ): Promise<void> {
-  const id = await registerLinearWebhook(publicUrl, token, teamId);
+  const id = await registerLinearWebhook(publicUrl, token, teamId, webhookSecret);
   if (id) {
     linearWebhookId = id;
     logger.info({ webhookId: id, url: `${publicUrl}/api/auth/linear/webhook` }, "[linear-tunnel] webhook registered after reconnect");
