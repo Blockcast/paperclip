@@ -4626,14 +4626,14 @@ async function listLinkedGitWorktreePaths(repoRoot: string): Promise<Set<string>
  *
  * Every git call here runs in `repoRoot`, which no inspector proves reachable —
  * `inspectWorktreeReclaimSafety` only ever stats the worktree. So they carry the
- * same budget the inspector uses: an unbounded await in this path is also an
- * unbounded await in the collector's shutdown drain.
+ * same budget the inspector uses, unless the caller passes its own: an unbounded
+ * await in this path is also an unbounded await in the collector's shutdown drain.
  */
-function gitWorktreeOwnershipContext(repoRoot: string) {
+function gitWorktreeOwnershipContext(repoRoot: string, timeoutMs = WORKTREE_LIST_GIT_OPTIONS.timeoutMs) {
   return {
     // List options for every call: a truncated registry must throw, so the
     // ownership guards fail closed instead of reading "not registered".
-    git: (args: string[], cwd: string) => runGit(args, cwd, WORKTREE_LIST_GIT_OPTIONS),
+    git: (args: string[], cwd: string) => runGit(args, cwd, { ...WORKTREE_LIST_GIT_OPTIONS, timeoutMs }),
     repoRoot,
     normalizePath: resolvePathForWorktreeComparison,
   };
@@ -6376,6 +6376,14 @@ const WORKTREE_LIST_GIT_OPTIONS = {
   rejectTruncatedStdout: true,
 };
 
+/**
+ * The same list when it authorizes a removal. A list that runs out of time keeps
+ * the worktree for another day: on 2026-12-23 onprem-k8s (about 1,340 worktrees)
+ * hit 30s on 5 of 8 removals in 3h. Dispatch keeps 30s: there a run is waiting,
+ * and validation falls back to reading the one registration when the list stalls.
+ */
+const WORKTREE_CLEANUP_LIST_TIMEOUT_MS = 5 * 60_000;
+
 const reclaimFsWedgedRoots = new Map<string, number>();
 
 /**
@@ -6688,7 +6696,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         // removing it; an unowned or foreign-owned entry is reported instead of
         // destroyed (BLO-19607).
         const authorization = await authorizeOwnedGitWorktreeCleanup({
-          ...gitWorktreeOwnershipContext(repoRoot),
+          ...gitWorktreeOwnershipContext(repoRoot, WORKTREE_CLEANUP_LIST_TIMEOUT_MS),
           worktreePath: workspacePath,
           token: {
             branchName: asString(input.workspace.branchName, "").trim(),
