@@ -120,7 +120,7 @@ export function getConfigSchema(): AdapterConfigSchema {
         label: "Enable Docker (DinD sidecar)",
         type: "toggle",
         default: false,
-        hint: "Add a docker:dind sidecar that exposes /var/run/docker.sock to the agent. Required for `docker build` and `kind create cluster`. Pod becomes privileged.",
+        hint: "Add a docker:dind sidecar that exposes /var/run/docker.sock to the agent. Required for `docker build` and `kind create cluster`. Pod becomes privileged, so the run is refused unless the server sets PAPERCLIP_CODEX_K8S_ALLOW_DOCKER=true.",
         group: "Docker",
       },
       {

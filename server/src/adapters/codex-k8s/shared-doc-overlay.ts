@@ -1,10 +1,13 @@
+import path from "node:path";
+import { extractReferencedSharedDocPaths, sharedDocSourceRoots } from "@paperclipai/adapter-opencode-local/server";
+
 /**
- * PEN-3329 — carry the materialized shared docs into a run-isolated pod.
+ * PEN-3329 — carry the shared docs an agent's `AGENTS.md` tells it to read
+ * (`docs/<name>.md`) into the pod's workspace.
  *
- * Paperclip materializes the docs an agent's `AGENTS.md` tells it to read
- * (`docs/<name>.md`) into the **execution workspace** on the server, before the Job is
- * created. For `workspace` isolation that is enough: the pod mounts that directory, so
- * the writes are already visible. For `run` isolation it is not, and the gap is silent.
+ * `collectSharedDocs` reads them on the server and the pod writes them, in every
+ * isolation mode. The rest of this comment is about `run` isolation, where a workspace
+ * that already had them would still not carry them across, and the gap is silent.
  *
  * A run-isolated pod bootstraps with `git clone --shared` from the execution workspace,
  * and **a clone carries tracked objects only**. The materialized docs are untracked by
@@ -117,6 +120,44 @@ export function parseSharedDocOverlay(raw: unknown): SharedDocOverlay | null {
   return { sourceCwd, paths, ...(Object.keys(contents).length > 0 ? { contents } : {}) };
 }
 
+const MAX_DOC_BYTES = 128 * 1024;
+const MAX_TOTAL_DOC_BYTES = 512 * 1024;
+
+/**
+ * Read the docs the instructions name, for delivery in the Job's Secret. The
+ * server does not write them into the workspace: the agent controls that tree,
+ * so a link in it would decide where the write lands.
+ *
+ * Looked up beside the instructions and then upwards, as far as the company's
+ * own directory. A doc that is missing, refused by `read`, or over budget stays
+ * in `paths`, so the pod log names it as not delivered.
+ */
+export async function collectSharedDocs(input: {
+  instructions: string;
+  instructionsDir: string;
+  companyDir: string;
+  sourceCwd: string;
+  read: (file: string) => Promise<string>;
+}): Promise<SharedDocOverlay | null> {
+  const paths = extractReferencedSharedDocPaths(input.instructions).filter(isSafeSharedDocPath);
+  if (paths.length === 0) return null;
+  const contents: Record<string, string> = {};
+  let total = 0;
+  for (const docPath of paths) {
+    for (const root of sharedDocSourceRoots(input.instructionsDir, input.companyDir)) {
+      const body = await input.read(path.join(root, docPath)).catch(() => null);
+      if (body === null) continue;
+      const size = Buffer.byteLength(body, "utf8");
+      if (size <= MAX_DOC_BYTES && total + size <= MAX_TOTAL_DOC_BYTES) {
+        contents[docPath] = body;
+        total += size;
+      }
+      break;
+    }
+  }
+  return { sourceCwd: input.sourceCwd, paths, contents };
+}
+
 /** Where the staged Secret is mounted in the pod. Not under any other mount path. */
 export const SHARED_DOC_SECRET_MOUNT_PATH = "/tmp/paperclip-shared-docs";
 
@@ -192,7 +233,7 @@ export function buildSharedDocSecretProjection(overlay: SharedDocOverlay): Share
  *     `info/exclude` entries do not come with it. Without re-adding them the copied docs
  *     read as new untracked files in the run workspace, where a broad `git add -A` would
  *     commit all of them into the agent's PR (the BLO-22984 failure, re-created one layer
- *     down). Skipped when `.git` is not a directory, which is the fallback branch's empty
+ *     down). Skipped when there is no `.git`, which is the fallback branch's empty
  *     cwd — nothing there can stage a file either.
  *   * **States its verdict.** Absence and placeholder content are both reported, so the
  *     pod log answers "did the docs arrive" without re-deriving it from the workspace.
@@ -238,7 +279,9 @@ export function buildSharedDocOverlayShell(input: {
     `if mkdir -p "$(dirname "${dst}")" && cp -- "${src}" "${dst}"; then`,
     // info/exclude needs no glob escaping: `isSafeSharedDocPath` rejects every character
     // git would read as a pattern. A test pins that.
-    `if [ -d "$__pcdocs_dst/.git" ]; then mkdir -p "$__pcdocs_dst/.git/info" 2>/dev/null && { grep -qxF "/$__pcdoc" "$__pcdocs_dst/.git/info/exclude" 2>/dev/null || printf '/%s\\n' "$__pcdoc" >> "$__pcdocs_dst/.git/info/exclude" 2>/dev/null; }; fi;`,
+    // `--git-path` because in a linked worktree `.git` is a file and the exclude
+    // list lives in the shared git directory.
+    `if [ -e "$__pcdocs_dst/.git" ] && __pcdocs_ex="$(git -C "$__pcdocs_dst" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null)"; then mkdir -p "$(dirname "$__pcdocs_ex")" 2>/dev/null && { grep -qxF "/$__pcdoc" "$__pcdocs_ex" 2>/dev/null || printf '/%s\\n' "$__pcdoc" >> "$__pcdocs_ex" 2>/dev/null; }; fi;`,
     `case "$(head -n 1 "${dst}" 2>/dev/null)" in "# Missing Shared Documentation:"*) echo "[paperclip] shared doc $__pcdoc is a Paperclip placeholder, not the real document; its source did not resolve on the server" >&2 ;; "") echo "[paperclip] shared doc $__pcdoc arrived empty" >&2 ;; esac;`,
     `else echo "[paperclip] shared doc $__pcdoc could not be copied into the run workspace" >&2; fi;`,
     `done;`,

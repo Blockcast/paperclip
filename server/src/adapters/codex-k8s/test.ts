@@ -189,7 +189,7 @@ export async function testEnvironment(
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
   // The same config and cluster a run with this target would use.
-  const { isK8sRemote, config, kubeconfigPath } = await resolveK8sTarget(ctx.executionTarget, parseObject(ctx.config));
+  const { config, workspaceVolumeClaim, kubeconfigPath } = await resolveK8sTarget(ctx.executionTarget, parseObject(ctx.config));
 
   // 1. K8s API reachable + self-pod introspection (the server's own, in-cluster)
   const apiOk = await checkApiReachable(checks);
@@ -233,7 +233,7 @@ export async function testEnvironment(
     checkRbac(namespace, checks, kubeconfigPath),
     // The claim the Job would mount, looked up where the Job would run.
     checkPvc(
-      { pvcClaimName: (isK8sRemote && asString(config.workspaceVolumeClaim, "")) || selfPod.pvcClaimName, namespace },
+      { pvcClaimName: workspaceVolumeClaim ?? selfPod.pvcClaimName, namespace },
       checks,
       kubeconfigPath,
     ),

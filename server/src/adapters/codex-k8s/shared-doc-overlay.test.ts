@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildSharedDocOverlayShell,
   buildSharedDocSecretProjection,
+  collectSharedDocs,
   isSafeSharedDocPath,
   parseSharedDocOverlay,
 } from "./shared-doc-overlay.js";
@@ -208,6 +209,14 @@ describe("shared docs survive the run-isolated pod bootstrap", () => {
     expect(git(run, "status", "--porcelain").trim()).toBe("");
     git(run, "add", "-A");
     expect(git(run, "diff", "--cached", "--name-only").trim()).toBe("");
+  });
+
+  it("leaves a linked worktree clean too, where .git is a file", () => {
+    rmSync(run, { recursive: true, force: true });
+    git(base, "worktree", "add", "-q", "--detach", run);
+    expect(runOverlay(["docs/definition-of-done.md"]).status).toBe(0);
+    expect(existsSync(join(run, "docs", "definition-of-done.md"))).toBe(true);
+    expect(git(run, "status", "--porcelain").trim()).toBe("");
   });
 
   it("is idempotent, so a re-run adds no duplicate exclude entries", () => {
@@ -433,6 +442,29 @@ describe("shared docs survive the run-isolated pod bootstrap", () => {
 });
 
 describe("buildSharedDocSecretProjection", () => {
+  it("collects only what the reader allows, nearest directory first, within the budget", async () => {
+    const files: Record<string, string> = {
+      "/c/agents/a/instructions/docs/near.md": "near",
+      "/c/docs/near.md": "far",
+      "/c/docs/company.md": "company",
+      "/c/docs/huge.md": "x".repeat(128 * 1024 + 1),
+      "/docs/above.md": "above the company directory",
+    };
+    const overlay = await collectSharedDocs({
+      instructions: "docs/near.md docs/company.md docs/huge.md docs/above.md docs/refused.md",
+      instructionsDir: "/c/agents/a/instructions",
+      companyDir: "/c",
+      sourceCwd: "/w",
+      read: async (file) => {
+        if (!(file in files)) throw new Error("refused or missing");
+        return files[file]!;
+      },
+    });
+    expect(overlay?.contents).toEqual({ "docs/near.md": "near", "docs/company.md": "company" });
+    // Still named, so the pod log says they were not delivered.
+    expect(overlay?.paths).toEqual(expect.arrayContaining(["docs/huge.md", "docs/above.md", "docs/refused.md"]));
+  });
+
   it("returns null when the server carried no bodies, so no Secret is staged", () => {
     const overlay = parseSharedDocOverlay({ sourceCwd: "/base", paths: ["docs/a.md"] });
     expect(overlay).not.toBeNull();

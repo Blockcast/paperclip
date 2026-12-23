@@ -47,8 +47,11 @@ export async function resolveK8sTarget(executionTarget: unknown, adapterConfig: 
   // resolves from a secret reference. Absent => in-cluster auth.
   const content = asString(environment.kubeconfig, "").trim();
   return {
-    isK8sRemote,
     config: isK8sRemote ? mergeEnvironmentConfig(adapterConfig, environment) : adapterConfig,
+    // Which volume a Job mounts is the environment's choice. An agent or issue
+    // naming a claim could otherwise mount any claim in the namespace.
+    workspaceVolumeClaim: asString(environment.workspaceVolumeClaim, "").trim() || undefined,
+    workspaceMountPath: asString(environment.workspaceMountPath, "").trim() || undefined,
     kubeconfigPath: content ? await materializeKubeconfigContent(content) : undefined,
     labelsFromEnvironment: Object.keys(parseObject(environment.labels)).length > 0,
   };

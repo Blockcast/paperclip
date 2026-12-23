@@ -8,8 +8,6 @@ import {
   readPaperclipRuntimeSkillEntries,
   resolvePaperclipDesiredSkillNames,
 } from "@paperclipai/adapter-utils/server-utils";
-import { readFile, writeFile as fsWriteFile, mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
@@ -18,9 +16,11 @@ import { gzip } from "node:zlib";
 import type * as k8s from "@kubernetes/client-node";
 import { getSelfPodInfo, getBatchApi, getCoreApi, getLogApi } from "./k8s-client.js";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, readRunIsolationDescriptor, sanitizeLabelValue, type RunSecret } from "./job-manifest.js";
+import { resolvePaperclipInstanceId } from "../../home-paths.js";
 import { resolveK8sTarget } from "./k8s-target.js";
+import { assertVisiblePath, prepareDataDirs, readVisibleFile, SERVER_DATA_ROOT } from "./data-mounts.js";
 import { CODEX_SECRET_VOLUME_NAME, resolveCodexProviderConfig, type CodexMcpGateway } from "./codex-config.js";
-import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
+import { collectSharedDocs, SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
 import { createSweepGate } from "./secret-sweep.js";
 import { interpretCodexRun } from "./result.js";
 
@@ -31,22 +31,20 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 // Repo-root skills/, four levels up from server/{src,dist}/adapters/codex-k8s.
 const skillRoots = [path.resolve(moduleDir, "../../../../skills")];
 const sweepRunSecrets = createSweepGate();
-// How many consecutive transient (non-404) job-status read failures to tolerate
-// before giving up the completion wait (BLO-10448).
 /** How long a run with no deadline tolerates an unreadable Job before giving up. */
 const JOB_STATUS_OUTAGE_CAP_MS = 10 * 60_000;
+const JOB_STATUS_WARN_INTERVAL_MS = 5 * 60_000;
 const KEEPALIVE_INTERVAL_MS = 15_000;
-const K8S_CONCURRENCY_GUARD_TIMEOUT_MS = 15_000;
+const K8S_READ_TIMEOUT_MS = 15_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
 
-async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): Promise<T> {
+/** The client sets no request timeout, so a half-open connection would never settle. */
+async function withK8sReadTimeout<T>(what: string, operation: Promise<T>): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
-      reject(new Error(
-        `Kubernetes Job concurrency guard timed out after ${K8S_CONCURRENCY_GUARD_TIMEOUT_MS / 1000}s`,
-      ));
-    }, K8S_CONCURRENCY_GUARD_TIMEOUT_MS);
+      reject(new Error(`${what} timed out after ${K8S_READ_TIMEOUT_MS / 1000}s`));
+    }, K8S_READ_TIMEOUT_MS);
   });
   try {
     return await Promise.race([operation, deadline]);
@@ -351,35 +349,51 @@ async function waitForPod(
   }
 }
 
-export type JobCompletionResult = { succeeded: boolean; timedOut: boolean; jobGone: boolean };
+export type JobCompletionResult = {
+  succeeded: boolean;
+  timedOut: boolean;
+  jobGone: boolean;
+  /** Why the Job could not be read when the deadline passed. */
+  statusError?: string;
+};
 
 export async function waitForJobCompletion(
   namespace: string,
   jobName: string,
   timeoutMs: number,
   kubeconfigPath?: string,
+  onLog?: AdapterExecutionContext["onLog"],
 ): Promise<JobCompletionResult> {
   const batchApi = getBatchApi(kubeconfigPath);
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   let outageStartedAt = 0;
+  let warnedAt = 0;
 
   while (true) {
-    if (deadline > 0 && Date.now() >= deadline) {
-      return { succeeded: false, timedOut: true, jobGone: false };
-    }
+    // Checked before the read, so the deadline always gets one last read.
+    const expired = deadline > 0 && Date.now() >= deadline;
     let job: Awaited<ReturnType<typeof batchApi.readNamespacedJob>>;
     try {
-      job = await batchApi.readNamespacedJob({ name: jobName, namespace });
+      job = await withK8sReadTimeout("Job status read", batchApi.readNamespacedJob({ name: jobName, namespace }));
       outageStartedAt = 0;
     } catch (err) {
       if (isK8s404(err)) return { succeeded: false, timedOut: false, jobGone: true };
       // A failed status read says nothing about the Job, so keep polling with
-      // backoff. A run with a deadline ends at it (checked above); one without
-      // gives up after a sustained outage (BLO-10448).
-      outageStartedAt ||= Date.now();
-      const outageMs = Date.now() - outageStartedAt;
+      // backoff. A run with a deadline ends at it; one without gives up after a
+      // sustained outage (BLO-10448).
+      const statusError = err instanceof Error ? err.message : String(err);
+      if (expired) return { succeeded: false, timedOut: true, jobGone: false, statusError };
+      const now = Date.now();
+      outageStartedAt ||= now;
+      const outageMs = now - outageStartedAt;
       if (timeoutMs <= 0 && outageMs >= JOB_STATUS_OUTAGE_CAP_MS) throw err;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, Math.max(POLL_INTERVAL_MS, outageMs / 4))));
+      if (!warnedAt || now - warnedAt >= JOB_STATUS_WARN_INTERVAL_MS) {
+        warnedAt = now;
+        void onLog?.("stderr", `[paperclip] Cannot read the status of Job ${jobName}, still retrying: ${statusError}\n`)
+          .catch(() => undefined);
+      }
+      const backoffMs = Math.min(30_000, Math.max(POLL_INTERVAL_MS, outageMs / 4));
+      await new Promise((resolve) => setTimeout(resolve, deadline > 0 ? Math.min(backoffMs, deadline - now) : backoffMs));
       continue;
     }
     const conditions = job.status?.conditions ?? [];
@@ -392,6 +406,7 @@ export async function waitForJobCompletion(
       const isDeadlineExceeded = failed.reason === "DeadlineExceeded";
       return { succeeded: false, timedOut: isDeadlineExceeded, jobGone: false };
     }
+    if (expired) return { succeeded: false, timedOut: true, jobGone: false };
 
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
   }
@@ -444,19 +459,23 @@ async function getPodTerminatedInfo(
   namespace: string,
   jobName: string,
   kubeconfigPath?: string,
-): Promise<{ exitCode: number | null; reason: string | null; podName: string | null }> {
+): Promise<{ exitCode: number | null; reason: string | null; killed: boolean; podName: string | null }> {
   const coreApi = getCoreApi(kubeconfigPath);
   const podList = await coreApi.listNamespacedPod({
     namespace,
     labelSelector: `job-name=${jobName}`,
   });
   const pod = podList.items[0];
-  if (!pod) return { exitCode: null, reason: null, podName: null };
+  if (!pod) return { exitCode: null, reason: null, killed: false, podName: null };
   const containerStatus = pod.status?.containerStatuses?.find((s) => s.name === "codex");
   const terminated = containerStatus?.state?.terminated;
+  // Set by the kubelet when it ends the pod itself, for example "Evicted". The
+  // container status then says at most "Error", or is missing.
+  const podReason = pod.status?.reason ? [pod.status.reason, pod.status.message].filter(Boolean).join(": ") : "";
   return {
     exitCode: terminated?.exitCode ?? null,
-    reason: terminated?.reason ?? terminated?.message ?? null,
+    reason: podReason || (terminated?.reason ?? terminated?.message ?? null),
+    killed: Boolean(podReason),
     podName: pod.metadata?.name ?? null,
   };
 }
@@ -707,6 +726,8 @@ async function streamAndAwaitJob(
   let exitCode: number | null = null;
   let jobTimedOut = false;
   let podTerminatedReason: string | null = null;
+  let podKilled = false;
+  let statusError: string | undefined;
   let jobSucceeded = false;
   // Captured alongside podTerminatedReason so the function-tail error builder
   // can fetch the failed pod's logs (the live `podName` is block-scoped above).
@@ -805,7 +826,9 @@ async function streamAndAwaitJob(
     // starts only after the log stream exits; starting it here would mark every
     // healthy finite-timeout run as timed out after 30 seconds while still
     // preserving the pod's eventual exit code 0 (BLO-22922).
-    const completionPromise = waitForJobCompletion(namespace, jobName, completionTimeoutMs, kubeconfigPath)
+    const completionPromise = waitForJobCompletion(namespace, jobName, completionTimeoutMs, kubeconfigPath, async (stream, chunk) => {
+      if (!stopSignal.stopped) await onLog(stream, chunk);
+    })
       .then(
         (r) => { stopSignal.stopped = true; return r; },
         // The log follow reconnects until told to stop, so a failed wait must stop it too.
@@ -821,13 +844,6 @@ async function streamAndAwaitJob(
       LOG_EXIT_COMPLETION_GRACE_MS,
       tailPromise,
     );
-    // Stream pod stdout via the Kubernetes log API instead of polling
-    // the tee'd PVC file. The previous file-polling path silently
-    // truncated long runs to ~300 bytes because cephfs's metadata cap
-    // pinned `stat().size` on this side even after the agent pod kept
-    // writing — see tailPodContainerLogs doc-comment for the full
-    // post-mortem. The tee is preserved by job-manifest.ts for forensic
-    // backup but no longer participates in the live tail.
     const [tailSettled, completionSettled] = await Promise.allSettled([
       tailPromise,
       completionGraced,
@@ -846,13 +862,20 @@ async function streamAndAwaitJob(
 
     jobTimedOut = completion.timedOut;
     jobSucceeded = completion.succeeded;
+    statusError = completion.statusError;
     if (completion.jobGone) {
       await onLog("stdout", `[paperclip] Job ${jobName} not found (likely TTL-cleaned after completion).\n`);
     }
 
-    const terminatedInfo = await getPodTerminatedInfo(namespace, jobName, kubeconfigPath);
+    const terminatedInfo = await getPodTerminatedInfo(namespace, jobName, kubeconfigPath).catch(async (err: unknown) => {
+      // Only the exit code is lost. The timeout and the log are still known.
+      const message = err instanceof Error ? err.message : String(err);
+      await onLog("stderr", `[paperclip] Could not read the pod of ${jobName}: ${message}\n`).catch(() => undefined);
+      return { exitCode: null, reason: null, killed: false, podName: null };
+    });
     exitCode = terminatedInfo.exitCode;
     podTerminatedReason = terminatedInfo.reason;
+    podKilled = terminatedInfo.killed;
     terminatedPodName = terminatedInfo.podName;
     if (jobTimedOut && exitCode === 0) {
       jobTimedOut = false;
@@ -895,6 +918,7 @@ async function streamAndAwaitJob(
     fallbackSessionId: ctx.runtime.sessionId ?? null,
     workspace,
     podTerminatedReason,
+    podKilled,
     jobSucceeded,
   });
 
@@ -903,7 +927,7 @@ async function streamAndAwaitJob(
       ...result,
       exitCode,
       timedOut: true,
-      errorMessage: `Timed out after ${timeoutSec}s`,
+      errorMessage: `Timed out after ${timeoutSec}s${statusError ? `; the Job status could not be read: ${statusError}` : ""}`,
       errorCode: "timeout",
       errorFamily: null,
       retryNotBefore: null,
@@ -981,7 +1005,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // Phase E.2: when paperclip dispatches a heartbeat with a remote/k8s
   // execution target, merge `executionTarget.config` over `adapter_config`.
   // For non-k8s targets (or absent target), effectiveConfig === adapterConfig.
-  const { isK8sRemote, config: effectiveConfig, kubeconfigPath, labelsFromEnvironment } = await resolveK8sTarget(
+  const {
+    config: effectiveConfig,
+    workspaceVolumeClaim,
+    workspaceMountPath,
+    kubeconfigPath,
+    labelsFromEnvironment,
+  } = await resolveK8sTarget(
     (ctx as unknown as { executionTarget?: unknown }).executionTarget,
     adapterConfig,
   );
@@ -1011,17 +1041,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // the adapter only reads secrets from the Job's own namespace, so this
   // task scopes to the merge only — `secretsNamespace` flows into ctx.config
   // and is available to future readers, but no resolver is wired yet.
-
-  // Workspace volume + mount path overrides (Phase E.2).
-  // Gated on remote/k8s targets: adapter_config-supplied workspace fields
-  // are intentionally ignored unless the heartbeat declares a k8s execution
-  // target — those settings are environment-driven, not agent-driven.
-  const workspaceVolumeClaim = isK8sRemote
-    ? (asString(config.workspaceVolumeClaim, "") || undefined)
-    : undefined;
-  const workspaceMountPath = isK8sRemote
-    ? (asString(config.workspaceMountPath, "") || undefined)
-    : undefined;
 
   const agentId = ctx.agent.id;
   const currentJobIdentity = (ctx as AdapterExecutionContext & {
@@ -1060,7 +1079,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     while (true) {
       try {
         const batchApi = getBatchApi(kubeconfigPath);
-        const existing = await withK8sConcurrencyGuardTimeout(
+        const existing = await withK8sReadTimeout(
+          "Kubernetes Job concurrency guard",
           batchApi.listNamespacedJob({
             namespace: guardNamespace,
             labelSelector: `paperclip.io/agent-id=${agentId},paperclip.io/adapter-type=codex_k8s`,
@@ -1106,7 +1126,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               : 60 * 60_000;
             await Promise.all(
               blockingJobs.map((j) =>
-                waitForJobCompletion(guardNamespace, j.metadata?.name ?? "", concurrentWaitMs, kubeconfigPath).catch(() => {}),
+                waitForJobCompletion(guardNamespace, j.metadata?.name ?? "", concurrentWaitMs, kubeconfigPath, onLog).catch(() => {}),
               ),
             );
             await onLog("stdout", `[paperclip] Concurrent Job(s) done — retrying guard check...\n`);
@@ -1147,16 +1167,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       break; // no blocking jobs — proceed to job creation
     }
 
-  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
-  let instructionsContent = "";
-  if (instructionsFilePath) {
-    try {
-      instructionsContent = (await readFile(instructionsFilePath, "utf-8")).trim();
-    } catch {
-      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
-    }
-  }
-
   let skills: Array<{ runtimeName: string; source: string }> = [];
   try {
     skills = await resolveSkillLinks(config);
@@ -1180,10 +1190,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   });
 
   const { gateways, managedOnly } = resolveMcpGateways(ctx);
-  const buildArgs = {
+  // A claim is the server's own volume only in the same cluster and namespace.
+  const serverHoldsDataVolume =
+    !kubeconfigPath &&
+    guardNamespace === selfPod.namespace &&
+    (workspaceVolumeClaim ?? selfPod.pvcClaimName) === selfPod.pvcClaimName;
+  const baseArgs = {
     ctx,
     selfPod,
-    instructionsContent: instructionsContent || undefined,
+    serverHoldsDataVolume,
     skills,
     providerConfig,
     mcpGateways: gateways,
@@ -1192,6 +1207,47 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     ...(workspaceVolumeClaim !== undefined ? { workspaceVolumeClaim } : {}),
     ...(workspaceMountPath !== undefined ? { workspaceMountPath } : {}),
     isolation: runIsolation,
+  };
+  // Config and context choose these paths, so the server reads on the run's
+  // behalf only what the run's own pod can see. This throws when a workspace,
+  // isolation or instructions path is not the run's own.
+  const { dataMounts } = buildJobManifest(baseArgs);
+  const mountRoot = workspaceMountPath ?? SERVER_DATA_ROOT;
+  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
+  const instructionsRootPath = asString(config.instructionsRootPath, "").trim();
+  if (instructionsRootPath && asString(config.instructionsBundleMode, "").trim() === "external") {
+    assertVisiblePath("instructionsRootPath", instructionsRootPath, dataMounts, mountRoot);
+  }
+  let instructionsContent = "";
+  let paperclipSharedDocs: unknown = null;
+  if (instructionsFilePath) {
+    assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
+    try {
+      instructionsContent = (await readVisibleFile(instructionsFilePath, dataMounts)).trim();
+    } catch (err) {
+      if (!(err as NodeJS.ErrnoException).code) throw err;
+      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
+    }
+    paperclipSharedDocs = await collectSharedDocs({
+      instructions: instructionsContent,
+      instructionsDir: instructionsRootPath || path.dirname(instructionsFilePath),
+      companyDir: path.join(SERVER_DATA_ROOT, "instances", resolvePaperclipInstanceId(), "companies", ctx.agent.companyId),
+      sourceCwd: asString(parseObject(ctx.context.paperclipWorkspace).cwd, "") || SERVER_DATA_ROOT,
+      read: (file) => readVisibleFile(file, dataMounts),
+    });
+  }
+  if (serverHoldsDataVolume) {
+    if (selfPod.pvcClaimName) await prepareDataDirs(dataMounts);
+  } else {
+    await onLog(
+      "stderr",
+      "[paperclip] This Job does not mount the server's data volume, so checkouts, docs and skills the server prepared are not on it.\n",
+    );
+  }
+  const buildArgs = {
+    ...baseArgs,
+    ctx: { ...ctx, context: { ...ctx.context, paperclipSharedDocs } },
+    instructionsContent: instructionsContent || undefined,
   };
   let built = buildJobManifest(buildArgs);
   const { jobName, namespace, prompt, codexArgs, promptMetrics } = built;

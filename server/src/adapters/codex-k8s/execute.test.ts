@@ -24,6 +24,19 @@ const api = vi.hoisted(() => ({
   kubeconfigs: [] as Array<string | undefined>,
 }));
 
+// Creating directories is covered in data-mounts.test.ts; here it would touch the
+// host's /paperclip.
+const volume = vi.hoisted(() => ({ prepare: vi.fn(async (..._args: unknown[]) => {}), files: {} as Record<string, string | Error> }));
+vi.mock("./data-mounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./data-mounts.js")>()),
+  prepareDataDirs: volume.prepare,
+  readVisibleFile: async (file: string) => {
+    const content = volume.files[file] ?? Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    if (content instanceof Error) throw content;
+    return content;
+  },
+}));
+
 vi.mock("./k8s-client.js", () => ({
   getSelfPodInfo: async () => ({
     namespace: "paperclip",
@@ -58,13 +71,16 @@ const output = [
 
 const stamped = output.replace(/^(?=.)/gm, "2026-01-01T00:00:00.5Z ");
 
+const WORKSPACE = "/paperclip/instances/default/projects/co-1/project-1/repo";
+const AGENT_DIR = "/paperclip/instances/default/companies/co-1/agents/agent-1";
+
 function context(overrides: Record<string, unknown> = {}): AdapterExecutionContext {
   return {
     runId: "run-1",
     agent: { id: "agent-1", companyId: "co-1", name: "A", adapterType: "codex_k8s", adapterConfig: {} },
     runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
     config: { model: "gpt-6-luna", paperclipRuntimeSkills: [] },
-    context: { paperclipWorkspace: { cwd: "/paperclip/ws" } },
+    context: { paperclipWorkspace: { cwd: WORKSPACE } },
     authToken: "run-jwt",
     onLog: async () => {},
     onExternalRuntimeLaunched: async () => {},
@@ -79,6 +95,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.calls.length = 0;
   api.kubeconfigs.length = 0;
+  volume.files = {};
   api.batch.listNamespacedJob.mockResolvedValue({ items: [] });
   api.batch.createNamespacedJob.mockImplementation(async ({ body }) => {
     api.calls.push("job");
@@ -245,6 +262,158 @@ describe("codex_k8s execute", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("warns while the Job is unreadable, then times out with the read error", async () => {
+    vi.useFakeTimers();
+    try {
+      api.batch.readNamespacedJob.mockRejectedValue(new Error("jobs is forbidden"));
+      const warnings: string[] = [];
+      const outcome = waitForJobCompletion("ns", "job", 12 * 60_000, undefined, async (stream, chunk) => {
+        if (stream === "stderr") warnings.push(chunk);
+      });
+      await vi.advanceTimersByTimeAsync(12 * 60_000);
+      expect(await outcome).toEqual({ succeeded: false, timedOut: true, jobGone: false, statusError: "jobs is forbidden" });
+      // At once, then every five minutes.
+      expect(warnings).toHaveLength(3);
+      expect(warnings[0]).toContain("jobs is forbidden");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["finished", { status: { conditions: [{ type: "Complete", status: "True" }] } }, { succeeded: true, timedOut: false }],
+    ["killed at its deadline", { status: { conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }] } }, { succeeded: false, timedOut: true }],
+    ["still running", { status: {} }, { succeeded: false, timedOut: true }],
+  ])("reads the Job once more at the deadline: %s", async (_label, job, expected) => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      api.batch.readNamespacedJob.mockImplementation(async () => {
+        if (Date.now() - start < 60_000) throw new Error("down");
+        return job;
+      });
+      const outcome = waitForJobCompletion("ns", "job", 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await outcome).toEqual({ ...expected, jobGone: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the read error of a run that timed out unread, whatever the pod's exit code", async () => {
+    api.batch.readNamespacedJob.mockRejectedValue(new Error("jobs is forbidden"));
+    api.core.listNamespacedPod.mockResolvedValue({
+      items: [{
+        metadata: { name: "pod-1" },
+        spec: { nodeName: "n" },
+        status: { phase: "Failed", containerStatuses: [{ name: "codex", state: { terminated: { exitCode: 1 } } }] },
+      }],
+    });
+    const result = await execute(context({ config: { timeoutSec: 1, graceSec: 0, paperclipRuntimeSkills: [] } }));
+    expect(result).toMatchObject({ timedOut: true, errorCode: "timeout" });
+    expect(result.errorMessage).toBe("Timed out after 1s; the Job status could not be read: jobs is forbidden");
+  }, 30_000);
+
+  it("stays a timeout when the pod cannot be read either", async () => {
+    api.batch.readNamespacedJob.mockRejectedValue(new Error("down"));
+    api.core.listNamespacedPod
+      .mockResolvedValueOnce({ items: [{ metadata: { name: "pod-1" }, spec: { nodeName: "n" }, status: { phase: "Running" } }] })
+      .mockRejectedValue(new Error("down"));
+    const result = await execute(context({ config: { timeoutSec: 1, graceSec: 0, paperclipRuntimeSkills: [] } }));
+    expect(result).toMatchObject({ timedOut: true, errorMessage: "Timed out after 1s; the Job status could not be read: down" });
+  }, 30_000);
+
+  it("does not let a Job read that never answers outlive the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      api.batch.readNamespacedJob.mockImplementation(() => new Promise(() => {}));
+      const outcome = waitForJobCompletion("ns", "job", 60_000);
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(await outcome).toMatchObject({ timedOut: true, statusError: "Job status read timed out after 15s" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports an evicted pod as evicted, over a stray warning line", async () => {
+    api.batch.readNamespacedJob.mockResolvedValue({ status: { conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }] } });
+    api.log.mockImplementation(async (_ns, _pod, _container, stream) => {
+      stream.end("2026-01-01T00:00:00.5Z WARN something harmless\n");
+      return new AbortController();
+    });
+    api.core.listNamespacedPod.mockResolvedValue({
+      items: [{
+        metadata: { name: "pod-1" },
+        spec: { nodeName: "n" },
+        status: { phase: "Failed", reason: "Evicted", message: "The node was low on resource: ephemeral-storage." },
+      }],
+    });
+    const result = await execute(context());
+    expect(result.errorMessage).toBe("Pod exited: Evicted: The node was low on resource: ephemeral-storage. (exit -1)");
+  });
+
+  it.each([
+    ["another agent's file", "/paperclip/instances/default/companies/co-1/agents/agent-2/instructions/AGENTS.md"],
+    ["another company's file", "/paperclip/instances/default/companies/co-2/agents/agent-1/instructions/AGENTS.md"],
+    ["a server file", "/paperclip/.env"],
+    ["the server process", "/proc/self/environ"],
+    ["traversal", `${AGENT_DIR}/../agent-2/instructions/AGENTS.md`],
+    ["a relative path", "AGENTS.md"],
+  ])("does not put %s into the prompt", async (_label, instructionsFilePath) => {
+    volume.files[instructionsFilePath] = "not yours";
+    await expect(execute(context({ config: { instructionsFilePath, paperclipRuntimeSkills: [] } }))).rejects.toThrow(
+      /refusing instructionsFilePath/,
+    );
+    const instructionsRootPath = instructionsFilePath;
+    await expect(execute(context({
+      config: { instructionsRootPath, instructionsBundleMode: "external", paperclipRuntimeSkills: [] },
+    }))).rejects.toThrow(/refusing instructionsRootPath/);
+    expect(api.core.createNamespacedSecret).not.toHaveBeenCalled();
+    expect(api.batch.createNamespacedJob).not.toHaveBeenCalled();
+  });
+
+  it("fails the run when the instructions file resolves outside the run's own trees", async () => {
+    const instructionsFilePath = `${AGENT_DIR}/instructions/AGENTS.md`;
+    volume.files[instructionsFilePath] = new Error("codex_k8s: refusing file: it resolves outside");
+    await expect(execute(context({ config: { instructionsFilePath, paperclipRuntimeSkills: [] } }))).rejects.toThrow(/resolves outside/);
+    expect(api.batch.createNamespacedJob).not.toHaveBeenCalled();
+  });
+
+  it("delivers the company docs the instructions name in a Secret, from the run's own trees", async () => {
+    const instructionsFilePath = `${AGENT_DIR}/instructions/AGENTS.md`;
+    volume.files[instructionsFilePath] = "Read: docs/conventions.md and docs/missing.md";
+    volume.files["/paperclip/instances/default/companies/co-1/docs/conventions.md"] = "# Conventions";
+    await execute(context({ config: { instructionsFilePath, paperclipRuntimeSkills: [] } }));
+    const docs = api.core.createNamespacedSecret.mock.calls.map(([r]) => r.body).find((b) => b.metadata.name.endsWith("-shared-docs"));
+    expect(docs.stringData).toEqual({ "doc-0": "# Conventions" });
+    const [container] = api.batch.createNamespacedJob.mock.calls[0]![0].body.spec.template.spec.containers;
+    expect(container.command[2]).toContain("for __pcdoc in 'docs/conventions.md' 'docs/missing.md'");
+  });
+
+  it("creates the mount targets before the Job, on the server's own volume only", async () => {
+    await execute(context());
+    expect(volume.prepare).toHaveBeenCalledTimes(1);
+    const prepared = volume.prepare.mock.calls[0]![0] as Array<{ subPath: string }>;
+    expect(prepared.map((mount) => mount.subPath)).toContain("instances/default/projects/co-1/project-1");
+    volume.prepare.mockRejectedValueOnce(new Error("refusing data directory"));
+    await expect(execute(context())).rejects.toThrow("refusing data directory");
+    expect(api.batch.createNamespacedJob).toHaveBeenCalledTimes(1);
+
+    volume.prepare.mockClear();
+    const environment = (config: Record<string, unknown>) => ({ executionTarget: { kind: "remote", transport: "k8s", config } });
+    await execute(context(environment({ workspaceVolumeClaim: "other" })));
+    await execute(context(environment({ namespace: "agents" })));
+    expect(volume.prepare).not.toHaveBeenCalled();
+  });
+
+  it("takes the claim and mount path from the environment, never from agent config", async () => {
+    const config = { workspaceVolumeClaim: "postgres-data", workspaceMountPath: "/x", paperclipRuntimeSkills: [] };
+    await execute(context({ config, executionTarget: { kind: "remote", transport: "k8s", config: { workspaceVolumeClaim: null } } }));
+    const spec = api.batch.createNamespacedJob.mock.calls[0]![0].body.spec.template.spec;
+    expect(JSON.stringify(spec)).not.toContain("postgres-data");
+    expect(spec.containers[0].volumeMounts.some((mount: { mountPath: string }) => mount.mountPath.startsWith("/x"))).toBe(false);
   });
 
   it("tests the environment's namespace and claim, as a run would use them", async () => {

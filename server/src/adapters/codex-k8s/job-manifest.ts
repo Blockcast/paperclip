@@ -18,6 +18,7 @@ import {
   paperclipWakeHasResumeDeltaContent,
   DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE,
 } from "@paperclipai/adapter-utils/server-utils";
+import { resolvePaperclipInstanceId } from "../../home-paths.js";
 import type { SelfPodInfo } from "./k8s-client.js";
 import {
   buildImageWrapperPreflightShell,
@@ -32,6 +33,7 @@ import {
   CODEX_PROTECTED_OVERRIDES,
   type CodexMcpGateway,
 } from "./codex-config.js";
+import { dataRoots, resolveDataMounts, SERVER_DATA_ROOT, type DataMount } from "./data-mounts.js";
 import {
   buildSharedDocOverlayShell,
   buildSharedDocSecretProjection,
@@ -131,6 +133,10 @@ async function download() {
 void download();
 `;
 
+const DATA_VOLUME_NAME = "data";
+/** Pod-local directory at the data root. The run's own trees are mounted inside it. */
+const DATA_ROOT_VOLUME_NAME = "data-root";
+const DATA_ROOT_SIZE_LIMIT = "5Gi";
 const RUNTIME_CACHE_VOLUME_NAME = "runtime-cache";
 const RUNTIME_CACHE_MOUNT_PATH = "/runtime-cache";
 
@@ -155,10 +161,9 @@ const AGENT_CACHE_ENV_LEAVES: Record<string, string> = {
   PLAYWRIGHT_BROWSERS_PATH: "ms-playwright",
   // Rust build output (BLO-15567): an agent clone with no redirect grew a
   // 34.81 GB `.cargo-target` on the shared paperclip-data PVC. Only the target
-  // dir moves. CARGO_HOME and RUSTUP_HOME stay where agents installed them
-  // (/paperclip/.cargo, /paperclip/.rustup): the image ships no Rust, so
-  // pointing them at an empty per-job dir would leave the rustup proxies with
-  // no toolchain.
+  // dir moves. CARGO_HOME and RUSTUP_HOME follow HOME, where an agent installs
+  // them: the image ships no Rust, so pointing them at an empty per-job dir
+  // would leave the rustup proxies with no toolchain.
   CARGO_TARGET_DIR: "cargo-target",
 };
 
@@ -326,17 +331,8 @@ function isIsolatedRunMode(mode: RunIsolationMode): mode is Exclude<RunIsolation
 function assertSafePathComponent(field: string, value: string): void {
   // Allow alphanumeric, hyphens, and colons (UUIDs like "550e8400-e29b-41d4-a716-446655440000")
   if (!/^[a-zA-Z0-9-:]+$/.test(value)) {
-    throw new Error(`Invalid ${field} for log path: ${value}`);
+    throw new Error(`Invalid ${field}: ${value}`);
   }
-}
-
-export function buildPodLogPath(companyId: string, agentId: string, runId: string): string {
-  return `/paperclip/instances/default/data/run-logs/${companyId}/${agentId}/${runId}.pod.ndjson`;
-}
-
-function buildIsolatedPodLogPath(isolation: RunIsolationDescriptor, runId: string): string | null {
-  if (!isIsolatedRunMode(isolation.mode) || !isolation.cacheRoot || isolation.storage.cache === "ephemeral") return null;
-  return path.posix.join(isolation.cacheRoot, "run-logs", `${runId}.pod.ndjson`);
 }
 
 function shellQuote(value: string): string {
@@ -367,6 +363,8 @@ export interface JobBuildInput {
   workspaceVolumeClaim?: string;
   /** Workspace mount path from a k8s execution environment; defaults to `/paperclip`. */
   workspaceMountPath?: string;
+  /** The Job's claim is the volume the server itself mounts. Defaults to comparing claim names. */
+  serverHoldsDataVolume?: boolean;
   isolation?: RunIsolationDescriptor;
 }
 
@@ -392,6 +390,8 @@ export interface JobBuildResult {
   /** config.toml, requirements.toml and the env guard, mounted read-only at /etc/codex. */
   codexConfigSecret: RunSecret;
   sharedDocsSecret: RunSecret | null;
+  /** The parts of the data volume this run may see. Mounted when there is a claim. */
+  dataMounts: DataMount[];
 }
 
 const SENSITIVE_ENV_NAME_RE = /(TOKEN|SECRET|PASSWORD|KEY|CREDENTIAL|AUTH)/i;
@@ -517,6 +517,7 @@ function buildEnvVars(
   config: Record<string, unknown>,
   isolation: RunIsolationDescriptor,
   envSecretName: string,
+  sharedHome: string,
 ): { envVars: k8s.V1EnvVar[]; sensitiveEnvData: Record<string, string> } {
   const { runId, agent, context } = ctx;
   const envConfig = parseObject(config.env);
@@ -624,7 +625,7 @@ function buildEnvVars(
     merged[key] = `${sessionMountPath}/${leaf}`;
   }
 
-  merged.HOME = isolation.homeRoot ?? "/paperclip";
+  merged.HOME = isolation.homeRoot ?? sharedHome;
   // Run-scoped so concurrent stateless Jobs never share a writable temp
   // directory (BLO-16219). Falls back to the flat runtime-cache mount for
   // shared mode, preserving its prior (unscoped) temp behavior.
@@ -820,6 +821,13 @@ export function resolveServiceAccountName(config: Record<string, unknown>): stri
   return rendered;
 }
 
+/**
+ * `enableDocker` can be set through agent and issue config, but it hands the run
+ * a privileged Docker daemon, which no mount list can contain. So it is the
+ * deployment's choice, not the agent's.
+ */
+export const ALLOW_DOCKER_ENV = "PAPERCLIP_CODEX_K8S_ALLOW_DOCKER";
+
 export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const { ctx, selfPod } = input;
   const { runId, agent, runtime, config: rawConfig, context, onLog } = ctx;
@@ -827,7 +835,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const config = parseObject(rawConfig);
   const isolation = input.isolation ?? readRunIsolationDescriptor(ctx, config);
 
-  // Validate path components for log file safety
+  // These become path components, labels and names.
   const companyId = agent.companyId;
   const agentId = agent.id;
   assertSafePathComponent("companyId", companyId);
@@ -838,6 +846,12 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const serviceAccountName = resolveServiceAccountName(config);
   const image = asString(config.image, "") || selfPod.image;
   const enableDocker = asBoolean(config.enableDocker, false);
+  if (enableDocker && process.env[ALLOW_DOCKER_ENV] !== "true") {
+    throw new Error(
+      `codex_k8s: refusing enableDocker. Its privileged sidecar can reach the node, and through it data the pod does not mount. ` +
+        `An operator can allow it by setting ${ALLOW_DOCKER_ENV}=true on the Paperclip server.`,
+    );
+  }
   const dockerImage = asString(config.dockerImage, "docker:28-dind");
   const dockerCpuLimit = asString(config.dockerCpuLimit, "4");
   const dockerMemoryLimit = asString(config.dockerMemoryLimit, "8Gi");
@@ -859,9 +873,27 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // root and prevent uid 1000 from creating its sibling HOME/session roots.
   // Start from the existing source checkout; workspaceSetup prepares and enters
   // the independent clone after the container has started as uid 1000.
-  const workingDir = isolation.mode === "run"
-    ? workspaceCwd || configuredCwd || "/paperclip"
-    : isolation.workspaceRoot || workspaceCwd || configuredCwd || "/paperclip";
+  const runCwd = isolation.mode === "run"
+    ? workspaceCwd || configuredCwd
+    : isolation.workspaceRoot || workspaceCwd || configuredCwd;
+  const workingDir = runCwd || "/paperclip";
+  // The run works in its own clone and only reads the source checkout.
+  const clonesWorkspace = isolation.mode === "run" && Boolean(workspaceCwd) && workspaceCwd !== isolation.workspaceRoot;
+
+  const workspaceClaim = input.workspaceVolumeClaim ?? selfPod.pvcClaimName;
+  const serverHoldsDataVolume = input.serverHoldsDataVolume ?? workspaceClaim === selfPod.pvcClaimName;
+  const workspaceMountPath = input.workspaceMountPath ?? SERVER_DATA_ROOT;
+  const instanceId = resolvePaperclipInstanceId();
+  const ownTrees = { companyId, agentId, instanceId, mountRoot: workspaceMountPath };
+  const dataPlan = workspaceClaim
+    ? resolveDataMounts({
+        ...ownTrees,
+        isolation,
+        cwd: runCwd,
+        cwdReadOnly: clonesWorkspace,
+        skillSources: (input.skills ?? []).map((skill) => skill.source),
+      })
+    : null;
 
   // Job naming: slug + 6-char hash for collision resistance; strip trailing hyphens
   const jobName = `agent-codex-${sanitizeForK8sName(agent.id)}-${sanitizeForK8sName(runId)}-${nameHash(agent.id, runId)}`
@@ -941,7 +973,15 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // Build env vars. Sensitive literal values are returned separately so the
   // executor can create the Secret before creating the Job.
   const envSecretName = `${jobName}-env`;
-  const builtEnv = buildEnvVars(ctx, selfPod, config, isolation, envSecretName);
+  const builtEnv = buildEnvVars(
+    ctx,
+    selfPod,
+    config,
+    isolation,
+    envSecretName,
+    // Not the data root: that is pod-local, so a HOME there would not outlive the run.
+    dataPlan ? path.posix.join(workspaceMountPath, "instances", instanceId, "workspaces", agentId) : SERVER_DATA_ROOT,
+  );
   const envVars = builtEnv.envVars;
   let runtimePromptUrl: string | undefined;
   if (input.runtimePromptPath) {
@@ -964,9 +1004,6 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
 
   // CODEX_HOME is computed here and never taken from config: the startup command
   // empties it, so an operator-supplied path could erase unrelated data.
-  const workspaceClaim = input.workspaceVolumeClaim ?? selfPod.pvcClaimName;
-  const workspaceMountPath = input.workspaceMountPath ?? "/paperclip";
-  const instanceId = sanitizeLabelValue(selfPod.inheritedEnv.PAPERCLIP_INSTANCE_ID ?? "") || "default";
   const codexHome = isolation.sessionRoot
     ? path.posix.join(isolation.sessionRoot, "codex-home")
     : path.posix.join(
@@ -1053,9 +1090,26 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     volumes.push({ name: "prompt-secret", secret: { secretName: input.promptSecretName } });
   }
 
-  if (workspaceClaim) {
-    volumes.push({ name: "data", persistentVolumeClaim: { claimName: workspaceClaim } });
-    volumeMounts.push({ name: "data", mountPath: workspaceMountPath });
+  // Codex's sandbox is off, so these mounts are what separates companies. Only
+  // the run's own trees are mounted, for reading as well as writing: see
+  // data-mounts.ts. Under a custom mount path they also appear at /paperclip,
+  // because git worktree pointers and saved sessions hold server-side paths.
+  if (dataPlan) {
+    volumes.push(
+      { name: DATA_VOLUME_NAME, persistentVolumeClaim: { claimName: workspaceClaim! } },
+      { name: DATA_ROOT_VOLUME_NAME, emptyDir: { sizeLimit: DATA_ROOT_SIZE_LIMIT } },
+    );
+    for (const root of dataRoots(workspaceMountPath)) {
+      volumeMounts.push({ name: DATA_ROOT_VOLUME_NAME, mountPath: root });
+      for (const mount of dataPlan.mounts) {
+        volumeMounts.push({
+          name: DATA_VOLUME_NAME,
+          mountPath: path.posix.join(root, mount.podPath),
+          subPath: mount.subPath,
+          ...(mount.readOnly ? { readOnly: true } : {}),
+        });
+      }
+    }
   }
 
   // Mount only agent-approved Secret volumes. The same filter is applied by
@@ -1078,6 +1132,47 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     });
   }
 
+  // The runtime creates a missing workingDir as root, and cannot on a read-only
+  // mount. Start from the mount itself unless the checkout is known to exist.
+  const startDir =
+    dataPlan?.cwdMountPath && (clonesWorkspace || !serverHoldsDataVolume) ? dataPlan.cwdMountPath : workingDir;
+  const enterWorkspace = startDir !== workingDir && !clonesWorkspace
+    ? `{ mkdir -p ${shellQuote(workingDir)} && cd ${shellQuote(workingDir)}; } || { echo "[paperclip] failed to enter the workspace" >&2; exit 1; }; `
+    : "";
+
+  // The kubelet creates a missing subPath as root, which uid 1000 could not
+  // write. This container mounts the same subPaths, never the volume root, and
+  // hands over the root-owned ones. It runs a fixed script in a fixed image.
+  const ownDataDirs: k8s.V1Container[] = dataPlan
+    ? [{
+        name: "own-data-dirs",
+        image: "busybox:1.36",
+        imagePullPolicy: "IfNotPresent",
+        command: [
+          "sh",
+          "-c",
+          `for dir in ${dataPlan.mounts.map((_, index) => `/data/${index}`).join(" ")}; do ` +
+            `[ "$(stat -c %u "$dir")" != 0 ] || chown 1000:1000 "$dir" || exit 1; done`,
+        ],
+        volumeMounts: dataPlan.mounts.map((mount, index) => ({
+          name: DATA_VOLUME_NAME,
+          mountPath: `/data/${index}`,
+          subPath: mount.subPath,
+        })),
+        securityContext: {
+          capabilities: { drop: ["ALL"], add: ["CHOWN"] },
+          readOnlyRootFilesystem: true,
+          runAsNonRoot: false,
+          runAsUser: 0,
+          allowPrivilegeEscalation: false,
+        },
+        resources: {
+          requests: { cpu: "10m", memory: "16Mi" },
+          limits: { cpu: "100m", memory: "64Mi" },
+        },
+      }]
+    : [];
+
   const securityContext: k8s.V1SecurityContext = {
     capabilities: { drop: ["ALL"] },
     readOnlyRootFilesystem: false,
@@ -1096,7 +1191,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const sharedDocsBridge =
     asString(config.instructionsBundleMode, "").trim() === "external" &&
     asString(config.instructionsRootPath, "").trim()
-      ? `( [ -e docs ] || { __pcd="$(dirname "$(dirname "\${AGENT_HOME:-/nonexistent}")")/docs"; [ -d "$__pcd" ] && ln -sfn "$__pcd" docs; } ) 2>/dev/null || true; `
+      ? `( [ -e docs ] || { __pcd="$(dirname "$(dirname "\${AGENT_HOME:-/nonexistent}")")/docs"; [ -n "$(ls -A "$__pcd" 2>/dev/null)" ] && ln -sfn "$__pcd" docs; } ) 2>/dev/null || true; `
       : "";
   const isolatedRuntimePrep = isIsolatedRunMode(isolation.mode)
     ? `mkdir -p ${[isolation.homeRoot, isolation.sessionRoot, isolation.cacheRoot, isolation.tmpRoot, isolation.workspaceRoot]
@@ -1104,7 +1199,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
         .map(shellQuote)
         .join(" ")} || { echo "[paperclip] failed to prepare isolated runtime roots" >&2; exit 1; }; `
     : "";
-  const workspaceSetup = isolation.mode === "run" && workspaceCwd && workspaceCwd !== isolation.workspaceRoot
+  const workspaceSetup = clonesWorkspace
     ? `{ ${[
         `if git -C ${shellQuote(workspaceCwd)} rev-parse --verify HEAD >/dev/null 2>&1; then`,
         `${[
@@ -1122,12 +1217,9 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
         `fi && cd ${shellQuote(isolation.workspaceRoot!)}`,
       ].join(" ")}; } || { echo "[paperclip] failed to prepare isolated workspace" >&2; exit 1; }; `
     : "";
-  // PEN-3329. Both branches of `workspaceSetup` above lose the shared docs the server
-  // materialized into the execution workspace: the clone carries tracked objects only,
-  // and the fallback branch hands the run an empty directory. This runs after either one
-  // and copies the declared set across. Gated on the same condition as `workspaceSetup`
-  // because every other isolation mode mounts that workspace directly and already has
-  // them.
+  // PEN-3329. The docs an agent's instructions name are not in its workspace. Nothing on
+  // the server writes them there for this adapter, so this adds the declared set in every
+  // mode, after `workspaceSetup` where there is a clone.
   //
   // This does NOT replace `sharedDocsBridge` above, and the two are not redundant. That
   // one symlinks a whole company `docs/` directory in, and does nothing at all when a
@@ -1154,12 +1246,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // The overlay refuses to write through a symlinked ancestor (see `shared-doc-overlay.ts`),
   // which is what keeps bridge-first safe: a declared doc that is absent even from the
   // company directory is reported, not `cp`-ed through the link into shared storage.
-  const sharedDocOverlay = workspaceSetup ? parseSharedDocOverlay(context.paperclipSharedDocs) : null;
-  // The bodies travel with the Job. `sourceCwd` is the server's execution workspace and a
-  // run-isolated pod does not mount it, so a copy from there reports every doc absent —
-  // measured on a live pod, 2026-10-29. Staging a Secret makes delivery depend on the Job
-  // alone rather than on the pod's mount set. The path copy stays as the fallback for a
-  // server too old to send bodies; `buildSharedDocOverlayShell` picks whichever applies.
+  const sharedDocOverlay = parseSharedDocOverlay(context.paperclipSharedDocs);
+  // The bodies travel with the Job, so delivery does not depend on what the pod mounts.
   const sharedDocProjection = sharedDocOverlay ? buildSharedDocSecretProjection(sharedDocOverlay) : null;
   let sharedDocsSecret: RunSecret | null = null;
   if (sharedDocProjection) {
@@ -1182,7 +1270,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const sharedDocOverlaySetup = sharedDocOverlay
     ? `${buildSharedDocOverlayShell({
         overlay: sharedDocOverlay,
-        workspaceRoot: isolation.workspaceRoot!,
+        workspaceRoot: clonesWorkspace ? isolation.workspaceRoot! : workingDir,
         quote: shellQuote,
         ...(sharedDocProjection ? { sourceDir: SHARED_DOC_SECRET_MOUNT_PATH } : {}),
       })}; `
@@ -1191,7 +1279,9 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // Only `sessions/` (resume) survives between runs. Everything else a previous
   // run could have planted there changes how Codex starts: `.env` overrides
   // PATH, and config.toml, hooks.json, plugins or auth.json change behaviour.
+  const hiddenSkills = new Set(dataPlan?.hiddenSkillSources);
   const skillLinks = (input.skills ?? [])
+    .filter((skill) => !hiddenSkills.has(skill.source))
     .filter((skill) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(skill.runtimeName) && path.posix.isAbsolute(skill.source))
     .map((skill) => `ln -sfn ${shellQuote(skill.source)} ${shellQuote(path.posix.join(codexHome, "skills", skill.runtimeName))}`);
   const home = shellQuote(codexHome);
@@ -1208,7 +1298,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // is no unredacted copy of the transcript left on shared storage.
   // The env-dump guard is a node hook and Codex runs the command anyway if the
   // hook cannot start, so refuse to launch without its interpreter.
-  const baseMainCommand = `set -o pipefail; [ -x ${CODEX_HOOK_NODE} ] || { echo "[paperclip] ${CODEX_HOOK_NODE} missing; refusing to run without the env guard" >&2; exit 1; }; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${codexHomeSetup}cat /tmp/prompt/prompt.txt | ${codexCommand}`;
+  const baseMainCommand = `set -o pipefail; [ -x ${CODEX_HOOK_NODE} ] || { echo "[paperclip] ${CODEX_HOOK_NODE} missing; refusing to run without the env guard" >&2; exit 1; }; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${enterWorkspace}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${codexHomeSetup}cat /tmp/prompt/prompt.txt | ${codexCommand}`;
 
   // Redirect Chrome's BrowserMetrics spool off the shared CephFS HOME to the
   // main container's per-pod runtime-cache emptyDir. The
@@ -1269,6 +1359,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
           ...(Object.keys(nodeSelector).length > 0 ? { nodeSelector: nodeSelector as Record<string, string> } : {}),
           ...(tolerations.length > 0 ? { tolerations: tolerations as k8s.V1Toleration[] } : {}),
           initContainers: [
+            // First: every later container writes to these directories.
+            ...ownDataDirs,
             (() => {
               const initEnv: k8s.V1EnvVar[] = runtimePromptUrl
                 ? [
@@ -1311,7 +1403,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
               name: "codex",
               image,
               imagePullPolicy: asString(config.imagePullPolicy, "IfNotPresent"),
-              workingDir,
+              workingDir: startDir,
               command: ["sh", "-c", mainCommand],
               env: envVars,
               ...(selfPod.inheritedEnvFrom.filter((source) => {
@@ -1359,11 +1451,17 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     codexArgs,
     resumeSessionId: isResuming ? runtimeSessionId : null,
     codexHome,
-    commandNotes: [...input.providerConfig.notes, ...files.notes, ...(execArgs.fastModeIgnoredReason ? [execArgs.fastModeIgnoredReason] : [])],
+    commandNotes: [
+      ...input.providerConfig.notes,
+      ...files.notes,
+      ...(execArgs.fastModeIgnoredReason ? [execArgs.fastModeIgnoredReason] : []),
+      ...[...hiddenSkills].map((source) => `Skill source not linked, it is outside the directories this agent may read: ${source}`),
+    ],
     promptMetrics,
     envSecret,
     codexConfigSecret,
     sharedDocsSecret,
+    dataMounts: (dataPlan ?? resolveDataMounts({ ...ownTrees, isolation: SHARED_RUN_ISOLATION })).mounts,
   };
 }
 

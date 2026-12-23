@@ -36,6 +36,8 @@ export function interpretCodexRun(input: {
   fallbackSessionId: string | null;
   workspace: Record<string, unknown>;
   podTerminatedReason: string | null;
+  /** The kubelet ended the pod, for example to evict it. */
+  podKilled?: boolean;
   /** The Job reported Complete. */
   jobSucceeded?: boolean;
 }): AdapterExecutionResult {
@@ -125,7 +127,7 @@ export function interpretCodexRun(input: {
     ? `Pod exited: ${input.podTerminatedReason} (exit ${exitCode ?? -1})`
     : "";
   // The kubelet's reason beats a stray warning line when it killed the pod.
-  const killed = input.podTerminatedReason === "OOMKilled" ? podExit : "";
+  const killed = input.podKilled || input.podTerminatedReason === "OOMKilled" ? podExit : "";
   return {
     ...base,
     errorMessage:

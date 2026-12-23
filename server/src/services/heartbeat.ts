@@ -6915,7 +6915,7 @@ function readNonEmptyString(value: unknown): string | null {
 // workspace, so both need the shared docs their AGENTS.md tells them to read to exist
 // on disk before the pod starts. Scoping this to opencode_k8s left every claude_k8s
 // agent reading whatever `docs/<name>.md` happened to be in the project repo.
-const SHARED_DOC_MATERIALIZING_ADAPTER_TYPES = new Set(["claude_k8s", "opencode_k8s", "codex_k8s"]);
+const SHARED_DOC_MATERIALIZING_ADAPTER_TYPES = new Set(["claude_k8s", "opencode_k8s"]);
 
 /**
  * What the pod bootstrap needs in order to carry the materialized shared docs across

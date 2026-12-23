@@ -56,7 +56,8 @@ Core fields:
 
 Kubernetes fields: serviceAccountName, namespace, image, imagePullPolicy,
 resources, nodeSelector, tolerations, labels, ttlSecondsAfterFinished,
-retainJobs, enableDocker (privileged DinD sidecar). Cluster credentials come
+retainJobs, enableDocker (privileged DinD sidecar; refused unless the server sets
+PAPERCLIP_CODEX_K8S_ALLOW_DOCKER=true). Cluster credentials come
 only from the environment config; otherwise the server's in-cluster account is
 used. Labels the platform selects on (paperclip.io/, kubernetes.io/, app, and
 similar) are reserved and ignored.
@@ -67,6 +68,12 @@ auth.json is not supported: parallel pods would reuse its single-use refresh tok
 
 CODEX_HOME is chosen by the adapter. Only its sessions/ directory survives
 between runs.
+
+The Job does not see the whole data volume. It gets this agent's own directory
+and workspace, the project it works on, the company's docs and skills
+(read-only), and the company's scratch space at /paperclip/work and
+/paperclip/wt. Anything else written under /paperclip is lost when the run ends.
+A workspace or instructions path outside those directories fails the run.
 `;
 
 export const codexK8sAdapter: ServerAdapterModule = {
