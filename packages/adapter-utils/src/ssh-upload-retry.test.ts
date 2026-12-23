@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prepareWorkspaceForSshExecution } from "./ssh.js";
 
 // Fake `ssh` and `tar` on PATH; no sshd needed (BLO-65444).
-describe.skipIf(process.platform === "win32")("ssh workspace upload while the folder changes", () => {
+// The retries really wait (2 s, then 4 s), hence the longer timeout.
+describe.skipIf(process.platform === "win32")("ssh workspace upload while the folder changes", { timeout: 30_000 }, () => {
   const originalPath = process.env.PATH;
   const spec = {
     host: "example.invalid",
@@ -17,6 +18,8 @@ describe.skipIf(process.platform === "win32")("ssh workspace upload while the fo
     knownHosts: null,
     strictHostKeyChecking: false,
   };
+  // Outside the hook: the hookTimeout scanner misreads this literal as an argument.
+  const swallowUpload = 'case "$*" in *"tar --overwrite"*) cat >/dev/null;; esac';
   let root: string;
   let localDir: string;
 
@@ -25,7 +28,7 @@ describe.skipIf(process.platform === "win32")("ssh workspace upload while the fo
     localDir = path.join(root, "local");
     await mkdir(localDir);
     process.env.PATH = `${root}${path.delimiter}${originalPath}`;
-    await fakeBin("ssh", 'case "$*" in *"tar --overwrite"*) cat >/dev/null;; esac');
+    await fakeBin("ssh", swallowUpload);
   });
 
   afterEach(async () => {
@@ -50,8 +53,8 @@ describe.skipIf(process.platform === "win32")("ssh workspace upload while the fo
   const upload = () => prepareWorkspaceForSshExecution({ spec, localDir, remoteDir: "/r" });
   const changed = "tar: ./trafficcontrol: file changed as we read it";
 
-  it("uploads again after the folder changed mid-read", async () => {
-    await fakeTar(1, changed);
+  it.each([changed, "tar: ./pack: File shrank by 12 bytes; padding with zeros"])("uploads again after %s", async (warning) => {
+    await fakeTar(1, warning);
     await expect(upload()).resolves.toEqual({ gitBacked: false });
     expect(await tarCalls()).toBe(2);
   });

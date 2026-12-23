@@ -4316,15 +4316,18 @@ async function recordSubmoduleInspectionDegradation(
 // `submodule sync` rewrites the remote of a checked-out submodule only. A de-initialised
 // one keeps its old gitdir, and `update` fetches from that gitdir's stale URL (BLO-65444).
 async function repointSubmoduleGitDirs(cwd: string, paths: string[], env: NodeJS.ProcessEnv) {
-  const declared = await runGit(["config", "-f", ".gitmodules", "--get-regexp", "\\.path$"], cwd, { env });
+  const git = (args: string[]) => runGit(args, cwd, { env, timeoutMs: 60_000 });
+  const declared = await git(["config", "-f", ".gitmodules", "--get-regexp", "\\.path$"]);
   for (const line of declared.split("\n")) {
     const match = /^submodule\.(.+)\.path (.+)$/.exec(line);
     if (!match || !paths.includes(match[2])) continue;
-    const gitDir = await runGit(["rev-parse", "--git-path", `modules/${match[1]}`], cwd, { env });
+    // git ignores a name with a `..` component; using it would leave `modules/`.
+    if (match[1].split(/[\\/]/).includes("..")) continue;
+    const gitDir = await git(["rev-parse", "--git-path", `modules/${match[1]}`]);
     const config = path.resolve(cwd, gitDir, "config");
     if (!(await fs.stat(config).then(() => true, () => false))) continue;
-    const url = await runGit(["config", "--get", `submodule.${match[1]}.url`], cwd, { env });
-    await runGit(["config", "--file", config, "remote.origin.url", url], cwd, { env });
+    const url = await git(["config", "--get", `submodule.${match[1]}.url`]);
+    await git(["config", "--file", config, "remote.origin.url", url]);
   }
 }
 

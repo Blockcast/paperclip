@@ -5095,7 +5095,9 @@ describe("realizeExecutionWorkspace", () => {
       await fs.rm(path.join(repoRoot, "vendor/codec/README.md"));
       await fs.writeFile(
         path.join(repoRoot, ".gitmodules"),
-        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${newRemote}\n`,
+        // git ignores the `..` section; the repair must too instead of failing on it.
+        `[submodule ".."]\n\tpath = vendor/codec\n\turl = ${newRemote}\n` +
+          `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${newRemote}\n`,
         "utf8",
       );
       await runGit(repoRoot, ["config", "submodule.vendor/codec.url", oldRemote]);
