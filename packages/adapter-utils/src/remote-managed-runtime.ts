@@ -91,9 +91,12 @@ export async function prepareRemoteManagedRuntime(input: {
     remoteDir: workspaceRemoteDir,
     onProgress: input.onProgress,
   });
+  // The upload's `tar --exclude` drops these names at any depth, but a bare name matches only
+  // the top level in the baseline. Without the `*/` forms, a submodule's `.git` looks deleted by
+  // the run, and the restore removes it here, leaving the submodule uninitialised.
   const restoreExclude = preparedWorkspace.gitBacked
-    ? [...GIT_ARCHIVE_EXCLUDES, ".paperclip-runtime"]
-    : [".paperclip", ".paperclip-runtime"];
+    ? [...GIT_ARCHIVE_EXCLUDES, ".paperclip-runtime", "*/.git", "*/.paperclip", "*/.paperclip-runtime"]
+    : [".paperclip", ".paperclip-runtime", "*/.paperclip", "*/.paperclip-runtime"];
   const baselineSnapshot = await captureDirectorySnapshot(input.workspaceLocalDir, {
     exclude: restoreExclude,
   });

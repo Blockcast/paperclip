@@ -770,6 +770,49 @@ describe("ssh env-lab fixture", () => {
       .toBe("from run b\n");
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
+  it("keeps a submodule initialised across an SSH upload and restore", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
+    cleanupDirs.push(rootDir);
+    const statePath = path.join(rootDir, "state.json");
+    const upstream = path.join(rootDir, "upstream");
+    const localRepo = path.join(rootDir, "local-workspace");
+
+    for (const repo of [upstream, localRepo]) {
+      await mkdir(repo, { recursive: true });
+      await git(repo, ["init"]);
+      await git(repo, ["checkout", "-b", "main"]);
+      await git(repo, ["config", "user.name", "Paperclip Test"]);
+      await git(repo, ["config", "user.email", "test@paperclip.dev"]);
+      await writeFile(path.join(repo, "tracked.txt"), "base\n", "utf8");
+      await git(repo, ["add", "tracked.txt"]);
+      await git(repo, ["commit", "-m", "initial"]);
+    }
+    await git(localRepo, ["-c", "protocol.file.allow=always", "submodule", "add", upstream, "vendor/lib"]);
+    await git(localRepo, ["commit", "-m", "add submodule"]);
+    const gitFile = await readFile(path.join(localRepo, "vendor/lib/.git"), "utf8");
+
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH submodule restore test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    const prepared = await prepareRemoteManagedRuntime({
+      spec: { ...config, remoteCwd: started.workspaceDir },
+      runId: "run-submodule",
+      adapterKey: "test-adapter",
+      workspaceLocalDir: localRepo,
+    });
+    await runSshCommand(
+      config,
+      `printf "from the run\\n" > ${JSON.stringify(path.posix.join(prepared.workspaceRemoteDir, "vendor/lib/tracked.txt"))}`,
+      { timeoutMs: 30_000, maxBuffer: 256 * 1024 },
+    );
+    await prepared.restoreWorkspace();
+
+    await expect(readFile(path.join(localRepo, "vendor/lib/.git"), "utf8")).resolves.toBe(gitFile);
+    // A leading "-" would mean the submodule is no longer initialised.
+    expect(await git(localRepo, ["submodule", "status"])).not.toMatch(/^-/);
+    await expect(readFile(path.join(localRepo, "vendor/lib/tracked.txt"), "utf8")).resolves.toBe("from the run\n");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
   it("round-trips remote git commits through the managed runtime restore path", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
     cleanupDirs.push(rootDir);
