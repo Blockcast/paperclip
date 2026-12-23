@@ -223,6 +223,35 @@ describe("workspace restore merge", () => {
     ).resolves.toBe("ssh codex\n");
   });
 
+  it("keeps the run's copy and names it when the merge throws with no path skipped", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir);
+    await mkdir(sourceDir);
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await writeFile(path.join(sourceDir, "run.txt"), "from run\n", "utf8");
+
+    const cause = new Error("index reset failed");
+    const error = await mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      afterApply: async () => {
+        throw cause;
+      },
+    }).then(() => undefined, (thrown: Error) => thrown);
+
+    expect(error?.cause).toBe(cause);
+    const kept = /^index reset failed\nThe run's files are kept for 7 days in (.+)$/.exec(error?.message ?? "")?.[1];
+    expect(kept).toBeDefined();
+    cleanupDirs.push(path.dirname(kept!));
+    // What the caller does with its temp directory.
+    await rm(sourceDir, { recursive: true, force: true });
+    await expect(readFile(path.join(kept!, "run.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
   it("ignores non-file entries when capturing snapshots", async () => {
     if (process.platform === "win32") return;
 

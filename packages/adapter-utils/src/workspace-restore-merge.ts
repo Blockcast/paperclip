@@ -235,7 +235,7 @@ export interface DirectoryMergeResult {
   // Paths the host had deleted that the run's change brought back, so there was nothing to copy.
   recreated: string[];
   backupDir: string;
-  // Where the run's copy was kept, when a path was skipped.
+  // Where the run's copy was kept, when a path was skipped or the merge threw.
   runCopyDir?: string;
 }
 
@@ -362,8 +362,17 @@ export async function mergeDirectoryWithBaseline(input: {
     }
 
     await input.afterApply?.();
+  }).catch(async (error: unknown) => {
+    // The caller deletes sourceDir, so a merge that stops partway has to keep the run's files first.
+    result.runCopyDir = await keepRunCopy(input.sourceDir);
+    if (!result.runCopyDir) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${message}\nThe run's files are kept for ${RUN_COPY_RETENTION_DAYS} days in ${result.runCopyDir}`,
+      { cause: error },
+    );
   }).finally(async () => {
-    if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
+    if (skipped.length > 0) result.runCopyDir ??= await keepRunCopy(input.sourceDir);
     await input.report?.(result);
   });
   return result;
