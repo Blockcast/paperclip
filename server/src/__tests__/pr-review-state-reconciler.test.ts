@@ -210,12 +210,13 @@ type GithubHandlers = {
   statusAt?: (prNumber: number) => string | null;
   /** The commit the status hangs off, when it is not the head. */
   statusOid?: (prNumber: number) => string;
-  /** Fail any enumeration that asks for the review-state fields. */
-  reviewStateErrors?: boolean;
+  /** Fail this many enumerations that ask for the review-state fields. */
+  reviewStateErrors?: number;
 };
 
 /** Route a mocked GitHub call. Everything the sweep reads is GraphQL. */
 function routeGithub(handlers: GithubHandlers) {
+  let reviewStateFailures = handlers.reviewStateErrors ?? 0;
   ghFetchMock.mockImplementation(async (url: string, init?: unknown) => {
     if (url.endsWith("/graphql") && isReviewsQuery(init)) {
       const number = Number(graphQlVariables(init).number ?? 0);
@@ -232,7 +233,8 @@ function routeGithub(handlers: GithubHandlers) {
       const body = pages[index];
       if (body === undefined) return jsonResponse(graphQlPullRequestsEnvelope([], false, null));
       if (body === null) return jsonResponse(null, false);
-      if (handlers.reviewStateErrors && graphQlVariables(init).withReviewState === true) {
+      if (reviewStateFailures > 0 && graphQlVariables(init).withReviewState === true) {
+        reviewStateFailures -= 1;
         return jsonResponse({ data: null, errors: [{ type: "FORBIDDEN" }] });
       }
       const hasNextPage = index + 1 < pages.length;
@@ -316,13 +318,36 @@ describe("open-PR enumeration: head sha capture (BLO-39871)", () => {
   });
 
   it("re-reads a page without review state when those fields error, marking it unreadable", async () => {
-    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1, reviewStateErrors: true });
-    const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1, reviewStateErrors: Infinity });
+    const warn = vi.fn();
+    const listed = await listOpenPullRequests({
+      repoFullName: REPO,
+      token: "t",
+      maxPullRequests: 10,
+      logger: { info: () => {}, warn },
+    });
     expect(listed?.pullRequests[0]?.reviewState).toEqual({
       pendingRequestCount: null,
       requestEvents: null,
       statusCreatedAt: undefined,
     });
+    expect(warn).toHaveBeenCalledWith(
+      { repoFullName: REPO, reason: "graphql_errors", errorTypes: ["FORBIDDEN"] },
+      expect.any(String),
+    );
+  });
+
+  it("retries the full query once, so a one-off error loses no review state", async () => {
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1, reviewStateErrors: 1 });
+    const warn = vi.fn();
+    const listed = await listOpenPullRequests({
+      repoFullName: REPO,
+      token: "t",
+      maxPullRequests: 10,
+      logger: { info: () => {}, warn },
+    });
+    expect(listed?.pullRequests[0]?.reviewState.pendingRequestCount).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("keeps a PR with no readable head sha, and does not call it malformed", async () => {

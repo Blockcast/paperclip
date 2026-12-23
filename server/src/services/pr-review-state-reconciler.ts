@@ -154,7 +154,9 @@ export async function listOpenPullRequests(input: {
   repoFullName: string;
   token: string;
   maxPullRequests: number;
+  logger?: Logger;
 }): Promise<{ pullRequests: OpenPullRequest[]; truncated: boolean; malformed: number } | null> {
+  const log = input.logger ?? defaultLogger;
   const pullRequests: OpenPullRequest[] = [];
   // A skipped entry makes the enumeration INCOMPLETE, not merely lossy. Counted
   // rather than ignored because the prune treats "absent from the open set" as
@@ -175,13 +177,22 @@ export async function listOpenPullRequests(input: {
         first: OPEN_PR_PAGE_SIZE,
         cursor,
       };
-      let result: GraphQlPullRequestPage = await ghGraphQlListPullRequests({
+      const fullQuery = {
         ...query,
         reviewStateStatusContext: loadConfig().prCommentReviewGateStatusContext.trim(),
-      });
-      // One bad review-state field fails the whole query. Read the page without
-      // them, so the sweep still runs and its PRs are stored as unreadable.
+      };
+      let result: GraphQlPullRequestPage = await ghGraphQlListPullRequests(fullQuery);
+      // One bad review-state field fails the whole query. Retry once for a
+      // one-off timeout, then read the page without those fields, so the sweep
+      // still runs and its PRs are stored as unreadable.
       if (!result.ok && result.reason === "graphql_errors") {
+        result = await ghGraphQlListPullRequests(fullQuery);
+      }
+      if (!result.ok && result.reason === "graphql_errors") {
+        log.warn(
+          { repoFullName: input.repoFullName, reason: result.reason, errorTypes: result.errorTypes },
+          "pr-review-state: review-state fields failed; reading the page without them",
+        );
         result = await ghGraphQlListPullRequests(query);
       }
       // An unreadable page is not an empty one. Treating it as one would report
@@ -277,11 +288,13 @@ export async function fetchPullRequestReviews(input: {
  *
  * Oldest, not newest: stacking a second request must not reset the age. Each
  * removal is paired positionally against the oldest standing request, because
- * the requestee is unreadable for teams. That errs towards a newer time, which
- * delays the escalation rather than inventing one.
+ * the requestee is unreadable for teams. On a full history that errs towards a
+ * newer time, which delays the escalation rather than inventing one.
  *
- * `events` is only the newest window on a long history, so a removal with
- * nothing standing belongs to an older request and is dropped.
+ * `events` is only the newest window on a long history. A removal whose request
+ * fell outside it either finds nothing standing and is dropped, or consumes a
+ * standing in-window request, which can date the age later or, if none is left,
+ * back to PR creation.
  */
 function oldestStandingRequestAt(events: GraphQlPullRequestReviewState["requestEvents"]): string | null {
   if (events === null) return null;
@@ -313,6 +326,7 @@ export async function reconcileRepoReviewState(
     repoFullName: input.repoFullName,
     token: input.token,
     maxPullRequests,
+    logger: log,
   });
   if (!listed) {
     throw new Error(`open-PR enumeration failed for ${input.repoFullName}`);
