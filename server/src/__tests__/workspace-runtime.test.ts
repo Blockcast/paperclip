@@ -1146,7 +1146,7 @@ describe("realizeExecutionWorkspace", () => {
       },
     } as unknown as WorkspaceOperationRecorder;
 
-    const onBranchRecreated = vi.fn(async () => undefined);
+    const onBaseShaChanged = vi.fn(async () => undefined);
 
     const ensure = (failure: { recorder: WorkspaceOperationRecorder | null; provisionCommand: string | null }) =>
       ensurePersistedExecutionWorkspaceAvailable({
@@ -1175,7 +1175,7 @@ describe("realizeExecutionWorkspace", () => {
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
         recorder: failure.recorder,
         onBaseRefRedetected,
-        onBranchRecreated,
+        onBaseShaChanged,
       });
 
     await expect(
@@ -1186,14 +1186,123 @@ describe("realizeExecutionWorkspace", () => {
     // A failed store must not leave a worktree behind: a retry would reuse it and never re-detect.
     if (failing === "store") return expect(fs.stat(workspace.cwd)).rejects.toThrow();
     // Stored before the throw: the retry reuses the worktree and reports the recorded SHA (BLO-64822).
-    expect(onBranchRecreated).toHaveBeenCalledWith({
+    expect(onBaseShaChanged).toHaveBeenCalledWith({
       baseRef: "origin/master",
       resolvedSha: await readGit(workspace.cwd, ["rev-parse", "HEAD"]),
     });
     // The retry reuses the directory, so it has to lock it (BLO-64470).
     await ensure({ recorder: null, provisionCommand: null });
     expect(await readGit(repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked ");
-    expect(onBranchRecreated).toHaveBeenCalledTimes(1);
+    expect(onBaseShaChanged).toHaveBeenCalledTimes(1);
+  });
+
+  // Moves the base ref after its SHA was read and before git takes it, as a concurrent fetch would.
+  function fetchDuringWorktreeAdd(repoRoot: string, sha: () => Promise<string>) {
+    return {
+      recordOperation: async ({ metadata, run }: { metadata?: { created?: boolean } | null; run: () => Promise<object> }) => {
+        if (metadata?.created) await runGit(repoRoot, ["update-ref", "refs/remotes/origin/master", await sha()]);
+        return run();
+      },
+    } as unknown as WorkspaceOperationRecorder;
+  }
+
+  it.each(["created", "recreated"])("records the commit a %s branch starts at when the base ref moves (BLO-65274)", async (mode) => {
+    const { sourceRepo, repoRoot } = await createClonedRepoWithRemote();
+    const existing = mode === "recreated" ? await realizeWorktreeForTest(repoRoot, "origin/master") : null;
+    if (existing) {
+      await runGit(repoRoot, ["worktree", "remove", "-f", "-f", existing.cwd]);
+      await runGit(repoRoot, ["branch", "-D", existing.branchName!]);
+    }
+    await fs.writeFile(path.join(sourceRepo, "moved.txt"), "moved\n", "utf8");
+    await runGit(sourceRepo, ["add", "moved.txt"]);
+    await runGit(sourceRepo, ["commit", "-m", "Move master"]);
+    const moved = await readGit(sourceRepo, ["rev-parse", "HEAD"]);
+    // Objects only, so the ref moves when the recorder says.
+    await runGit(repoRoot, ["fetch", sourceRepo, "master"]);
+    const recorder = fetchDuringWorktreeAdd(repoRoot, async () => moved);
+    const onBaseShaChanged = vi.fn(async () => undefined);
+    const base = {
+      baseCwd: repoRoot,
+      source: "project_primary" as const,
+      projectId: "project-1",
+      workspaceId: "workspace-1",
+      repoUrl: null,
+      repoRef: "origin/master",
+    };
+    const agent = { id: "agent-1", name: "Codex Coder", companyId: "company-1" };
+    const issue = { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" };
+
+    const realized = existing
+      ? await ensurePersistedExecutionWorkspaceAvailable({
+          base,
+          workspace: {
+            id: "execution-workspace-1",
+            mode: "isolated_workspace",
+            strategyType: "git_worktree",
+            cwd: existing.cwd,
+            providerRef: existing.cwd,
+            projectId: "project-1",
+            projectWorkspaceId: "workspace-1",
+            repoUrl: null,
+            baseRef: "origin/master",
+            branchName: existing.branchName,
+          },
+          issue,
+          agent,
+          recorder,
+          onBaseShaChanged,
+        })
+      : await realizeExecutionWorkspace({
+          base,
+          config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "{{issue.identifier}}-{{slug}}" } },
+          issue,
+          agent,
+          recorder,
+        });
+
+    expect(await readGit(realized!.cwd, ["rev-parse", "HEAD"])).toBe(moved);
+    expect(realized!.baseRefSha).toBe(moved);
+    if (existing) expect(onBaseShaChanged).toHaveBeenLastCalledWith({ baseRef: "origin/master", resolvedSha: moved });
+  });
+
+  it("records the new base when an unstarted worktree is reset on reuse (BLO-65274)", async () => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+    const advanced = await advanceRemoteMaster(sourceRepo, remotePath, "advanced.txt");
+    const onBaseShaChanged = vi.fn(async () => undefined);
+    const restore = () => ensurePersistedExecutionWorkspaceAvailable({
+      base: {
+        baseCwd: repoRoot,
+        source: "task_session",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "origin/master",
+      },
+      workspace: {
+        id: "execution-workspace-1",
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: workspace.cwd,
+        providerRef: workspace.cwd,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "origin/master",
+        branchName: workspace.branchName,
+        metadata: { baseRefSnapshot: { baseRef: "origin/master", resolvedSha: workspace.baseRefSha } },
+      },
+      issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      onBaseShaChanged,
+    });
+
+    await restore();
+
+    expect(onBaseShaChanged).toHaveBeenCalledWith({ baseRef: "origin/master", resolvedSha: advanced });
+    // Already at the base: nothing to record.
+    await restore();
+    expect(onBaseShaChanged).toHaveBeenCalledTimes(1);
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {

@@ -128,7 +128,7 @@ import {
   WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
   type ParsedExecutionWorkspaceMode,
 } from "./execution-workspace-policy.js";
-import { mergeExecutionWorkspaceConfig } from "./execution-workspaces.js";
+import { keepStoredBaseRefSnapshot, mergeExecutionWorkspaceConfig } from "./execution-workspaces.js";
 import { buildInitialIssueMonitorFields, buildIssueMonitorEligibilityClear, normalizeIssueExecutionPolicy, parseIssueExecutionState } from "./issue-execution-policy.js";
 import { logIssueMonitorClearedUndeliverable, type ActivityPublish } from "./activity-log.js";
 import { isDeliberateParkActive, isIssueParkExpiryWakeStatus } from "./issue-park-expiry.js";
@@ -13567,9 +13567,11 @@ export function issueService(db: Db) {
               await tx
                 .update(executionWorkspaces)
                 .set({
-                  metadata: mergeExecutionWorkspaceConfig(
-                    (workspace.metadata as Record<string, unknown> | null) ?? null,
-                    configPatch,
+                  metadata: keepStoredBaseRefSnapshot(
+                    mergeExecutionWorkspaceConfig(
+                      (workspace.metadata as Record<string, unknown> | null) ?? null,
+                      configPatch,
+                    ) ?? {},
                   ),
                   updatedAt: new Date(),
                 })

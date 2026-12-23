@@ -374,7 +374,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             },
             recorder,
             strategyBaseRef: projectPolicy?.workspaceStrategy?.baseRef ?? null,
-            onBranchRecreated: async (snapshot) => {
+            onBaseShaChanged: async (snapshot) => {
               await svc.recordBaseRefSnapshot(existing.id, snapshot);
               const recorded = (existing.metadata as Record<string, unknown> | null)?.baseRefSnapshot as
                 | { resolvedSha?: string }
@@ -518,7 +518,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               action,
               serviceIndex: selectedServiceIndex,
             });
-        // Re-read: a restore above may have written `metadata`.
+        // Re-read: a restore above may have written `metadata`. `update` keeps a snapshot written after this.
         const latest = await svc.getById(existing.id);
         const metadata = mergeExecutionWorkspaceConfig((latest ?? existing).metadata as Record<string, unknown> | null, {
           desiredState: nextRuntimeState.desiredState,

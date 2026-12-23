@@ -487,6 +487,42 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect((await svc.getById(id))?.metadata).toEqual({ source: "task_session", baseRefSnapshot: snapshot });
   });
 
+  it("keeps a stored base snapshot when a whole-metadata write is built from an older read (BLO-65274)", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const id = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: "PAP",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Workspaces", status: "in_progress" });
+    await db.insert(executionWorkspaces).values({
+      id,
+      companyId,
+      projectId,
+      mode: "isolated_workspace",
+      strategyType: "git_worktree",
+      name: "Stale write",
+      status: "active",
+      providerType: "git_worktree",
+    });
+    const stale = { baseRef: null, resolvedSha: "a".repeat(40) };
+    const restored = { baseRef: null, resolvedSha: "b".repeat(40) };
+
+    // Nothing stored yet: the writer's snapshot is the backfill.
+    await svc.update(id, { metadata: { source: "task_session", baseRefSnapshot: stale } });
+    expect((await svc.getById(id))?.metadata).toEqual({ source: "task_session", baseRefSnapshot: stale });
+
+    await svc.recordBaseRefSnapshot(id, restored);
+    await svc.update(id, { metadata: { createdByRuntime: true, baseRefSnapshot: stale } });
+    expect((await svc.getById(id))?.metadata).toEqual({ createdByRuntime: true, baseRefSnapshot: restored });
+
+    await svc.update(id, { metadata: null });
+    expect((await svc.getById(id))?.metadata).toBeNull();
+  });
+
   it("limits reusable summaries to open non-shared execution workspaces", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();
