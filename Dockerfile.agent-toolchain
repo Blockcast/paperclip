@@ -258,14 +258,22 @@ RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/usr/local/bin /usr/local/go/bi
 # kubelogin (kubectl-oidc_login) — matches devbox 03-k8s-tools.sh; needed
 # for OIDC-authed kubeconfigs that paperclip-0 will start handing to agents
 # once the kubernetes-admin@kubernetes context is rotated out.
-ARG KUBELOGIN_VERSION=v1.36.4
-RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/tmp/kubelogin-bin /usr/local/go/bin/go install \
-       -ldflags "-X main.version=${KUBELOGIN_VERSION}" \
-       github.com/int128/kubelogin@${KUBELOGIN_VERSION} \
-  && mv /tmp/kubelogin-bin/kubelogin /usr/local/bin/kubectl-oidc_login \
-  && rm -rf /tmp/kubelogin-bin /root/go /root/.cache \
+ARG KUBELOGIN_VERSION=v1.36.5
+# v1.36.5 still pins x/net 0.61, which has Highs fixed in 0.62 and 0.64, so build
+# it from a throwaway module that raises x/net; `go get` fails on a conflict (BLO-57664).
+ARG KUBELOGIN_XNET_VERSION=v0.64.0
+RUN mkdir /tmp/kubelogin-build && cd /tmp/kubelogin-build \
+  && export GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} \
+  && /usr/local/go/bin/go mod init kubelogin-build \
+  && /usr/local/go/bin/go get github.com/int128/kubelogin@${KUBELOGIN_VERSION} golang.org/x/net@${KUBELOGIN_XNET_VERSION} \
+  && /usr/local/go/bin/go build -ldflags "-X main.version=${KUBELOGIN_VERSION}" \
+       -o /usr/local/bin/kubectl-oidc_login github.com/int128/kubelogin \
+  && cd / && rm -rf /tmp/kubelogin-build /root/go /root/.cache \
   && kubectl-oidc_login --version | grep -Fq "${KUBELOGIN_VERSION}" \
-  && /usr/local/go/bin/go version /usr/local/bin/kubectl-oidc_login | grep -Fq "${GO_TOOL_BUILD_TOOLCHAIN}"
+  && /usr/local/go/bin/go version -m /usr/local/bin/kubectl-oidc_login > /tmp/kubelogin.mod \
+  && grep -Fq "${GO_TOOL_BUILD_TOOLCHAIN}" /tmp/kubelogin.mod \
+  && grep -Eq "golang.org/x/net[[:space:]]+${KUBELOGIN_XNET_VERSION}[[:space:]]" /tmp/kubelogin.mod \
+  && rm /tmp/kubelogin.mod
 
 # yq — PEN-4932. Image-owned, replacing the copy that currently reaches agents
 # only through the shared `paperclip-data` PVC at `/paperclip/bin/yq` (and a
