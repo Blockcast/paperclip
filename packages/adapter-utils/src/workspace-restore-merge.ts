@@ -216,12 +216,15 @@ export async function mergeDirectoryWithBaseline(input: {
   targetDir: string;
   // May return a directory: host changes the source is about to replace are copied there.
   beforeApply?: () => Promise<string | void>;
+  // Used when `beforeApply` returns none, for a host file or link that a run directory replaces.
+  replacedBackupDir?: () => Promise<string>;
   afterApply?: () => Promise<void>;
-}): Promise<{ saved: string[]; skipped: string[] }> {
+}): Promise<{ saved: string[]; skipped: string[]; backupDir: string }> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
   const saved: string[] = [];
   // Host paths left as they were because they could not be copied aside first.
   const skipped: string[] = [];
+  let usedBackupDir = "";
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
@@ -258,6 +261,9 @@ export async function mergeDirectoryWithBaseline(input: {
           [...changed].some((relative) => relative.startsWith(`${dir}/`));
       })
       .map(([dir]) => dir);
+    const replacedBackupDir =
+      backupDir || (replacedDirs.length > 0 ? await input.replacedBackupDir?.() : undefined);
+    usedBackupDir = replacedBackupDir || "";
     const changedSourceEntries = [...source.entries.entries()]
       .filter(([relative]) =>
         changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
@@ -266,15 +272,16 @@ export async function mergeDirectoryWithBaseline(input: {
     for (const [relative, entry] of changedSourceEntries) {
       if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
       const host = current.entries.get(relative);
+      const copyTo = backupDir || (replacedDirs.includes(relative) ? replacedBackupDir : undefined);
       // A directory about to be replaced may hold host files, so it always counts as changed.
       if (
-        backupDir && host && !entriesMatch(host, entry) &&
+        copyTo && host && !entriesMatch(host, entry) &&
         (host.kind === "dir" || !entriesMatch(host, input.baseline.entries.get(relative)))
       ) {
         const hostPath = path.join(input.targetDir, relative);
         // An emptied directory was already removed above.
         if (await fs.lstat(hostPath).catch(() => null)) {
-          const backupPath = path.join(backupDir, relative);
+          const backupPath = path.join(copyTo, relative);
           try {
             await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true });
           } catch {
@@ -291,7 +298,7 @@ export async function mergeDirectoryWithBaseline(input: {
 
     await input.afterApply?.();
   });
-  return { saved, skipped };
+  return { saved, skipped, backupDir: usedBackupDir };
 }
 
 export async function directoryEntryMatchesBaseline(

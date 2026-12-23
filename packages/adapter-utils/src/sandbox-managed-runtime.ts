@@ -13,6 +13,8 @@ import {
   GIT_ARCHIVE_EXCLUDES,
   integrateImportedGitHead,
   overwrittenHostFilesDir,
+  reportOverwrittenHostFiles,
+  withHistoryError,
   readGitWorkspaceSnapshot,
   resetLocalGitIndexToHead,
   runLocalGit,
@@ -772,7 +774,6 @@ export async function prepareSandboxManagedRuntime(input: {
           });
           // No sandbox commits: merging the base back would undo the host's own changes, and fails if it pruned it.
           const gitHeadToIntegrate = importedHead === gitSnapshot?.headCommit ? null : importedHead;
-          let backupDir = "";
           const overwritten = await mergeDirectoryWithBaseline({
             baseline: baselineSnapshot,
             sourceDir: extractedDir,
@@ -786,9 +787,11 @@ export async function prepareSandboxManagedRuntime(input: {
                 });
               }
               // Set by a failed import too.
-              if (historyError) backupDir = await overwrittenHostFilesDir(input.workspaceLocalDir);
-              return backupDir;
+              if (historyError) return await overwrittenHostFilesDir(input.workspaceLocalDir);
             },
+            replacedBackupDir: gitSnapshot
+              ? () => overwrittenHostFilesDir(input.workspaceLocalDir)
+              : undefined,
             afterApply: gitSnapshot
               ? async () => {
                   await resetLocalGitIndexToHead({
@@ -798,6 +801,8 @@ export async function prepareSandboxManagedRuntime(input: {
                 }
               : undefined,
           });
+
+          await reportOverwrittenHostFiles(overwritten, restoreSink);
 
           // Per-asset teardown/outbound contributions. Generic: an asset with
           // no `restore` is a no-op. The contribution reads back from the
@@ -809,7 +814,9 @@ export async function prepareSandboxManagedRuntime(input: {
               readFile: async (remotePath) => toBuffer(await input.client.readFile(remotePath)),
             });
           }
-          if (historyError) throw withOverwrittenHostFiles(historyError, overwritten, backupDir);
+          if (historyError) throw withOverwrittenHostFiles(historyError, overwritten);
+        } catch (error) {
+          throw withHistoryError(error, historyError);
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           if (importedRef) {

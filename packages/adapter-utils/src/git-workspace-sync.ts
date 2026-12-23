@@ -343,13 +343,10 @@ export async function overwrittenHostFilesDir(localDir: string): Promise<string>
   return path.resolve(localDir, stdout.trim(), "paperclip", "overwritten", randomUUID());
 }
 
-export function withOverwrittenHostFiles(
-  error: unknown,
-  { saved, skipped }: { saved: string[]; skipped: string[] },
-  backupDir: string,
-): unknown {
-  if (saved.length === 0 && skipped.length === 0) return error;
-  const lines = [error instanceof Error ? error.message : String(error)];
+type OverwrittenHostFiles = { saved: string[]; skipped: string[]; backupDir: string };
+
+function overwrittenHostFileLines({ saved, skipped, backupDir }: OverwrittenHostFiles): string[] {
+  const lines: string[] = [];
   if (skipped.length > 0) {
     lines.push(
       `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
@@ -358,7 +355,32 @@ export function withOverwrittenHostFiles(
   if (saved.length > 0) {
     lines.push(`The run's files replaced host changes to: ${saved.join(", ")}`, `The host copies are saved in ${backupDir}`);
   }
-  return new Error(lines.join("\n"), { cause: error });
+  return lines;
+}
+
+export function withOverwrittenHostFiles(error: unknown, overwritten: OverwrittenHostFiles): unknown {
+  const lines = overwrittenHostFileLines(overwritten);
+  if (lines.length === 0) return error;
+  return new Error([error instanceof Error ? error.message : String(error), ...lines].join("\n"), { cause: error });
+}
+
+// A restore that succeeds has no error to carry this, so it goes to the run log.
+export async function reportOverwrittenHostFiles(
+  overwritten: OverwrittenHostFiles,
+  sink: (line: string) => void | Promise<void> = console.warn,
+): Promise<void> {
+  const lines = overwrittenHostFileLines(overwritten);
+  if (lines.length === 0) return;
+  await Promise.resolve(sink(`${lines.join("\n")}\n`)).catch(() => undefined);
+}
+
+// A later failure must not hide why the history was not restored.
+export function withHistoryError(error: unknown, historyError: unknown): unknown {
+  if (!historyError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  const earlier = historyError instanceof Error ? historyError.message : String(historyError);
+  if (message.includes(earlier)) return error;
+  return new Error(`${message}\nGit history was also not restored: ${earlier}`, { cause: error });
 }
 
 // The host amended, rebased, reset or switched away from the run's starting commit, so merging

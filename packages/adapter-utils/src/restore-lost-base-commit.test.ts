@@ -127,6 +127,51 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
+  it("SSH: applies nothing when the remote lost its repository and files", async () => {
+    await write(local, "kept.txt", "untracked\n");
+    const { prepared, remote } = await prepareSsh();
+    await rm(path.join(remote, ".git"), { recursive: true });
+    await rm(path.join(remote, "kept.txt"));
+    await write(remote, "run.txt", "from run\n");
+
+    await expect(prepared.restoreWorkspace()).rejects.toThrow("not a git repository");
+
+    expect(await read("kept.txt")).toBe("untracked\n");
+    await expect(read("run.txt")).rejects.toThrow("ENOENT");
+  }, 60_000);
+
+  it("SSH: keeps the export error when the file sync then fails too", async () => {
+    const { prepared, remote } = await prepareSsh();
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/unborn");
+    // A fake `tar` that fails, so the file sync after the export throws as well.
+    await writeFile(path.join(root, "tar"), "#!/bin/sh\necho tar broke >&2\nexit 2\n");
+    await chmod(path.join(root, "tar"), 0o755);
+
+    const message = await prepared.restoreWorkspace().then(() => "", String);
+
+    expect(message).toContain("tar broke");
+    expect(message).toContain("Git history was also not restored:");
+    expect(message).toContain("HEAD: not a valid SHA1");
+  }, 60_000);
+
+  it.each(["SSH", "sandbox"])("%s: saves and logs a host file that a run directory replaces", async (transport) => {
+    await mkdir(path.join(local, "d"));
+    await write(local, "d/child.txt", "base\n");
+    const { prepared, remote } = await (transport === "SSH" ? prepareSsh() : prepareSandbox());
+    await write(remote, "d/child.txt", "from run\n");
+    await rm(path.join(local, "d"), { recursive: true });
+    await write(local, "d", "host file\n");
+    const lines: string[] = [];
+
+    await prepared.restoreWorkspace((line) => void lines.push(line));
+
+    expect(await read("d/child.txt")).toBe("from run\n");
+    const log = lines.join("");
+    expect(log).toContain("replaced host changes to: d");
+    const dir = log.split("The host copies are saved in ")[1]!.split("\n")[0]!;
+    expect(await readFile(path.join(dir, "d"), "utf8")).toBe("host file\n");
+  }, 60_000);
+
   it("sandbox: brings back run commits and edits after the host amended and pruned the base commit", async () => {
     const { prepared, remote } = await prepareSandbox();
     const base = await git(local, "rev-parse", "HEAD");

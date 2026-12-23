@@ -46,8 +46,9 @@ describe("workspace restore merge", () => {
           await rm(path.join(targetDir, "d"), { recursive: true });
           if (kind === "symlink") await symlink(outsideDir, path.join(targetDir, "d"));
           else await writeFile(path.join(targetDir, "d"), "host file\n", "utf8");
-          return backupDir;
         },
+        // No history error, as on a successful restore: the replaced host entry is still saved.
+        replacedBackupDir: async () => backupDir,
       });
 
       await expect(readFile(path.join(outsideDir, "child.txt"), "utf8")).resolves.toBe("outside\n");
@@ -55,7 +56,7 @@ describe("workspace restore merge", () => {
       expect((await lstat(path.join(targetDir, "d"))).isDirectory()).toBe(true);
       await expect(readFile(path.join(targetDir, "d", "child.txt"), "utf8")).resolves.toBe("from run\n");
       await expect(readFile(path.join(targetDir, "d", "same.txt"), "utf8")).resolves.toBe("same\n");
-      expect(result).toEqual({ saved: ["d"], skipped: [] });
+      expect(result).toEqual({ saved: ["d"], skipped: [], backupDir });
       if (kind === "symlink") await expect(readlink(path.join(backupDir, "d"))).resolves.toBe(outsideDir);
       else await expect(readFile(path.join(backupDir, "d"), "utf8")).resolves.toBe("host file\n");
     },

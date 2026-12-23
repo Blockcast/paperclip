@@ -13,6 +13,8 @@ import {
   hostDroppedBaseCommit,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
+  reportOverwrittenHostFiles,
+  withHistoryError,
   withOverwrittenHostFiles,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
@@ -2170,7 +2172,10 @@ export async function restoreWorkspaceFromSshExecution(input: {
           importedRef: importedRef ?? undefined,
           resetLocalWorkspace: false,
           onProgress: input.onProgress,
-        }).catch((error: unknown) => {
+        }).catch(async (error: unknown) => {
+          // A remote that lost its repository may have lost files too, which would read as deletions.
+          await runSshCommand(input.spec, `test -e ${shellQuote(path.posix.join(remoteDir, ".git"))}`)
+            .catch(() => { throw error; });
           // The remote may be gone after this, so bring the files back before reporting it.
           historyError = error;
           return null;
@@ -2184,7 +2189,6 @@ export async function restoreWorkspaceFromSshExecution(input: {
         onProgress: input.onProgress,
         progressLabel: "workspace",
       });
-      let backupDir = "";
       const overwritten = await mergeDirectoryWithBaseline({
         baseline: input.baselineSnapshot,
         sourceDir: stagingDir,
@@ -2201,11 +2205,16 @@ export async function restoreWorkspaceFromSshExecution(input: {
             });
           }
           // Set by a failed export too.
-          if (historyError) backupDir = await overwrittenHostFilesDir(input.localDir);
-          return backupDir;
+          if (historyError) return await overwrittenHostFilesDir(input.localDir);
         },
+        replacedBackupDir: input.restoreGitHistory
+          ? () => overwrittenHostFilesDir(input.localDir)
+          : undefined,
       });
-      if (historyError) throw withOverwrittenHostFiles(historyError, overwritten, backupDir);
+      await reportOverwrittenHostFiles(overwritten, input.onProgress);
+      if (historyError) throw withOverwrittenHostFiles(historyError, overwritten);
+    } catch (error) {
+      throw withHistoryError(error, historyError);
     } finally {
       if (importedRef) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {
