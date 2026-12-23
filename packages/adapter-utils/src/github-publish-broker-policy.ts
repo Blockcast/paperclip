@@ -332,6 +332,8 @@ function refuseGhFilePatterns(argv: readonly string[]): void {
   for (const { noun, verbs, short, long } of GH_PATTERN_COMMANDS) {
     const at = argv.indexOf(noun);
     if (at < 0 || !argv.slice(at + 1).some((token) => verbs.includes(token))) continue;
+    // Any other word ahead of the noun makes it a flag value, not the command. gh ignores empty arguments.
+    if (argv.slice(0, at).some((token, i) => token && !token.startsWith("-") && !argv[i - 1]?.startsWith("-"))) continue;
     const commandFirst = argv[0] === noun && verbs.includes(argv[1]!);
     let flagsEnded = false;
     for (let index = 0; index < argv.length; index += 1) {
@@ -355,7 +357,8 @@ function refuseGhFilePatterns(argv: readonly string[]): void {
       if (/[*?[\\]/.test(token)) {
         throw new PublishBrokerRefusal(
           `refusing \`${token}\`: \`gh ${noun}\` expands \`*\`, \`?\`, \`[\` and \`\\\` in file names itself, ` +
-            "after the broker has checked them. Name each file literally, and if this is a title or note, " +
+            "after the broker has checked them. Name each file literally; a file whose real name has one of " +
+            "those characters must be renamed, or copied to a name without them. If this is a title or note, " +
             `start the command with \`gh ${noun}\` and its subcommand.`,
         );
       }

@@ -205,6 +205,7 @@ describe("file names `gh` would expand itself", () => {
     ["-R", "o/r", "release", "upload", "v1", "dist/*"],
     ["gist", "-pd", "create", "-f", "/tmp/a*"],
     ["release", "-d", "v1", "-pt", "create", "-n", "/tmp/a*"],
+    ["", "release", "create", "v1", "dist/*"],
   ])("refuses gh %s %s %s", (...argv) => {
     expect(() => admitGhInvocation(argv)).toThrow(/Name each file literally/);
   });
@@ -215,6 +216,7 @@ describe("file names `gh` would expand itself", () => {
     ["release", "upload", "v1", "dist/a.zip#Linux [amd64]"],
     ["gist", "create", "-d", "why?", "a.txt", "-"],
     ["pr", "create", "--title", "release", "--body", "*done*"],
+    ["issue", "edit", "5", "--add-label", "release", "--title", "new", "--body", "Why?"],
   ])("admits gh %s %s %s", (...argv) => {
     expect(() => admitGhInvocation(argv)).not.toThrow();
   });
