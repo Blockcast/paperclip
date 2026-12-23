@@ -7,7 +7,7 @@ import net from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   brokerChildEnv,
@@ -20,6 +20,7 @@ import {
   type PublishBrokerServer,
   type PublishBrokerServerOptions,
 } from "./github-publish-broker.js";
+import { createReviewAttestationGuardIo } from "./github-cli-egress-runtime.js";
 import { redactionMarker } from "./github-egress-scrub.js";
 import { callerGhRepo, runPublishBrokerClient } from "./github-publish-broker-client.js";
 import {
@@ -230,7 +231,13 @@ describe("the broker performs the publish and never emits the credential", () =>
 
   it("resolves the caller's repository the way gh would", () => {
     const checkout = path.join(workdir, "checkout");
-    const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const env = {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      // In a brokered pod the `git` wrapper on PATH needs it.
+      PAPERCLIP_GITHUB_BROKER_SOCKET: process.env.PAPERCLIP_GITHUB_BROKER_SOCKET,
+    };
     const git = (...args: string[]) => spawnSync("git", ["-C", checkout, ...args], { env });
     spawnSync("git", ["init", "-q", checkout], { env });
     expect(callerGhRepo(checkout, env)).toBeUndefined();
@@ -247,8 +254,68 @@ describe("the broker performs the publish and never emits the credential", () =>
     git("config", "remote.origin.gh-resolved", "acme/chosen");
     expect(callerGhRepo(checkout, env)).toBe("acme/chosen");
 
-    expect(callerGhRepo(checkout, { ...env, GH_REPO: "github.com/a/b" })).toBe("a/b");
+    for (const value of ["github.com/a/b", "https://github.com/a/b.git", "git@github.com:a/b"]) {
+      expect(callerGhRepo(checkout, { ...env, GH_REPO: value })).toBe("a/b");
+    }
     expect(callerGhRepo(checkout, { ...env, GH_REPO: "ghe.example/a/b" })).toBeUndefined();
+  });
+
+  it.each([
+    ["https://www.github.com/acme/widget", "acme/widget"],
+    ["ssh://git@ssh.github.com:443/acme/widget", "acme/widget"],
+    ["git://github.com/acme/widget.git", "acme/widget"],
+    ["git+https://github.com/acme/widget", "acme/widget"],
+    // May be an SSH alias of github.com: guessing `origin` could write to the wrong repository.
+    ["work:acme/widget", undefined],
+    ["ssh://git@gh-alias/acme/widget", undefined],
+    ["https://ssh.github.com/acme/widget", "me/fork"],
+    ["/srv/mirror.git", "me/fork"],
+  ])("with upstream at %s resolves %s", (url, expected) => {
+    const checkout = path.join(workdir, "checkout");
+    const env = {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      PAPERCLIP_GITHUB_BROKER_SOCKET: process.env.PAPERCLIP_GITHUB_BROKER_SOCKET,
+    };
+    const git = (...args: string[]) => spawnSync("git", ["-C", checkout, ...args], { env });
+    spawnSync("git", ["init", "-q", checkout], { env });
+    git("remote", "add", "origin", "https://github.com/me/fork");
+    git("remote", "add", "upstream", url);
+    expect(callerGhRepo(checkout, env)).toBe(expected);
+  });
+
+  it("falls back to the push URL, and orders gh-resolved remotes by name like gh", () => {
+    const checkout = path.join(workdir, "checkout");
+    const env = {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      PAPERCLIP_GITHUB_BROKER_SOCKET: process.env.PAPERCLIP_GITHUB_BROKER_SOCKET,
+    };
+    const git = (...args: string[]) => spawnSync("git", ["-C", checkout, ...args], { env });
+    spawnSync("git", ["init", "-q", checkout], { env });
+    git("remote", "add", "origin", "/srv/mirror.git");
+    git("remote", "set-url", "--push", "origin", "https://github.com/acme/widget");
+    expect(callerGhRepo(checkout, env)).toBe("acme/widget");
+    git("remote", "add", "aaa", "https://github.com/acme/aaa");
+    git("config", "remote.aaa.gh-resolved", "base");
+    git("config", "remote.origin.gh-resolved", "base");
+    expect(callerGhRepo(checkout, env)).toBe("acme/widget");
+  });
+
+  it("gives the review guard the same repository for a URL-form GH_REPO", async () => {
+    vi.stubEnv("GH_REPO", "https://github.com/acme/widget");
+    try {
+      await expect(createReviewAttestationGuardIo("/bin/false").resolveDefaultRepo()).resolves.toBe("acme/widget");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("resolves nothing when a git lookup fails", () => {
+    writeFakeTool("git", `[ "$1" = remote ] || exit 128\nprintf 'origin\\thttps://github.com/acme/widget (fetch)\\n'`);
+    expect(callerGhRepo(workdir, { PATH: `${wrapperDir}:${process.env.PATH}` })).toBeUndefined();
   });
 
   it("end to end: the child publishes with the token, the caller sees only its output", async () => {

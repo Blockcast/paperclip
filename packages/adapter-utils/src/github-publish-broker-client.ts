@@ -71,33 +71,67 @@ export function brokerSocketPath(env: NodeJS.ProcessEnv = process.env): string |
   return value && value.length > 0 ? value : null;
 }
 
-const GITHUB_REMOTE_URL =
-  /^(?:(?:https?|ssh):\/\/(?:[^@/]*@)?|(?:[^@/:]*@)?)github\.com(?::\d+\/|[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i;
+/**
+ * `owner/name` when `url` is a github.com repository; `null` for another SSH
+ * host, which may be an alias of it; `undefined` for anything else.
+ */
+function githubRemoteRepo(url: string): string | null | undefined {
+  const full = /^([a-z][a-z+]*):\/\/(?:[^@/]*@)?([^/:]+)(?::\d*)?\/(.*)$/i.exec(url);
+  const scp = /^(?:[^@/:]*@)?([^/:@]{2,}):(?!\/\/)(.*)$/.exec(url);
+  const [host, path] = full ? [full[2], full[3]] : scp ? [scp[1], scp[2]] : [];
+  if (!host) return undefined;
+  const ssh = full ? /ssh/i.test(full[1]!) : true;
+  const name = host.toLowerCase();
+  if (name === "github.com" || name === "www.github.com" || (ssh && name === "ssh.github.com")) {
+    return /^\/?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(path!)?.[1];
+  }
+  return ssh ? null : undefined;
+}
+
+/** `GH_REPO` as `owner/name`, or as given when it does not name a github.com repository. */
+export function ghRepoFromEnv(value: string): string {
+  return githubRemoteRepo(value) || value.replace(/^(?:www\.)?github\.com\//i, "");
+}
 
 /**
- * The repository `gh` would pick for this checkout: `GH_REPO`, else a
- * `gh-resolved` remote, else `upstream`, `github`, `origin`, then the rest.
- * Resolved on the agent side so the broker never has to open the checkout.
+ * The repository `gh` would pick for this checkout: `GH_REPO`, else the first
+ * `gh-resolved` remote, else the first remote, ordered `upstream`, `github`,
+ * `origin`, then the rest. `undefined` when that cannot be told, so a write is
+ * never pointed at a guess. Resolved on the agent side so the broker never has
+ * to open the checkout.
  */
 export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const usable = (repo: string | undefined) => (repo && BROKER_REPO_PATTERN.test(repo) ? repo : undefined);
   // An unusable `GH_REPO` is not replaced by the checkout's: a write could land in the wrong repository.
-  if (env.GH_REPO) return usable(env.GH_REPO.replace(/^github\.com\//i, ""));
-  const git = (...args: string[]) =>
-    (spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 }).stdout ?? "").split("\n");
+  if (env.GH_REPO) return usable(ghRepoFromEnv(env.GH_REPO));
+  const git = (okStatuses: number[], ...args: string[]) => {
+    const run = spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 });
+    return run.status !== null && okStatuses.includes(run.status) ? run.stdout.split("\n") : undefined;
+  };
+  const listed = git([0], "remote", "-v");
+  // Exit 1 is "no match".
+  const chosen = git([0, 1], "config", "--get-regexp", "^remote\\..*\\.gh-resolved$");
+  if (!listed || !chosen) return undefined;
 
-  const remotes = new Map<string, string>();
-  for (const line of git("remote", "-v")) {
-    const [, name, url] = /^(\S+)\t(\S+) \(fetch\)/.exec(line) ?? [];
-    const repo = url ? GITHUB_REMOTE_URL.exec(url)?.[1] : undefined;
-    if (name && repo) remotes.set(name, repo);
+  const remotes = new Map<string, string | null | undefined>();
+  for (const line of listed) {
+    const [, name, url] = /^(\S+)\t(\S+) \((?:fetch|push)\)/.exec(line) ?? [];
+    // The push URL counts only when the fetch URL, listed first, is not a repository.
+    if (name && url && remotes.get(name) === undefined) remotes.set(name, githubRemoteRepo(url));
   }
-  for (const line of git("config", "--get-regexp", "^remote\\..*\\.gh-resolved$")) {
+  const rank = (name: string) => ["origin", "github", "upstream"].indexOf(name.toLowerCase());
+  const names = [...remotes.keys()].sort((a, b) => rank(b) - rank(a));
+  const resolved = new Map(chosen.map((line) => {
     const [key = "", value] = line.split(" ");
-    const resolved = remotes.get(key.slice("remote.".length, -".gh-resolved".length));
-    if (resolved) return value === "base" ? resolved : usable(value);
-  }
-  return ["upstream", "github", "origin", ...remotes.keys()].map((name) => remotes.get(name)).find(Boolean);
+    return [key.slice("remote.".length, -".gh-resolved".length), value];
+  }));
+  const pick =
+    names.find((name) => resolved.has(name) && remotes.get(name) !== undefined) ??
+    names.find((name) => remotes.get(name) !== undefined);
+  const repo = pick === undefined ? undefined : remotes.get(pick);
+  if (!repo) return undefined;
+  const value = resolved.get(pick!);
+  return value && value !== "base" ? usable(value) : repo;
 }
 
 export interface PublishBrokerClientOptions {
