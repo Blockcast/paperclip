@@ -6688,11 +6688,19 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
   // and a contended walk has run past its 30s bound while the worktree stayed
   // registered. A failed list must not become `not_registered`. The shim fails
   // only `worktree`, so every other git call in the inspection is real.
-  // `exit` fails the list with exit 128; `stall` hangs it so the 30s bound fires.
-  async function withFailingWorktreeList<T>(run: () => Promise<T>, mode: "exit" | "stall" = "exit"): Promise<T> {
+  // `exit` fails the list with exit 128; `stall` hangs it so the 30s bound fires;
+  // `slowDir` runs the real list, but only once `<slowDir>/release` exists.
+  async function withFailingWorktreeList<T>(
+    run: () => Promise<T>,
+    mode: "exit" | "stall" | { slowDir: string } = "exit",
+  ): Promise<T> {
     const realGit = (await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim();
     const fakeBin = await makeTempDir("paperclip-git-list-fails-");
-    const failList = mode === "stall" ? "exec sleep 300" : `echo "simulated failure" >&2; exit 128`;
+    const failList = mode === "stall"
+      ? "exec sleep 300"
+      : mode === "exit"
+        ? `echo "simulated failure" >&2; exit 128`
+        : `: > "${mode.slowDir}/started"; while [ ! -e "${mode.slowDir}/release" ]; do sleep 0.05; done; break`;
     await fs.writeFile(
       path.join(fakeBin, "git"),
       `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = worktree ] && { ${failList}; }; done\nexec "${realGit}" "$@"\n`,
@@ -6906,6 +6914,42 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
 
     expect(outcome).toMatchObject({ value: { branchName: "BLO-48176-recorded" } });
     expect(await readGit(worktreePath, ["symbolic-ref", "--short", "HEAD"])).toBe("BLO-48176-recorded");
+  });
+
+  it("removes a clean worktree when the ownership list takes longer than the 30s dispatch bound", async () => {
+    const { repoRoot, worktreePath } = await createLinkedWorktree("slow-list-cleanup");
+    const slowDir = await makeTempDir("paperclip-git-list-slow-");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const cleanup = await withFailingWorktreeList(async () => {
+        const settled = cleanupExecutionWorkspaceArtifacts({
+          trigger: "collector",
+          workspace: {
+            id: "execution-workspace-1",
+            cwd: worktreePath,
+            providerType: "git_worktree",
+            providerRef: worktreePath,
+            branchName: "slow-list-cleanup",
+            repoUrl: null,
+            baseRef: null,
+            projectId: null,
+            projectWorkspaceId: null,
+            sourceIssueId: null,
+          },
+          projectWorkspace: { cwd: repoRoot, cleanupCommand: null },
+        });
+        while (!existsSync(path.join(slowDir, "started"))) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(2 * SUBJECT_BOUND_MS);
+        await fs.writeFile(path.join(slowDir, "release"), "");
+        return await settled;
+      }, { slowDir });
+
+      expect(cleanup).toMatchObject({ cleaned: true, warnings: [] });
+      expect(existsSync(worktreePath)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await fs.rm(slowDir, { recursive: true, force: true });
+    }
   });
 
   it("names the failed enumeration, not \"not registered\", when a diverged repair needs the list (BLO-48176)", async () => {
