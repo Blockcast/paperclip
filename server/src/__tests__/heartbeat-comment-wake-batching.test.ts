@@ -1812,7 +1812,10 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
-  it("defers mentioned-agent wakes while another agent is actively executing the same issue", async () => {
+  it.each([
+    ["issue_comment_mentioned", "comment.mention"],
+    ["issue_reopened_via_comment", "issue.comment.reopen"],
+  ])("defers a non-assignee's %s wake while another agent is actively executing the same issue", async (reason, wakeSource) => {
     const gateway = await createControlledGatewayServer();
     const companyId = randomUUID();
     const primaryAgentId = randomUUID();
@@ -1916,15 +1919,15 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       const mentionRun = await heartbeat.wakeup(mentionedAgentId, {
         source: "automation",
         triggerDetail: "system",
-        reason: "issue_comment_mentioned",
+        reason,
         payload: { issueId, commentId: mentionComment.id },
         contextSnapshot: {
           issueId,
           taskId: issueId,
           commentId: mentionComment.id,
           wakeCommentId: mentionComment.id,
-          wakeReason: "issue_comment_mentioned",
-          source: "comment.mention",
+          wakeReason: reason,
+          source: wakeSource,
         },
         requestedByActorType: "user",
         requestedByActorId: "user-1",
@@ -1947,7 +1950,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         return Boolean(deferred);
       });
 
-      // BLO-65061: a comment-less wake joining the deferred mention keeps the mention reason.
+      // BLO-65061: a comment-less wake joining the deferred comment wake keeps its reason.
       await heartbeat.wakeup(mentionedAgentId, {
         source: "automation",
         triggerDetail: "system",
@@ -1991,7 +1994,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       expect(mentionedRuns).toHaveLength(1);
       expect(mentionedRuns[0]?.contextSnapshot).toMatchObject({
         issueId,
-        wakeReason: "issue_comment_mentioned",
+        wakeReason: reason,
       });
 
       const issueAfterMention = await db

@@ -401,6 +401,7 @@ import {
   parseIssueExecutionState,
 } from "./issue-execution-policy.js";
 import {
+  ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
   isVerifiedIssueTreeControlInteractionWake,
   issueTreeControlService,
 } from "./issue-tree-control.js";
@@ -44075,7 +44076,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           commentWakeIsSelfAuthored: deferredCommentWakeIsSelfAuthored,
           requestedByActorType: deferred.requestedByActorType,
           wakeReason: deferredWakeReason,
-          targetsAssignee: deferred.agentId === issue.assigneeAgentId,
+          wakeAgentId: deferred.agentId,
+          assigneeAgentId: issue.assigneeAgentId,
+          assigneeUserId: issue.assigneeUserId,
           completedAt: issue.completedAt,
           cancelledAt: issue.cancelledAt,
           commentCreatedAtById: deferredCommentCreatedAtById,
@@ -46458,13 +46461,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 enrichedContextSnapshot,
               );
               // BLO-65061: a comment-less wake must not take over a non-assignee's
-              // mention reason; the close-time screen and the claim both key on it.
+              // interaction reason; the close-time screen and the claim both key on it.
+              const existingDeferredReason = readNonEmptyString(existingDeferredContext.wakeReason);
               if (
                 issue.assigneeAgentId !== agentId &&
-                existingDeferredContext.wakeReason === "issue_comment_mentioned" &&
+                existingDeferredReason &&
+                ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingDeferredReason) &&
                 mergeWakeCommentIds(enrichedContextSnapshot).length === 0
               ) {
-                mergedDeferredContext.wakeReason = "issue_comment_mentioned";
+                mergedDeferredContext.wakeReason = existingDeferredReason;
               }
               const mergedDeferredPayload = {
                 ...existingDeferredPayload,

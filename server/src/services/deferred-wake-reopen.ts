@@ -10,10 +10,12 @@
  * the path it claimed to mirror, classifying a run's own closing comment as a
  * human reopen request. Keeping one copy is what stops that recurring.
  *
- * This module is a leaf on purpose: `heartbeat.ts` already imports
+ * This module must not import either of them: `heartbeat.ts` already imports
  * `recovery/index.js`, so a predicate living in either of those files cannot be
  * imported by the other without a cycle.
  */
+
+import { ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS } from "./issue-tree-control.js";
 
 export const WAKE_COMMENT_IDS_KEY = "wakeCommentIds";
 
@@ -71,8 +73,11 @@ export interface DeferredWakeReopenEligibility {
   requestedByActorType: string | null | undefined;
   /** The wake's effective reason, context snapshot first. */
   wakeReason: string | null | undefined;
-  /** Whether the woken agent is the issue's assignee. */
-  targetsAssignee: boolean;
+  /** `agent_wakeup_requests.agent_id`: the agent this wake targets. */
+  wakeAgentId: string;
+  /** `issues.assignee_agent_id` / `issues.assignee_user_id` at promotion. */
+  assigneeAgentId: string | null;
+  assigneeUserId: string | null;
   /** `issues.completed_at` / `issues.cancelled_at`: the last close. */
   completedAt: Date | null | undefined;
   cancelledAt: Date | null | undefined;
@@ -108,19 +113,18 @@ export type DeferredWakeReopenVerdict = "reopen" | "predates_close" | "ineligibl
  *   written, and reopening on one the close already came after undoes that
  *   close. An unresolved comment id or a missing close stamp reads as newer.
  *
- * The close-time screen applies only to a mention of an agent that is not the
- * assignee (CTO ruling on BLO-65061). If a wake reopens the assignee's issue
- * wrongly, the assignee can close it again; a mentioned agent cannot, while a
- * follow-up left closed is silent. So every wake to the assignee reopens,
- * `issue_reopened_via_comment` included, even when the close was made by
- * someone who had seen the comment.
+ * The close-time screen applies only when someone else holds the issue: it has
+ * an assignee, agent or user, and the woken agent is not it (CTO ruling on
+ * BLO-65061). That agent cannot close the issue again if the reopen is wrong.
+ * An agent that can (the assignee, or any agent on an unassigned issue) keeps
+ * reopening, since a follow-up left closed is silent. So every wake to the
+ * assignee reopens, `issue_reopened_via_comment` included, even when the close
+ * was made by someone who had seen the comment.
  *
- * {@link DeferredWakeReopenEligibility.targetsAssignee} is the assignee at
- * promotion, not when the wake was raised: an agent reassigned away cannot close
- * the issue again, so its mention is screened and its unread follow-up stays
- * closed. A `predates_close` wake is still delivered, and keeps the mention
- * reason: only an interaction wake survives the claim without the execution
- * lock.
+ * The assignee is read at promotion, not when the wake was raised, so an agent
+ * reassigned away before the close has its unread follow-up stay closed. Only
+ * interaction wakes are screened: a `predates_close` wake is still delivered,
+ * and only an interaction wake survives the claim without the execution lock.
  */
 export function classifyDeferredWakeReopen(
   input: DeferredWakeReopenEligibility,
@@ -134,7 +138,11 @@ export function classifyDeferredWakeReopen(
   if (!eligible) return "ineligible";
 
   const closedAt = input.issueStatus === "done" ? input.completedAt : input.cancelledAt;
-  const screened = input.wakeReason === "issue_comment_mentioned" && !input.targetsAssignee;
+  const heldByAnother = input.assigneeAgentId
+    ? input.assigneeAgentId !== input.wakeAgentId
+    : input.assigneeUserId !== null;
+  const screened =
+    heldByAnother && ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(input.wakeReason ?? "");
   if (!screened || !closedAt) return "reopen";
   const predatesClose = input.commentIds.every((id) => {
     const createdAt = input.commentCreatedAtById.get(id);

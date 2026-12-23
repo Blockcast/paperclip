@@ -3550,6 +3550,7 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
       status?: "todo" | "in_progress" | "done" | "cancelled";
       closedAt?: Date;
       executionRunId?: string;
+      unassigned?: boolean;
     }) {
       const issueId = randomUUID();
       await db.insert(issues).values({
@@ -3560,7 +3561,7 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
         title: "Quiet issue with a stranded deferred wake",
         status: input.status ?? "in_progress",
         priority: "high",
-        assigneeAgentId: input.agentId,
+        assigneeAgentId: input.unassigned ? null : input.agentId,
         // enqueueWakeup refuses to seed a run it cannot attribute
         // (`responsible_user_unresolved`, 422). A real issue carries this; a
         // fixture without it would make the promote arm vacuously unreachable
@@ -3579,6 +3580,7 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
       status: "done" | "cancelled";
       comment: "before" | "after";
       executionRunId?: string;
+      unassigned?: boolean;
       companyId: string;
       agentId: string;
     }) {
@@ -3651,6 +3653,27 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
         });
       }
     }
+
+    it.each(["drain", "promoter"])(
+      "%s: a mention before the close reopens an unassigned issue the mentioned agent can close again (BLO-65061)",
+      async (path) => {
+        const { companyId, agentId, runningRunId } = await seed();
+        const seeded = await seedMentionAroundClose({
+          companyId,
+          agentId,
+          status: "done",
+          comment: "before",
+          unassigned: true,
+          executionRunId: path === "promoter" ? runningRunId : undefined,
+        });
+
+        if (path === "promoter") await drainSweep().cancelRun(runningRunId);
+        else await drainSweep().sweepStaleIssueLocks();
+
+        expect((await readIssue(seeded.issueId))?.status).toBe("todo");
+        expect(await runsFor(seeded.mentionedAgentId)).toHaveLength(1);
+      },
+    );
 
     const readWake = (wakeId: string) =>
       db

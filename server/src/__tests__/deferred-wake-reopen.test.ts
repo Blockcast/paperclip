@@ -12,7 +12,9 @@ function classify(createdAt: Record<string, Date>, overrides: object = {}) {
     commentWakeIsSelfAuthored: false,
     requestedByActorType: "user",
     wakeReason: "issue_comment_mentioned",
-    targetsAssignee: false,
+    wakeAgentId: "woken",
+    assigneeAgentId: "holder",
+    assigneeUserId: null,
     completedAt: closedAt,
     cancelledAt: null,
     commentCreatedAtById: new Map(Object.entries(createdAt)),
@@ -40,9 +42,18 @@ describe("classifyDeferredWakeReopen close-time screen (BLO-65061)", () => {
   });
 
   it.each([
-    ["the assignee's follow-up", { wakeReason: "issue_commented", targetsAssignee: true }],
-    ["that follow-up with a mention coalesced into it", { targetsAssignee: true }],
-    ["the assignee's reopen comment", { wakeReason: "issue_reopened_via_comment", targetsAssignee: true }],
+    ["a user holds the issue", { assigneeAgentId: null, assigneeUserId: "user-1" }],
+    ["a former assignee's follow-up", { wakeReason: "issue_commented" }],
+    ["a former assignee's reopen comment", { wakeReason: "issue_reopened_via_comment" }],
+  ])("does not reopen when %s", (_name, wake) => {
+    expect(classify({ a: before, b: before }, wake)).toBe("predates_close");
+  });
+
+  it.each([
+    ["the assignee's follow-up", { wakeReason: "issue_commented", assigneeAgentId: "woken" }],
+    ["that follow-up with a mention coalesced into it", { assigneeAgentId: "woken" }],
+    ["the assignee's reopen comment", { wakeReason: "issue_reopened_via_comment", assigneeAgentId: "woken" }],
+    ["a mention on an unassigned issue", { assigneeAgentId: null }],
     ["a reason that cannot run on a closed issue", { wakeReason: "issue_assigned" }],
   ])("still reopens for %s", (_name, wake) => {
     expect(classify({ a: before, b: before }, wake)).toBe("reopen");

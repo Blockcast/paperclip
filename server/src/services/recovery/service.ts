@@ -16473,6 +16473,7 @@ export function recoveryService(
         issueId: issues.id,
         issueStatus: issues.status,
         issueAssigneeAgentId: issues.assigneeAgentId,
+        issueAssigneeUserId: issues.assigneeUserId,
         issueCompletedAt: issues.completedAt,
         issueCancelledAt: issues.cancelledAt,
         executionRunId: issues.executionRunId,
@@ -16628,7 +16629,7 @@ export function recoveryService(
         // reviving anything, which is strictly worse than leaving it deferred.
         //
         // The other exception is `predates_close` (BLO-65061): the close already
-        // came after the mention, so the issue stays closed, but the mention is
+        // came after the comment, so the issue stays closed, but the comment is
         // still owed and is delivered, not cancelled.
         const commentIds = extractWakeCommentIds(context);
         // Only the terminal arm pays for this, and only when the wake names a
@@ -16684,7 +16685,9 @@ export function recoveryService(
           commentWakeIsSelfAuthored,
           requestedByActorType: candidate.requestedByActorType,
           wakeReason,
-          targetsAssignee: candidate.agentId === candidate.issueAssigneeAgentId,
+          wakeAgentId: candidate.agentId,
+          assigneeAgentId: candidate.issueAssigneeAgentId,
+          assigneeUserId: candidate.issueAssigneeUserId,
           completedAt: candidate.issueCompletedAt,
           cancelledAt: candidate.issueCancelledAt,
           commentCreatedAtById,
@@ -16700,7 +16703,7 @@ export function recoveryService(
           continue;
         }
 
-        // `predates_close` falls through unreopened: the mention is still owed,
+        // `predates_close` falls through unreopened: the comment is still owed,
         // and its comment id exempts the run from the terminal-status prune.
         if (reopenVerdict === "reopen") reopenFromStatus = candidate.issueStatus;
       }
