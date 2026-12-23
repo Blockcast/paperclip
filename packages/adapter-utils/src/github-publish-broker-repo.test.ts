@@ -213,6 +213,56 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(connections).toBe(0);
   });
 
+  it("ignores a global config left in the broker's private directory", async () => {
+    let connections = 0;
+    const proxy = net.createServer((socket) => {
+      connections += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+    const { port } = proxy.address() as net.AddressInfo;
+    const planted = `[http "https://publish.invalid/"]\n\tproxy = http://127.0.0.1:${port}\n`;
+    mkdirSync(path.join(workdir, "private", ".config", "git"), { recursive: true });
+    writeFileSync(path.join(workdir, "private", ".gitconfig"), planted);
+    writeFileSync(path.join(workdir, "private", ".config", "git", "config"), planted);
+    await brokered(["push", "https://publish.invalid/a/b.git", "main"]);
+    proxy.close();
+    expect(connections).toBe(0);
+  });
+
+  it("follows a link before the `..` after it in an include path, as git does", async () => {
+    const elsewhere = path.join(workspaceRoot, "elsewhere");
+    mkdirSync(path.join(elsewhere, "sub"), { recursive: true });
+    symlinkSync(path.join(elsewhere, "sub"), path.join(checkout, ".git", "link"));
+    writeFileSync(path.join(elsewhere, "extra"), `[remote "origin"]\n\tpushurl = ${bare("other.git")}\n`);
+    git(checkout, "config", "include.path", "link/../extra");
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("included config file");
+  });
+
+  it("follows a link before the `..` after it in a `gitdir:` pointer", async () => {
+    const elsewhere = path.join(workspaceRoot, "elsewhere");
+    mkdirSync(path.join(elsewhere, "sub"), { recursive: true });
+    const pointed = path.join(workspaceRoot, "pointed");
+    git(workspaceRoot, "clone", "-q", `--separate-git-dir=${path.join(elsewhere, "store")}`, checkout, pointed);
+    symlinkSync(path.join(elsewhere, "sub"), path.join(pointed, "link"));
+    writeFileSync(path.join(pointed, ".git"), "gitdir: link/../store\n");
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, "main"], { cwd: pointed, allowFile: true })).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(checkout));
+  });
+
+  it("lets a later `submodule.recurse=false` win, but not one from an included file", async () => {
+    const remote = bare("remote.git");
+    git(checkout, "config", "push.recurseSubmodules", "check");
+    git(checkout, "config", "submodule.recurse", "false");
+    expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    writeFileSync(path.join(checkout, ".git", "extra"), "[submodule]\n\trecurse = false\n");
+    git(checkout, "config", "include.path", "extra");
+    expect((await brokered(["push", remote, "main"], { allowFile: true })).code).toBe(64);
+  });
+
   it.each([
     ["asked on the command line", ["--recurse-submodules=check"], [] as string[]],
     ["asked by config", [], ["submodule.recurse", "true"]],
@@ -273,6 +323,18 @@ describe("a brokered push does not take instructions from the checkout", () => {
       expect((await brokered(["push", remote, "main"], { allowFile: true })).code).toBe(64);
       process.env.GIT_DIR = path.join(checkout, ".git");
       expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    } finally {
+      delete process.env.GIT_DIR;
+    }
+  });
+
+  it("refuses an environment whose repository cannot be looked up", async () => {
+    process.env.GIT_DIR = path.join(workdir, "no-such-repository");
+    try {
+      // Not a repository, so the lookup without the variable prints nothing either.
+      const result = await brokered(["push"], { cwd: workspaceRoot });
+      expect(result.code).toBe(64);
+      expect(result.output).toContain("GIT_DIR or GIT_COMMON_DIR");
     } finally {
       delete process.env.GIT_DIR;
     }

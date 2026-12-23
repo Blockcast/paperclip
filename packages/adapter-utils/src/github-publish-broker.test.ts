@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -192,6 +192,27 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(prepared.argv).toContain("protocol.allow=never");
     expect(prepared.env.GIT_DIR).toBe(prepared.cwd);
     prepared.cleanup();
+  });
+
+  it.each(["git", "gh"] as const)("gives each %s run its own empty HOME and removes it", (tool) => {
+    const privateDir = path.join(workdir, "private");
+    const prepare = () =>
+      prepareBrokeredInvocation({
+        request: { v: 1, tool, argv: tool === "git" ? ["push"] : ["pr", "list"], cwd: workspaceRoot },
+        workspaceRoot,
+        wrapperDir,
+        env: {},
+        realpath: (p) => p,
+        privateDir,
+      });
+    const [first, second] = [prepare(), prepare()];
+    const home = first.env.HOME!;
+    expect(path.dirname(home)).toBe(privateDir);
+    expect(second.env.HOME).not.toBe(home);
+    expect(readdirSync(home)).toEqual([]);
+    first.cleanup();
+    second.cleanup();
+    expect(readdirSync(privateDir)).toEqual([]);
   });
 
   it("gives gh a fresh config directory, so no alias survives an invocation", () => {

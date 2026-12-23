@@ -129,7 +129,7 @@ export function wantsSubmoduleRecursion(
   let mode = "no";
   for (const [key, value] of config) {
     if (key === "push.recursesubmodules") mode = value;
-    else if (key === "submodule.recurse" && !off.test(value)) mode = "on-demand";
+    else if (key === "submodule.recurse") mode = off.test(value) ? "no" : "on-demand";
   }
   for (let index = 0; index < args.length && args[index] !== "--"; index += 1) {
     const [name, value] = args[index]!.split("=", 2) as [string, string?];

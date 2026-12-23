@@ -851,8 +851,8 @@ Four things a reader should not infer from that paragraph:
    parses agent-written binary data. A brokered push differs from a local one:
    sources that need a reflog or pseudo-ref (`FETCH_HEAD`, `ORIG_HEAD`,
    `HEAD@{1}`) do not resolve, submodule recursion is refused, `~` include paths
-   are not followed, and the brokered tools get a `HOME` of the broker's own, so
-   no global git config applies. This is strictly better than §7.1, where
+   are not followed, and each brokered run gets a fresh, empty `HOME` and
+   `GIT_CONFIG_GLOBAL=/dev/null`, so no global git config applies. This is strictly better than §7.1, where
    the agent simply holds the token, and strictly weaker than "the broker
    cannot be made to run attacker-chosen code". Review it on the same date.
 

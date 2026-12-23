@@ -60,6 +60,17 @@ function readContained(file: string, root: string): string | null {
   }
 }
 
+// Joined as text, never tidied: git follows a link before the `..` after it.
+const from = (base: string, value: string) => (path.isAbsolute(value) ? value : `${base}/${value}`);
+
+function realDir(base: string, value: string): string {
+  try {
+    return realpathSync.native(from(base, value));
+  } catch {
+    throw refuseCheckout("a git directory it points at cannot be resolved");
+  }
+}
+
 function list(dir: string): Dirent[] {
   try {
     return readdirSync(dir, { withFileTypes: true });
@@ -135,11 +146,11 @@ function readConfig(
       own.push(...entries);
       const enabled = entries.some(([key, value]) => key === "extensions.worktreeconfig" && !/^(?:false|no|off|0|)$/i.test(value));
       if (file === common && enabled) files.push(worktree);
-    } else if (entries.some(([key]) => /^(?:remote|branch|url|push)\./.test(key))) {
+    } else if (entries.some(([key]) => /^(?:remote|branch|url|push)\.|^submodule\.recurse$/.test(key))) {
       throw refuseCheckout("an included config file sets where or how it pushes");
     }
     for (const [key, value] of entries) {
-      if (key === "include.path" || /^includeif\..+\.path$/.test(key)) files.push(path.resolve(path.dirname(file), value));
+      if (key === "include.path" || /^includeif\..+\.path$/.test(key)) files.push(from(path.dirname(file), value));
     }
   }
   return all;
@@ -168,14 +179,14 @@ function findGitDir(cwd: string, root: string): { gitDir: string; commonDir: str
       if (pointer !== null) {
         const target = /^gitdir: (.+?)\r?\n?$/.exec(pointer)?.[1];
         if (!target) throw refuseCheckout("its `.git` file is not a `gitdir:` pointer");
-        gitDir = path.resolve(dir, target);
+        gitDir = realDir(dir, target);
       } else if (existsSync(path.join(dir, "HEAD")) && existsSync(path.join(dir, "objects"))) {
         gitDir = dir;
       }
     }
     if (gitDir) {
       const common = readContained(path.join(gitDir, "commondir"), root)?.trim();
-      return { gitDir, commonDir: common ? path.resolve(gitDir, common) : gitDir };
+      return { gitDir, commonDir: common ? realDir(gitDir, common) : gitDir };
     }
     if (dir === root) break;
   }
