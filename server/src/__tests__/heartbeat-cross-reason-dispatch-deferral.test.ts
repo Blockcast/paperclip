@@ -454,3 +454,25 @@ describe("describeDuplicateDispatchDeferralMiss", () => {
     }
   });
 });
+
+describe("mergeCoalescedContextSnapshot non-assignee comment wake (BLO-65422)", () => {
+  const mention = { wakeReason: "issue_comment_mentioned", source: "comment.mention", wakeCommentId: "c1" };
+  const merge = (incomingReason: string, wakesNonAssignee = true) =>
+    mergeCoalescedContextSnapshot(
+      mention,
+      { wakeReason: incomingReason, source: "other" },
+      { wakesNonAssignee },
+    );
+
+  it("keeps reason and source over a comment-less wake", () => {
+    expect(merge("approval_approved")).toMatchObject(mention);
+  });
+
+  it.each([
+    ["source_scoped_recovery_action", true],
+    ["execution_review_requested", true],
+    ["issue_assigned", false],
+  ])("lets %s take over (wakesNonAssignee=%s)", (reason, wakesNonAssignee) => {
+    expect(merge(reason, wakesNonAssignee)).toMatchObject({ wakeReason: reason, source: "other" });
+  });
+});

@@ -1812,6 +1812,206 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
+  it("keeps a queued non-assignee mention when a comment-less wake coalesces into it (BLO-65422)", async () => {
+    const gateway = await createControlledGatewayServer();
+    const companyId = randomUUID();
+    const assigneeAgentId = randomUUID();
+    const mentionedAgentId = randomUUID();
+    const busyIssueId = randomUUID();
+    const issueId = randomUUID();
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    const heartbeat = heartbeatService(db);
+
+    try {
+      await db.insert(companies).values({
+        id: companyId,
+        name: "Paperclip",
+        issuePrefix,
+        requireBoardApprovalForNewAgents: false,
+        defaultResponsibleUserId: "responsible-user",
+      });
+      await db.insert(agents).values(
+        [assigneeAgentId, mentionedAgentId].map((id, index) => ({
+          id,
+          companyId,
+          name: index === 0 ? "Assignee Agent" : "Mentioned Agent",
+          role: "engineer",
+          status: "idle",
+          adapterType: "openclaw_gateway",
+          adapterConfig: {
+            url: gateway.url,
+            headers: { "x-openclaw-token": "gateway-token" },
+            payloadTemplate: { message: "wake now" },
+            waitTimeoutMs: 2_000,
+          },
+          runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } },
+          permissions: {},
+        })),
+      );
+      await db.insert(issues).values(
+        [busyIssueId, issueId].map((id, index) => ({
+          id,
+          companyId,
+          title: "Queued mention",
+          status: "todo",
+          priority: "high",
+          responsibleUserId: "responsible-user",
+          assigneeAgentId: index === 0 ? mentionedAgentId : assigneeAgentId,
+          issueNumber: index + 1,
+          identifier: `${issuePrefix}-${index + 1}`,
+        })),
+      );
+
+      await heartbeat.wakeup(mentionedAgentId, {
+        source: "assignment",
+        triggerDetail: "system",
+        reason: "issue_assigned",
+        payload: { issueId: busyIssueId },
+        contextSnapshot: { issueId: busyIssueId, taskId: busyIssueId, wakeReason: "issue_assigned" },
+        requestedByActorType: "system",
+        requestedByActorId: null,
+      });
+      await waitFor(() => gateway.getAgentPayloads().length === 1);
+
+      const comment = await db
+        .insert(issueComments)
+        .values({ companyId, issueId, authorUserId: "user-1", body: "@Mentioned Agent please inspect this." })
+        .returning()
+        .then((rows) => rows[0]!);
+      const mentionRun = await heartbeat.wakeup(mentionedAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_comment_mentioned",
+        payload: { issueId, commentId: comment.id },
+        contextSnapshot: {
+          issueId,
+          taskId: issueId,
+          commentId: comment.id,
+          wakeCommentId: comment.id,
+          wakeReason: "issue_comment_mentioned",
+          source: "comment.mention",
+        },
+        requestedByActorType: "user",
+        requestedByActorId: "user-1",
+      });
+      expect(mentionRun?.status).toBe("queued");
+
+      await heartbeat.wakeup(mentionedAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "approval_approved",
+        payload: { issueId },
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "approval_approved", source: "approval.approved" },
+        requestedByActorType: "user",
+        requestedByActorId: "user-1",
+      });
+
+      const readMentionRun = () =>
+        db
+          .select()
+          .from(heartbeatRuns)
+          .where(eq(heartbeatRuns.id, mentionRun!.id))
+          .then((rows) => rows[0]!);
+      expect((await readMentionRun()).contextSnapshot).toMatchObject({
+        wakeReason: "issue_comment_mentioned",
+        source: "comment.mention",
+        wakeCommentId: comment.id,
+      });
+
+      gateway.releaseFirstWait();
+      await waitFor(async () => !["queued", "running"].includes((await readMentionRun()).status), 90_000);
+      expect((await readMentionRun()).status).toBe("succeeded");
+      expect(gateway.getAgentPayloads().some((p) => String(p.message).includes("please inspect this"))).toBe(true);
+    } finally {
+      gateway.releaseFirstWait();
+      await gateway.close();
+    }
+  }, 120_000);
+
+  it("keeps the mention on a queued follow-up behind a run this instance does not own (BLO-65422)", async () => {
+    const companyId = randomUUID();
+    const assigneeAgentId = randomUUID();
+    const mentionedAgentId = randomUUID();
+    const issueId = randomUUID();
+    const queuedRunId = randomUUID();
+    const commentId = randomUUID();
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values(
+      [assigneeAgentId, mentionedAgentId].map((id, index) => ({
+        id,
+        companyId,
+        name: index === 0 ? "Assignee Agent" : "Mentioned Agent",
+        role: "engineer",
+        status: "idle",
+        adapterType: "openclaw_gateway",
+        adapterConfig: {},
+        runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } },
+        permissions: {},
+      })),
+    );
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Queued follow-up",
+      status: "todo",
+      priority: "high",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId,
+      issueNumber: 1,
+      identifier: `${issuePrefix}-1`,
+    });
+    const run = { companyId, agentId: mentionedAgentId, invocationSource: "automation" };
+    await db.insert(heartbeatRuns).values([
+      { ...run, status: "running", startedAt: new Date(), contextSnapshot: { issueId, taskKey: issueId } },
+      {
+        ...run,
+        id: queuedRunId,
+        status: "queued",
+        contextSnapshot: {
+          issueId,
+          taskKey: issueId,
+          wakeCommentId: commentId,
+          wakeReason: "issue_comment_mentioned",
+          source: "comment.mention",
+        },
+      },
+    ]);
+
+    await heartbeatService(db).wakeup(mentionedAgentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "approval_approved",
+      payload: { issueId },
+      contextSnapshot: { issueId, taskId: issueId, wakeReason: "approval_approved", source: "approval.approved" },
+      requestedByActorType: "user",
+      requestedByActorId: "user-1",
+    });
+
+    const queued = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, queuedRunId))
+      .then((rows) => rows[0]!);
+    expect(queued.contextSnapshot).toMatchObject({
+      wakeReason: "issue_comment_mentioned",
+      source: "comment.mention",
+      wakeCommentId: commentId,
+    });
+    const coalesced = await db
+      .select()
+      .from(agentWakeupRequests)
+      .where(eq(agentWakeupRequests.runId, queuedRunId));
+    expect(coalesced.map((row) => row.status)).toContain("coalesced");
+  });
+
   it.each([
     ["issue_comment_mentioned", "comment.mention"],
     ["issue_reopened_via_comment", "issue.comment.reopen"],
