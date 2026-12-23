@@ -74,26 +74,34 @@ export function brokerSocketPath(env: NodeJS.ProcessEnv = process.env): string |
 /** SSH hosts that are never an alias of github.com. */
 const OTHER_FORGES = new Set(["gitlab.com", "bitbucket.org", "ssh.dev.azure.com"]);
 
-/** `owner/name` on github.com, `null` on a possible SSH alias of it, `false` on another host, `undefined` for no repository. */
-type RemoteRepo = string | null | false | undefined;
+/** `owner/name` on github.com, `sshHost` for a possible SSH alias of it, `false` on another host, `undefined` for no repository. */
+type RemoteRepo = string | { sshHost: string } | false | undefined;
 
 /** Reads a remote URL as `gh` does. */
 function githubRemoteRepo(url: string): RemoteRepo {
-  const full = /^([a-z][a-z+]*):\/\/(?:[^@/]*@)?([^/:]+)(?::\d*)?\/(.*)$/i.exec(url);
-  const scp = /^(?!(?:file|ftps?):)(?:[^@/:]*@)?([^/:@]+):(?!\/\/)(.*)$/.exec(url);
+  const full = /^([a-z][a-z+]*):\/\/(?:[^/]*@)?([^/:]+)(?::\d*)?\/(.*)$/i.exec(url);
+  const scp = /^(?!(?:file|ftps?):)(?:[^/:]*@)?([^/:@]+):(?!\/\/)(.*)$/.exec(url);
   const [host, path] = full ? [full[2], full[3]] : scp ? [scp[1], scp[2]] : [];
   if (!host || !/^\/*[^/]+\/[^/]+\/*$/.test(path!)) return undefined;
   const ssh = full ? /ssh/i.test(full[1]!) : true;
   const name = host.toLowerCase();
   if (name === "github.com" || name === "www.github.com" || (ssh && name === "ssh.github.com")) {
-    return /^\/?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(path!)?.[1];
+    return /^\/*([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/.exec(path!)?.[1];
   }
-  return ssh && !OTHER_FORGES.has(name) ? null : false;
+  return ssh && !OTHER_FORGES.has(name) ? { sshHost: host } : false;
 }
 
 /** `GH_REPO` as `owner/name`, or as given when it does not name a github.com repository. */
 export function ghRepoFromEnv(value: string): string {
-  return githubRemoteRepo(value) || value.replace(/^(?:www\.)?github\.com\//i, "");
+  const repo = githubRemoteRepo(value);
+  return typeof repo === "string" ? repo : value.replace(/^(?:www\.)?github\.com\//i, "");
+}
+
+/** Whether `ssh` resolves `host` to github.com, asked as `gh` asks it. */
+function isGithubSshAlias(host: string, env: NodeJS.ProcessEnv): boolean {
+  if (host.startsWith("-")) return false; // `ssh` would read it as an option.
+  const run = spawnSync("ssh", ["-G", host], { env, encoding: "utf8", timeout: 10_000 });
+  return run.status === 0 && /^hostname (?:ssh\.)?github\.com$/im.test(run.stdout);
 }
 
 /**
@@ -137,9 +145,12 @@ export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env):
   }));
   const pick = names.find((name) => resolved.has(name)) ?? names[0];
   if (pick === undefined) return undefined;
-  // `gh repo set-default` names the repository itself, so an SSH alias does not matter then.
   const value = resolved.get(pick);
-  return value && value !== "base" ? usable(value) : remotes.get(pick) || undefined;
+  const repo = remotes.get(pick);
+  if (!value || value === "base") return typeof repo === "string" ? repo : undefined;
+  // `gh repo set-default` names only `owner/name`: the host is still the remote's.
+  if (typeof repo === "object" && !isGithubSshAlias(repo.sshHost, env)) return undefined;
+  return usable(value);
 }
 
 export interface PublishBrokerClientOptions {
