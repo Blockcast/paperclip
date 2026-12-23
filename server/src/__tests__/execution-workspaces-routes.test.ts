@@ -505,8 +505,8 @@ describe.sequential("execution workspace routes", () => {
     mockWorkspaceOperationService.createRecorder.mockReturnValue({
       recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
     });
-    mockEnsureWorkspace.mockImplementation(async ({ onBranchRecreated }) => {
-      await onBranchRecreated(snapshot);
+    mockEnsureWorkspace.mockImplementation(async ({ onBaseShaChanged }) => {
+      await onBaseShaChanged(snapshot);
       return { cwd: "/tmp/workspace-1" };
     });
 

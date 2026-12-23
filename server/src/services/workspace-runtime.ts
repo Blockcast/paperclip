@@ -5817,6 +5817,7 @@ export async function realizeExecutionWorkspace(input: {
     throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);
   }
 
+  let createdBaseRefSha = currentBaseRefSha;
   try {
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -5833,6 +5834,8 @@ export async function realizeExecutionWorkspace(input: {
       successMessage: `Created git worktree at ${worktreePath}\n`,
       failureLabel: `git worktree add ${worktreePath}`,
     });
+    // Not `currentBaseRefSha`: a fetch can move `baseRef` between that read and the add.
+    createdBaseRefSha = await runGit(["rev-parse", "HEAD"], worktreePath);
   } catch (error) {
     if (gitErrorIncludes(error, "invalid reference")) {
       throw new WorkspaceBaseRefUnresolvableError(
@@ -5905,7 +5908,7 @@ export async function realizeExecutionWorkspace(input: {
     worktreePath,
     warnings: composeWarnings(baseRefreshWarnings, ownershipWarnings, submoduleWarnings, identityWarnings),
     created: true,
-    baseRefSha: currentBaseRefSha,
+    baseRefSha: createdBaseRefSha,
   };
 }
 
@@ -5938,8 +5941,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   strategyBaseRef?: string | null;
   // Called before the branch is recreated: after any later throw, a retry reuses the worktree and never re-detects.
   onBaseRefRedetected?: (baseRef: string, previousBaseRef: string | null) => Promise<unknown>;
-  // Called before the branch is recreated, for the same reason: a retry reports the recorded SHA.
-  onBranchRecreated?: (snapshot: { baseRef: string | null; resolvedSha: string }) => Promise<unknown>;
+  // Stores the commit the worktree was cut from or reset to. Called before a branch is recreated, for the
+  // same reason: a retry reports the recorded SHA.
+  onBaseShaChanged?: (snapshot: { baseRef: string | null; resolvedSha: string }) => Promise<unknown>;
 }): Promise<RealizedExecutionWorkspace | null> {
   const cwd = asString(input.workspace.cwd ?? input.workspace.providerRef, "").trim();
   if (!cwd) return null;
@@ -6104,6 +6108,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           recorder: input.recorder ?? null,
         })
       : { refreshed: false, baseRefSha: null };
+    if (refresh.refreshed && refresh.baseRefSha) {
+      await input.onBaseShaChanged?.({ baseRef: reuseBaseRef, resolvedSha: refresh.baseRefSha });
+    }
     const baseDrift = await inspectExecutionWorkspaceBaseDrift({
       repoRoot,
       worktreePath: reuseWorktreePath,
@@ -6235,13 +6242,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         await input.onBaseRefRedetected?.(redetectedBaseRef, input.workspace.baseRef ?? null);
       }
     }
+    const recordBaseSha = async (resolvedSha: string) =>
+      input.onBaseShaChanged?.({ baseRef: redetectedBaseRef ?? realized.repoRef, resolvedSha });
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
-    if (recreatedBaseRefSha) {
-      await input.onBranchRecreated?.({
-        baseRef: redetectedBaseRef ?? realized.repoRef,
-        resolvedSha: recreatedBaseRefSha,
-      });
-    }
+    if (recreatedBaseRefSha) await recordBaseSha(recreatedBaseRefSha);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
       args: ["worktree", "add", "-b", branchName, worktreePath, baseRef],
@@ -6259,6 +6263,11 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     created = true;
+    const cutSha = await runGit(["rev-parse", "HEAD"], worktreePath);
+    if (cutSha !== recreatedBaseRefSha) {
+      recreatedBaseRefSha = cutSha;
+      await recordBaseSha(cutSha);
+    }
   }
 
   // The reattached worktree is a fresh registration, so it needs its ownership

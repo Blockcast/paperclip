@@ -702,6 +702,15 @@ export function readExecutionWorkspaceConfig(metadata: Record<string, unknown> |
   return hasConfig ? config : null;
 }
 
+// Whole-column writers build `metadata` from an earlier read. A stored snapshot wins over theirs,
+// so only `recordBaseRefSnapshot` changes it (BLO-65274).
+export function keepStoredBaseRefSnapshot(metadata: Record<string, unknown>) {
+  return sql`${JSON.stringify(metadata)}::jsonb || case
+    when jsonb_typeof(${executionWorkspaces.metadata} #> '{baseRefSnapshot,resolvedSha}') = 'string'
+    then jsonb_build_object('baseRefSnapshot', ${executionWorkspaces.metadata} -> 'baseRefSnapshot')
+    else '{}'::jsonb end`;
+}
+
 export function mergeExecutionWorkspaceConfig(
   metadata: Record<string, unknown> | null | undefined,
   patch: Partial<ExecutionWorkspaceConfig> | null,
@@ -1700,7 +1709,11 @@ export function executionWorkspaceService(db: Db) {
     update: async (id: string, patch: Partial<typeof executionWorkspaces.$inferInsert>) => {
       const row = await db
         .update(executionWorkspaces)
-        .set({ ...patch, updatedAt: new Date() })
+        .set({
+          ...patch,
+          ...(patch.metadata ? { metadata: keepStoredBaseRefSnapshot(patch.metadata) } : {}),
+          updatedAt: new Date(),
+        })
         .where(eq(executionWorkspaces.id, id))
         .returning()
         .then((rows) => rows[0] ?? null);
@@ -2059,7 +2072,9 @@ export function executionWorkspaceService(db: Db) {
           await tx
             .update(executionWorkspaces)
             .set({
-              metadata: mergeExecutionWorkspaceConfig(metadata, { environmentId: null }),
+              metadata: keepStoredBaseRefSnapshot(
+                mergeExecutionWorkspaceConfig(metadata, { environmentId: null }) ?? {},
+              ),
               updatedAt,
             })
             .where(eq(executionWorkspaces.id, row.id));

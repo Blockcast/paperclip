@@ -4309,11 +4309,8 @@ export function mergeExecutionWorkspaceMetadataForPersistence(input: {
   } as Record<string, unknown>;
 
   const existingSnapshot = parseObject(base.baseRefSnapshot);
-  // A worktree created this run was just cut from `baseRefSha`, so an older recorded SHA is wrong.
-  if (
-    (input.createdByRuntime || typeof existingSnapshot.resolvedSha !== "string")
-    && input.baseRefSha
-  ) {
+  // Backfill only: a restore that moves the SHA records it itself (`onBaseShaChanged`).
+  if (typeof existingSnapshot.resolvedSha !== "string" && input.baseRefSha) {
     base.baseRefSnapshot = {
       baseRef: input.baseRef ?? null,
       resolvedSha: input.baseRefSha,
@@ -40002,7 +39999,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
               recorder: workspaceOperationRecorder,
               strategyBaseRef: readNonEmptyString(parseObject(hostExecutionWorkspaceConfig.workspaceStrategy).baseRef),
-              onBranchRecreated: (snapshot) =>
+              onBaseShaChanged: (snapshot) =>
                 executionWorkspacesSvc.recordBaseRefSnapshot(reusableExistingExecutionWorkspace.id, snapshot),
               onBaseRefRedetected: (baseRef, previousBaseRef) =>
                 executionWorkspacesSvc.replaceRecordedBaseRef(
