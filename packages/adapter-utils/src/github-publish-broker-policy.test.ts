@@ -190,6 +190,37 @@ describe("gh admission", () => {
   });
 });
 
+// BLO-64981
+describe("file names `gh` would expand itself", () => {
+  it.each([
+    ["gist", "create", "/tmp/a*"],
+    ["gist", "new", "a?"],
+    ["gist", "create", "-p", "a[b]"],
+    ["gist", "create", "-d", "notes", "a\\b"],
+    ["gist", "create", "-p=d", "a*"],
+    ["gist", "create", "--", "-a*"],
+    ["gist", "create", "a*#label"],
+    ["release", "create", "v1", "dist/*"],
+    ["release", "new", "v1", "-d", "dist/*"],
+    ["release", "upload", "v1", "dist/*", "--clobber"],
+    ["-R", "o/r", "release", "upload", "v1", "dist/*"],
+    ["gist", "-pd", "create", "-f", "/tmp/a*"],
+    ["release", "-d", "v1", "-pt", "create", "-n", "/tmp/a*"],
+  ])("refuses gh %s %s %s", (...argv) => {
+    expect(() => admitGhInvocation(argv)).toThrow(/Name each file literally/);
+  });
+
+  it.each([
+    ["release", "create", "v1", "--notes", "* fixed [it]?", "dist/a.zip"],
+    ["release", "create", "v1", "-pt", "why?", "-n*done*", "--title=[x]"],
+    ["release", "upload", "v1", "dist/a.zip#Linux [amd64]"],
+    ["gist", "create", "-d", "why?", "a.txt", "-"],
+    ["pr", "create", "--title", "release", "--body", "*done*"],
+  ])("admits gh %s %s %s", (...argv) => {
+    expect(() => admitGhInvocation(argv)).not.toThrow();
+  });
+});
+
 describe("working directory confinement", () => {
   const identity = (p: string) => p;
 
