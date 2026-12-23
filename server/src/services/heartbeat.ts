@@ -11344,6 +11344,7 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
 export function mergeCoalescedContextSnapshot(
   existingRaw: unknown,
   incoming: Record<string, unknown>,
+  { wakesNonAssignee = false }: { wakesNonAssignee?: boolean } = {},
 ) {
   const existing = parseObject(existingRaw);
   const merged: Record<string, unknown> = {
@@ -11441,6 +11442,22 @@ export function mergeCoalescedContextSnapshot(
     for (const key of GITHUB_PR_MERGE_QUEUE_EVICTION_KEYS) {
       if (!(key in incoming)) delete merged[key];
     }
+  }
+  // BLO-65422: a comment-less wake must not take over the comment wake a
+  // non-assignee was woken for; the claim and hold screens key on reason + source.
+  // Recovery and execution-stage wakes run a non-assignee on their own reason.
+  const existingWakeReason = readNonEmptyString(existing.wakeReason);
+  if (
+    wakesNonAssignee &&
+    existingWakeReason &&
+    ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingWakeReason) &&
+    mergeWakeCommentIds(existing).length > 0 &&
+    mergeWakeCommentIds(incoming).length === 0 &&
+    incomingWakeReason !== "source_scoped_recovery_action" &&
+    !incomingWakeReason?.startsWith("execution_")
+  ) {
+    merged.wakeReason = existingWakeReason;
+    merged.source = existing.source;
   }
   if (existing.forceFreshSession === true || incoming.forceFreshSession === true) {
     merged.forceFreshSession = true;
@@ -12039,6 +12056,7 @@ async function coalescePendingTaskScopeWake(input: {
   requestedByActorId: WakeupOptions["requestedByActorId"] | null | undefined;
   idempotencyKey: string | null | undefined;
   includeRunning?: boolean;
+  wakesNonAssignee?: boolean;
 }) {
   if (!input.taskKey) return null;
 
@@ -12103,6 +12121,7 @@ async function coalescePendingTaskScopeWake(input: {
   const mergedContextSnapshot = mergeCoalescedContextSnapshot(
     existingRun.contextSnapshot,
     input.contextSnapshot,
+    { wakesNonAssignee: input.wakesNonAssignee },
   );
   const mergedRun = await input.tx
     .update(heartbeatRuns)
@@ -46336,6 +46355,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             const mergedContextSnapshot = mergeCoalescedContextSnapshot(
               availableActiveExecutionRun.contextSnapshot,
               enrichedContextSnapshot,
+              { wakesNonAssignee: issue.assigneeAgentId !== agentId },
             );
             const mergedRun = await tx
               .update(heartbeatRuns)
@@ -46459,18 +46479,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               const mergedDeferredContext = mergeCoalescedContextSnapshot(
                 existingDeferredContext,
                 enrichedContextSnapshot,
+                { wakesNonAssignee: issue.assigneeAgentId !== agentId },
               );
-              // BLO-65061: a comment-less wake must not take over a non-assignee's
-              // interaction reason; the close-time screen and the claim both key on it.
-              const existingDeferredReason = readNonEmptyString(existingDeferredContext.wakeReason);
-              if (
-                issue.assigneeAgentId !== agentId &&
-                existingDeferredReason &&
-                ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingDeferredReason) &&
-                mergeWakeCommentIds(enrichedContextSnapshot).length === 0
-              ) {
-                mergedDeferredContext.wakeReason = existingDeferredReason;
-              }
               const mergedDeferredPayload = {
                 ...existingDeferredPayload,
                 ...(payload ?? {}),
@@ -46663,6 +46673,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           contextSnapshot: enrichedContextSnapshot,
           taskKey: effectiveTaskKey,
           issueId: issue.id,
+          wakesNonAssignee: issue.assigneeAgentId !== agentId,
           requestedByActorType: opts.requestedByActorType,
           requestedByActorId: opts.requestedByActorId,
           idempotencyKey: opts.idempotencyKey,
