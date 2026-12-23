@@ -711,6 +711,7 @@ describe("the broker's own stderr records how every connection ended", () => {
       const outs = outcomes();
       expect(outs).toHaveLength(1);
       expect(outs[0]).toMatch(/: refused /);
+      expect(readdirSync(path.join(workdir, "private"))).toEqual([]);
       // 0 accepts, 0 countable outcomes (a refusal is not one) -> balanced.
     });
 

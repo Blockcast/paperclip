@@ -268,15 +268,18 @@ export function createBrokerGitDir(options: {
     const objects = [path.join(source.commonDir, "objects")];
     const alternates: string[] = [];
     for (let index = 0; index < objects.length && index <= 5; index += 1) {
-      if (existsSync(objects[index]!) && !isUnderRoot(realpathSync(objects[index]!), root)) {
+      // git follows the links in an object directory before reading it, or anything it lists relative to itself.
+      const listedAs = objects[index]!;
+      const dir = existsSync(listedAs) ? realpathSync.native(listedAs) : listedAs;
+      if (existsSync(dir) && !isUnderRoot(dir, root)) {
         throw refuseCheckout("its object store is outside the shared workspace");
       }
       const target = path.join(gitDir, index === 0 ? "objects" : `alternate-${index}`);
-      linkObjects(objects[index]!, target);
+      linkObjects(dir, target);
       if (index > 0) alternates.push(target);
-      const listed = readContained(path.join(objects[index]!, "info", "alternates"), root) ?? "";
+      const listed = readContained(path.join(dir, "info", "alternates"), root) ?? "";
       for (const line of listed.split("\n")) {
-        if (line && !line.startsWith("#")) objects.push(path.resolve(objects[index]!, line));
+        if (line && !line.startsWith("#")) objects.push(from(dir, line));
       }
     }
     writeFileSync(
