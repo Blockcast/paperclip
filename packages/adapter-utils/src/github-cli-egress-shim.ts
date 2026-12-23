@@ -79,7 +79,7 @@ const INLINE_TEXT_FLAGS = new Set([
 /** Flags whose value is a path to a file holding agent-authored text. This is
  *  the form that carried the PEN-2526 review body: `gh pr review --body-file`.
  *  `gh api --input` is the generic request-body equivalent. */
-const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input"]);
+const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input", "--from-file"]);
 
 /** Published text only some commands take as a value (`pr review --comment` is
  *  a switch), so these stay out of LONG_VALUE_FLAGS: the command's shorthand
@@ -310,6 +310,8 @@ export interface GitHubCliArgv {
   positionals: string[];
   /** Text attached to a short flag the command's tables do not list: `-nTEXT`. */
   unlisted: Array<{ written: string; value: string }>;
+  /** The argv element holding each positional. */
+  positionalIndexes: number[];
   /** `--help` or `-h` was given as a flag, not as another flag's value. */
   help: boolean;
 }
@@ -347,6 +349,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
   const unlisted: GitHubCliArgv["unlisted"] = [];
+  const positionalIndexes: number[] = [];
   let help = false;
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
 
@@ -364,6 +367,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
 
     if (arg === "--") {
       if (mayBeValue && !passThrough) continue; // ending here would leave a later --body unread
+      positionalIndexes.push(...rest.slice(r + 1));
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
@@ -399,6 +403,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
         break;
       }
     } else {
+      positionalIndexes.push(index);
       positionals.push(arg);
     }
     if (!name) {
@@ -422,7 +427,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     flags.push({ name, written, index, prefix: element.slice(0, from), value: element.slice(from) });
   }
 
-  return { command, flags, positionals, unlisted, help };
+  return { command, flags, positionals, positionalIndexes, unlisted, help };
 }
 
 /** BLO-33171: request fields that carry REPOSITORY FILE BYTES rather than
@@ -865,6 +870,22 @@ export function scrubGitHubCliInvocation(
     } else if (FIELD_FLAGS.has(name)) {
       const rewritten = scrubField(value, name === "--field", io, record, refuse);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
+    }
+  }
+
+  // `gh agent-task create` takes its task description as a positional.
+  if (/^(agent|agents|agent-tasks?) create$/.test(parsed.command.join(" "))) {
+    for (const index of parsed.positionalIndexes) {
+      const value = argv[index] as string;
+      const scrubbed = scrubGitHubEgressText(value);
+      if (!scrubbed.redacted) continue;
+      out[index] = scrubbed.text;
+      record({
+        field: "task description",
+        path: null,
+        classes: scrubbed.classes,
+        locations: locateContent(null, value),
+      });
     }
   }
 
