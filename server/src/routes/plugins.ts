@@ -659,7 +659,10 @@ export function refreshRagHealthBuckets(
   if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return Promise.resolve();
   const queue = ragHealthRefreshQueue.get(companyId) ?? { tail: Promise.resolve(), pending: 0 };
   // A skipped window is left unmarked, so a later request can queue it.
-  if (queue.pending >= RAG_HEALTH_MAX_PENDING_WINDOWS && days !== DEFAULT_RAG_HEALTH_WINDOW_DAYS) return Promise.resolve();
+  if (queue.pending >= RAG_HEALTH_MAX_PENDING_WINDOWS && days !== DEFAULT_RAG_HEALTH_WINDOW_DAYS) {
+    logger.info({ cacheKey }, "rag-health window refresh skipped: queue full");
+    return Promise.resolve();
+  }
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
   queue.pending += 1;
   queue.tail = queue.tail
