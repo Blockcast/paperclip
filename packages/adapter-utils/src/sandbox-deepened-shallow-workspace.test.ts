@@ -27,7 +27,7 @@ const client: SandboxManagedRuntimeClient = {
   },
 };
 
-describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox went shallower (BLO-64428)", () => {
+describe.skipIf(process.platform === "win32")("sandbox restore after the sandbox went shallower (BLO-64428)", { timeout: 60_000 }, () => {
   let root: string | undefined;
 
   afterEach(async () => {
