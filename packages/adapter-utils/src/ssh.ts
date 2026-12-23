@@ -7,7 +7,13 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
-import { buildRemoteShallowBoundariesScript, fetchGitBundleRecoveringShallow, mergeImportedGitTree } from "./git-workspace-sync.js";
+import {
+  buildRemoteShallowBoundariesScript,
+  fetchGitBundleRecoveringShallow,
+  mergeImportedGitTree,
+  overwrittenHostFilesDir,
+  withOverwrittenHostFiles,
+} from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
@@ -2173,7 +2179,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
         onProgress: input.onProgress,
         progressLabel: "workspace",
       });
-      await mergeDirectoryWithBaseline({
+      let backupDir = "";
+      const saved = await mergeDirectoryWithBaseline({
         baseline: input.baselineSnapshot,
         sourceDir: stagingDir,
         targetDir: input.localDir,
@@ -2187,10 +2194,12 @@ export async function restoreWorkspaceFromSshExecution(input: {
               importedHead,
               baseCommit: input.baseHeadCommit,
             });
+            if (historyError) backupDir = await overwrittenHostFilesDir(input.localDir);
+            return backupDir;
           }
           : undefined,
       });
-      if (historyError) throw historyError;
+      if (historyError) throw withOverwrittenHostFiles(historyError, saved, backupDir);
     } finally {
       if (importedRef) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {

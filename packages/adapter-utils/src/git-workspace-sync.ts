@@ -337,6 +337,21 @@ async function keepRunCommits(localDir: string, importedHead: string, reason: st
   return new Error(kept ? `${reason}\nThe run's commits are kept at ${keptRef}.` : reason, { cause });
 }
 
+// Inside the git directory, so it is never synced to a run and outlives a removed worktree.
+export async function overwrittenHostFilesDir(localDir: string): Promise<string> {
+  const { stdout } = await runLocalGit(localDir, ["rev-parse", "--git-common-dir"]);
+  return path.resolve(localDir, stdout.trim(), "paperclip", "overwritten", randomUUID());
+}
+
+export function withOverwrittenHostFiles(error: unknown, saved: string[], backupDir: string): unknown {
+  if (saved.length === 0) return error;
+  const reason = error instanceof Error ? error.message : String(error);
+  return new Error(
+    `${reason}\nThe run's files replaced host changes to: ${saved.join(", ")}\nThe host copies are saved in ${backupDir}`,
+    { cause: error },
+  );
+}
+
 // Returns the merged tree id, or an Error to report once the run's files are restored.
 export async function mergeImportedGitTree(input: {
   localDir: string;
@@ -349,7 +364,8 @@ export async function mergeImportedGitTree(input: {
   // would bring back what it dropped, or record it as merged without its content.
   const hostDroppedBase = baseCommit
     ? await runLocalGit(localDir, ["merge-base", "--is-ancestor", baseCommit, currentHead])
-      .then(() => false, (error: { code?: unknown }) => error.code === 1)
+      // Any failure counts: a commit the host no longer has (exit 128) was dropped too.
+      .then(() => false, () => true)
     : false;
   if (hostDroppedBase) {
     return await keepRunCommits(

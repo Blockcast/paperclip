@@ -214,12 +214,14 @@ export async function mergeDirectoryWithBaseline(input: {
   baseline: DirectorySnapshot;
   sourceDir: string;
   targetDir: string;
-  beforeApply?: () => Promise<void>;
+  // May return a directory: host changes the source is about to replace are copied there.
+  beforeApply?: () => Promise<string | void>;
   afterApply?: () => Promise<void>;
-}): Promise<void> {
+}): Promise<string[]> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
+  const saved: string[] = [];
   await withDirectoryMergeLock(input.targetDir, async () => {
-    await input.beforeApply?.();
+    const backupDir = await input.beforeApply?.();
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))
@@ -243,11 +245,25 @@ export async function mergeDirectoryWithBaseline(input: {
       .sort(([left], [right]) => left.localeCompare(right));
 
     for (const [relative, entry] of changedSourceEntries) {
+      const host = current.entries.get(relative);
+      // A directory about to be replaced may hold host files, so it always counts as changed.
+      if (
+        backupDir && host && !entriesMatch(host, entry) &&
+        (host.kind === "dir" || !entriesMatch(host, input.baseline.entries.get(relative)))
+      ) {
+        const hostPath = path.join(input.targetDir, relative);
+        // An emptied directory was already removed above.
+        if (await fs.lstat(hostPath).catch(() => null)) {
+          await fs.cp(hostPath, path.join(backupDir, relative), { recursive: true, verbatimSymlinks: true });
+          saved.push(relative);
+        }
+      }
       await copySnapshotEntry(input.sourceDir, input.targetDir, relative, entry);
     }
 
     await input.afterApply?.();
   });
+  return saved;
 }
 
 export async function directoryEntryMatchesBaseline(
