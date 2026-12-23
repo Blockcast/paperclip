@@ -4900,6 +4900,9 @@ export const KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES = [
   // that window failed here). The same outer catch also records a DB write
   // that throws after the adapter ran, so check the PR before re-driving.
   "setup_failed",
+  // BLO-35067: the adapter created the Job but the server could not record its
+  // identity, so the adapter deleted it (BLO-15974). Infra fault below the agent.
+  "k8s_job_identity_unacknowledged",
 ] as const;
 
 export const UNKNOWN_TERMINAL_FAILED_WAKE_ERROR_CODE = "other";
