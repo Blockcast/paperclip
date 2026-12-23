@@ -727,6 +727,7 @@ function splitRequestBody(body: string): {
   // refusal path already does for content values.
   const proseLocations: GitHubCliContentLocation[] = [];
   const renamed: [key: string, value: string][] = [];
+  const renamedKeys: string[] = [];
 
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
@@ -752,6 +753,7 @@ function splitRequestBody(body: string): {
       // Keys are published too, and two redacted to one marker must both survive.
       // Locations name the scrubbed key, so the notice cannot repeat a secret.
       let key = scrubProse(null, rawKey);
+      if (key !== rawKey) renamedKeys.push(rawKey);
       while (out.has(key)) key += "_";
       if (typeof value !== "string") {
         out.set(key, walk(value));
@@ -776,6 +778,8 @@ function splitRequestBody(body: string): {
   if (!sawContent && proseFired.size === 0) return null;
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
+  // Beside file bytes a key can name the file (a gist's `files`), so renaming it writes another one.
+  if (sawContent) for (const key of renamedKeys) renamed.push(["object key", key]);
   // Checked after the walk: the content key can come after the name.
   for (const [key, value] of renamed) {
     for (const cls of scrubGitHubEgressText(value).classes) contentFired.add(cls);

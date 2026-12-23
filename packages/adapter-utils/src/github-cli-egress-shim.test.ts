@@ -631,6 +631,11 @@ describe("gh api field names and nested file bytes (BLO-65153)", () => {
     expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": JSON.stringify(body) });
   });
 
+  it("refuses a secret in an --input object key beside file bytes", () => {
+    const body = JSON.stringify({ files: { [token]: { content: "hi" } } });
+    expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": body });
+  });
+
   it.each([`tree[][path]=${token}`, `files[a][filename]=${token}`])("refuses to rewrite a file name field", (field) => {
     expectRefused([...api, "-f", field]);
   });
