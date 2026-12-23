@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { isUnderRoot, PublishBrokerRefusal } from "./github-publish-broker-policy.js";
+import { isUnderRoot, PublishBrokerRefusal, wantsSubmoduleRecursion } from "./github-publish-broker-policy.js";
 import type { PublishBrokerRepoChanges } from "./github-publish-broker-protocol.js";
 
 const GIT = "/usr/bin/git";
@@ -32,7 +32,7 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PACKED_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (refs\/\S+)$/;
 const COPIED_CONFIG_KEY =
-  /^(?:remote\.(?:pushdefault|.+\.(?:url|pushurl|fetch|push|promisor|partialclonefilter))|branch\..+\.(?:remote|merge|pushremote)|push\.(?:default|autosetupremote|followtags)|core\.repositoryformatversion|extensions\.(?:objectformat|partialclone|refstorage))$/;
+  /^(?:remote\.(?:pushdefault|.+\.(?:url|pushurl|fetch|push|promisor|partialclonefilter))|url\..+\.(?:insteadof|pushinsteadof)|branch\..+\.(?:remote|merge|pushremote)|push\.(?:default|autosetupremote|followtags)|core\.repositoryformatversion|extensions\.(?:objectformat|partialclone|refstorage))$/;
 
 // Never names the resolved path or quotes a line: either could be something only the broker can read.
 const refuseCheckout = (why: string) => new PublishBrokerRefusal(`refusing to publish from this checkout: ${why}`);
@@ -70,10 +70,6 @@ function list(dir: string): Dirent[] {
 
 function readRefs(dir: string, root: string): Map<string, string> {
   const refs = new Map<string, string>();
-  for (const line of (readContained(path.join(dir, "packed-refs"), root) ?? "").split("\n")) {
-    const match = PACKED_REF.exec(line);
-    if (match) refs.set(match[2]!, match[1]!);
-  }
   const walk = (name: string) => {
     for (const entry of list(path.join(dir, name))) {
       // A file name may hold a newline, which would add lines to the broker's packed-refs.
@@ -87,6 +83,11 @@ function readRefs(dir: string, root: string): Map<string, string> {
     }
   };
   walk("refs");
+  // Read after the loose refs: the other order can miss a ref that `pack-refs` moves in between.
+  for (const line of (readContained(path.join(dir, "packed-refs"), root) ?? "").split("\n")) {
+    const match = PACKED_REF.exec(line);
+    if (match && !refs.has(match[2]!)) refs.set(match[2]!, match[1]!);
+  }
   return refs;
 }
 
@@ -106,6 +107,42 @@ function parseConfig(text: string, scratch: string): [string, string][] {
       const newline = entry.indexOf("\n");
       return newline < 0 ? [entry, "true"] : [entry.slice(0, newline), entry.slice(newline + 1)];
     });
+}
+
+/**
+ * Every setting git would read for this checkout, includes and worktree config
+ * too. An included file that says where or how to push is refused rather than
+ * merged: its conditions and order are git's to evaluate. `~` paths are not followed.
+ */
+function readConfig(
+  source: { gitDir: string; commonDir: string },
+  root: string,
+  scratch: string,
+): [string, string][] {
+  const common = path.join(source.commonDir, "config");
+  const worktree = path.join(source.gitDir, "config.worktree");
+  const files = [common];
+  const all: [string, string][] = [];
+  const own: [string, string][] = [];
+  for (let index = 0; index < files.length; index += 1) {
+    if (index > 20) throw refuseCheckout("its git config includes too many files");
+    const file = files[index]!;
+    const text = readContained(file, root);
+    if (text === null) continue;
+    const entries = parseConfig(text, scratch);
+    all.push(...entries);
+    if (file === common || file === worktree) {
+      own.push(...entries);
+      const enabled = entries.some(([key, value]) => key === "extensions.worktreeconfig" && !/^(?:false|no|off|0|)$/i.test(value));
+      if (file === common && enabled) files.push(worktree);
+    } else if (entries.some(([key]) => /^(?:remote|branch|url|push)\./.test(key))) {
+      throw refuseCheckout("an included config file sets where or how it pushes");
+    }
+    for (const [key, value] of entries) {
+      if (key === "include.path" || /^includeif\..+\.path$/.test(key)) files.push(path.resolve(path.dirname(file), value));
+    }
+  }
+  return all;
 }
 
 function formatConfig(entries: readonly [string, string][]): string {
@@ -169,6 +206,8 @@ export function createBrokerGitDir(options: {
   cwd: string;
   workspaceRoot: string;
   privateDir: string;
+  /** The subcommand and its arguments, `push` first. */
+  pushArgs: readonly string[];
 }): BrokerGitDir {
   const root = realpathSync(options.workspaceRoot);
   const source = findGitDir(options.cwd, root);
@@ -179,16 +218,28 @@ export function createBrokerGitDir(options: {
     const head = readContained(path.join(source.gitDir, "HEAD"), root)?.trim();
     if (!head || !(OID.test(head) || /^ref: refs\/\S+$/.test(head))) throw refuseCheckout("its HEAD is not readable");
 
-    const config = parseConfig(
-      readContained(path.join(source.commonDir, "config"), root) ?? "",
-      path.join(gitDir, "config"),
-    ).filter(([key]) => COPIED_CONFIG_KEY.test(key));
+    const checkoutConfig = readConfig(source, root, path.join(gitDir, "config"));
+    if (wantsSubmoduleRecursion(options.pushArgs, checkoutConfig)) {
+      throw new PublishBrokerRefusal(
+        "refusing a push that recurses into submodules: push the submodule itself, then push here with --no-recurse-submodules",
+      );
+    }
+    const config = checkoutConfig.filter(([key]) => COPIED_CONFIG_KEY.test(key));
     if (config.some(([key]) => key === "extensions.refstorage")) {
       throw refuseCheckout("it uses a ref storage format the broker cannot read");
     }
     writeFileSync(
       path.join(gitDir, "config"),
-      formatConfig([...config, ["core.bare", "true"], ["core.logallrefupdates", "true"]]),
+      formatConfig([
+        ...config,
+        ["core.bare", "true"],
+        ["core.logallrefupdates", "true"],
+        // Its chain file under `pack/` is text, and git echoes a line of it that does not parse.
+        ["core.multipackindex", "false"],
+        // The objects are the checkout's, and this directory does not see everything that keeps one alive.
+        ["gc.auto", "0"],
+        ["maintenance.auto", "false"],
+      ]),
     );
 
     const refs = readRefs(source.commonDir, root);
@@ -206,6 +257,9 @@ export function createBrokerGitDir(options: {
     const objects = [path.join(source.commonDir, "objects")];
     const alternates: string[] = [];
     for (let index = 0; index < objects.length && index <= 5; index += 1) {
+      if (existsSync(objects[index]!) && !isUnderRoot(realpathSync(objects[index]!), root)) {
+        throw refuseCheckout("its object store is outside the shared workspace");
+      }
       const target = path.join(gitDir, index === 0 ? "objects" : `alternate-${index}`);
       linkObjects(objects[index]!, target);
       if (index > 0) alternates.push(target);

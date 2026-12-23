@@ -17,6 +17,8 @@ import { spawnSync } from "node:child_process";
 import net from "node:net";
 import type { Readable, Writable } from "node:stream";
 
+import { splitGitGlobals } from "./github-publish-broker-policy.js";
+
 import {
   BROKER_REPO_PATTERN,
   ClientFrameKind,
@@ -154,15 +156,32 @@ export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env):
   return usable(value);
 }
 
-/** Record in the checkout what a push from the broker's copy of it changed. */
-function applyRepoChanges(changes: PublishBrokerRepoChanges): void {
-  const git = (...args: string[]) => spawnSync("git", args, { cwd: changes.cwd, stdio: "ignore", timeout: 10_000 });
+/** The broker finds the repository from `cwd` and `-C` alone, so an environment naming another would push the wrong one. */
+function environmentNamesAnotherRepository(argv: readonly string[], cwd: string): boolean {
+  const { GIT_DIR, GIT_COMMON_DIR, ...plain } = process.env;
+  if (!GIT_DIR && !GIT_COMMON_DIR) return false;
+  const chdir = splitGitGlobals(argv).directories.flatMap((directory) => ["-C", directory]);
+  const args = [...chdir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
+  const find = (env: NodeJS.ProcessEnv) => spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 }).stdout;
+  return find(process.env) !== find(plain);
+}
+
+/** Record in the checkout what a push from the broker's copy of it changed. Returns why it could not. */
+function applyRepoChanges(changes: PublishBrokerRepoChanges): string | undefined {
+  // These would point the writes at another repository or file than `cwd`'s.
+  const { GIT_DIR: _dir, GIT_COMMON_DIR: _common, GIT_CONFIG: _config, ...env } = process.env;
+  let failure: string | undefined;
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: changes.cwd, env, encoding: "utf8", timeout: 10_000 });
+    if (result.status !== 0) failure ??= result.error?.message ?? result.stderr.trim().split("\n")[0];
+  };
   for (const [ref, oid] of changes.refs) {
     if (oid === null) git("update-ref", "-d", ref);
     // The message is the one the force-push refusal tells authors to look for in the reflog.
     else git("update-ref", "-m", "update by push", ref, oid);
   }
   for (const [key, value] of changes.config) git("config", key, value);
+  return failure;
 }
 
 export interface PublishBrokerClientOptions {
@@ -192,6 +211,13 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
+
+  if (options.tool === "git" && environmentNamesAnotherRepository(options.argv, options.cwd)) {
+    stderr.write(
+      "paperclip-github-broker: refusing a push: GIT_DIR or GIT_COMMON_DIR names a different repository from this directory; unset it and run from the repository to publish\n",
+    );
+    return Promise.resolve(64);
+  }
 
   return new Promise<number>((resolve, reject) => {
     const socket = (options.connect ?? ((p: string) => net.connect(p)))(options.socketPath);
@@ -256,7 +282,10 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
             try {
               const parsed = JSON.parse(frame.payload.toString("utf8")) as PublishBrokerExit;
               exitCode = typeof parsed.code === "number" ? parsed.code : 1;
-              if (parsed.changes) applyRepoChanges(parsed.changes);
+              const failure = parsed.changes && applyRepoChanges(parsed.changes);
+              if (failure !== undefined) {
+                stderr.write(`paperclip-github-broker: warning: could not record this push in the checkout: ${failure}\n`);
+              }
             } catch {
               exitCode = 1;
             }

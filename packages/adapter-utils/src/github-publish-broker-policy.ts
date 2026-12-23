@@ -117,6 +117,29 @@ export function gitConfigAssignments(argv: readonly string[]): GitConfigAssignme
   return splitGitGlobals(argv).assignments;
 }
 
+/**
+ * Whether git would recurse into submodules for this push. The broker's bare
+ * git directory silently skips that, so such a push is refused, not half done.
+ */
+export function wantsSubmoduleRecursion(
+  args: readonly string[],
+  config: readonly (readonly [string, string])[],
+): boolean {
+  const off = /^(?:no|false|off|0|)$/i;
+  let mode = "no";
+  for (const [key, value] of config) {
+    if (key === "push.recursesubmodules") mode = value;
+    else if (key === "submodule.recurse" && !off.test(value)) mode = "on-demand";
+  }
+  for (let index = 0; index < args.length && args[index] !== "--"; index += 1) {
+    const [name, value] = args[index]!.split("=", 2) as [string, string?];
+    // git accepts any unambiguous prefix of a long option.
+    if (name.length >= "--recu".length && "--recurse-submodules".startsWith(name)) mode = value ?? args[++index] ?? "";
+    else if (name.length >= "--no-recu".length && "--no-recurse-submodules".startsWith(name)) mode = "no";
+  }
+  return !off.test(mode);
+}
+
 /** The only other global options a brokered push may carry. */
 const ADMITTED_GIT_GLOBALS = new Set(["--no-pager", "-P"]);
 

@@ -125,7 +125,6 @@ export const BROKER_PRIVATE_DIR = "/var/lib/paperclip-github-broker";
  */
 const INHERITED_ENV_NAMES = [
   "PATH",
-  "HOME",
   "LANG",
   "LC_ALL",
   "TZ",
@@ -217,11 +216,15 @@ export function prepareBrokeredInvocation(options: {
   /** Overridden in tests. Production is {@link BROKER_PRIVATE_DIR}. */
   privateDir?: string;
 }): PreparedInvocation {
-  const realpath = options.realpath ?? realpathSync;
+  // `.native` follows a link before the `..` after it, as git does; the plain one tidies the text first.
+  const realpath = options.realpath ?? realpathSync.native;
   let cwd = resolveBrokerCwd(options.request.cwd, options.workspaceRoot, realpath);
   const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
-  if (git && git.directories.length > 0) {
-    cwd = resolveBrokerCwd(path.resolve(cwd, ...git.directories), options.workspaceRoot, realpath);
+  // One `-C` at a time, from the real directory the last one reached.
+  for (const directory of git?.directories ?? []) {
+    if (!directory) continue;
+    const next = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
+    cwd = resolveBrokerCwd(next, options.workspaceRoot, realpath);
   }
   // Before admission and before injection, because this rule is about the
   // CALLER's argv: the broker's own `credential.helper` assignment names a
@@ -234,7 +237,9 @@ export function prepareBrokeredInvocation(options: {
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 
-  const extraEnv: Record<string, string> = {};
+  // The image's HOME is on the shared volume, so a global git config there is agent-written.
+  const privateDir = options.privateDir ?? BROKER_PRIVATE_DIR;
+  const extraEnv: Record<string, string> = { HOME: privateDir };
   let cleanup = (): void => {};
   let changes: PreparedInvocation["changes"];
   let childCwd = cwd;
@@ -243,7 +248,8 @@ export function prepareBrokeredInvocation(options: {
     const repo = createBrokerGitDir({
       cwd,
       workspaceRoot: options.workspaceRoot,
-      privateDir: options.privateDir ?? BROKER_PRIVATE_DIR,
+      privateDir,
+      pushArgs: git.rest,
     });
     childCwd = repo.gitDir;
     extraEnv.GIT_DIR = repo.gitDir;
@@ -264,7 +270,6 @@ export function prepareBrokeredInvocation(options: {
     // the agent can write — and a 0700 directory inside a writable parent can
     // be renamed away and replaced. See the constant for why that would undo
     // the pairing above outright.
-    const privateDir = options.privateDir ?? BROKER_PRIVATE_DIR;
     const makeTempDir =
       options.makeTempDir ??
       (() => {
@@ -680,6 +685,12 @@ function startChild(
       changes = prepared.changes?.();
     } catch {
       // The push already has its outcome; only the checkout's bookkeeping is lost.
+      socket.write(
+        encodeFrame(
+          ServerFrameKind.STDERR,
+          "paperclip-github-broker: warning: could not record this push in the checkout; its tracking refs and upstream may be stale\n",
+        ),
+      );
     }
     prepared.cleanup();
     sendExit(code ?? (signal ? 128 + (signal === "SIGINT" ? 2 : 15) : 1), "exit", undefined, changes);
