@@ -2090,7 +2090,7 @@ describeEmbeddedPostgres("pipelineService", () => {
     await db.update(issues).set({ status: before, cancelledAt: cancelledBefore }).where(eq(issues.id, issueId));
 
     const startedAt = Date.now();
-    await svc.retryStageAutomation({
+    const retry = await svc.retryStageAutomation({
       companyId: company.id,
       caseId: created.case.id,
       scope: "current_stage",
@@ -2107,6 +2107,73 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(issue!.status).toBe("cancelled");
     if (cancelledBefore) expect(issue!.cancelledAt).toEqual(cancelledBefore);
     else expect(issue!.cancelledAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
+    const cancelledNow = cancelledBefore ? [] : [issueId];
+    expect(retry.retired.issueIds).toEqual(cancelledNow);
+    const [event] = await db.select().from(pipelineCaseEvents).where(and(
+      eq(pipelineCaseEvents.caseId, created.case.id),
+      eq(pipelineCaseEvents.type, "automation_effects_retired"),
+    ));
+    expect(event!.payload).toMatchObject({ cancelledIssueIds: cancelledNow });
+  });
+
+  it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Retry previous stage");
+    const onEnter = { type: "run_routine", routineId: routine.id };
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "retry-previous-report",
+      name: "Retry previous stage",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "drafting", name: "Drafting", kind: "working", config: { onEnter } },
+        { key: "review", name: "Review", kind: "working", config: { onEnter } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "retry-previous-report",
+      title: "Retry previous stage",
+      actor: userActor,
+    });
+    const drafting = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "drafting",
+      expectedVersion: created.case.version,
+      actor: userActor,
+    });
+    const review = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "review",
+      expectedVersion: drafting.case.version,
+      actor: userActor,
+    });
+    const reviewIssueId = review.automationExecution.status === "succeeded"
+      ? review.automationExecution.execution.executionIssueId!
+      : "";
+
+    const retry = await svc.retryStageAutomation({
+      companyId: company.id,
+      caseId: created.case.id,
+      scope: "previous_stage",
+      targetStageId: drafting.case.stageId,
+      expectedVersion: review.case.version,
+      cleanup: {
+        retireDirectChildren: false,
+        retireDescendants: false,
+        cancelLinkedAutomationIssues: true,
+      },
+      actor: userActor,
+    });
+
+    // drafting's issue was already cancelled by the earlier stage exit.
+    expect(retry.retired.issueIds).toEqual([reviewIssueId]);
   });
 
   it("retires an exited stage generation, cancels its wakes, and interrupts its running owner", async () => {

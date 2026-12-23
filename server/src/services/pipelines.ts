@@ -3254,6 +3254,7 @@ export function pipelineService(
       ...cancelledIssue,
       status: "cancelled",
     });
+    return cancelledIssue.id;
   }
 
   async function retireStageAutomationForExitedStage(
@@ -3284,8 +3285,9 @@ export function pipelineService(
         eq(pipelineAutomationExecutions.stageId, input.stageId),
         eq(pipelineAutomationExecutions.stageGeneration, input.stageGeneration),
       ));
+    const cancelledIssueIds: string[] = [];
     for (const { linkId } of stageAutomationLinks) {
-      await retireStageAutomationLink(tx, {
+      const cancelledIssueId = await retireStageAutomationLink(tx, {
         companyId: input.companyId,
         linkId,
         caseTitle: input.caseTitle,
@@ -3293,7 +3295,9 @@ export function pipelineService(
         stageName: input.stageName,
         runningRunIdsToCancel: input.runningRunIdsToCancel,
       });
+      if (cancelledIssueId) cancelledIssueIds.push(cancelledIssueId);
     }
+    return cancelledIssueIds;
   }
 
   async function validateStageTargets(companyId: string, pipelineId: string, kind: PipelineStageKind | string, config: PipelineStageConfig) {
@@ -5466,8 +5470,9 @@ export function pipelineService(
           ? effects.linkedAutomationIssueIds
           : [];
         const exitsCurrentStage = input.scope === "previous_stage" && detail.case.stageId !== plan.targetStageRow.id;
+        const cancelledIssueIds: string[] = [];
         if (exitsCurrentStage) {
-          await retireStageAutomationForExitedStage(tx, {
+          const exitedIssueIds = await retireStageAutomationForExitedStage(tx, {
             companyId: input.companyId,
             caseId: detail.case.id,
             caseTitle: detail.case.title,
@@ -5477,6 +5482,7 @@ export function pipelineService(
             stageName: detail.stage.name,
             runningRunIdsToCancel,
           });
+          cancelledIssueIds.push(...exitedIssueIds);
         }
         // Generic retry cleanup predates coalesced stage automation. On a
         // previous-stage retry it would cancel every linked issue, including a
@@ -5494,7 +5500,7 @@ export function pipelineService(
               isNull(pipelineCaseIssueLinks.retiredAt),
             ));
           for (const { linkId } of previousAttemptLinks) {
-            await retireStageAutomationLink(tx, {
+            const cancelledIssueId = await retireStageAutomationLink(tx, {
               companyId: input.companyId,
               linkId,
               caseTitle: detail.case.title,
@@ -5502,6 +5508,7 @@ export function pipelineService(
               stageName: plan.targetStageRow.name,
               runningRunIdsToCancel,
             });
+            if (cancelledIssueId) cancelledIssueIds.push(cancelledIssueId);
           }
         }
         if (!exitsCurrentStage && issueIdsToCancel.length > 0) {
@@ -5522,6 +5529,7 @@ export function pipelineService(
               status: issues.status,
             });
           for (const issue of cancelledIssues) {
+            cancelledIssueIds.push(issue.id);
             await finalizeSummarySlotsForTerminalIssue(tx, {
               ...issue,
               status: "cancelled",
@@ -5549,7 +5557,7 @@ export function pipelineService(
           payload: {
             retryAttemptId: ledger.id,
             retiredCaseIds: uniqueRetireCaseIds,
-            cancelledIssueIds: issueIdsToCancel,
+            cancelledIssueIds,
           },
         });
         let updatedCase = detail.case;
@@ -5609,7 +5617,7 @@ export function pipelineService(
           ledger,
           retired: {
             caseIds: uniqueRetireCaseIds,
-            issueIds: issueIdsToCancel,
+            issueIds: cancelledIssueIds,
           },
         };
       });
