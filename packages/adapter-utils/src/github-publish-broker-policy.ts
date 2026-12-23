@@ -309,6 +309,58 @@ export function admitGhInvocation(argv: readonly string[]): void {
       );
     }
   }
+  refuseGhFilePatterns(argv);
+}
+
+/**
+ * The commands whose file arguments `gh` expands itself, so {@link admitCallerFilePaths} cannot see
+ * what a pattern names. `short` and `long` are the flags that take the next token; a flag missing here
+ * only gets its value checked too. Values are skipped only when the command comes first: with flags
+ * ahead of it, `gh` can give the next token to a different flag than this walk would.
+ */
+const GH_PATTERN_COMMANDS = [
+  { noun: "gist", verbs: ["create", "new"], short: "Rdf", long: ["--repo", "--desc", "--filename"] },
+  {
+    noun: "release",
+    verbs: ["create", "new", "upload"],
+    short: "RtnF",
+    long: ["--repo", "--title", "--notes", "--notes-file", "--target", "--discussion-category", "--notes-start-tag"],
+  },
+];
+
+function refuseGhFilePatterns(argv: readonly string[]): void {
+  for (const { noun, verbs, short, long } of GH_PATTERN_COMMANDS) {
+    const at = argv.indexOf(noun);
+    if (at < 0 || !argv.slice(at + 1).some((token) => verbs.includes(token))) continue;
+    const commandFirst = argv[0] === noun && verbs.includes(argv[1]!);
+    let flagsEnded = false;
+    for (let index = 0; index < argv.length; index += 1) {
+      const token = argv[index]!;
+      if (!flagsEnded && token.length > 1 && token.startsWith("-")) {
+        if (token === "--") flagsEnded = true;
+        // In a cluster like `-pt`, only a value flag in last place takes the next token.
+        else if (
+          commandFirst &&
+          (long.includes(token) ||
+            (!token.startsWith("--") &&
+              !token.includes("=") &&
+              [...token.slice(1)].findIndex((letter) => short.includes(letter)) === token.length - 2))
+        ) {
+          index += 1;
+        }
+        continue;
+      }
+      // `gh release` takes `path#label` literally.
+      if (noun === "release" && token.includes("#")) continue;
+      if (/[*?[\\]/.test(token)) {
+        throw new PublishBrokerRefusal(
+          `refusing \`${token}\`: \`gh ${noun}\` expands \`*\`, \`?\`, \`[\` and \`\\\` in file names itself, ` +
+            "after the broker has checked them. Name each file literally, and if this is a title or note, " +
+            `start the command with \`gh ${noun}\` and its subcommand.`,
+        );
+      }
+    }
+  }
 }
 
 /**
