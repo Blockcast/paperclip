@@ -3427,10 +3427,10 @@ export function isGitHubCredentialSecretVolume(mountPath: string): boolean {
  * That is what keeps the tested door parity true: the broker has no notion of
  * its own about what a push may contain (PEN-3183 §8).
  *
- * `umask 0002` because the repository belongs to uid 1000 and a push writes
- * remote-tracking refs into it. The broker shares gid 1000 so those writes land
+ * `umask 0002` because the repository belongs to uid 1000 and a lazy fetch in a
+ * partial clone writes packs into it. The broker shares gid 1000 so those land
  * group-writable rather than leaving files the agent cannot subsequently
- * update.
+ * update. Refs and upstream settings are recorded by the agent-side client.
  */
 function buildGitHubPublishBrokerSidecar(opts: {
   image: string;

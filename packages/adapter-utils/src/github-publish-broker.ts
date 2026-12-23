@@ -12,9 +12,10 @@
 // container boundary rather than behind a file mode, so "call /usr/bin/git
 // directly" stops being a publish path and becomes an authentication failure.
 //
-// It is NOT a sandbox. The broker runs git and gh against a repository that
-// belongs to the agent, so the agent chooses some of the input this process
-// reads. {@link admitInvocation} closes the enumerated routes from that input
+// It is NOT a sandbox. The broker publishes data that belongs to the agent,
+// so the agent chooses some of the input this process reads. git runs in a
+// directory the broker builds (`github-publish-broker-repo.ts`);
+// {@link admitInvocation} closes the enumerated routes from that input
 // back to the credential; the residual is recorded in §7.3 of the decision
 // document rather than papered over. Do not describe this as tamper-resistant
 // (§8 prohibits exactly that).
@@ -45,10 +46,11 @@ import {
 import {
   admitCallerFilePaths,
   admitInvocation,
-  brokerGitConfigForCwd,
   PublishBrokerRefusal,
   resolveBrokerCwd,
+  splitGitGlobals,
 } from "./github-publish-broker-policy.js";
+import { createBrokerGitDir } from "./github-publish-broker-repo.js";
 import {
   ClientFrameKind,
   createFrameReader,
@@ -56,6 +58,7 @@ import {
   parsePublishBrokerRequest,
   ServerFrameKind,
   type BrokeredTool,
+  type PublishBrokerRepoChanges,
   type PublishBrokerRequest,
 } from "./github-publish-broker-protocol.js";
 
@@ -175,6 +178,8 @@ export function brokerChildEnv(
   // the agent would see a hung command rather than a refusal.
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_ASKPASS = "";
+  // Outranks any `protocol.*` config, wherever that config came from.
+  env.GIT_ALLOW_PROTOCOL = "https";
   env[BROKER_ROLE_ENV] = BROKER_ROLE_SERVER;
   // Deliberately cleared, not forwarded: a child that re-read this would dial
   // the broker from inside the broker.
@@ -186,7 +191,10 @@ interface PreparedInvocation {
   command: string;
   argv: string[];
   cwd: string;
+  /** The checkout the request named. For git, `cwd` is the broker's copy instead. */
+  workCwd: string;
   env: NodeJS.ProcessEnv;
+  changes?: () => PublishBrokerRepoChanges;
   cleanup: () => void;
 }
 
@@ -210,11 +218,16 @@ export function prepareBrokeredInvocation(options: {
   privateDir?: string;
 }): PreparedInvocation {
   const realpath = options.realpath ?? realpathSync;
-  const cwd = resolveBrokerCwd(options.request.cwd, options.workspaceRoot, realpath);
+  let cwd = resolveBrokerCwd(options.request.cwd, options.workspaceRoot, realpath);
+  const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
+  if (git && git.directories.length > 0) {
+    cwd = resolveBrokerCwd(path.resolve(cwd, ...git.directories), options.workspaceRoot, realpath);
+  }
   // Before admission and before injection, because this rule is about the
   // CALLER's argv: the broker's own `credential.helper` assignment names a
   // real path in the image, outside every allowed root, and is not input.
-  admitCallerFilePaths(options.request.argv, {
+  // For git, only what follows the global options: the wrapper's own `-c` names a helper in the image.
+  admitCallerFilePaths(git ? git.rest : options.request.argv, {
     allowedRoots: options.allowedFileRoots ?? [options.workspaceRoot, SHARED_TMP_DIR],
     cwd,
     realpath,
@@ -223,10 +236,20 @@ export function prepareBrokeredInvocation(options: {
 
   const extraEnv: Record<string, string> = {};
   let cleanup = (): void => {};
+  let changes: PreparedInvocation["changes"];
+  let childCwd = cwd;
 
-  let argv = admitted;
-  if (options.request.tool === "git") {
-    argv = [...brokerGitConfigForCwd(cwd).flatMap((assignment) => ["-c", assignment]), ...admitted];
+  if (git) {
+    const repo = createBrokerGitDir({
+      cwd,
+      workspaceRoot: options.workspaceRoot,
+      privateDir: options.privateDir ?? BROKER_PRIVATE_DIR,
+    });
+    childCwd = repo.gitDir;
+    extraEnv.GIT_DIR = repo.gitDir;
+    extraEnv.GIT_NO_REPLACE_OBJECTS = "1";
+    changes = () => ({ ...repo.changes(), cwd });
+    cleanup = repo.cleanup;
   }
   if (options.request.tool === "gh") {
     // A fresh, empty config directory per invocation. `gh` reads aliases,
@@ -261,9 +284,11 @@ export function prepareBrokeredInvocation(options: {
     // image's own wrapper directory here — so there is no argument the agent
     // can supply that selects which binary the credential-holding process runs.
     command: path.join(options.wrapperDir, options.request.tool),
-    argv,
-    cwd,
+    argv: admitted,
+    cwd: childCwd,
+    workCwd: cwd,
     env: brokerChildEnv(options.env, extraEnv),
+    changes,
     cleanup,
   };
 }
@@ -456,6 +481,13 @@ export function createPublishBrokerServer(options: PublishBrokerServerOptions): 
   });
 }
 
+type SendExit = (
+  code: number,
+  outcome?: PublishBrokerOutcome,
+  detail?: string,
+  changes?: PublishBrokerRepoChanges,
+) => void;
+
 function handleConnection(ctx: {
   socket: net.Socket;
   env: NodeJS.ProcessEnv;
@@ -475,7 +507,7 @@ function handleConnection(ctx: {
   // path off this process that reports a result without being counted.
   // `child.on("error")` and `child.on("close")` both funnel through here, which
   // is what makes (c) and spawn failure one place rather than two.
-  const sendExit = (code: number, outcome: PublishBrokerOutcome = "exit", detail?: string) => {
+  const sendExit: SendExit = (code, outcome = "exit", detail, changes) => {
     if (finished) return;
     finished = true;
     // ⚠ The EXIT frame goes FIRST, and the log is wrapped. Both halves matter,
@@ -499,7 +531,7 @@ function handleConnection(ctx: {
     // not be downstream of the log even if the guard below is ever removed.
     // The log reaching Loki after the socket closed costs nothing — the
     // partition counts lines, not their arrival order.
-    socket.end(encodeFrame(ServerFrameKind.EXIT, JSON.stringify({ code })));
+    socket.end(encodeFrame(ServerFrameKind.EXIT, JSON.stringify({ code, changes })));
     try {
       ctx.log(formatBrokerOutcomeLine({ outcome, tool: request?.tool ?? null, code, detail }));
     } catch {
@@ -589,7 +621,7 @@ function startChild(
   },
   request: PublishBrokerRequest,
   socket: net.Socket,
-  sendExit: (code: number, outcome?: PublishBrokerOutcome, detail?: string) => void,
+  sendExit: SendExit,
 ): ReturnType<typeof spawn> {
   const prepared = prepareBrokeredInvocation({
     request,
@@ -624,7 +656,7 @@ function startChild(
   //
   // Logging after the spawn returns makes both paths balance. Found by review
   // on #3409.
-  ctx.log(`paperclip-github-broker: ${request.tool} in ${prepared.cwd}`);
+  ctx.log(`paperclip-github-broker: ${request.tool} in ${prepared.workCwd}`);
 
   child.stdout?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDOUT, data)));
   child.stderr?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDERR, data)));
@@ -643,8 +675,14 @@ function startChild(
     sendExit(1, "spawn-failed", error.code ?? error.message);
   });
   child.on("close", (code, signal) => {
+    let changes: PublishBrokerRepoChanges | undefined;
+    try {
+      changes = prepared.changes?.();
+    } catch {
+      // The push already has its outcome; only the checkout's bookkeeping is lost.
+    }
     prepared.cleanup();
-    sendExit(code ?? (signal ? 128 + (signal === "SIGINT" ? 2 : 15) : 1));
+    sendExit(code ?? (signal ? 128 + (signal === "SIGINT" ? 2 : 15) : 1), "exit", undefined, changes);
   });
   return child;
 }

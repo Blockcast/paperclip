@@ -10,13 +10,12 @@ import {
   admitGitPush,
   admitMcpInvocation,
   BROKER_INJECTED_GIT_CONFIG,
-  brokerGitConfigForCwd,
   filePathCandidates,
   admitInvocation,
   gitConfigAssignments,
   PublishBrokerRefusal,
   resolveBrokerCwd,
-  stripGitConfigAssignments,
+  splitGitGlobals,
   WRAPPER_CREDENTIAL_CONFIG_ASSIGNMENTS,
 } from "./github-publish-broker-policy.js";
 import { buildGitArgv } from "./github-git-egress-runtime.js";
@@ -104,11 +103,6 @@ describe("git admission", () => {
     expect(BROKER_INJECTED_GIT_CONFIG).toContain("protocol.https.allow=always");
   });
 
-  it("scopes safe.directory to the one repository being published", () => {
-    expect(brokerGitConfigForCwd("/paperclip/work/repo")).toEqual(["safe.directory=/paperclip/work/repo"]);
-    expect(brokerGitConfigForCwd("/x").join()).not.toContain("*");
-  });
-
   it("keeps the wrapper's flag set and the broker's in step", () => {
     // PEN-4541 pins the `git` wrapper's `-c` flags as an exact set. This is now
     // the SECOND place those two assignments appear, so they are read back off
@@ -131,7 +125,12 @@ describe("git admission", () => {
     // subcommand, not a global option, and reading it as one would let a
     // refusal fire on a legitimate `git push --force -c` style argument.
     expect(gitConfigAssignments(["push", "-c", "a=b"])).toEqual([]);
-    expect(stripGitConfigAssignments(["-c", "a=b", "-C", "/dir", "push", "x"])).toEqual(["-C", "/dir", "push", "x"]);
+    expect(splitGitGlobals(["-C", "/dir", "-c", "a=b", "--no-pager", "push", "x"])).toMatchObject({
+      assignments: [{ assignment: "a=b" }],
+      directories: ["/dir"],
+      others: ["--no-pager"],
+      rest: ["push", "x"],
+    });
   });
 });
 
