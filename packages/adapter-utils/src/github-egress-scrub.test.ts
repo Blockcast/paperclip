@@ -3191,6 +3191,7 @@ describe("BLO-65031: AngularJS path bindings", () => {
     ["an opaque token", attr("ng-model", SYNTHETIC_OPAQUE_VALUE)],
     ["an opaque token as a segment", attr("ng-model", path("scope", SYNTHETIC_OPAQUE_VALUE))],
     ["no dot", attr("ng-model", "secondaryParentCachegroupId")],
+    ["a bare trailing dot", attr("ng-model", "secondaryParentCachegroupId.")],
     ["a capitalised first segment", attr("ng-model", path("DeliveryService", "rangeRequestHandling"))],
     ["three digit runs", attr("ng-model", path("auth2", "oauth2Config", "ipv6Endpoint"))],
     ["an acronym run over five", attr("ng-model", path("deliveryService", "geoRedirectABCDEFGH"))],
