@@ -1146,7 +1146,10 @@ describe("realizeExecutionWorkspace", () => {
       },
     } as unknown as WorkspaceOperationRecorder;
 
-    const onBaseShaChanged = vi.fn(async () => undefined);
+    let metadata: Record<string, unknown> | null = null;
+    const onBaseShaChanged = vi.fn(async (baseRefSnapshot: { resolvedSha: string }) => {
+      metadata = { baseRefSnapshot };
+    });
 
     const ensure = (failure: { recorder: WorkspaceOperationRecorder | null; provisionCommand: string | null }) =>
       ensurePersistedExecutionWorkspaceAvailable({
@@ -1169,6 +1172,7 @@ describe("realizeExecutionWorkspace", () => {
           repoUrl: null,
           baseRef: "HEAD",
           branchName: workspace.branchName,
+          metadata,
           config: { provisionCommand: failure.provisionCommand },
         },
         issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
@@ -1269,7 +1273,10 @@ describe("realizeExecutionWorkspace", () => {
     const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
     const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
     const advanced = await advanceRemoteMaster(sourceRepo, remotePath, "advanced.txt");
-    const onBaseShaChanged = vi.fn(async () => undefined);
+    let recordedSha = workspace.baseRefSha;
+    const onBaseShaChanged = vi.fn(async (snapshot: { resolvedSha: string }) => {
+      recordedSha = snapshot.resolvedSha;
+    });
     const restore = () => ensurePersistedExecutionWorkspaceAvailable({
       base: {
         baseCwd: repoRoot,
@@ -1290,17 +1297,23 @@ describe("realizeExecutionWorkspace", () => {
         repoUrl: null,
         baseRef: "origin/master",
         branchName: workspace.branchName,
-        metadata: { baseRefSnapshot: { baseRef: "origin/master", resolvedSha: workspace.baseRefSha } },
+        metadata: { baseRefSnapshot: { baseRef: "origin/master", resolvedSha: recordedSha } },
       },
       issue: { id: "issue-1", identifier: "PAP-447", title: "Add Worktree Support" },
       agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       onBaseShaChanged,
     });
 
-    // A failed store leaves the worktree unreset, so the retry records it.
+    // A failed reset records nothing.
+    const indexLock = path.resolve(workspace.cwd, await readGit(workspace.cwd, ["rev-parse", "--git-path", "index.lock"]));
+    await fs.writeFile(indexLock, "");
+    await expect(restore()).rejects.toThrow("index.lock");
+    expect(onBaseShaChanged).not.toHaveBeenCalled();
+    await fs.rm(indexLock);
+
+    // A failed store after the reset is retried by the next restore.
     onBaseShaChanged.mockRejectedValueOnce(new Error("store failed"));
     await expect(restore()).rejects.toThrow("store failed");
-    expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(workspace.baseRefSha);
 
     await restore();
 

@@ -506,6 +506,7 @@ describe.sequential("execution workspace routes", () => {
       recordOperation: async ({ run }: { run: () => Promise<object> }) => ({ id: "operation-1", ...(await run()) }),
     });
     mockEnsureWorkspace.mockImplementation(async ({ onBaseShaChanged }) => {
+      await onBaseShaChanged({ ...snapshot, resolvedSha: "b".repeat(40) });
       await onBaseShaChanged(snapshot);
       return { cwd: "/tmp/workspace-1" };
     });
@@ -524,7 +525,7 @@ describe.sequential("execution workspace routes", () => {
       action: "execution_workspace.updated",
       details: {
         changedKeys: ["metadata.baseRefSnapshot"],
-        previousResolvedSha: "0".repeat(40),
+        previousResolvedSha: "b".repeat(40),
         resolvedSha: snapshot.resolvedSha,
       },
     }));

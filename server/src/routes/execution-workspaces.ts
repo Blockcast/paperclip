@@ -316,6 +316,10 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     let stdout = "";
     let stderr = "";
 
+    // A restore can record more than once, so each activity entry names the SHA stored before it.
+    let recordedBaseRefSha = (existing.metadata as { baseRefSnapshot?: { resolvedSha?: string } } | null)
+      ?.baseRefSnapshot?.resolvedSha ?? null;
+
     const operation = await recorder.recordOperation({
       phase: action === "stop" ? "workspace_teardown" : "workspace_provision",
       command: workspaceCommand?.command ?? `workspace command ${action}`,
@@ -376,9 +380,8 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             strategyBaseRef: projectPolicy?.workspaceStrategy?.baseRef ?? null,
             onBaseShaChanged: async (snapshot) => {
               await svc.recordBaseRefSnapshot(existing.id, snapshot);
-              const recorded = (existing.metadata as Record<string, unknown> | null)?.baseRefSnapshot as
-                | { resolvedSha?: string }
-                | undefined;
+              const previousResolvedSha = recordedBaseRefSha;
+              recordedBaseRefSha = snapshot.resolvedSha;
               await logActivity(db, {
                 companyId: existing.companyId,
                 actorType: actor.actorType,
@@ -391,7 +394,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
                 entityId: existing.id,
                 details: {
                   changedKeys: ["metadata.baseRefSnapshot"],
-                  previousResolvedSha: recorded?.resolvedSha ?? null,
+                  previousResolvedSha,
                   resolvedSha: snapshot.resolvedSha,
                 },
               });
