@@ -676,6 +676,7 @@ export async function prepareSandboxManagedRuntime(input: {
         let importedRef: string | null = null;
         let importedHead: string | null = null;
         let remoteWorkspaceStatus = "dirty";
+        let historyError: unknown;
         try {
           if (gitSnapshot) {
             await emitRuntimeStatus(input.onRuntimeProgress, "export", "Exporting git changes from sandbox");
@@ -683,6 +684,8 @@ export async function prepareSandboxManagedRuntime(input: {
             const remoteGitBundle = path.posix.join(runtimeRootDir, "git-delta.bundle");
             const remoteWorkspaceStatusPath = path.posix.join(runtimeRootDir, "workspace-status.txt");
             const exportRef = createRemoteGitExportRef("sandbox");
+            const hostHasBase = await runLocalGit(input.workspaceLocalDir, ["cat-file", "-e", `${gitSnapshot.headCommit}^{commit}`])
+              .then(() => true, () => false);
             await input.client.run(
               `sh -c ${shellQuote(buildRemoteGitDeltaBundleScript({
                 remoteDir: workspaceRemoteDir,
@@ -690,6 +693,7 @@ export async function prepareSandboxManagedRuntime(input: {
                 exportRef,
                 bundlePath: remoteGitBundle,
                 statusPath: remoteWorkspaceStatusPath,
+                includeBase: !hostHasBase,
               }))}`,
               { timeoutMs: input.spec.timeoutMs },
             );
@@ -725,11 +729,14 @@ export async function prepareSandboxManagedRuntime(input: {
                 const listing = toBuffer(await input.client.readFile(listPath)).toString("utf8");
                 await input.client.remove(listPath).catch(() => undefined);
                 // If the host lost the base, fetch it even if the sandbox has since unshallowed past it.
-                const hostHasBase = await runLocalGit(input.workspaceLocalDir, ["cat-file", "-e", `${gitSnapshot.headCommit}^{commit}`])
-                  .then(() => true, () => false);
+                // Checked before the bundle fetch, which can leave the base behind without its parents.
                 // Base first: the one-at-a-time fallback has a deadline and must reach it.
                 return hostHasBase ? listing : `${gitSnapshot.headCommit}\n${listing}`;
               },
+            }).catch((error: unknown) => {
+              // The sandbox may be gone after this, so bring the files back before reporting it.
+              historyError = error;
+              return null;
             });
           }
 
@@ -772,6 +779,7 @@ export async function prepareSandboxManagedRuntime(input: {
                   await integrateImportedGitHead({
                     localDir: input.workspaceLocalDir,
                     importedHead: gitHeadToIntegrate,
+                    baseCommit: gitSnapshot?.headCommit,
                   });
                 }
               : undefined,
@@ -795,6 +803,7 @@ export async function prepareSandboxManagedRuntime(input: {
               readFile: async (remotePath) => toBuffer(await input.client.readFile(remotePath)),
             });
           }
+          if (historyError) throw historyError;
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           if (importedRef) {

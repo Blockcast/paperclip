@@ -1,0 +1,190 @@
+import { execFile as execFileCallback } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
+import { prepareSandboxManagedRuntime } from "./sandbox-managed-runtime.js";
+
+const execFile = promisify(execFileCallback);
+
+describe.skipIf(process.platform === "win32")("workspace restore when the host lost the base commit (BLO-64883)", () => {
+  const originalPath = process.env.PATH;
+  let root = "";
+  let local = "";
+
+  const git = async (cwd: string, ...args: string[]) =>
+    (await execFile("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args])).stdout.trim();
+  const write = (dir: string, name: string, body: string) => writeFile(path.join(dir, name), body, "utf8");
+  const read = (name: string) => readFile(path.join(local, name), "utf8");
+  const commit = async (cwd: string, name: string, body: string) => {
+    await write(cwd, name, body);
+    await git(cwd, "add", name);
+    await git(cwd, "commit", "-m", `${name} ${body.trim()}`);
+  };
+  const prune = async () => {
+    await git(local, "reflog", "expire", "--expire=now", "--all");
+    await git(local, "gc", "--prune=now", "--quiet");
+  };
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "restore-lost-base-"));
+    local = path.join(root, "local");
+    await mkdir(local);
+    await git(local, "init", "-b", "main");
+    // The restore runs git without `-c`, and merge commits need an identity.
+    await git(local, "config", "user.name", "t");
+    await git(local, "config", "user.email", "t@t");
+    await commit(local, "host.txt", "v0\n");
+    await commit(local, "host.txt", "v1\n");
+  });
+
+  afterEach(async () => {
+    process.env.PATH = originalPath;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("SSH: a run with no commits leaves an amended host HEAD alone and applies the file edits", async () => {
+    const { prepared } = await prepareSsh();
+
+    await write(prepared.workspaceRemoteDir, "run.txt", "from run\n");
+    await write(local, "host.txt", "v2\n");
+    await git(local, "commit", "-a", "--amend", "-m", "amended");
+    const hostHead = await git(local, "rev-parse", "HEAD");
+
+    await prepared.restoreWorkspace();
+
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+    expect(await read("host.txt")).toBe("v2\n");
+    expect(await read("run.txt")).toBe("from run\n");
+  }, 60_000);
+
+  const prepareSsh = async () => {
+    // A fake `ssh` that runs the remote command locally; no sshd needed.
+    await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
+    await chmod(path.join(root, "ssh"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const remoteCwd = path.join(root, "remote");
+    const prepared = await prepareRemoteManagedRuntime({
+      spec: {
+        host: "example.invalid",
+        port: 22,
+        username: "u",
+        remoteCwd,
+        remoteWorkspacePath: remoteCwd,
+        privateKey: null,
+        knownHosts: null,
+        strictHostKeyChecking: false,
+      },
+      runId: "run-1",
+      adapterKey: "test-adapter",
+      workspaceLocalDir: local,
+    });
+    return { prepared, remote: prepared.workspaceRemoteDir };
+  };
+
+  const prepareSandbox = async () => {
+    const remote = path.join(root, "remote");
+    const prepared = await prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: remote,
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client: {
+        makeDir: async (p) => void (await mkdir(p, { recursive: true })),
+        writeFile: async (p, bytes) => writeFile(p, Buffer.from(bytes)),
+        readFile: async (p) => await readFile(p),
+        listFiles: async () => [],
+        remove: async (p) => rm(p, { recursive: true, force: true }),
+        run: async (command) => void (await execFile("sh", ["-c", command])),
+      },
+      workspaceLocalDir: local,
+    });
+    return { prepared, remote };
+  };
+
+  it("sandbox: brings back run commits and edits after the host amended and pruned the base commit", async () => {
+    const { prepared, remote } = await prepareSandbox();
+    const base = await git(local, "rev-parse", "HEAD");
+    await commit(remote, "run.txt", "from run\n");
+    await git(local, "commit", "--amend", "-m", "amended");
+    await prune();
+    await expect(git(local, "cat-file", "-e", base)).rejects.toThrow();
+
+    await prepared.restoreWorkspace();
+
+    expect(await read("run.txt")).toBe("from run\n");
+    expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
+  }, 60_000);
+
+  it("sandbox: fetches a lost base commit and parent from origin", async () => {
+    await commit(local, "host.txt", "v2\n");
+    const { prepared, remote } = await prepareSandbox();
+    await commit(remote, "run.txt", "from run\n");
+    const origin = path.join(root, "origin.git");
+    await git(root, "clone", "--bare", local, origin);
+    await git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+    await git(local, "remote", "add", "origin", origin);
+    await git(local, "reset", "--hard", "HEAD~2");
+    await prune();
+
+    await prepared.restoreWorkspace();
+
+    expect(await read("run.txt")).toBe("from run\n");
+    expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
+  }, 60_000);
+
+  for (const [name, prepare] of [["SSH", prepareSsh], ["sandbox", prepareSandbox]] as const) {
+    it(`${name}: keeps a host content amend of the base commit and adds the run commits`, async () => {
+      const { prepared, remote } = await prepare();
+      await commit(remote, "run.txt", "from run\n");
+      await write(local, "host.txt", "v2\n");
+      await git(local, "commit", "-a", "--amend", "-m", "amended");
+      await prune();
+
+      await prepared.restoreWorkspace();
+
+      expect(await read("host.txt")).toBe("v2\n");
+      expect(await read("run.txt")).toBe("from run\n");
+      expect(await git(local, "show", "HEAD:host.txt")).toBe("v2");
+      expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
+    }, 60_000);
+
+    it(`${name}: keeps the run commits under a named ref when they conflict with the host`, async () => {
+      const { prepared, remote } = await prepare();
+      await commit(remote, "host.txt", "from run\n");
+      const runHead = await git(remote, "rev-parse", "HEAD");
+      await write(local, "host.txt", "v2\n");
+      await git(local, "commit", "-a", "--amend", "-m", "amended");
+      const hostHead = await git(local, "rev-parse", "HEAD");
+
+      const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+      await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
+
+      expect(await git(local, "rev-parse", ref)).toBe(runHead);
+      expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+      expect(await read("host.txt")).toBe("v2\n");
+    }, 60_000);
+  }
+
+  it("sandbox: still returns the file edits when the history cannot be imported, then reports it", async () => {
+    await commit(local, "host.txt", "v2\n");
+    const { prepared, remote } = await prepareSandbox();
+    await commit(remote, "run.txt", "from run\n");
+    // Drop two unpushed commits, so the base commit's parent is gone too.
+    await git(local, "reset", "--hard", "HEAD~2");
+    await prune();
+    const hostHead = await git(local, "rev-parse", "HEAD");
+
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(/did not send all necessary objects|prerequisite/);
+
+    expect(await read("run.txt")).toBe("from run\n");
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+  }, 60_000);
+});
