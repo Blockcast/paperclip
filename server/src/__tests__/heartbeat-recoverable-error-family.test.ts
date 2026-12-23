@@ -276,6 +276,10 @@ describe("BLO-35668: skill_materialization_pending retries wherever adapter_fail
       ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("adapter_failed"),
     );
   });
+
+  it("routes k8s_job_identity_unacknowledged infra-class (BLO-65517)", () => {
+    expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("k8s_job_identity_unacknowledged")).toBe(true);
+  });
 });
 
 // BLO-44931 — the non-PR sibling. The issue continuation sweep re-dispatches to

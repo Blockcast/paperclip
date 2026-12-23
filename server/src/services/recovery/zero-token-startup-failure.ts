@@ -266,6 +266,9 @@ export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   // gates stay mutually consistent and green while production emits a code none
   // of them admits.
   "k8s_agent_workspace_pvc_failed",
+  // BLO-65517: the server or cluster did not let the adapter record the Job's
+  // identity, so the run was aborted through no action of the assignee.
+  "k8s_job_identity_unacknowledged",
   // BLO-27463: provider capacity throttling. Both codes carry errorFamily
   // `rate_limit_exhausted` (see heartbeat.ts `readHeartbeatRunErrorFamily`) — the
   // provider refused to serve, which is infra-class by exactly the BLO-20933
