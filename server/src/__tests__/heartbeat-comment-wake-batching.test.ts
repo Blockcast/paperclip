@@ -1054,7 +1054,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
-  it("does not reopen a finished issue when the deferred comment wake came from another agent", async () => {
+  it.each(["agent", "user"] as const)("delivers a %s mention written before the close without reopening", async (actorType) => {
     const gateway = await createControlledGatewayServer();
     const companyId = randomUUID();
     const assigneeAgentId = randomUUID();
@@ -1156,8 +1156,9 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         .values({
           companyId,
           issueId,
-          authorAgentId: assigneeAgentId,
-          createdByRunId: firstRun?.id ?? null,
+          ...(actorType === "agent"
+            ? { authorAgentId: assigneeAgentId, createdByRunId: firstRun?.id ?? null }
+            : { authorUserId: "user-1" }),
           body: "@Mentioned Agent please review after I finish",
         })
         .returning()
@@ -1176,8 +1177,8 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
           wakeReason: "issue_comment_mentioned",
           source: "comment.mention",
         },
-        requestedByActorType: "agent",
-        requestedByActorId: assigneeAgentId,
+        requestedByActorType: actorType,
+        requestedByActorId: actorType === "agent" ? assigneeAgentId : "user-1",
       });
 
       expect(deferredRun).toBeNull();

@@ -12,6 +12,7 @@ function classify(createdAt: Record<string, Date>, overrides: object = {}) {
     commentWakeIsSelfAuthored: false,
     requestedByActorType: "user",
     wakeReason: "issue_comment_mentioned",
+    targetsAssignee: false,
     completedAt: closedAt,
     cancelledAt: null,
     commentCreatedAtById: new Map(Object.entries(createdAt)),
@@ -38,8 +39,12 @@ describe("classifyDeferredWakeReopen close-time screen (BLO-65061)", () => {
     expect(classify({ a: before, b: before }, { completedAt: null })).toBe("reopen");
   });
 
-  it("still reopens for the assignee's follow-up that the closing run never read", () => {
-    expect(classify({ a: before, b: before }, { wakeReason: "issue_commented" })).toBe("reopen");
+  it.each([
+    ["the assignee's follow-up", { wakeReason: "issue_commented", targetsAssignee: true }],
+    ["that follow-up with a mention coalesced into it", { targetsAssignee: true }],
+    ["a reason that cannot run on a closed issue", { wakeReason: "issue_assigned" }],
+  ])("still reopens for %s", (_name, wake) => {
+    expect(classify({ a: before, b: before }, wake)).toBe("reopen");
   });
 
   it("does not reopen twice for a comment that already reopened the issue once", () => {
