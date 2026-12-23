@@ -400,7 +400,7 @@ describe("file-argument confinement follows paths as the tool will", () => {
       allowedRoots: [root],
       cwd: root,
       realpath: realpathSync,
-      readlink: readlinkSync,
+      readlink: (p) => readlinkSync(p, { encoding: "buffer" }),
     });
 
   it.each([
@@ -424,7 +424,40 @@ describe("file-argument confinement follows paths as the tool will", () => {
     },
   );
 
-  it.each(["body.md", "body-link", "./body.md", "missing.md", "/repos/o/r/pulls"])("admits %s", (arg) => {
+  it("refuses a link whose target is not UTF-8, which cannot be followed as text", () => {
+    symlinkSync(Buffer.from([0xff]), path.join(root, "raw-link"));
+    expectRefusal(admit("raw-link"), /cannot be checked/);
+  });
+
+  it("refuses a short spelling whose expanded path is too long to check", () => {
+    // Each link target stays under XFS's 1 KiB symlink limit; six of them pass PATH_MAX.
+    const name = "d".repeat(200);
+    const deep = Array<string>(4).fill(name).join("/");
+    const hops = [root];
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        const dir = hops[i]!;
+        mkdirSync(path.join(dir, deep), { recursive: true });
+        symlinkSync(deep, path.join(dir, "hop"));
+        hops.push(path.join(dir, "hop"));
+      }
+      writeFileSync(path.join(hops[6]!, "file"), "dummy");
+      const short = `${"hop/".repeat(6)}file`;
+      expect(readFileSync(path.join(root, short), "utf8")).toBe("dummy");
+      expectRefusal(admit(short), /cannot be checked/);
+    } finally {
+      // Bottom up through the short spellings: the whole tree is deeper than PATH_MAX.
+      for (const dir of hops.slice(0, 6).reverse()) rmSync(path.join(dir, name), { recursive: true, force: true });
+    }
+  });
+
+  it("walks a very long argument without stalling", () => {
+    const started = Date.now();
+    expect(admit(`${"./".repeat(500_000)}body.md`)).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
+  it.each(["body.md", "body-link", "./body.md", "missing.md", "/repos/o/r/pulls", "a".repeat(5_000)])("admits %s", (arg) => {
     expect(admit(arg)).not.toThrow();
   });
 });

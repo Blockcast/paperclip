@@ -235,7 +235,7 @@ export function prepareBrokeredInvocation(options: {
     allowedRoots: options.allowedFileRoots ?? [options.workspaceRoot, SHARED_TMP_DIR],
     cwd,
     realpath,
-    readlink: readlinkSync,
+    readlink: (p) => readlinkSync(p, { encoding: "buffer" }),
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 
