@@ -253,6 +253,7 @@ const LONG_SWITCHES: Record<string, string> = {
   "release edit": "--draft --latest --prerelease --verify-tag",
   "release upload": "--clobber",
   "discussion comment": "--delete --edit --yes",
+  "agent-task create": "--follow",
   "gist create": "--public --web",
   "label create": "--force",
   "repo create":
