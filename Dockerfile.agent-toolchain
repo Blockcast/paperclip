@@ -250,9 +250,11 @@ ARG KIND_VERSION=v0.33.0
 # own Go (1.25.x) has no fix at all. So build both from source on a pinned newer
 # toolchain; GOTOOLCHAIN downloads are checksum-verified via sum.golang.org (BLO-57664).
 ARG GO_TOOL_BUILD_TOOLCHAIN=go1.27.5
-RUN GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/usr/local/bin /usr/local/go/bin/go install \
+# HOME is /paperclip in the base image, so each Go step moves it to /tmp and removes
+# it after the last go call; else toolchain and caches stay in the layer (BLO-64966).
+RUN HOME=/tmp/go-home GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} GOBIN=/usr/local/bin /usr/local/go/bin/go install \
        sigs.k8s.io/kind@${KIND_VERSION} \
-  && rm -rf /root/go /root/.cache \
+  && rm -rf /tmp/go-home \
   && kind version | grep -Fq "${KIND_VERSION} ${GO_TOOL_BUILD_TOOLCHAIN} "
 
 # kubelogin (kubectl-oidc_login) — matches devbox 03-k8s-tools.sh; needed
@@ -263,17 +265,17 @@ ARG KUBELOGIN_VERSION=v1.36.5
 # it from a throwaway module that raises x/net; `go get` fails on a conflict (BLO-57664).
 ARG KUBELOGIN_XNET_VERSION=v0.64.0
 RUN mkdir /tmp/kubelogin-build && cd /tmp/kubelogin-build \
-  && export GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} \
+  && export HOME=/tmp/go-home GOTOOLCHAIN=${GO_TOOL_BUILD_TOOLCHAIN} \
   && /usr/local/go/bin/go mod init kubelogin-build \
   && /usr/local/go/bin/go get github.com/int128/kubelogin@${KUBELOGIN_VERSION} golang.org/x/net@${KUBELOGIN_XNET_VERSION} \
   && /usr/local/go/bin/go build -ldflags "-X main.version=${KUBELOGIN_VERSION}" \
        -o /usr/local/bin/kubectl-oidc_login github.com/int128/kubelogin \
-  && cd / && rm -rf /tmp/kubelogin-build /root/go /root/.cache \
+  && cd / && rm -rf /tmp/kubelogin-build \
   && kubectl-oidc_login --version | grep -Fq "${KUBELOGIN_VERSION}" \
   && /usr/local/go/bin/go version -m /usr/local/bin/kubectl-oidc_login > /tmp/kubelogin.mod \
   && grep -Fq "${GO_TOOL_BUILD_TOOLCHAIN}" /tmp/kubelogin.mod \
   && grep -Eq "golang.org/x/net[[:space:]]+${KUBELOGIN_XNET_VERSION}[[:space:]]" /tmp/kubelogin.mod \
-  && rm /tmp/kubelogin.mod
+  && rm -rf /tmp/kubelogin.mod /tmp/go-home
 
 # yq — PEN-4932. Image-owned, replacing the copy that currently reaches agents
 # only through the shared `paperclip-data` PVC at `/paperclip/bin/yq` (and a
@@ -424,11 +426,12 @@ RUN curl -fsSL "https://github.com/protocolbuffers/protobuf/releases/download/v$
   && unzip -q /tmp/protoc.zip 'bin/protoc' 'include/*' -d /usr/local \
   && chmod -R a+rX /usr/local/include/google \
   && rm /tmp/protoc.zip \
+  && export HOME=/tmp/go-home \
   && GOBIN=/usr/local/bin /usr/local/go/bin/go install \
        google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION} \
   && GOBIN=/usr/local/bin /usr/local/go/bin/go install \
        google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} \
-  && rm -rf /root/go /root/.cache \
+  && rm -rf /tmp/go-home \
   && protoc --version \
   && protoc-gen-go --version \
   && protoc-gen-go-grpc --version

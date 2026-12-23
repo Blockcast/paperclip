@@ -61,6 +61,23 @@ describe("paperclip agent Dockerfile", () => {
     );
   });
 
+  it("keeps Go's toolchain, module and build caches out of the image layers", () => {
+    const goSteps = dockerfileToolchain
+      .replace(/^\s*#.*\n/gm, "")
+      .split(/^(?=[A-Z]+ )/m)
+      .filter((step) => step.startsWith("RUN ") && /\bgo (install|build)\b/.test(step));
+
+    expect(goSteps).toHaveLength(3);
+    for (const step of goSteps) {
+      const goCalls = [...step.matchAll(/\bgo (mod|get|install|build|version -m)\b/g)];
+      const home = step.indexOf("HOME=/tmp/go-home");
+
+      expect(home).toBeGreaterThan(-1);
+      expect(home).toBeLessThan(goCalls[0]!.index);
+      expect(step.search(/rm -rf [^&]*\/tmp\/go-home/)).toBeGreaterThan(goCalls.at(-1)!.index);
+    }
+  });
+
   it("keeps runtime CLIs pinned in the content-addressed image", () => {
     expect(dockerfileRuntime).toContain("ARG RUNTIME_BASE_IMAGE=");
     expect(dockerfileRuntime).toContain("FROM ${RUNTIME_BASE_IMAGE}");
