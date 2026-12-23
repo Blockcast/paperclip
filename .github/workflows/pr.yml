@@ -3058,8 +3058,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: vendor/paperclip-adapter-claude-k8s/package-lock.json
+          # No `cache: npm`: pr.yml never runs on master, so nothing seeds it and every restore misses.
 
       # --include=dev is explicit: some runner images set `npm config omit=dev`,
       # which silently skips typescript/vitest and turns this job into a no-op
@@ -3161,8 +3160,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: vendor/paperclip-adapter-opencode-k8s/package-lock.json
+          # No `cache: npm`: pr.yml never runs on master, so nothing seeds it and every restore misses.
 
       # --include=dev is explicit: some runner images set `npm config omit=dev`,
       # which silently skips typescript/vitest and turns this job into a no-op
