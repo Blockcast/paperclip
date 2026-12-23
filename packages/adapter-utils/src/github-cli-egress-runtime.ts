@@ -14,6 +14,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  fstatSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -108,6 +109,14 @@ export class GitHubCliEgressRuntimeError extends Error {
   }
 }
 
+/** False for our own redirected stdin: `gh` may get none, so its bytes are replayed like a pipe's. */
+function isReopenableFile(filePath: string): boolean {
+  const file = statSync(filePath, { bigint: true });
+  if (!file.isFile()) return false;
+  const stdin = fstatSync(0, { bigint: true });
+  return file.dev !== stdin.dev || file.ino !== stdin.ino;
+}
+
 /**
  * A body reader the guard and the scrubber can share. A pipe is empty the
  * second time, so it is read once. A file is re-read, so the scrubber checks
@@ -116,7 +125,7 @@ export class GitHubCliEgressRuntimeError extends Error {
 function createBodyReader(): (filePath: string) => string {
   const pipes = new Map<string, string>();
   return (filePath) => {
-    if (statSync(filePath).isFile()) return readFileSync(filePath, "utf8");
+    if (isReopenableFile(filePath)) return readFileSync(filePath, "utf8");
     let body = pipes.get(filePath);
     if (body === undefined) {
       const bytes = readFileSync(filePath);
@@ -163,7 +172,7 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   let temporaryDirectory: string | null = null;
   const result = scrubGitHubCliInvocation(argv, {
     readText: options.readText ?? createBodyReader(),
-    isRegularFile: (filePath) => statSync(filePath).isFile(),
+    isRegularFile: isReopenableFile,
     writeTempText: (contents) => {
       if (!temporaryDirectory) {
         const tempRoot = process.env.TMPDIR || os.tmpdir();
