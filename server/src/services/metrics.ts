@@ -4903,6 +4903,22 @@ export const KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES = [
   // BLO-35067: the server did not record the Job's identity, so the adapter
   // tries to delete a Job it created (BLO-15974); the Job can survive.
   "k8s_job_identity_unacknowledged",
+  // BLO-65517: the rest of the run errorCodes the vendored k8s adapters emit.
+  "k8s_concurrent_run_blocked",
+  "k8s_concurrency_guard_unreachable",
+  "k8s_orphan_task_unknown",
+  "k8s_agent_workspace_pvc_failed",
+  "k8s_isolation_key_invalid",
+  "k8s_agent_id_invalid",
+  "k8s_prompt_bundle_projection_refused",
+  "k8s_prompt_secret_create_failed",
+  "k8s_env_secret_create_failed",
+  "k8s_mcp_config_secret_create_failed",
+  "k8s_shared_docs_secret_create_failed",
+  "k8s_prompt_bundle_secret_create_failed",
+  "k8s_job_create_failed",
+  "k8s_job_state_mismatch",
+  "k8s_job_deleted_externally",
 ] as const;
 
 export const UNKNOWN_TERMINAL_FAILED_WAKE_ERROR_CODE = "other";

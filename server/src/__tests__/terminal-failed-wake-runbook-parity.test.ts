@@ -116,6 +116,20 @@ describe("BLO-35668: terminal-failed wake error codes match their runbook rows",
     );
   });
 
+  it("labels every k8s run errorCode the vendored adapters emit", () => {
+    const emitted = ["claude", "opencode"].flatMap((adapter) => {
+      const source = readFileSync(
+        resolve(REPO_ROOT, `vendor/paperclip-adapter-${adapter}-k8s/src/server/execute.ts`),
+        "utf8",
+      );
+      return [...source.matchAll(/errorCode: "(k8s_[a-z_]+)"/g)].map((match) => match[1]);
+    });
+    expect(emitted).toContain("k8s_job_create_failed");
+    expect(
+      emitted.filter((code) => normalizeTerminalFailedWakeErrorCode(code) !== code),
+    ).toEqual([]);
+  });
+
   // BLO-51129: these used to collapse to `other`, hiding the setup-failure
   // window of BLO-51377 behind the escape hatch.
   it("emits the BLO-51129 codes as their own label, not `other`", () => {
