@@ -1297,12 +1297,18 @@ describe("realizeExecutionWorkspace", () => {
       onBaseShaChanged,
     });
 
+    // A failed store leaves the worktree unreset, so the retry records it.
+    onBaseShaChanged.mockRejectedValueOnce(new Error("store failed"));
+    await expect(restore()).rejects.toThrow("store failed");
+    expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(workspace.baseRefSha);
+
     await restore();
 
-    expect(onBaseShaChanged).toHaveBeenCalledWith({ baseRef: "origin/master", resolvedSha: advanced });
+    expect(onBaseShaChanged).toHaveBeenLastCalledWith({ baseRef: "origin/master", resolvedSha: advanced });
+    expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(advanced);
     // Already at the base: nothing to record.
     await restore();
-    expect(onBaseShaChanged).toHaveBeenCalledTimes(1);
+    expect(onBaseShaChanged).toHaveBeenCalledTimes(2);
   });
 
   it("labels a clone reached through a symlink with its real path (BLO-64231)", async () => {
