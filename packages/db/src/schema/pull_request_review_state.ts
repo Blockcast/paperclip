@@ -44,9 +44,10 @@ import { companies } from "./companies.js";
  * App-authored open PRs: the **list** payload's `requested_teams` reports zero for
  * all 114, while the dedicated `/pulls/{n}/requested_reviewers` endpoint resolves
  * **97** of them as carrying a live pending team request and only 17 as genuinely
- * unrouted. Same installation token, same PRs. Hence the reconciler is required to
- * source presence from the dedicated endpoint, and hence a failed probe is stored
- * as unreadable rather than defaulted to `[]`.
+ * unrouted. Same installation token, same PRs. GraphQL's
+ * `reviewRequests.totalCount` does count those team requests (BLO-64503), and is
+ * where the reconciler now sources presence; a failed read is still stored as
+ * unreadable rather than defaulted to `[]`.
  *
  * Rows are keyed `(companyId, repoFullName, prNumber)` and cover **open** PRs
  * only; the reconciler prunes rows for PRs that have left the open set, but only

@@ -144,6 +144,17 @@ describe("comment-review gate lost-trigger re-drive", () => {
     expect(result.redriven).toBe(1);
   });
 
+  it("skips the REST status read when the enumeration already shows a current status", async () => {
+    const fresh = await run({ candidates: [candidate({ statusCreatedAt: FRESH_STATUS_AT })] });
+    expect(fresh.readStatus).not.toHaveBeenCalled();
+    expect(fresh.runGateCheck).not.toHaveBeenCalled();
+
+    // A missing or stale one is still confirmed over REST before acting.
+    const missing = await run({ candidates: [candidate({ statusCreatedAt: null })] });
+    expect(missing.readStatus).toHaveBeenCalledTimes(1);
+    expect(missing.result.redriven).toBe(1);
+  });
+
   it("costs nothing on a PR the reviewer has never reviewed", async () => {
     const { result, readStatus, runGateCheck } = await run({
       candidates: [candidate({ reviews: [{ authorLogin: "someone-else", submittedAt: REVIEW_AT }] })],
