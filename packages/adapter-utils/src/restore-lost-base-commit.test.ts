@@ -142,7 +142,58 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
   }, 60_000);
 
+  it("sandbox: a run with no commits leaves an amended host HEAD alone without reporting an error", async () => {
+    const { prepared, remote } = await prepareSandbox();
+    await write(remote, "run.txt", "from run\n");
+    await write(local, "host.txt", "v2\n");
+    await git(local, "commit", "-a", "--amend", "-m", "amended");
+    const hostHead = await git(local, "rev-parse", "HEAD");
+
+    await prepared.restoreWorkspace();
+
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+    expect(await read("host.txt")).toBe("v2\n");
+    expect(await read("run.txt")).toBe("from run\n");
+  }, 60_000);
+
+  it("sandbox: keeps the files and commits when the run rewrote the base and the host pruned it", async () => {
+    const { prepared, remote } = await prepareSandbox();
+    const base = await git(local, "rev-parse", "HEAD");
+    await write(remote, "run.txt", "from run\n");
+    await git(remote, "add", "run.txt");
+    await git(remote, "commit", "--amend", "-m", "run rewrote the base");
+    const runHead = await git(remote, "rev-parse", "HEAD");
+    await git(local, "commit", "--amend", "-m", "amended");
+    await prune();
+    await expect(git(local, "cat-file", "-e", base)).rejects.toThrow();
+
+    const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
+
+    expect(await read("run.txt")).toBe("from run\n");
+    expect(await git(local, "rev-parse", ref)).toBe(runHead);
+  }, 60_000);
+
   for (const [name, prepare] of [["SSH", prepareSsh], ["sandbox", prepareSandbox]] as const) {
+    it(`${name}: saves uncommitted and untracked host content before the run files replace it`, async () => {
+      const { prepared, remote } = await prepare();
+      await commit(remote, "host.txt", "from run\n");
+      await commit(remote, "new.txt", "from run\n");
+      await write(local, "host.txt", "v2\n");
+      await git(local, "commit", "-a", "--amend", "-m", "amended");
+      await write(local, "host.txt", "uncommitted\n");
+      await write(local, "new.txt", "untracked\n");
+
+      const message = await prepared.restoreWorkspace().then(() => "", String);
+
+      expect(message).toContain("replaced host changes to: host.txt, new.txt");
+      const dir = message.split("The host copies are saved in ")[1]!.trim();
+      expect(await readFile(path.join(dir, "host.txt"), "utf8")).toBe("uncommitted\n");
+      expect(await readFile(path.join(dir, "new.txt"), "utf8")).toBe("untracked\n");
+      expect(await read("host.txt")).toBe("from run\n");
+      expect(await read("new.txt")).toBe("from run\n");
+    }, 60_000);
+
     for (const [change, rewrite] of [
       ["amended the base commit", async () => {
         await write(local, "host.txt", "v2\n");

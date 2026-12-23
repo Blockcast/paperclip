@@ -12,9 +12,11 @@ import {
   fetchGitBundleIntoLocalRef,
   GIT_ARCHIVE_EXCLUDES,
   integrateImportedGitHead,
+  overwrittenHostFilesDir,
   readGitWorkspaceSnapshot,
   resetLocalGitIndexToHead,
   runLocalGit,
+  withOverwrittenHostFiles,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
@@ -770,19 +772,23 @@ export async function prepareSandboxManagedRuntime(input: {
           });
           // No sandbox commits: merging the base back would undo the host's own changes, and fails if it pruned it.
           const gitHeadToIntegrate = importedHead === gitSnapshot?.headCommit ? null : importedHead;
-          await mergeDirectoryWithBaseline({
+          let backupDir = "";
+          const saved = await mergeDirectoryWithBaseline({
             baseline: baselineSnapshot,
             sourceDir: extractedDir,
             targetDir: input.workspaceLocalDir,
-            beforeApply: gitHeadToIntegrate
-              ? async () => {
-                  historyError = await integrateImportedGitHead({
-                    localDir: input.workspaceLocalDir,
-                    importedHead: gitHeadToIntegrate,
-                    baseCommit: gitSnapshot?.headCommit,
-                  });
-                }
-              : undefined,
+            beforeApply: async () => {
+              if (gitHeadToIntegrate) {
+                historyError = await integrateImportedGitHead({
+                  localDir: input.workspaceLocalDir,
+                  importedHead: gitHeadToIntegrate,
+                  baseCommit: gitSnapshot?.headCommit,
+                });
+              }
+              // Set by a failed import too.
+              if (historyError) backupDir = await overwrittenHostFilesDir(input.workspaceLocalDir);
+              return backupDir;
+            },
             afterApply: gitSnapshot
               ? async () => {
                   await resetLocalGitIndexToHead({
@@ -803,7 +809,7 @@ export async function prepareSandboxManagedRuntime(input: {
               readFile: async (remotePath) => toBuffer(await input.client.readFile(remotePath)),
             });
           }
-          if (historyError) throw historyError;
+          if (historyError) throw withOverwrittenHostFiles(historyError, saved, backupDir);
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           if (importedRef) {
