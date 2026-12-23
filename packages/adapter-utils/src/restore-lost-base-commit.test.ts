@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -314,16 +314,28 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       // A file where the backup directory goes makes every copy fail.
       await mkdir(path.join(local, ".git", "paperclip"), { recursive: true });
       await write(local, ".git/paperclip/overwritten", "");
+      const [expired, recent] = await Promise.all(
+        [8, 6].map(async (days) => {
+          const dir = await mkdtemp(path.join(os.tmpdir(), "paperclip-unrestored-"));
+          const then = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+          await utimes(dir, then, then);
+          return dir;
+        }),
+      );
 
       const message = await prepared.restoreWorkspace().then(() => "", String);
 
+      // Keeping a new copy drops the expired ones only.
+      await expect(stat(expired!)).rejects.toThrow();
+      expect((await stat(recent!)).isDirectory()).toBe(true);
+      await rm(recent!, { recursive: true, force: true });
       expect(message).toContain(`refs/paperclip/git-sync/conflict/${runHead}`);
       expect(message).toContain("could not be saved first: d, host.txt");
       expect(await read("d")).toBe("untracked\n");
       expect(await read("host.txt")).toBe("uncommitted\n");
       expect(await read("new.txt")).toBe("from run\n");
       // The run's versions of the skipped paths outlive the restore.
-      const runCopy = message.split("The run's files are kept in ")[1]!.split("\n")[0]!;
+      const runCopy = message.split("The run's files are kept for 7 days in ")[1]!.split("\n")[0]!;
       expect(await readFile(path.join(runCopy, "host.txt"), "utf8")).toBe("from run\n");
       expect(await readFile(path.join(runCopy, "d/child.txt"), "utf8")).toBe("from run\n");
       await rm(path.dirname(runCopy), { recursive: true, force: true });
