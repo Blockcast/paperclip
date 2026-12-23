@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { agents, agentRuntimeState, agentTaskSessions, companies, createDb } from "@paperclipai/db";
+import { agents, agentRuntimeState, agentTaskSessions, companies, createDb, heartbeatRuns } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -41,12 +41,7 @@ describeEmbeddedPostgres("heartbeat bookkeeping follows the finalized run", () =
     await tempDb?.cleanup();
   });
 
-  it.each([
-    // No code from the adapter: the server stores `adapter_failed`, which the breaker counts.
-    { exitCode: 1, lastError: "Adapter failed", consecutiveAdapterFailedRuns: 3 },
-    // Server override of a clean exit: EMPTY_RESULT is not a crashloop code.
-    { exitCode: 0, lastError: "Agent exited successfully but produced no result", consecutiveAdapterFailedRuns: 0 },
-  ])("adapter exit $exitCode with no error or code", async ({ exitCode, ...expected }) => {
+  async function seedAgent(consecutiveAdapterFailedRuns: number) {
     const companyId = randomUUID();
     const agentId = randomUUID();
 
@@ -72,8 +67,23 @@ describeEmbeddedPostgres("heartbeat bookkeeping follows the finalized run", () =
       agentId,
       companyId,
       adapterType: "process",
-      stateJson: { consecutiveAdapterFailedRuns: 2 },
+      stateJson: { consecutiveAdapterFailedRuns },
     });
+    return { agentId };
+  }
+
+  async function streak(agentId: string) {
+    const [state] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
+    return (state?.stateJson as Record<string, unknown>)?.consecutiveAdapterFailedRuns;
+  }
+
+  it.each([
+    // No code from the adapter: the server stores `adapter_failed`, which the breaker counts.
+    { exitCode: 1, lastError: "Adapter failed", consecutiveAdapterFailedRuns: 3 },
+    // Server override of a clean exit: EMPTY_RESULT is not a crashloop code.
+    { exitCode: 0, lastError: "Agent exited successfully but produced no result", consecutiveAdapterFailedRuns: 0 },
+  ])("adapter exit $exitCode with no error or code", async ({ exitCode, ...expected }) => {
+    const { agentId } = await seedAgent(2);
 
     adapterExecute.mockResolvedValue({ exitCode, signal: null, timedOut: false, sessionId: "session-1" });
 
@@ -88,5 +98,26 @@ describeEmbeddedPostgres("heartbeat bookkeeping follows the finalized run", () =
         consecutiveAdapterFailedRuns: (state?.stateJson as Record<string, unknown>)?.consecutiveAdapterFailedRuns,
       }).toEqual({ lastRunId: run!.id, ...expected });
     }, { timeout: 15_000 });
+  }, 60_000);
+
+  it("counts both attempts of a code-less gateway allocation fault and its retry", async () => {
+    const { agentId } = await seedAgent(0);
+    adapterExecute.mockResolvedValue({
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      errorMessage: 'API Error: 400 {"type":"error","code":"allocation_missing"}',
+    });
+
+    await heartbeat.invoke(agentId, "on_demand", { taskKey: "task-1" });
+    await vi.waitFor(async () => expect(await streak(agentId)).toBe(1), { timeout: 15_000 });
+
+    await vi.waitFor(async () => {
+      await heartbeat.promoteDueScheduledRetries(new Date(Date.now() + 24 * 60 * 60 * 1000));
+      await heartbeat.resumeQueuedRuns();
+      expect(await streak(agentId)).toBe(2);
+    }, { timeout: 30_000, interval: 500 });
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs.map((r) => r.errorCode).sort()).toEqual(["allocation_missing_standing", "provider_transient_upstream"]);
   }, 60_000);
 });

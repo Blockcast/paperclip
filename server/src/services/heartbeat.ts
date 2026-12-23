@@ -36154,7 +36154,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // disarms the breaker rather than merely failing to arm it.
     // Nested inside idleCounterUpdate so both keys update atomically.
     const countsTowardCrashloopBreaker =
-      run.status === "failed" && countsTowardAdapterFailedCircuitBreaker(run.errorCode);
+      run.status === "failed" &&
+      (countsTowardAdapterFailedCircuitBreaker(run.errorCode) ||
+        // A chain's first allocation fault is labelled for retry; it must not reset the streak its repeat counts in.
+        (run.errorCode === "provider_transient_upstream" &&
+          isGatewayAllocationFault(run.resultJson, { errorMessage: run.error })));
     const stateCounterUpdate = countsTowardCrashloopBreaker
       ? sql`jsonb_set(
           ${idleCounterUpdate},
