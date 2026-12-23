@@ -6,11 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { companies, createDb, executionWorkspaces, issues, projects } from "@paperclipai/db";
+import { agents, branchRunClaims, companies, createDb, executionWorkspaces, heartbeatRuns, issues, projects } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { acquireBranchRunClaim, computeBranchClaimKey } from "../services/branch-run-claims.ts";
 import { classifyRemovalProof, decodeRunAttribution, encodeRetainedReason, executionWorkspaceCleanupService } from "../services/execution-workspace-cleanup.ts";
 import {
   inspectWorktreeReclaimSafety,
@@ -388,7 +389,10 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
   });
 
   beforeEach(async () => {
+    await db.delete(branchRunClaims);
     await db.delete(issues);
+    await db.delete(heartbeatRuns);
+    await db.delete(agents);
     await db.delete(executionWorkspaces);
     await db.delete(projects);
     await db.delete(companies);
@@ -434,6 +438,43 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
   }
 
   const hourAgo = () => new Date(Date.now() - 60 * 60 * 1000);
+
+  /** `db`, with `hook` run once, as soon as the `nth` select (from 1) has its rows. */
+  function dbWithHookAfterSelect(nth: number, hook: () => Promise<void>): typeof db {
+    // Drizzle builders are chainable thenables, so the hook has to survive
+    // `.from().where().orderBy().limit()`. `then` is read off the TARGET, not
+    // the proxy, or awaiting it would re-enter this trap forever.
+    const hooked = (builder: any): any => new Proxy(builder, {
+      get(target, prop, receiver) {
+        if (prop === "then") {
+          return (onOk: any, onErr: any) =>
+            Reflect.get(target, "then").call(target, async (rows: unknown) => {
+              await hook();
+              return rows;
+            }).then(onOk, onErr);
+        }
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const out = value.apply(target, args);
+          return out && typeof out === "object" ? hooked(out) : out;
+        };
+      },
+    });
+    let selects = 0;
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "select") {
+          return (...args: unknown[]) => {
+            const builder = (target as any).select(...args);
+            selects += 1;
+            return selects === nth ? hooked(builder) : builder;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as typeof db;
+  }
 
   it("removes an eligible worktree from disk and from the git registry", async () => {
     const { repo } = createRepoWithRemote();
@@ -529,6 +570,121 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     // untouched, and the collected row itself still records what happened.
     const [collectedWorkspace] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, collectedId));
     expect(collectedWorkspace?.cleanupReason).toBe("collected");
+  });
+
+  /** An issue bound to the workspace, and a live run on it that can claim the branch. */
+  async function seedRun(executionWorkspaceId: string, branchName: string) {
+    const [agentId, runId, issueId] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.insert(issues).values({ id: issueId, companyId, projectId, title: "resumed", executionWorkspaceId });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Engineer", role: "engineer", adapterType: "process" });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "running", invocationSource: "manual" });
+    const branchKey = computeBranchClaimKey({ repoUrl: null, branchName });
+    const claimBranch = (leaseMs?: number) =>
+      acquireBranchRunClaim(db, { companyId, agentId, issueId, runId, executionWorkspaceId, branchKey, leaseMs });
+    return { issueId, claimBranch };
+  }
+
+  // A clean and pushed tree passes every git check, so only the row and the
+  // branch claim can say that a run has taken it up again since the selection.
+  // Select 1 is the candidate query, select 2 the check right before the removal.
+  it.each([
+    ["keeps the worktree when a run cleared the stamp after the selection", 1, "stamp"],
+    ["keeps the worktree when a run has only claimed the branch so far", 1, "claim"],
+    ["leaves the row and the issue to a run that arrives during the removal", 2, "stamp"],
+    ["leaves the row and the issue to a run that claims during the removal", 2, "claim"],
+  ] as const)("%s", async (_name, afterSelect, takenUpBy) => {
+    const { repo } = createRepoWithRemote();
+    const branchName = "wt-taken-up";
+    const worktreePath = path.join(path.dirname(repo), branchName);
+    const id = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: hourAgo(), lastUsedAt: hourAgo() });
+    await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: id });
+    const { issueId, claimBranch } = await seedRun(id, branchName);
+
+    let takenUp = false;
+    const racingDb = dbWithHookAfterSelect(afterSelect, async () => {
+      takenUp = true;
+      if (takenUpBy === "claim") {
+        await claimBranch();
+      } else {
+        await db.update(executionWorkspaces)
+          .set({ cleanupEligibleAt: null, cleanupReason: null })
+          .where(eq(executionWorkspaces.id, id));
+      }
+    });
+
+    const result = await executionWorkspaceCleanupService(racingDb).reconcileExecutionWorkspaceCleanup();
+
+    expect(takenUp).toBe(true);
+    expect(result).toMatchObject({ collected: 0, skipped: 1, failed: 0 });
+    expect(fs.existsSync(worktreePath)).toBe(afterSelect === 1);
+    const [row] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, id));
+    expect(row).toMatchObject({ status: "active", closedAt: null });
+    // No retain stamp is layered onto a row the run has already written.
+    if (takenUpBy === "stamp") expect(row).toMatchObject({ cleanupEligibleAt: null, cleanupReason: null });
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue?.executionWorkspaceId).toBe(id);
+  });
+
+  it("still collects a worktree whose branch claim was never released but has expired", async () => {
+    // What a cancelled run leaves behind until another run wants the branch.
+    const { repo } = createRepoWithRemote();
+    const branchName = "wt-expired-claim";
+    const worktreePath = path.join(path.dirname(repo), branchName);
+    const id = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: hourAgo(), lastUsedAt: hourAgo() });
+    await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: id });
+    const claim = await (await seedRun(id, branchName)).claimBranch(-1);
+    expect(claim.releasedAt).toBeNull();
+
+    expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 1, skipped: 0 });
+    expect(fs.existsSync(worktreePath)).toBe(false);
+  });
+
+  it("lists a repo's worktrees once per pass when the list runs out of time, and still collects other repos", async () => {
+    const stalled = createRepoWithRemote();
+    const other = createRepoWithRemote();
+    const worktrees: Array<{ id: string; worktreePath: string }> = [];
+    for (const [repo, branchName] of [[stalled.repo, "wt-stalled-a"], [stalled.repo, "wt-stalled-b"], [other.repo, "wt-other"]] as const) {
+      const worktreePath = path.join(path.dirname(repo), branchName);
+      const cleanupEligibleAt = new Date(hourAgo().getTime() + worktrees.length);
+      const id = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt, lastUsedAt: hourAgo() });
+      await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: id });
+      worktrees.push({ id, worktreePath });
+    }
+
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-git-list-stalls-"));
+    tempRoots.add(shimDir);
+    const lists = path.join(shimDir, "lists");
+    fs.writeFileSync(lists, "");
+    fs.writeFileSync(path.join(shimDir, "git"), [
+      "#!/bin/sh",
+      `case " $* " in *" worktree list "*) [ "$(pwd -P)" = "${fs.realpathSync(stalled.repo)}" ] && { echo list >> "${lists}"; exec sleep 300; };; esac`,
+      `exec "${execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim()}" "$@"`,
+      "",
+    ].join("\n"), { mode: 0o755 });
+    vi.stubEnv("PAPERCLIP_SERVER_GIT", path.join(shimDir, "git"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const listCount = () => fs.readFileSync(lists, "utf8").split("\n").length - 1;
+    try {
+      let settled = false;
+      const pass = cleanup.reconcileExecutionWorkspaceCleanup().finally(() => { settled = true; });
+      // Only a stalled list may see time pass, or the other git calls would run out too.
+      for (let expired = 0; !settled;) {
+        if (listCount() > expired) {
+          expired += 1;
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(await pass).toMatchObject({ scanned: 3, collected: 1, skipped: 2, failed: 0 });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+
+    expect(listCount()).toBe(1);
+    expect(worktrees.map(({ worktreePath }) => fs.existsSync(worktreePath))).toEqual([true, true, false]);
+    const [second] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, worktrees[1]!.id));
+    expect(second?.cleanupReason).toBe("retained_uncleaned");
   });
 
   it("leaves a worktree with uncommitted work on disk and defers it", async () => {
@@ -1047,6 +1203,16 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
       cleanupEligibleAt: null,
       lastUsedAt: eightDaysAgo,
     });
+    // What an operator archive leaves when it could not remove the worktree.
+    const failedArchive = await insertWorkspace({
+      worktreePath: path.join(os.tmpdir(), `paperclip-failed-archive-${randomUUID()}`),
+      branchName: "failed-archive",
+      cleanupEligibleAt: null,
+      lastUsedAt: eightDaysAgo,
+    });
+    await db.update(executionWorkspaces)
+      .set({ status: "cleanup_failed", closedAt: eightDaysAgo })
+      .where(eq(executionWorkspaces.id, failedArchive));
     const recent = await insertWorkspace({
       worktreePath: path.join(os.tmpdir(), `paperclip-recent-${randomUUID()}`),
       branchName: "recent",
@@ -1056,13 +1222,15 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
 
     const result = await cleanup.reconcileExecutionWorkspaceCleanup();
 
-    expect(result.stamped).toBe(1);
+    expect(result.stamped).toBe(2);
     // Stamped and collected in the same pass: the paths are absent, so only the
     // registry entry could have remained.
-    expect(result.collected).toBe(1);
+    expect(result.collected).toBe(2);
 
-    const [legacyRow] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, legacy));
-    expect(legacyRow?.status).toBe("archived");
+    for (const id of [legacy, failedArchive]) {
+      const [row] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, id));
+      expect(row?.status).toBe("archived");
+    }
     const [recentRow] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, recent));
     expect(recentRow?.cleanupEligibleAt).toBeNull();
     expect(recentRow?.status).toBe("active");
@@ -1167,42 +1335,12 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     });
 
     let archived = false;
-    const archiveOnce = async () => {
-      if (archived) return;
+    const racingDb = dbWithHookAfterSelect(1, async () => {
       archived = true;
       await db.update(executionWorkspaces)
         .set({ status: "archived", cleanupReason: "workspace_validation_failed" })
         .where(eq(executionWorkspaces.id, id));
-    };
-    // Drizzle builders are chainable thenables, so the hook has to survive
-    // `.from().where().orderBy().limit()`. `then` is read off the TARGET, not
-    // the proxy, or awaiting it would re-enter this trap forever.
-    const archiveWhenSelectResolves = (builder: any): any => new Proxy(builder, {
-      get(target, prop, receiver) {
-        if (prop === "then") {
-          return (onOk: any, onErr: any) =>
-            Reflect.get(target, "then").call(target, async (rows: unknown) => {
-              await archiveOnce();
-              return rows;
-            }).then(onOk, onErr);
-        }
-        const value = Reflect.get(target, prop, receiver);
-        if (typeof value !== "function") return value;
-        return (...args: unknown[]) => {
-          const out = value.apply(target, args);
-          return out && typeof out === "object" ? archiveWhenSelectResolves(out) : out;
-        };
-      },
     });
-    const racingDb = new Proxy(db, {
-      get(target, prop, receiver) {
-        if (prop === "select") {
-          return (...args: unknown[]) =>
-            archiveWhenSelectResolves((target as any).select(...args));
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    }) as typeof db;
 
     const result = await executionWorkspaceCleanupService(racingDb)
       .reconcileExecutionWorkspaceCleanup();

@@ -6421,6 +6421,35 @@ describe("realizeExecutionWorkspace", () => {
     await expect(fs.stat(control.workspace.cwd)).rejects.toThrow();
   }, 30_000);
 
+  it("keeps the recorded branch when the removal of its worktree is refused", async () => {
+    const repoRoot = await createTempRepo();
+    const worktreePath = path.join(repoRoot, ".paperclip", "worktrees", "recorded");
+    await runGit(repoRoot, ["worktree", "add", "-b", "recorded", worktreePath]);
+    // On another branch git no longer protects `recorded`, and it is fully merged.
+    await runGit(worktreePath, ["checkout", "-b", "switched"]);
+
+    const cleanup = await cleanupExecutionWorkspaceArtifacts({
+      trigger: "collector",
+      workspace: {
+        id: "execution-workspace-1",
+        cwd: worktreePath,
+        providerType: "git_worktree",
+        providerRef: worktreePath,
+        branchName: "recorded",
+        repoUrl: null,
+        baseRef: null,
+        projectId: null,
+        projectWorkspaceId: null,
+        sourceIssueId: null,
+        metadata: { createdByRuntime: true },
+      },
+      projectWorkspace: { cwd: repoRoot, cleanupCommand: null },
+    });
+
+    expect(cleanup).toMatchObject({ cleaned: false, warnings: [expect.stringContaining("Refusing to")] });
+    expect(await readGit(repoRoot, ["branch", "--list", "recorded"])).toContain("recorded");
+  });
+
   it("refuses an operator archive when worktree cleanliness is unverifiable (BLO-45629)", async () => {
     const repoRoot = await createTempRepo();
     const realize = (identifier: string) => realizeExecutionWorkspace({
@@ -6917,9 +6946,11 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
   });
 
   it.each([
-    ["removes a clean worktree when the ownership list takes longer than the 30s dispatch bound", false],
-    ["keeps a worktree that was edited while a slow ownership list ran", true],
-  ])("%s", async (_name, editedMeanwhile) => {
+    ["removes a clean worktree when the ownership list takes longer than the 30s dispatch bound", "collector", null, null],
+    ["keeps a worktree that was edited while a slow ownership list ran", "collector", "edit", "it has uncommitted changes"],
+    ["keeps a worktree with a commit made while a slow ownership list ran", "collector", "commit", "it has unpushed commits"],
+    ["does not make an operator archive wait for a slow ownership list", "operator", null, "timed out after 30000ms"],
+  ] as const)("%s", async (_name, trigger, meanwhile, refusal) => {
     const { repoRoot, worktreePath } = await createLinkedWorktree("slow-list-cleanup");
     await runGit(repoRoot, ["update-ref", "refs/remotes/origin/slow-list-cleanup", "HEAD"]);
     const slowDir = await makeTempDir("paperclip-git-list-slow-");
@@ -6927,7 +6958,7 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
     try {
       const cleanup = await withFailingWorktreeList(async () => {
         const settled = cleanupExecutionWorkspaceArtifacts({
-          trigger: "collector",
+          trigger,
           workspace: {
             id: "execution-workspace-1",
             cwd: worktreePath,
@@ -6944,16 +6975,20 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
         });
         while (!existsSync(path.join(slowDir, "started"))) await new Promise((resolve) => setImmediate(resolve));
         await vi.advanceTimersByTimeAsync(2 * SUBJECT_BOUND_MS);
-        if (editedMeanwhile) await fs.writeFile(path.join(worktreePath, "started-meanwhile.txt"), "work\n", "utf8");
+        if (meanwhile) await fs.writeFile(path.join(worktreePath, "started-meanwhile.txt"), "work\n", "utf8");
+        if (meanwhile === "commit") {
+          await runGit(worktreePath, ["add", "."]);
+          await runGit(worktreePath, ["commit", "-m", "started meanwhile"]);
+        }
         await fs.writeFile(path.join(slowDir, "release"), "");
         return await settled;
       }, { slowDir });
 
       expect(cleanup).toMatchObject({
-        cleaned: !editedMeanwhile,
-        warnings: editedMeanwhile ? [expect.stringContaining("it has uncommitted changes")] : [],
+        cleaned: !refusal,
+        warnings: refusal ? [expect.stringContaining(refusal)] : [],
       });
-      expect(existsSync(worktreePath)).toBe(editedMeanwhile);
+      expect(existsSync(worktreePath)).toBe(refusal !== null);
     } finally {
       vi.useRealTimers();
       await fs.rm(slowDir, { recursive: true, force: true });
