@@ -137,16 +137,21 @@ function useConnectionStatus() {
   }};
 }
 
-function useSettingsConfig() {
+function useSettingsConfig(companyId: string | null) {
   const [configJson, setConfigJson] = useState<Record<string, unknown>>({ ...DEFAULT_CONFIG });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    if (!companyId) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
-    fetch(`/api/plugins/${PLUGIN_ID}/config`, { credentials: "include" })
+    fetch(`/api/plugins/${PLUGIN_ID}/config?companyId=${encodeURIComponent(companyId)}`, { credentials: "include" })
       .then(async (res) => {
         if (!res.ok) throw new Error(await res.text());
         return res.json();
@@ -154,6 +159,7 @@ function useSettingsConfig() {
       .then((result: any) => {
         if (cancelled) return;
         setConfigJson({ ...DEFAULT_CONFIG, ...(result?.configJson ?? {}) });
+        setLoaded(true);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -163,16 +169,22 @@ function useSettingsConfig() {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [companyId]);
 
   async function save(next: Record<string, unknown>) {
+    // Never write over a stored config this page has not read.
+    if (!companyId || !loaded) {
+      const message = "Linear settings have not loaded. Reload the page before saving.";
+      setError(message);
+      throw new Error(message);
+    }
     setSaving(true);
     try {
       const res = await fetch(`/api/plugins/${PLUGIN_ID}/config`, {
         method: "POST",
         credentials: "include",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ configJson: next }),
+        body: JSON.stringify({ companyId, configJson: next }),
       });
       if (!res.ok) throw new Error(await res.text());
       setConfigJson(next);
@@ -236,8 +248,13 @@ function isLikelyPublicOrigin(origin: string): boolean {
 // Settings Page
 // ---------------------------------------------------------------------------
 
-export function LinearSettingsPage({ context }: PluginSettingsPageProps) {
-  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save } = useSettingsConfig();
+export function LinearSettingsPage(props: PluginSettingsPageProps) {
+  // Remount per company so one company's form state is never saved into another.
+  return <LinearSettingsForm key={props.context.companyId} {...props} />;
+}
+
+function LinearSettingsForm({ context }: PluginSettingsPageProps) {
+  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save } = useSettingsConfig(context.companyId);
   const conn = useConnectionStatus();
   const oauthStart = usePluginAction(ACTION_KEYS.oauthStart);
   const oauthCallback = usePluginAction(ACTION_KEYS.oauthCallback);
@@ -1022,7 +1039,7 @@ export function LinearSettingsPage({ context }: PluginSettingsPageProps) {
               onChange={(e) => setField("linearWebhookSigningSecret", e.target.value)}
             />
             <div style={{ fontSize: "11px", color: "var(--muted-foreground, #71717a)" }}>
-              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified and rejected on mismatch when set.
+              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified and rejected on mismatch when set. The server webhook (/api/auth/linear/webhook, used by the tunnel) refuses every delivery until this is set.
             </div>
           </div>
 

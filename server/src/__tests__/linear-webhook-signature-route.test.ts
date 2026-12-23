@@ -1,11 +1,13 @@
 import { createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { companies, createDb, issues, pluginConfig, plugins, pluginState } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
-import { linearAuthRoutes } from "../routes/linear-auth.js";
+import { registerWebhookWithToken } from "../linear-tunnel.js";
+import { logger } from "../middleware/logger.js";
+import { findLinearTunnelTarget, linearAuthRoutes } from "../routes/linear-auth.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -40,7 +42,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
       { pluginId, companyId: signingCompany, configJson: { linearWebhookSigningSecret: SECRET } },
       { pluginId, companyId: otherCompany, configJson: {} },
     ]);
-  }, 60_000);
+  });
 
   afterAll(async () => {
     await tempDb?.cleanup();
@@ -59,11 +61,11 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     return { id, linearId };
   }
 
-  async function sendRemove(linearId: string, secret: string | null) {
+  async function sendRemove(linearId: string, secret: string | null, ageMs = 0) {
     const app = express();
     registerBodyParsers(app);
     app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
-    const body = JSON.stringify({ type: "Issue", action: "remove", data: { id: linearId } });
+    const body = JSON.stringify({ type: "Issue", action: "remove", data: { id: linearId }, webhookTimestamp: Date.now() - ageMs });
     const req = request(app).post("/api/auth/linear/webhook").set("Content-Type", "application/json");
     if (secret) req.set("Linear-Signature", createHmac("sha256", secret).update(body).digest("hex"));
     return req.send(body);
@@ -83,6 +85,42 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     const issue = await seedLinkedIssue(signingCompany);
     expect((await sendRemove(issue.linearId, SECRET)).status).toBe(200);
     expect(await statusOf(issue.id)).toBe("cancelled");
+  });
+
+  it("refuses a correctly signed delivery older than a minute", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    expect((await sendRemove(issue.linearId, SECRET, 120_000)).status).toBe(401);
+    expect(await statusOf(issue.id)).toBe("todo");
+  });
+
+  it("builds the tunnel from one company's token, team and secret", async () => {
+    const tokens: Record<string, string> = { [otherCompany]: "token-other", [signingCompany]: "token-signing" };
+    const target = () => findLinearTunnelTarget(db, [otherCompany, signingCompany], async (id) => tokens[id]!);
+    await db.update(pluginConfig)
+      .set({ configJson: { teamId: "team-signing", linearWebhookSigningSecret: SECRET } })
+      .where(eq(pluginConfig.companyId, signingCompany));
+    // otherCompany has a token but no teamId, so it must not end the search.
+    expect(await target()).toEqual({ linearToken: "token-signing", teamId: "team-signing", webhookSecret: SECRET });
+    await db.update(pluginConfig)
+      .set({ configJson: { teamId: "team-other" } })
+      .where(eq(pluginConfig.companyId, otherCompany));
+    expect(await target()).toEqual({ linearToken: "token-other", teamId: "team-other", webhookSecret: undefined });
+  });
+
+  it("neither reports success nor creates a duplicate when Linear answers an update with 200 + errors", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "" }] } } }))
+      .mockResolvedValue(Response.json({ errors: [{ message: "nope" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const info = vi.spyOn(logger, "info");
+    try {
+      await registerWebhookWithToken("https://example.test", "token", "team", SECRET);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      info.mockRestore();
+    }
   });
 
   it("does not write to a company whose secret did not sign the request", async () => {
