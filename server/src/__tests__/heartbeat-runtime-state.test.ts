@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   agents,
   agentRuntimeState,
@@ -20,12 +20,15 @@ import {
   getHeartbeatRunRuntimeStatus,
 } from "../services/heartbeat-run-runtime-status.ts";
 
+const adapterExecute = vi.fn();
+
 vi.doMock("../adapters/index.js", () => ({
   getServerAdapter: vi.fn(() => ({
     type: "process",
-    execute: vi.fn(),
+    execute: adapterExecute,
     testEnvironment: vi.fn(),
   })),
+  findActiveServerAdapter: vi.fn(() => null),
   listAdapterModelProfiles: vi.fn(() => []),
   runningProcesses: new Map(),
 }));
@@ -52,12 +55,8 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
 
   afterEach(async () => {
     clearAllHeartbeatRunRuntimeStatuses();
-    await db.delete(heartbeatRunEvents);
-    await db.delete(heartbeatRuns);
-    await db.delete(agentWakeupRequests);
-    await db.delete(agentRuntimeState);
-    await db.delete(agents);
-    await db.delete(companies);
+    // An executed run writes rows (activity_log, leases, ...) that a per-table delete list misses.
+    await db.execute(sql`truncate table companies cascade`);
   });
 
   afterAll(async () => {
@@ -278,4 +277,50 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
       unsubscribe();
     }
   });
+
+  it("records the run's error when a server override fails a run whose adapter reported none", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "process",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    // Exit 0, no error, no result: the server fails this as EMPTY_RESULT.
+    adapterExecute.mockResolvedValue({ exitCode: 0, signal: null, timedOut: false });
+
+    const run = await heartbeatService(db).invoke(agentId, "on_demand");
+
+    await vi.waitFor(async () => {
+      const [state] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
+      expect(state).toMatchObject({
+        lastRunId: run!.id,
+        lastRunStatus: "failed",
+        lastError: "Agent exited successfully but produced no result",
+      });
+    }, { timeout: 15_000 });
+
+    // finalizeAgentStatus runs after the runtime state write; let it land before teardown.
+    await vi.waitFor(async () => {
+      const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+      expect(agent?.status).not.toBe("running");
+    }, { timeout: 15_000 });
+  }, 60_000);
 });
