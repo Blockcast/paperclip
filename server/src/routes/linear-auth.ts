@@ -11,7 +11,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, companies, labels, issueLabels, projects, cycles, issueCycles } from "@paperclipai/db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import type { SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logActivity, secretService } from "../services/index.js";
@@ -31,11 +31,14 @@ const SCOPES = ["read", "write", "initiative:read", "initiative:write"];
 const LINEAR_OAUTH_ACTOR = "app";
 
 /**
- * The Linear plugin's configured `teamId` for this company, when installed.
- * Best effort: a missing plugin or unreadable config falls through to the
- * company's existing issue prefix rather than failing the request.
+ * A trimmed string from this company's Linear plugin config, when installed.
+ * Best effort: a missing plugin or unreadable config reads as unset.
  */
-async function readConfiguredLinearTeamId(db: Db, companyId: string): Promise<string | null> {
+async function readLinearPluginSetting(
+  db: Db,
+  companyId: string,
+  key: "teamId" | "linearWebhookSigningSecret",
+): Promise<string | null> {
   try {
     const [plugin] = await db
       .select()
@@ -48,11 +51,34 @@ async function readConfiguredLinearTeamId(db: Db, companyId: string): Promise<st
       .from(pluginConfig)
       .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)))
       .limit(1);
-    const configured = (cfg?.configJson as { teamId?: unknown } | null | undefined)?.teamId;
+    const configured = (cfg?.configJson as Record<string, unknown> | null | undefined)?.[key];
     return typeof configured === "string" && configured.trim() ? configured.trim() : null;
   } catch {
     return null;
   }
+}
+
+/** Companies whose signing secret produced this `Linear-Signature`. None means refuse. */
+async function companiesSigningLinearWebhook(
+  db: Db,
+  rawBody: Buffer | undefined,
+  signature: string | undefined,
+): Promise<string[]> {
+  if (!rawBody || !signature) return [];
+  const provided = Buffer.from(signature, "hex");
+  const rows = await db
+    .select({ companyId: pluginConfig.companyId, configJson: pluginConfig.configJson })
+    .from(pluginConfig)
+    .innerJoin(plugins, eq(plugins.id, pluginConfig.pluginId))
+    .where(eq(plugins.pluginKey, "paperclip-plugin-linear"));
+  return rows
+    .filter(({ configJson }) => {
+      const secret = configJson?.linearWebhookSigningSecret;
+      if (typeof secret !== "string" || !secret.trim()) return false;
+      const expected = crypto.createHmac("sha256", secret.trim()).update(rawBody).digest();
+      return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+    })
+    .map((row) => row.companyId);
 }
 
 // In-memory CSRF state store (short-lived, cleared on use)
@@ -345,7 +371,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     // BLO-31227: read the configured expectation BEFORE the plugin config is
     // rewritten below, so team selection is deterministic instead of taking
     // the first element of an unordered list.
-    const configuredTeamId = await readConfiguredLinearTeamId(db, companyId);
+    const configuredTeamId = await readLinearPluginSetting(db, companyId, "teamId");
     const [companyBeforeSync] = await db
       .select()
       .from(companies)
@@ -480,9 +506,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           try {
             const { getTunnelUrl, startLinearTunnel, registerWebhookWithToken } = await import("../linear-tunnel.js");
             const existingTunnel = getTunnelUrl();
+            const webhookSecret =
+              (await readLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
             if (existingTunnel) {
               // Tunnel already running — best-effort webhook registration with the new token
-              void registerWebhookWithToken(existingTunnel, tokenData.access_token, teamId);
+              void registerWebhookWithToken(existingTunnel, tokenData.access_token, teamId, webhookSecret);
             } else if (teamId) {
               // Start tunnel + webhook
               const port = process.env.PAPERCLIP_LISTEN_PORT || process.env.PORT || "3100";
@@ -490,6 +518,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
                 port: Number(port),
                 linearToken: tokenData.access_token,
                 teamId,
+                webhookSecret,
               });
             }
           } catch {
@@ -604,7 +633,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             .where(eq(companies.id, companyId))
             .limit(1);
           const resolution = resolveLinearTeam(visible, {
-            configuredTeamId: await readConfiguredLinearTeamId(db, companyId),
+            configuredTeamId: await readLinearPluginSetting(db, companyId, "teamId"),
             issuePrefix: statusCompany?.issuePrefix ?? null,
           });
           teamResolution = resolution.team ? resolution.matchedBy : resolution.reason;
@@ -1573,8 +1602,20 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   });
 
   // POST /api/auth/linear/webhook — inbound webhook from Linear
-  // No auth required — Linear sends these directly
+  // No session auth: the Linear-Signature HMAC is the authentication.
   router.post("/webhook", async (req, res) => {
+    const signedCompanyIds = await companiesSigningLinearWebhook(
+      db,
+      (req as unknown as { rawBody?: Buffer }).rawBody,
+      req.get("linear-signature"),
+    );
+    if (signedCompanyIds.length === 0) {
+      console.warn("[linear-webhook] refused: no configured linearWebhookSigningSecret matches the signature");
+      res.status(401).json({ error: "Invalid Linear webhook signature" });
+      return;
+    }
+    const signedCompanies = signedCompanyIds.map((id) => ({ id }));
+
     const payload = req.body as Record<string, unknown>;
     if (!payload) {
       res.status(200).json({ ok: true }); // Always return 200 to Linear
@@ -1639,7 +1680,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         if (identifier) {
           const [issueByIdentifier] = await db.select({ id: issuesTable.id })
             .from(issuesTable)
-            .where(eq(issuesTable.identifier, identifier))
+            .where(and(eq(issuesTable.identifier, identifier), inArray(issuesTable.companyId, signedCompanyIds)))
             .limit(1);
           if (issueByIdentifier) {
             paperclipIssueId = issueByIdentifier.id;
@@ -1671,6 +1712,10 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         .limit(1);
 
       const companyId = paperclipIssue?.companyId;
+      if (!companyId || !signedCompanyIds.includes(companyId)) {
+        res.status(200).json({ ok: true });
+        return;
+      }
       const issueIdentifier = paperclipIssue?.identifier ?? paperclipIssueId;
 
       // Handle issue updates
@@ -1932,8 +1977,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           };
           const status = projectState ? (linearStatusMap[projectState] ?? "backlog") : undefined;
 
-          const allCompanies = await db.select({ id: companies.id }).from(companies);
-          for (const c of allCompanies) {
+          for (const c of signedCompanies) {
             const [existing] = await db.select().from(projects)
               .where(and(eq(projects.companyId, c.id), eq(projects.name, projectName)))
               .limit(1);
@@ -1986,8 +2030,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         const labelName = data.name as string;
         const labelColor = data.color as string ?? "#6366f1";
         if (labelName) {
-          const allCompanies = await db.select({ id: companies.id }).from(companies);
-          for (const c of allCompanies) {
+          for (const c of signedCompanies) {
             const [existing] = await db.select().from(labels)
               .where(and(eq(labels.companyId, c.id), eq(labels.name, labelName)))
               .limit(1);
@@ -2028,8 +2071,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       if (type === "Project" && action === "remove") {
         const projectName = data.name as string | undefined;
         if (projectName) {
-          const allCompanies = await db.select({ id: companies.id }).from(companies);
-          for (const c of allCompanies) {
+          for (const c of signedCompanies) {
             const [existing] = await db.select().from(projects)
               .where(and(eq(projects.companyId, c.id), eq(projects.name, projectName)))
               .limit(1);
@@ -2057,8 +2099,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       if (type === "IssueLabel" && action === "remove") {
         const labelName = data.name as string | undefined;
         if (labelName) {
-          const allCompanies = await db.select({ id: companies.id }).from(companies);
-          for (const c of allCompanies) {
+          for (const c of signedCompanies) {
             const [existing] = await db.select().from(labels)
               .where(and(eq(labels.companyId, c.id), eq(labels.name, labelName)))
               .limit(1);
