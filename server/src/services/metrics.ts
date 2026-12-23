@@ -1051,8 +1051,9 @@ export type ExecutionWorkspaceCleanupReason =
  * but only the second holds a libuv threadpool thread while doing it.
  *
  * `inspect_safety` is NOT a removal — it is `inspectWorktreeReclaimSafety`'s
- * `git status --porcelain`, a full tree walk the collector performs up to twice
- * per candidate (once to prove the tree safe to remove, once to prove it gone).
+ * `git status --porcelain`, a full tree walk the collector performs up to three
+ * times per candidate (to prove the tree safe to remove, again right before the
+ * removal, and once to prove it gone).
  * It is in this enum because it charges the same readdir/lstat pressure to the
  * same cgroup, so an integral that omits it omits what may be its largest term
  * — PEN-3692 §3(b) regresses slab residual against that integral, and a missing
@@ -10019,7 +10020,7 @@ function ensureRegistry(): {
       help:
         "Seconds spent walking one execution-workspace tree (PEN-3692), split by "
         + "`method`: the `worktree_remove` / `remove_local_fs` removal calls, and the "
-        + "`inspect_safety` git-status walks the collector makes up to twice per "
+        + "`inspect_safety` git-status walks the collector makes up to three times per "
         + "candidate. Summed over ALL methods the _sum is the quantity this row needs "
         + "— the work integral to regress the cgroup's reclaimable-slab residual "
         + "against, replacing the n=2 natural experiment that attributed fill to run "

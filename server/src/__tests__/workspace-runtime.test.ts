@@ -7097,8 +7097,12 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
     expect(await readGit(worktreePath, ["symbolic-ref", "--short", "HEAD"])).toBe("BLO-48176-recorded");
   });
 
-  it("removes a clean worktree when the ownership list takes longer than the 30s dispatch bound", async () => {
+  it.each([
+    ["removes a clean worktree when the ownership list takes longer than the 30s dispatch bound", false],
+    ["keeps a worktree that was edited while a slow ownership list ran", true],
+  ])("%s", async (_name, editedMeanwhile) => {
     const { repoRoot, worktreePath } = await createLinkedWorktree("slow-list-cleanup");
+    await runGit(repoRoot, ["update-ref", "refs/remotes/origin/slow-list-cleanup", "HEAD"]);
     const slowDir = await makeTempDir("paperclip-git-list-slow-");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -7121,12 +7125,16 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` fails (BLO-42
         });
         while (!existsSync(path.join(slowDir, "started"))) await new Promise((resolve) => setImmediate(resolve));
         await vi.advanceTimersByTimeAsync(2 * SUBJECT_BOUND_MS);
+        if (editedMeanwhile) await fs.writeFile(path.join(worktreePath, "started-meanwhile.txt"), "work\n", "utf8");
         await fs.writeFile(path.join(slowDir, "release"), "");
         return await settled;
       }, { slowDir });
 
-      expect(cleanup).toMatchObject({ cleaned: true, warnings: [] });
-      expect(existsSync(worktreePath)).toBe(false);
+      expect(cleanup).toMatchObject({
+        cleaned: !editedMeanwhile,
+        warnings: editedMeanwhile ? [expect.stringContaining("it has uncommitted changes")] : [],
+      });
+      expect(existsSync(worktreePath)).toBe(editedMeanwhile);
     } finally {
       vi.useRealTimers();
       await fs.rm(slowDir, { recursive: true, force: true });
