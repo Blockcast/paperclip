@@ -78,6 +78,13 @@ function fixtureValue(prefix: string): string {
 }
 
 /**
+ * For the first assertion after a navigation. A cold load chains session → companies → project →
+ * editor, and on a busy CI runner the editor mounted about 6.6s after `goto` resolved, past the 5s
+ * default, so the spec read a late editor as a missing one (BLO-65138).
+ */
+const COLD_LOAD_TIMEOUT_MS = 30_000;
+
+/**
  * Tracked at module scope so `test.afterAll` can reach it even when the test fails partway: the
  * suite runs `workers: 1` against one shared throwaway instance, so a leaked company persists into
  * every later spec's company list. Set as soon as the company exists, before any assertion that
@@ -278,7 +285,7 @@ test("project env: editing one binding in the UI saves without 422 and leaves th
   await page.goto(`/${seed.prefix}/projects/${seed.projectRef}/configuration`);
 
   const editor = page.locator('div[class*="container/env"]');
-  await expect(editor).toHaveCount(1);
+  await expect(editor).toHaveCount(1, { timeout: COLD_LOAD_TIMEOUT_MS });
   await expect(editor.getByLabel("Variable name")).toHaveCount(2);
   // `valueInputFor` pairs a name input with the value input at the SAME index, which only holds
   // while every row is a text row (a secret_ref row renders no value input and would shift the
@@ -343,7 +350,7 @@ test("project env: editing one binding in the UI saves without 422 and leaves th
   // the second edit a clean starting point (no refetch can land mid-fill and discard it) and
   // asserts the thing that actually matters: the value just saved comes back masked.
   await page.reload();
-  await expect(editor.getByLabel("Variable value")).toHaveCount(2);
+  await expect(editor.getByLabel("Variable value")).toHaveCount(2, { timeout: COLD_LOAD_TIMEOUT_MS });
   await expect(await valueInputFor(page, editor, KEEP_KEY)).toHaveValue(SENTINEL);
   await expect(await valueInputFor(page, editor, EDIT_KEY)).toHaveValue(SENTINEL);
 
