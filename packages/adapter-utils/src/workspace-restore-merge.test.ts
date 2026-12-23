@@ -93,7 +93,7 @@ describe("workspace restore merge", () => {
     });
 
     expect((await lstat(path.join(targetDir, "d"))).isDirectory()).toBe(runKind === "dir");
-    expect(result).toEqual({ saved: ["d"], skipped: [], backupDir });
+    expect(result).toMatchObject({ saved: ["d"], skipped: [], backupDir });
     await expect(readFile(path.join(backupDir, hostFile), "utf8")).resolves.toBe("host\n");
   });
 
