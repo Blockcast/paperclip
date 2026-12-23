@@ -633,7 +633,10 @@ describe("gh api field names and nested file bytes (BLO-65153)", () => {
 
   it("refuses a secret in an --input object key beside file bytes", () => {
     const body = JSON.stringify({ files: { [token]: { content: "hi" } } });
-    expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": body });
+    const argv = [...api, "--input", "/tmp/body.json"];
+    expectRefused(argv, { "/tmp/body.json": body });
+    const [refusal] = scrubGitHubCliInvocation(argv, makeIo({ "/tmp/body.json": body })).refusals;
+    expect(refusal?.locations.map((location) => location.key)).toContain("object key");
   });
 
   it.each([`tree[][path]=${token}`, `files[a][filename]=${token}`])("refuses to rewrite a file name field", (field) => {
