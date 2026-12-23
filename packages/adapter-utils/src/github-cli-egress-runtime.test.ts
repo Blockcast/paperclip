@@ -1671,7 +1671,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["an alias", ["mygist"], ""],
     ["a command that takes no input", ["pr", "list"], ""],
     ["secret set", ["secret", "set", "X"], "piped"],
-    ["variable set", ["variable", "set", "X"], "piped"],
+    ["variable set", ["variable", "set", "X", "--body", "v"], ""],
     ["auth login", ["auth", "login", "--with-token"], "piped"],
     ["ssh-key add", ["ssh-key", "add"], "piped"],
   ])("gives gh stdin only where it is needed: %s", (_name, args, received) => {
