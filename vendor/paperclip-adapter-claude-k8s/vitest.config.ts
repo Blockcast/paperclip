@@ -34,6 +34,9 @@ export default defineConfig({
     // merge queue. 30 s still fails a hang in async code; a hung `spawnSync`
     // child blocks the event loop, so no vitest timeout can interrupt it.
     testTimeout: 30_000,
+    // BLO-65193: hooks default to 10 s, and even trivial ones (a dynamic import,
+    // an mkdtemp) have exceeded it on a loaded runner.
+    hookTimeout: 30_000,
     include: ["src/**/*.test.ts"],
     coverage: {
       reporter: ["text", "lcov"],
