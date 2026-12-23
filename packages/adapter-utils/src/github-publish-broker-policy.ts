@@ -504,16 +504,20 @@ function followPath(file: string, readlink: FilePathConfinement["readlink"], tok
  * document is explicit that the scrubber is a mistake guard, not a boundary.
  *
  * The rule is positional, not lexical: a candidate is refused when it RESOLVES
- * to something that EXISTS outside every allowed root.
+ * to something that EXISTS outside every allowed root. It is also refused,
+ * whether or not anything exists there, when `followPath` cannot vouch for what
+ * the tool would open: the path goes through `/proc` or `/dev/fd`, or it cannot
+ * be checked (a link target that is not UTF-8, or a lookup error other than a
+ * missing name).
  *
  *  - Existing and outside → refused. That is the whole hazard class for a
  *    symlink that is ALREADY planted in the shared `/tmp` when the request
  *    arrives, because the comparison is made after `realpath`. For one planted
  *    after it, see the check-then-use note below.
- *  - Non-existent → admitted. There is nothing to read, and this is what keeps
- *    `gh api /repos/o/r/pulls` working: an API path is absolute and is not a
- *    file. Refusing on the nearest existing ANCESTOR instead would refuse
- *    exactly that call, since its ancestor is `/`.
+ *  - Non-existent → admitted, unless refused as above. There is nothing to
+ *    read, and this is what keeps `gh api /repos/o/r/pulls` working: an API
+ *    path is absolute and is not a file. Refusing on the nearest existing
+ *    ANCESTOR instead would refuse exactly that call, since its ancestor is `/`.
  *  - Existing and inside → admitted. This is the `--body-file /tmp/x.md`
  *    channel the shared `/tmp` exists for.
  *
