@@ -2180,7 +2180,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
         progressLabel: "workspace",
       });
       let backupDir = "";
-      const saved = await mergeDirectoryWithBaseline({
+      const overwritten = await mergeDirectoryWithBaseline({
         baseline: input.baselineSnapshot,
         sourceDir: stagingDir,
         targetDir: input.localDir,
@@ -2199,7 +2199,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
           }
           : undefined,
       });
-      if (historyError) throw withOverwrittenHostFiles(historyError, saved, backupDir);
+      if (historyError) throw withOverwrittenHostFiles(historyError, overwritten, backupDir);
     } finally {
       if (importedRef) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {

@@ -773,7 +773,7 @@ export async function prepareSandboxManagedRuntime(input: {
           // No sandbox commits: merging the base back would undo the host's own changes, and fails if it pruned it.
           const gitHeadToIntegrate = importedHead === gitSnapshot?.headCommit ? null : importedHead;
           let backupDir = "";
-          const saved = await mergeDirectoryWithBaseline({
+          const overwritten = await mergeDirectoryWithBaseline({
             baseline: baselineSnapshot,
             sourceDir: extractedDir,
             targetDir: input.workspaceLocalDir,
@@ -809,7 +809,7 @@ export async function prepareSandboxManagedRuntime(input: {
               readFile: async (remotePath) => toBuffer(await input.client.readFile(remotePath)),
             });
           }
-          if (historyError) throw withOverwrittenHostFiles(historyError, saved, backupDir);
+          if (historyError) throw withOverwrittenHostFiles(historyError, overwritten, backupDir);
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           if (importedRef) {
