@@ -2558,16 +2558,19 @@ const EXCERPT_MAX_LENGTH = 200;
  * to contain one, so both read clean. A test pins the divergence so the two
  * cannot silently converge and make the warning stale.
  */
-export function locateGitHubEgressMatches(input: string): GitHubEgressMatchLocation[] {
+export function locateGitHubEgressMatches(
+  input: string,
+  scrub: (text: string) => GitHubEgressScrubResult = scrubGitHubEgressText,
+): GitHubEgressMatchLocation[] {
   if (typeof input !== "string" || input.length === 0) return [];
-  const whole = scrubGitHubEgressText(input);
+  const whole = scrub(input);
   if (whole.classes.some((cls) => GITHUB_EGRESS_REGION_CLASSES.includes(cls))) return [];
 
   const located: GitHubEgressMatchLocation[] = [];
   const lines = input.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     // The newline stays on: the AngularJS exemption accepts it as the byte after a path.
-    const scrubbed = scrubGitHubEgressText(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
+    const scrubbed = scrub(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
     if (!scrubbed.redacted) continue;
     const text = scrubbed.text.replace(/\n$/, "");
     const excerpt = text.length > EXCERPT_MAX_LENGTH ? `${text.slice(0, EXCERPT_MAX_LENGTH)}…` : text;

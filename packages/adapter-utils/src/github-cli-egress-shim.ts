@@ -16,13 +16,45 @@
 import {
   type GitHubEgressMatchLocation,
   type GitHubEgressScrubClass,
+  type GitHubEgressScrubResult,
   locateGitHubEgressMatches,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
+/** A marker with what only NULs tie to it: the rest of a secret a NUL split. */
+const NUL_TIED_TAIL = /(\[paperclip-egress-scrub redacted: [a-z-]+\])[^\s\0]*(?:\0+(?!\[paperclip)[^\s\0]+)+/g;
+
+// The END alternative leaves its dashes: a BEGIN header can share them.
+const PEM_MARKERS = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|-----END [A-Z0-9 ]*PRIVATE KEY(?=-----)/g;
+const pemHeaders = (text: string) => text.match(PEM_MARKERS)?.filter((m) => m.startsWith("-----BEGIN")).length ?? 0;
+
+/** NULs hide UTF-16 from the detectors, and deleting them joins fields they separated,
+ *  so scan both ways. The second pass reads the first's output, so it keeps both redactions. */
+function scrubFileText(text: string): GitHubEgressScrubResult {
+  const asWritten = scrubGitHubEgressText(text);
+  if (!text.includes("\0")) return asWritten;
+  // Only after a real hit: a marker already in the text must not hide what follows it.
+  const kept = asWritten.redacted ? asWritten.text.replace(NUL_TIED_TAIL, "$1") : asWritten.text;
+  // A redaction can take part of a NUL-broken key header, and the key body would stay: drop it all.
+  if (pemHeaders(kept.replaceAll("\0", "")) < pemHeaders(text.replaceAll("\0", "")) - pemHeaders(text)) {
+    return {
+      text: "[paperclip-egress-scrub redacted: private-key-block]",
+      redacted: true,
+      classes: [...new Set<GitHubEgressScrubClass>([...asWritten.classes, "private-key-block"])],
+    };
+  }
+  const joined = scrubGitHubEgressText(kept.replaceAll("\0", ""));
+  const redacted = asWritten.redacted || joined.redacted;
+  return {
+    text: redacted ? joined.text : text,
+    redacted,
+    classes: [...new Set([...asWritten.classes, ...joined.classes])],
+  };
+}
+
 /** Attribute every line that fired in one content value to its JSON key. */
 function locateContent(key: string | null, value: string): GitHubCliContentLocation[] {
-  return locateGitHubEgressMatches(value).map((location) => ({ ...location, key }));
+  return locateGitHubEgressMatches(value, scrubFileText).map((location) => ({ ...location, key }));
 }
 
 /** Flags whose value is agent-authored text carried inline in argv. Long names
@@ -99,6 +131,13 @@ const LONG_VALUE_FLAGS = new Set([
   "--reviewer",
   "--type",
 ]);
+
+/** Long value flags that only some commands take, so `gh`'s reading of the
+ *  positionals that follow them matches ours. */
+const COMMAND_VALUE_FLAGS: Record<string, string[]> = {
+  "release create": ["--target", "--discussion-category", "--notes-start-tag"],
+  "issue artifact": ["--name", "--type"],
+};
 
 // Shorthands per command, from `gh <command> --help` (2.104). The same letter
 // differs between commands (`-F` is a file, a typed field or a notes file; `-m`
@@ -279,7 +318,10 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
       if (equals >= 0) {
         name = written = arg.slice(0, equals);
         start = equals + 1;
-      } else if (!longSwitches.includes(arg) && (LONG_VALUE_FLAGS.has(arg) || Object.values(shorthands).includes(arg))) {
+      } else if (
+        (!longSwitches.includes(arg) && (LONG_VALUE_FLAGS.has(arg) || Object.values(shorthands).includes(arg))) ||
+        COMMAND_VALUE_FLAGS[command.join(" ")]?.includes(arg)
+      ) {
         name = arg;
       }
     } else if (arg.startsWith("-") && arg.length > 1) {
@@ -375,9 +417,13 @@ export interface GitHubCliScrubIo {
   /** Read a request-text file. Throw if unreadable — the caller decides the policy. */
   readText(path: string): string;
   /** Persist scrubbed content somewhere `gh` can read it; return the new path. */
-  writeTempText(contents: string): string;
+  writeTempText(contents: string, source?: string): string;
   /** False for a pipe or device, which `gh` cannot read again after us. */
   isRegularFile?(path: string): boolean;
+  /** True when the file starts with non-text bytes. */
+  isBinaryFile?(path: string): boolean;
+  /** Names of the aliases `gh` would expand. */
+  aliases?(): string[];
 }
 
 /** Where inside a refused content value a detector fired. `key` is the JSON
@@ -503,6 +549,70 @@ function gistUploads({ command, flags, positionals }: GitHubCliArgv): string[] {
   return source === undefined ? [] : [source];
 }
 
+/** `gh` publishes an upload under its file's name, so the name is checked too. */
+function checkUploadName(text: string, refuse: (refusal: GitHubCliContentRefusal) => void): void {
+  const scrubbed = scrubGitHubEgressText(text);
+  if (!scrubbed.redacted) return;
+  refuse({ field: "upload name", path: null, classes: scrubbed.classes, locations: locateContent(null, text) });
+}
+
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * Check what `gh release create|upload` and `gh issue artifact create` publish
+ * from their positionals: the files, their names, and the text after `#`.
+ * Refused, not rewritten: the upload is named after the file.
+ */
+function checkUploads(
+  { command, positionals }: GitHubCliArgv,
+  io: GitHubCliScrubIo,
+  refuse: (refusal: GitHubCliContentRefusal) => void,
+): void {
+  const name = command.join(" ");
+  const release = name === "release create" || name === "release upload";
+  const artifact = name === "issue artifact" && /^(create|new)$/.test(positionals[0] ?? "");
+  const exists = (path: string) => {
+    try {
+      io.isRegularFile?.(path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // The first positionals are the tag, or `create` and the issue.
+  const files = release || artifact ? positionals.slice(release ? 1 : 2) : [];
+  for (const arg of files) {
+    let hash = -1;
+    if (release) {
+      hash = arg.indexOf("#");
+      // `gh` expands patterns itself, except in a labelled argument.
+      if (hash < 0 && /[*?[\\]/.test(arg)) {
+        throw new GitHubCliInputRefusal(`${arg}: release asset patterns cannot be checked; name each file`);
+      }
+    } else if (/^\s*https?:\/\//i.test(arg)) {
+      const scrubbed = scrubGitHubEgressText(arg);
+      if (scrubbed.redacted) {
+        refuse({ field: "artifact link", path: null, classes: scrubbed.classes, locations: locateContent(null, arg) });
+      }
+      continue;
+    } else if (!exists(arg)) {
+      // As `gh` does: the longest prefix before a `#` that names a file.
+      hash = arg.lastIndexOf("#");
+      while (hash > 0 && !exists(arg.slice(0, hash))) hash = arg.lastIndexOf("#", hash - 1);
+    }
+    const path = hash > 0 ? arg.slice(0, hash) : arg;
+    if (hash > 0) checkUploadName(arg.slice(hash + 1), refuse);
+    checkUploadName(baseName(path), refuse);
+    if (io.isRegularFile?.(path) === false) {
+      throw new GitHubCliInputRefusal(`${path}: uploads must be regular files`);
+    }
+    // shortcut: binary assets (archives, executables) go unread; unpack and scan if that must be covered.
+    if (release && io.isBinaryFile?.(path)) continue;
+    checkContentFile(release ? "release asset" : "artifact file", path, io, refuse);
+  }
+}
+
 /**
  * Rewrite a `gh` argv so every agent-authored text value has been scrubbed.
  *
@@ -531,8 +641,18 @@ export function scrubGitHubCliInvocation(
     refusals.push(refusal);
   };
 
+  // `gh` expands an alias itself, so the flags it adds are never checked here.
+  if (command[0] === "alias" && /^(set|import)$/.test(command[1] ?? "")) {
+    throw new GitHubCliInputRefusal("gh alias set and import are disabled; spell the command out");
+  }
+  // An alias can sit under any command group, so match it against the command and the words after it.
+  const words = `${[...command, ...parsed.positionals].filter(Boolean).join(" ")} `;
+  const alias = io.aliases?.().find((name) => words.startsWith(`${name} `));
+  if (alias) throw new GitHubCliInputRefusal(`gh ${alias}: gh aliases are disabled; spell the command out`);
+
   // Here `--name` selects an existing artifact, so rewriting it would only break the download.
-  const selectsByName = parsed.command.join(" ") === "run download";
+  const selectsByName = command.join(" ") === "run download";
+  const isArtifact = command.join(" ") === "issue artifact";
 
   for (const { name, written, value, index, prefix } of flags) {
     if (selectsByName && name === "--name") continue;
@@ -547,6 +667,8 @@ export function scrubGitHubCliInvocation(
         locations: locateContent(null, value),
       });
     } else if (FILE_TEXT_FLAGS.has(name)) {
+      // An artifact made from a body file is named after it.
+      if (isArtifact) checkUploadName(baseName(value), refuse);
       const rewritten = scrubTextFile(value, written, io, record, refuse);
       if (rewritten !== null) out[index] = `${prefix}${rewritten}`;
     } else if (FIELD_FLAGS.has(name)) {
@@ -565,7 +687,18 @@ export function scrubGitHubCliInvocation(
     if (io.isRegularFile?.(path) === false) {
       throw new GitHubCliInputRefusal(`${path}: gist uploads must be regular files`);
     }
+    checkUploadName(baseName(path), refuse);
     checkContentFile("gist file", path, io, refuse);
+  }
+
+  checkUploads(parsed, io, refuse);
+
+  // Names `gist` publishes that are not the name of the file read.
+  const gist = parsed.command.join(" ");
+  if (gist === "gist rename" && parsed.positionals[2]) checkUploadName(parsed.positionals[2], refuse);
+  // With no source named, `--add` is the file read, and its name is already checked.
+  if (gist === "gist edit" && parsed.positionals[1] !== undefined) {
+    for (const { name, value } of parsed.flags) if (name === "--add") checkUploadName(baseName(value), refuse);
   }
 
   return {
@@ -637,8 +770,14 @@ function scrubTextFile(
     }
   }
 
-  const scrubbed = scrubGitHubEgressText(contents);
+  const scrubbed = scrubFileText(contents);
   if (!scrubbed.redacted) return unchanged();
+
+  // A NUL stops a request body parsing, so its repository bytes cannot be told from its prose.
+  if (field === "--input" && contents.includes("\0")) {
+    refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
+    return null;
+  }
 
   record({
     field,
@@ -646,7 +785,7 @@ function scrubTextFile(
     classes: scrubbed.classes,
     locations: locateContent(null, contents),
   });
-  return io.writeTempText(scrubbed.text);
+  return io.writeTempText(scrubbed.text, path);
 }
 
 /** Refuse, never rewrite, a file whose whole contents are repository bytes. */
@@ -657,15 +796,12 @@ function checkContentFile(
   refuse: (refusal: GitHubCliContentRefusal) => void,
 ): string {
   const contents = io.readText(path);
-  const scrubbed = scrubGitHubEgressText(contents);
+  const scrubbed = scrubFileText(contents);
   if (scrubbed.redacted) {
     refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
   }
   return contents;
 }
-
-const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
-const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
 
 // An unterminated string runs to the end, which keeps the match linear.
 const JSON_STRING_OR_COMMENT = /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/g;
@@ -723,12 +859,14 @@ function splitRequestBody(body: string): {
   // locations are what the rewrite notice reports. Same attribution the
   // refusal path already does for content values.
   const proseLocations: GitHubCliContentLocation[] = [];
+  const redactedKeys: string[] = [];
 
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
-    const scrubbed = scrubGitHubEgressText(text);
-    const afterHeaders = text.split(PRIVATE_KEY_HEADER);
-    splitKey ||= afterHeaders.length > 1 && !PRIVATE_KEY_END.test(afterHeaders.pop() ?? "");
+    const scrubbed = scrubFileText(text);
+    // Only a private key's own END line closes it.
+    const markers = text.replaceAll("\0", "").match(PEM_MARKERS);
+    splitKey ||= markers?.at(-1)?.startsWith("-----BEGIN") === true;
     for (const cls of scrubbed.classes) proseFired.add(cls);
     if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
     return scrubbed.text;
@@ -748,12 +886,13 @@ function splitRequestBody(body: string): {
       // Keys are published too, and two redacted to one marker must both survive.
       // Locations name the scrubbed key, so the notice cannot repeat a secret.
       let key = scrubProse(null, rawKey);
+      if (key !== rawKey) redactedKeys.push(rawKey);
       while (out.has(key)) key += "_";
       if (typeof value !== "string") {
         out.set(key, walk(value));
       } else if (CONTENT_FIELD_KEYS.has(rawKey)) {
         sawContent = true;
-        const scrubbed = scrubGitHubEgressText(value);
+        const scrubbed = scrubFileText(value);
         for (const cls of scrubbed.classes) contentFired.add(cls);
         if (scrubbed.redacted) contentLocations.push(...locateContent(rawKey, value));
         out.set(key, value); // byte-exact, always — refuse instead of rewriting
@@ -768,6 +907,14 @@ function splitRequestBody(body: string): {
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey) return "split-key";
   if (!sawContent && proseFired.size === 0) return null;
+
+  // Beside file bytes a key can name the file (a gist's `files`): renaming it writes another one.
+  if (sawContent) {
+    for (const rawKey of redactedKeys) {
+      for (const cls of scrubFileText(rawKey).classes) contentFired.add(cls);
+      contentLocations.push(...locateContent(null, rawKey));
+    }
+  }
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
   return {

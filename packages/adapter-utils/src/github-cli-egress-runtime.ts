@@ -13,6 +13,7 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   rmSync,
   fstatSync,
   statSync,
@@ -32,7 +33,7 @@ import {
   hasGitHubCliStdinTextFile,
   scrubGitHubCliInvocation,
 } from "./github-cli-egress-shim.js";
-import { GITHUB_EGRESS_REGION_CLASSES } from "./github-egress-scrub.js";
+import { GITHUB_EGRESS_REGION_CLASSES, scrubGitHubEgressText } from "./github-egress-scrub.js";
 import {
   brokerSocketPath,
   callerGhRepo,
@@ -140,6 +141,42 @@ function createBodyReader(): (filePath: string) => string {
   };
 }
 
+/** UTF-16 text has NULs too. It starts with a BOM, or reads in either byte order with no unpaired
+ *  surrogate and no control character, NUL included bar a terminator; binary headers fail on one of those.
+ *  shortcut: BOM-less UTF-16 with any other NUL or control character in the first 8000 bytes reads as
+ *  binary; allowing them would have binaries read whole, and large uploads would fail. */
+function isUtf16(head: Buffer): boolean {
+  const mark = head.toString("hex", 0, 2);
+  if (mark === "fffe" || mark === "feff") return true;
+  const units = head.subarray(0, head.length - (head.length % 2));
+  return [units, Buffer.from(units).swap16()].some(
+    // The end may be a one or two NUL terminator, or half a pair that the 8000-byte cut split.
+    (bytes) => !/[\0-\x08\x0e-\x1f]|\p{Cs}/u.test(bytes.toString("utf16le").replace(/\0{1,2}$|[\ud800-\udbff]$/, "")),
+  );
+}
+
+/**
+ * The aliases in gh's config.yml. `co: pr checkout` is gh's default and
+ * publishes nothing.
+ * shortcut: reads the block style gh writes, not hand-written flow style.
+ */
+function configuredGhAliases(): string[] {
+  const directory =
+    process.env.GH_CONFIG_DIR ||
+    path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "gh");
+  let config: string;
+  try {
+    config = readFileSync(path.join(directory, "config.yml"), "utf8");
+  } catch {
+    return [];
+  }
+  const block = config.split(/^aliases:[ \t]*\r?$/m)[1]?.split(/^[^\s#]/m)[0] ?? "";
+  const indent = /^([ \t]+)[^\s#]/m.exec(block)?.[1];
+  if (!indent) return [];
+  const entry = new RegExp(`^${indent}(["']?)([^\\s#"'].*?)\\1:[ \\t]*(.*?)\\s*$`, "gm");
+  return [...block.matchAll(entry)].filter((match) => match[3] !== "pr checkout").map((match) => match[2]!);
+}
+
 export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOptions): {
   argv: string[];
   temporaryDirectory: string | null;
@@ -173,12 +210,27 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   const result = scrubGitHubCliInvocation(argv, {
     readText: options.readText ?? createBodyReader(),
     isRegularFile: isReopenableFile,
-    writeTempText: (contents) => {
+    isBinaryFile: (filePath) => {
+      const fd = openSync(filePath, "r");
+      try {
+        const head = Buffer.alloc(8000);
+        const start = head.subarray(0, readSync(fd, head, 0, head.length, 0));
+        return start.includes(0) && !isUtf16(start);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    aliases: configuredGhAliases,
+    writeTempText: (contents, source) => {
       if (!temporaryDirectory) {
         const tempRoot = process.env.TMPDIR || os.tmpdir();
         temporaryDirectory = mkdtempSync(path.join(tempRoot, "paperclip-gh-egress-"));
       }
-      const filePath = path.join(temporaryDirectory, `body-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+      // gh names and types an artifact after its file, so the copy keeps the name.
+      const filePath = path.join(
+        mkdtempSync(path.join(temporaryDirectory, "body-")),
+        source ? path.basename(source) : "body",
+      );
       writeFileSync(filePath, contents, { encoding: "utf8", mode: 0o600 });
       return filePath;
     },
@@ -298,7 +350,8 @@ export const REWRITE_NOTICE_PREFIX = "paperclip-github-egress: REWROTE outbound 
  * neither message can carry the material it removed.
  */
 function describeSpan(span: GitHubCliContentRefusal | GitHubCliRewrite): string {
-  const where = span.path ? ` (${span.path})` : "";
+  // An upload is refused for its contents even when its name also holds the secret.
+  const where = span.path ? ` (${scrubGitHubEgressText(span.path).text})` : "";
   const lines = span.locations
     .map((location) => {
       const key = location.key ? `${location.key}:` : "";
@@ -572,7 +625,8 @@ export async function runGitHubCliEgressRuntime(
     ? null
     : await evaluateReviewSubmission(
         options.argv,
-        options.guardIo ?? createReviewAttestationGuardIo(options.target, readText),
+        // Without the NULs the guard can read a UTF-16 body.
+        options.guardIo ?? createReviewAttestationGuardIo(options.target, (file) => readText(file).replaceAll("\0", "")),
       );
   if (refusal) {
     throw new GitHubCliEgressRuntimeError(`${refusal.message} [${refusal.reason}]`, 65);

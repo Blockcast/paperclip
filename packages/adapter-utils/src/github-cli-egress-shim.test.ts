@@ -527,6 +527,107 @@ describe("scrubGitHubCliInvocation", () => {
       expect(io.written[0]).toContain(redactionMarker("vendor-key"));
     });
 
+    it("scrubs object keys when a NUL sends a --input body down the per-value path", () => {
+      const other = `${VENDOR_TOKEN}x`;
+      // Read as one document, `link` through `user` looks like a credentialed URI.
+      const clean = { link: "http://example.test:8080", user: "someone@me" };
+      const body = JSON.stringify({
+        body: `a\0 ${SYNTHETIC_PEM}`,
+        ...clean,
+        meta: { [VENDOR_TOKEN]: VENDOR_TOKEN, [other]: 1 },
+      });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(io.written).toHaveLength(1);
+      const sent = JSON.parse(io.written[0] as string);
+      expect(sent).toMatchObject(clean);
+      expect(Object.values(sent.meta)).toEqual([redactionMarker("vendor-key"), 1]);
+      expect(JSON.stringify([io.written, result])).not.toContain(VENDOR_TOKEN);
+      expect(result.classes).toEqual(["private-key-block", "vendor-key"]);
+    });
+
+    it("refuses a NUL-bearing --input body with a private key split across strings", () => {
+      const body = JSON.stringify({ a: "x\0", lines: SYNTHETIC_PEM.split("\n") });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toHaveLength(0);
+    });
+
+    it("refuses, not renames, a secret-shaped key beside file bytes in a --input body", () => {
+      const body = JSON.stringify({ files: { [VENDOR_TOKEN]: { content: "clean" } } });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(["api", "gists/abc", "-X", "PATCH", "--input", "/tmp/c.json"], io);
+
+      expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
+      expect(io.written).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(VENDOR_TOKEN);
+    });
+
+    it("does not let a certificate END line close a split private key", () => {
+      const [header, ...rest] = SYNTHETIC_PEM.split("\n");
+      const body = JSON.stringify({ a: `x\0\n${header}\n-----END CERTIFICATE-----`, lines: rest });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toEqual([]);
+    });
+
+    // Built from the fixture: each pair shares five dashes.
+    const [pemHeader, ...pemRest] = SYNTHETIC_PEM.split("\n");
+    const pemFooter = pemRest.at(-1)!;
+
+    it.each([
+      ["an END line's dashes open the next header", pemFooter + pemHeader!.slice(5)],
+      ["a header's dashes open the END line", pemHeader + pemFooter.slice(5)],
+    ])("refuses a split key when %s", (_name, markers) => {
+      const body = JSON.stringify({ a: `x\0\n${markers}`, lines: pemRest });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toEqual([]);
+    });
+
+    it("drops the value when a redacted token takes part of a NUL-broken key header", () => {
+      const [header, ...rest] = SYNTHETIC_PEM.split("\n");
+      const broken = `${header!.slice(0, 7)}\0${header!.slice(7)}`;
+      const result = scrubGitHubCliInvocation(
+        ["pr", "comment", "1", "--body-file", "/tmp/b.md"],
+        makeIo({ "/tmp/b.md": `${VENDOR_TOKEN}${[broken, ...rest].join("\n")}` }),
+      );
+
+      expect(result.classes).toContain("private-key-block");
+      expect(result.classes).toContain("vendor-key");
+    });
+
+    it("rewrites a whole private key that NULs interleave, not refusing it as split", () => {
+      const body = JSON.stringify({ body: [...SYNTHETIC_PEM].join("\0") });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([]);
+      expect(JSON.parse(io.written[0] as string).body).toBe(redactionMarker("private-key-block"));
+    });
+
     it("does not refuse prose that merely mentions a content key", () => {
       // Name-shaped text inside a PROSE value must not trip the content rule —
       // this is why the --input predicate parses JSON instead of grepping.
