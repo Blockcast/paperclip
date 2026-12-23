@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { reportOverwrittenHostFiles } from "./git-workspace-sync.js";
 import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
 import { prepareSandboxManagedRuntime, type SandboxManagedRuntimeAsset } from "./sandbox-managed-runtime.js";
 
@@ -43,6 +44,14 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
   afterEach(async () => {
     process.env.PATH = originalPath;
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("says so when the run's copy could not be kept", async () => {
+    let logged = "";
+    await reportOverwrittenHostFiles({ saved: [], skipped: ["a.txt"], recreated: [], backupDir: "" }, (line) => {
+      logged += line;
+    });
+    expect(logged).toContain("could not be kept on this host");
   });
 
   it("SSH: a run with no commits leaves an amended host HEAD alone and applies the file edits", async () => {
