@@ -183,17 +183,17 @@ export async function listOpenPullRequests(input: {
       };
       let result: GraphQlPullRequestPage = await ghGraphQlListPullRequests(fullQuery);
       // One bad review-state field fails the whole query. Retry once for a
-      // one-off timeout, then read the page without those fields, so the sweep
-      // still runs and its PRs are stored as unreadable.
+      // one-off timeout; if that fails for any reason, read the page without
+      // those fields, so the sweep still runs and its PRs are stored as unreadable.
       if (!result.ok && result.reason === "graphql_errors") {
         result = await ghGraphQlListPullRequests(fullQuery);
-      }
-      if (!result.ok && result.reason === "graphql_errors") {
-        log.warn(
-          { repoFullName: input.repoFullName, reason: result.reason, errorTypes: result.errorTypes },
-          "pr-review-state: review-state fields failed; reading the page without them",
-        );
-        result = await ghGraphQlListPullRequests(query);
+        if (!result.ok) {
+          log.warn(
+            { repoFullName: input.repoFullName, reason: result.reason, errorTypes: result.errorTypes },
+            "pr-review-state: review-state fields failed; reading the page without them",
+          );
+          result = await ghGraphQlListPullRequests(query);
+        }
       }
       // An unreadable page is not an empty one. Treating it as one would report
       // a complete enumeration of zero open PRs and prune the entire repo.
