@@ -525,7 +525,11 @@ export function scrubGitHubCliInvocation(
     refusals.push(refusal);
   };
 
+  // Here `--name` selects an existing artifact, so rewriting it would only break the download.
+  const selectsByName = parsed.command.join(" ") === "run download";
+
   for (const { name, written, value, index, prefix } of flags) {
+    if (selectsByName && name === "--name") continue;
     if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;

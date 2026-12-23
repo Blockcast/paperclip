@@ -809,7 +809,7 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
 describe("gh argv spellings (BLO-64621)", () => {
   function run(
     args: (directory: string) => string[],
-    options: { file?: string; input?: string; piped?: string; rewriteDuringLookup?: string } = {},
+    options: { file?: string; input?: string; piped?: string; redirect?: boolean; rewriteDuringLookup?: string } = {},
   ) {
     const directory = mkdtempSync(path.join(os.tmpdir(), "paperclip-gh-argv-"));
     temporaryDirectories.push(directory);
@@ -833,8 +833,11 @@ describe("gh argv spellings (BLO-64621)", () => {
     writeFileSync(path.join(directory, "body.md"), options.file ?? "");
     const command = [process.execPath, "--import", "tsx", runtimeEntryPoint, target, ...args(directory)];
     // A real shell pipe: spawnSync's own `input` is a socket, which /dev/stdin cannot reopen.
-    const [program, ...rest] =
-      options.piped === undefined ? command : ["sh", "-c", 'printf "$0" | "$@"', options.piped, ...command];
+    const [program, ...rest] = options.redirect
+      ? ["sh", "-c", '"$@" < "$0"', path.join(directory, "body.md"), ...command]
+      : options.piped === undefined
+        ? command
+        : ["sh", "-c", 'printf "$0" | "$@"', options.piped, ...command];
     const result = spawnSync(program as string, rest, { cwd: repositoryRoot, encoding: "utf8", input: options.input });
     let seen: string | null = null;
     try {
@@ -1034,6 +1037,36 @@ describe("gh argv spellings (BLO-64621)", () => {
 
     expect(result.status).toBe(0);
     expect(result.seen).toContain("clean bytes");
+  });
+
+  it.each([
+    "issue edit 5 --body-file /dev/stdin",
+    "issue edit 5 -F /dev/fd/0",
+    "release edit v1 --notes-file /dev/stdin",
+    "pr review 1 -cF /dev/stdin",
+    "api repos/o/r/issues --input /dev/stdin",
+    "api repos/o/r/issues -F body=@/dev/stdin",
+    "api repos/o/r/contents/a -F content=@/dev/stdin",
+  ])("replays a redirected stdin file to gh: gh %s", (command) => {
+    const result = run(() => command.split(" "), { file: "redirected text", redirect: true });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("redirected text");
+  });
+
+  it("refuses a gist upload of redirected stdin", () => {
+    const result = run(() => ["gist", "create", "/dev/stdin"], { file: "clean", redirect: true });
+
+    expect(result.stderr).toMatch(/regular files/);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each(["--name", "-n"])("leaves the artifact selector alone: gh run download %s", (flag) => {
+    const args = ["run", "download", "1", flag, syntheticCredential];
+    const result = run(() => args);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toBe(args.join("\n"));
   });
 
   const malformed = "Reviewed head: deadbeef";
