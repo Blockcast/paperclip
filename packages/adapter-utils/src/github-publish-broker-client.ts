@@ -71,21 +71,24 @@ export function brokerSocketPath(env: NodeJS.ProcessEnv = process.env): string |
   return value && value.length > 0 ? value : null;
 }
 
-/**
- * `owner/name` when `url` is a github.com repository; `null` for another SSH
- * host, which may be an alias of it; `undefined` for anything else.
- */
-function githubRemoteRepo(url: string): string | null | undefined {
+/** SSH hosts that are never an alias of github.com. */
+const OTHER_FORGES = new Set(["gitlab.com", "bitbucket.org", "ssh.dev.azure.com"]);
+
+/** `owner/name` on github.com, `null` on a possible SSH alias of it, `false` on another host, `undefined` for no repository. */
+type RemoteRepo = string | null | false | undefined;
+
+/** Reads a remote URL as `gh` does. */
+function githubRemoteRepo(url: string): RemoteRepo {
   const full = /^([a-z][a-z+]*):\/\/(?:[^@/]*@)?([^/:]+)(?::\d*)?\/(.*)$/i.exec(url);
-  const scp = /^(?:[^@/:]*@)?([^/:@]{2,}):(?!\/\/)(.*)$/.exec(url);
+  const scp = /^(?!(?:file|ftps?):)(?:[^@/:]*@)?([^/:@]+):(?!\/\/)(.*)$/.exec(url);
   const [host, path] = full ? [full[2], full[3]] : scp ? [scp[1], scp[2]] : [];
-  if (!host) return undefined;
+  if (!host || !/^\/*[^/]+\/[^/]+\/*$/.test(path!)) return undefined;
   const ssh = full ? /ssh/i.test(full[1]!) : true;
   const name = host.toLowerCase();
   if (name === "github.com" || name === "www.github.com" || (ssh && name === "ssh.github.com")) {
     return /^\/?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(path!)?.[1];
   }
-  return ssh ? null : undefined;
+  return ssh && !OTHER_FORGES.has(name) ? null : false;
 }
 
 /** `GH_REPO` as `owner/name`, or as given when it does not name a github.com repository. */
@@ -113,25 +116,30 @@ export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env):
   const chosen = git([0, 1], "config", "--get-regexp", "^remote\\..*\\.gh-resolved$");
   if (!listed || !chosen) return undefined;
 
-  const remotes = new Map<string, string | null | undefined>();
+  const remotes = new Map<string, RemoteRepo>();
+  const settled = new Set<string>();
   for (const line of listed) {
-    const [, name, url] = /^(\S+)\t(\S+) \((?:fetch|push)\)/.exec(line) ?? [];
-    // The push URL counts only when the fetch URL, listed first, is not a repository.
-    if (name && url && remotes.get(name) === undefined) remotes.set(name, githubRemoteRepo(url));
+    const [, name, url, kind] = /^(\S+)\t(\S+) \((fetch|push)\)/.exec(line) ?? [];
+    if (!name || !url || settled.has(name)) continue;
+    // As `gh`: the last push URL, and only when the fetch URL, listed first, names no repository.
+    const repo = githubRemoteRepo(url);
+    remotes.set(name, repo);
+    if (kind === "fetch" && repo !== undefined) settled.add(name);
   }
   const rank = (name: string) => ["origin", "github", "upstream"].indexOf(name.toLowerCase());
-  const names = [...remotes.keys()].sort((a, b) => rank(b) - rank(a));
+  // A remote with no repository, or one on another host, is not a candidate.
+  const names = [...remotes.keys()]
+    .filter((name) => remotes.get(name) !== undefined && remotes.get(name) !== false)
+    .sort((a, b) => rank(b) - rank(a));
   const resolved = new Map(chosen.map((line) => {
     const [key = "", value] = line.split(" ");
     return [key.slice("remote.".length, -".gh-resolved".length), value];
   }));
-  const pick =
-    names.find((name) => resolved.has(name) && remotes.get(name) !== undefined) ??
-    names.find((name) => remotes.get(name) !== undefined);
-  const repo = pick === undefined ? undefined : remotes.get(pick);
-  if (!repo) return undefined;
-  const value = resolved.get(pick!);
-  return value && value !== "base" ? usable(value) : repo;
+  const pick = names.find((name) => resolved.has(name)) ?? names[0];
+  if (pick === undefined) return undefined;
+  // `gh repo set-default` names the repository itself, so an SSH alias does not matter then.
+  const value = resolved.get(pick);
+  return value && value !== "base" ? usable(value) : remotes.get(pick) || undefined;
 }
 
 export interface PublishBrokerClientOptions {

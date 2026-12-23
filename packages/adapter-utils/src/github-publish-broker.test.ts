@@ -270,7 +270,16 @@ describe("the broker performs the publish and never emits the credential", () =>
     ["ssh://git@gh-alias/acme/widget", undefined],
     ["https://ssh.github.com/acme/widget", "me/fork"],
     ["/srv/mirror.git", "me/fork"],
-  ])("with upstream at %s resolves %s", (url, expected) => {
+    ["g:acme/widget", undefined],
+    // A repository on another host drops the remote, push URL included.
+    ["https://gitlab.com/x/y", "me/fork", "https://github.com/acme/widget"],
+    ["git@gitlab.com:x/y", "me/fork", "https://github.com/acme/widget"],
+    ["git@bitbucket.org:x/y", "me/fork"],
+    ["git@ssh.dev.azure.com:v3/org/project/repo", "me/fork"],
+    // No repository in the fetch URL, so the push URL counts.
+    ["file:/srv/mirror.git", "acme/widget", "https://github.com/acme/widget"],
+    ["https://gitlab.com/group/sub/repo", "acme/widget", "https://github.com/acme/widget"],
+  ])("with upstream at %s resolves %s", (url, expected, pushUrl?: string) => {
     const checkout = path.join(workdir, "checkout");
     const env = {
       PATH: process.env.PATH,
@@ -282,6 +291,7 @@ describe("the broker performs the publish and never emits the credential", () =>
     spawnSync("git", ["init", "-q", checkout], { env });
     git("remote", "add", "origin", "https://github.com/me/fork");
     git("remote", "add", "upstream", url);
+    if (pushUrl) git("remote", "set-url", "--push", "upstream", pushUrl);
     expect(callerGhRepo(checkout, env)).toBe(expected);
   });
 
@@ -302,6 +312,14 @@ describe("the broker performs the publish and never emits the credential", () =>
     git("config", "remote.aaa.gh-resolved", "base");
     git("config", "remote.origin.gh-resolved", "base");
     expect(callerGhRepo(checkout, env)).toBe("acme/widget");
+    git("remote", "add", "upstream", "work:acme/aliased");
+    git("config", "remote.upstream.gh-resolved", "acme/chosen");
+    expect(callerGhRepo(checkout, env)).toBe("acme/chosen");
+    // The last push URL wins, as in `gh`.
+    git("config", "--unset", "remote.upstream.gh-resolved");
+    git("remote", "remove", "upstream");
+    git("remote", "set-url", "--add", "--push", "origin", "/srv/other.git");
+    expect(callerGhRepo(checkout, env)).toBe("acme/aaa");
   });
 
   it("gives the review guard the same repository for a URL-form GH_REPO", async () => {
