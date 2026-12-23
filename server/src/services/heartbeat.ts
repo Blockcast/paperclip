@@ -16288,11 +16288,18 @@ export function resolveHeartbeatSchedulingSuppression(
  * two `adapter_failed` RETRY arms is deliberate (a retry buys nothing); leaving
  * it out of the breaker was not, and is the opposite trade.
  *
+ * `allocation_missing_standing` likewise replaces `adapter_failed` on a repeat
+ * gateway fault that no further attempt can fix.
+ *
  * Exported so the enrolment is assertable — BLO-35668's post-mortem notes that
  * the sites a test cannot reach are exactly the ones a rename drifts at.
  */
 export function countsTowardAdapterFailedCircuitBreaker(errorCode: string | null | undefined): boolean {
-  return errorCode === "adapter_failed" || errorCode === RUN_LOG_UNWRITABLE_ERROR_CODE;
+  return (
+    errorCode === "adapter_failed" ||
+    errorCode === "allocation_missing_standing" ||
+    errorCode === RUN_LOG_UNWRITABLE_ERROR_CODE
+  );
 }
 
 export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) {
@@ -36108,7 +36115,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // disarms the breaker rather than merely failing to arm it.
     // Nested inside idleCounterUpdate so both keys update atomically.
     const countsTowardCrashloopBreaker =
-      run.status === "failed" && countsTowardAdapterFailedCircuitBreaker(result.errorCode);
+      run.status === "failed" && countsTowardAdapterFailedCircuitBreaker(run.errorCode);
     const stateCounterUpdate = countsTowardCrashloopBreaker
       ? sql`jsonb_set(
           ${idleCounterUpdate},
@@ -42821,7 +42828,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               ),
               sessionDisplayId: nextSessionState.displayId,
               lastRunId: finalizedRun.id,
-              lastError: outcome === "succeeded" ? null : (adapterResult.errorMessage ?? "run_failed"),
+              lastError: finalizedRun.error,
             });
           }
         }
