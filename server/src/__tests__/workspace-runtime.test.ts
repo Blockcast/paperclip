@@ -1069,7 +1069,11 @@ describe("realizeExecutionWorkspace", () => {
     ["HEAD", "release", "origin/release", "origin/master", "origin/master", false],
     // What an earlier restore can leave recorded: a second restore must still work.
     ["gone", null, null, "origin/master", "gone", false],
-    ["release", null, null, "origin/release", "release", false],
+    ["release", null, null, "origin/release", "origin/release", false],
+    // A recorded ref that is gone takes the configured ones before the default branch.
+    ["gone", "release", null, "origin/release", "gone", false],
+    ["gone", null, "origin/release", "origin/release", "gone", false],
+    ["origin/gone", "missing", "release", "origin/release", "origin/gone", false],
   ])("recreates a lost worktree with recorded base %s, strategy %s and repoRef %s from %s, recording %s, recorded SHA %s (BLO-64470)", async (
     baseRef,
     strategyBaseRef,
@@ -1104,9 +1108,25 @@ describe("realizeExecutionWorkspace", () => {
     // Stored before the add, so a later failure or the command route keeps the same value.
     if (baseRef === recordedRef) expect(onBaseRefRedetected).not.toHaveBeenCalled();
     else expect(onBaseRefRedetected).toHaveBeenCalledWith(recordedRef, baseRef);
-    if (repoRef === "gone" || baseRef === "gone") {
-      expect(restored?.warnings).toContainEqual(expect.stringContaining('Base ref "gone" does not resolve'));
+    const gone = [baseRef, repoRef].find((ref) => ref?.endsWith("gone"));
+    if (gone) {
+      expect(restored?.warnings).toContainEqual(expect.stringContaining(`Base ref "${gone}" does not resolve`));
     }
+  });
+
+  it.each(["origin/release", "release"])("does not recreate a recorded %s from another base when its fetch fails", async (baseRef) => {
+    const { repoRoot, remotePath } = await createClonedRepoWithRemote();
+    const workspace = await realizeWorktreeForTest(repoRoot, null);
+    await runGit(repoRoot, ["worktree", "remove", "-f", "-f", workspace.cwd]);
+    await runGit(repoRoot, ["branch", "-D", workspace.branchName!]);
+    await fs.rename(remotePath, `${remotePath}.offline`);
+    const onBaseRefRedetected = vi.fn(async () => undefined);
+
+    await expect(restoreRecordedBase(repoRoot, workspace, { baseRef, onBaseRefRedetected }))
+      .rejects.toThrow(`from recorded base ref "${baseRef}"`);
+
+    expect(onBaseRefRedetected).not.toHaveBeenCalled();
+    await expect(fs.stat(workspace.cwd)).rejects.toThrow();
   });
 
   it.each(["provisioning", "recorder", "store"])("keeps a recreated HEAD base consistent when %s fails (BLO-64339)", async (failing) => {

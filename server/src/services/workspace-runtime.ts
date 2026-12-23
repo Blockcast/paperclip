@@ -5902,7 +5902,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
-  // The strategy's `baseRef`, read only when the branch is recreated and no base was recorded.
+  // The strategy's `baseRef`, read only when the branch is recreated and the recorded base is unset or gone.
   strategyBaseRef?: string | null;
   // Called before the branch is recreated: after any later throw, a retry reuses the worktree and never re-detects.
   onBaseRefRedetected?: (baseRef: string, previousBaseRef: string | null) => Promise<unknown>;
@@ -6160,34 +6160,43 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     const recorded = stored && stored !== "HEAD" ? stored : null;
     let baseRef = recorded;
     if (!baseRef || !restoreCurrentBaseRefSha) {
-      // A recorded `HEAD` means "detect", as on reuse. An unset base is chosen as for a fresh worktree.
-      // A recorded ref that no longer resolves takes the same fallback.
-      const workspaceRef = stored ? null : input.base.repoRef?.trim() || null;
-      const configured = stored ?? (input.strategyBaseRef || workspaceRef);
-      let resolved = await resolveConfiguredBaseRef(repoRoot, configured, workspaceRef, restoreBaseRef);
-      restoreRefreshWarnings.push(...resolved.warnings);
-      let record = resolved.baseRef;
-      const wanted = workspaceRef ?? configured;
-      if (!resolved.sha && wanted) {
-        // Unlike a fresh worktree, a restore does not fail here: try origin's branch, then detect.
-        if (!wanted.startsWith("origin/")) {
-          resolved = await resolveConfiguredBaseRef(repoRoot, `origin/${wanted}`, null);
+      // Unlike a fresh worktree, a restore does not fail on an unresolvable ref: it tries origin's
+      // branch, then the configured refs, then detects. A recorded `HEAD` means "detect", as on reuse.
+      const workspaceRef = input.base.repoRef?.trim() || null;
+      const configured = stored === "HEAD"
+        ? []
+        : [input.strategyBaseRef, workspaceRef].filter((ref): ref is string => Boolean(ref));
+      const firstResolving = async (refs: string[]) => {
+        const originRefs = refs.filter((ref) => !ref.startsWith("origin/")).map((ref) => `origin/${ref}`);
+        for (const ref of new Set([...refs, ...originRefs])) {
+          const resolved = await resolveConfiguredBaseRef(repoRoot, ref, null, restoreBaseRef);
           restoreRefreshWarnings.push(...resolved.warnings);
-          record = resolved.baseRef;
+          if (resolved.sha) return resolved.baseRef;
         }
-        if (!resolved.sha) {
-          resolved = await resolveConfiguredBaseRef(repoRoot, null, null);
-          restoreRefreshWarnings.push(
-            ...resolved.warnings,
-            `Base ref "${wanted}" does not resolve in ${repoRoot}; recreating from "${resolved.baseRef}" instead.`,
-          );
-          // Keep the configured ref recorded, so a later fetch can still find it.
-          record = wanted;
-        }
+        return null;
+      };
+      let chosen = recorded ? await firstResolving([recorded]) : null;
+      // A fetch that failed for any other reason says nothing about the branch: fail, so a retry can succeed.
+      if (recorded && !chosen && restoreRefreshWarnings.some((warning) => !warning.includes("couldn't find remote ref"))) {
+        throw new Error(
+          `Cannot recreate ${worktreePath} from recorded base ref "${recorded}": ${restoreRefreshWarnings.join(" ")}`,
+        );
       }
-      baseRef = resolved.baseRef;
-      // A recorded ref is never rewritten, so a later fetch can still find it.
-      redetectedBaseRef = recorded ?? record;
+      chosen ??= await firstResolving(configured);
+      const detected = chosen ? null : await resolveConfiguredBaseRef(repoRoot, null, null);
+      baseRef = chosen ?? detected!.baseRef;
+      restoreRefreshWarnings.push(...detected?.warnings ?? []);
+      const wanted = recorded ?? configured[0];
+      if (wanted && baseRef !== wanted && baseRef !== `origin/${wanted}`) {
+        restoreRefreshWarnings.push(
+          `Base ref "${wanted}" does not resolve in ${repoRoot}; recreating from "${baseRef}" instead.`,
+        );
+      }
+      // A recorded ref is rewritten only to name origin's branch; a configured one is kept over a detected
+      // fallback. Either way a later fetch can still find it.
+      redetectedBaseRef = recorded
+        ? (baseRef === `origin/${recorded}` ? baseRef : recorded)
+        : (chosen ?? (configured.length > 0 ? workspaceRef ?? configured[0]! : baseRef));
       if (redetectedBaseRef !== input.workspace.baseRef) {
         await input.onBaseRefRedetected?.(redetectedBaseRef, input.workspace.baseRef ?? null);
       }
