@@ -163,7 +163,7 @@ describe("the broker performs the publish and never emits the credential", () =>
     // and that guarantee is only as true as this set is small.
     expect(Object.keys(ServerFrameKind).sort()).toEqual(["EXIT", "STDERR", "STDOUT"]);
     expect(Object.keys(ClientFrameKind).sort()).toEqual(["REQUEST", "STDIN", "STDIN_EOF"]);
-    expect(PUBLISH_BROKER_PROTOCOL_VERSION).toBe(1);
+    expect(PUBLISH_BROKER_PROTOCOL_VERSION).toBe(2);
   });
 
   it("gives the brokered child a token and the caller none", () => {
@@ -181,7 +181,7 @@ describe("the broker performs the publish and never emits the credential", () =>
 
   it("runs the shipped wrapper, never a path the request chose", () => {
     const prepared = prepareBrokeredInvocation({
-      request: { v: 1, tool: "git", argv: ["push"], cwd: workspaceRoot },
+      request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool: "git", argv: ["push"], cwd: workspaceRoot },
       workspaceRoot,
       wrapperDir,
       env: {},
@@ -198,7 +198,7 @@ describe("the broker performs the publish and never emits the credential", () =>
     const privateDir = path.join(workdir, "private");
     const prepare = () =>
       prepareBrokeredInvocation({
-        request: { v: 1, tool, argv: tool === "git" ? ["push"] : ["pr", "list"], cwd: workspaceRoot },
+        request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool, argv: tool === "git" ? ["push"] : ["pr", "list"], cwd: workspaceRoot },
         workspaceRoot,
         wrapperDir,
         env: {},
@@ -218,7 +218,7 @@ describe("the broker performs the publish and never emits the credential", () =>
   it("gives gh a fresh config directory, so no alias survives an invocation", () => {
     const made: string[] = [];
     const prepared = prepareBrokeredInvocation({
-      request: { v: 1, tool: "gh", argv: ["pr", "list"], cwd: workspaceRoot },
+      request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool: "gh", argv: ["pr", "list"], cwd: workspaceRoot },
       workspaceRoot,
       wrapperDir,
       env: {},
@@ -236,7 +236,7 @@ describe("the broker performs the publish and never emits the credential", () =>
   it("tells gh the repository and never asks git to trust the checkout", () => {
     const envFor = (tool: "git" | "gh") =>
       prepareBrokeredInvocation({
-        request: { v: 1, tool, argv: tool === "gh" ? ["pr", "review", "1"] : ["push"], cwd: workspaceRoot, repo: "acme/widget" },
+        request: { v: PUBLISH_BROKER_PROTOCOL_VERSION, tool, argv: tool === "gh" ? ["pr", "review", "1"] : ["push"], cwd: workspaceRoot, repo: "acme/widget" },
         workspaceRoot,
         wrapperDir,
         env: {},

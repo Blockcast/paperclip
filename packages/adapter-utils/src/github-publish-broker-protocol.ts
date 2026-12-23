@@ -30,8 +30,8 @@
 // and inner framings alias, and a frame boundary that depends on the payload's
 // content is a parser bug waiting for a payload that contains it.
 
-/** Protocol version. Bumped only on an incompatible change to the request shape. */
-export const PUBLISH_BROKER_PROTOCOL_VERSION = 1;
+/** Protocol version. Bumped on any change an older peer would get wrong: 2 added `exit.changes`, which the client must apply. */
+export const PUBLISH_BROKER_PROTOCOL_VERSION = 2;
 
 /** Frames the agent-side client sends. */
 export const ClientFrameKind = {
