@@ -466,6 +466,72 @@ describe.sequential("plugin install and upgrade authz", () => {
     }
   });
 
+  it("caps a company's pending RAG health windows, always admitting the default one", async () => {
+    const finish: Array<() => void> = [];
+    const transaction = vi.fn(
+      () => new Promise((resolve) => finish.push(() => resolve({ statusRows: [], runsPerHour: [] }))),
+    );
+    const db = { transaction } as any;
+    const refresh = (days: number) => refreshRagHealthBuckets(db, companyA, days, `cap:${days}`);
+    const queued = [1, 2, 3, 4, 5, 6, 7].map(refresh);
+
+    expect([...ragHealthBucketCache.keys()]).toEqual(["cap:1", "cap:2", "cap:3", "cap:4", "cap:7"]);
+    for (let i = 0; i < 5; i += 1) {
+      await vi.waitFor(() => expect(finish.length).toBeGreaterThan(i));
+      finish[i]!();
+    }
+    await Promise.all(queued);
+    expect(transaction).toHaveBeenCalledTimes(5);
+
+    // A skipped window can be queued once there is room.
+    const retried = refresh(5);
+    await vi.waitFor(() => expect(finish.length).toBe(6));
+    finish[5]!();
+    await retried;
+    expect(ragHealthBucketCache.get("cap:5")!.ts).toBeGreaterThan(0);
+  });
+
+  it("stops an abandoned RAG health transaction from starting more queries", async () => {
+    vi.useFakeTimers();
+    try {
+      let lateStart!: () => Promise<unknown>;
+      let releaseRuns!: (rows: unknown[]) => void;
+      let midway!: Promise<unknown>;
+      const select = vi.fn();
+      const notStarted = { execute: vi.fn(), select };
+      const slowTx = {
+        execute: vi.fn()
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(() => new Promise((resolve) => { releaseRuns = resolve; })),
+        select,
+      };
+      const transaction = vi.fn()
+        // still waiting for a connection at the deadline
+        .mockImplementationOnce((fn: any) => {
+          lateStart = () => fn(notStarted);
+          return new Promise<never>(() => {});
+        })
+        // between the two queries at the deadline
+        .mockImplementationOnce((fn: any) => (midway = fn(slowTx)));
+      const db = { transaction } as any;
+      const first = refreshRagHealthBuckets(db, companyA, 7, "late");
+      const second = refreshRagHealthBuckets(db, companyA, 30, "midway");
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await first;
+      await expect(lateStart()).rejects.toThrow("abandoned");
+      expect(notStarted.execute).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await second;
+      releaseRuns([]);
+      await expect(midway).rejects.toThrow("abandoned");
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ragHealthZeroHours excludes the snapshot's in-flight hour and tolerates missing hourly", () => {
     const ts = Date.parse("2026-01-01T02:30:00Z");
     const hourly = [

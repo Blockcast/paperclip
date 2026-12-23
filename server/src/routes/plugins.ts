@@ -320,8 +320,10 @@ export const ragHealthBucketCache = new Map<string, RagHealthBucketCacheEntry>()
 const RAG_HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
 // Two statements of up to 180 s each, plus the wait for a pool connection.
 const RAG_HEALTH_REFRESH_DEADLINE_MS = 10 * 60 * 1000;
-/** Tail of each company's refresh chain: one aggregation at a time, other windows wait their turn. */
-const ragHealthRefreshQueue = new Map<string, Promise<void>>();
+// Bounds a company's backlog. The default window is exempt, so a sweep of `days` cannot crowd it out.
+const RAG_HEALTH_MAX_PENDING_WINDOWS = 4;
+/** Each company's refresh chain: one aggregation at a time, other windows wait their turn. */
+const ragHealthRefreshQueue = new Map<string, { tail: Promise<void>; pending: number }>();
 const PLUGIN_SCOPED_API_RESPONSE_HEADER_ALLOWLIST = new Set([
   "cache-control",
   "etag",
@@ -655,11 +657,16 @@ export function refreshRagHealthBuckets(
   const entry = ragHealthBucketCache.get(cacheKey);
   // `loading` covers queued as well as running, so a window is queued at most once.
   if (entry?.loading || Date.now() - (entry?.failedAt ?? 0) < RAG_HEALTH_CACHE_TTL_MS) return Promise.resolve();
+  const queue = ragHealthRefreshQueue.get(companyId) ?? { tail: Promise.resolve(), pending: 0 };
+  // A skipped window is left unmarked, so a later request can queue it.
+  if (queue.pending >= RAG_HEALTH_MAX_PENDING_WINDOWS && days !== DEFAULT_RAG_HEALTH_WINDOW_DAYS) return Promise.resolve();
   ragHealthBucketCache.set(cacheKey, { result: entry?.result ?? [], hourly: entry?.hourly, ts: entry?.ts ?? 0, loading: true });
-  const run = (ragHealthRefreshQueue.get(companyId) ?? Promise.resolve())
-    .then(() => loadRagHealthBuckets(db, companyId, days, cacheKey));
-  ragHealthRefreshQueue.set(companyId, run);
-  return run;
+  queue.pending += 1;
+  queue.tail = queue.tail
+    .then(() => loadRagHealthBuckets(db, companyId, days, cacheKey))
+    .finally(() => { queue.pending -= 1; });
+  ragHealthRefreshQueue.set(companyId, queue);
+  return queue.tail;
 }
 
 /** Never rejects: a rejection would stall the company's refresh chain. */
@@ -669,11 +676,20 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
   const since = new Date(startedAt - days * 24 * 60 * 60 * 1000);
   // A query that never settles is abandoned here; its late result is ignored.
   let timer: NodeJS.Timeout | undefined;
+  let abandoned = false;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("rag-health refresh deadline exceeded")), RAG_HEALTH_REFRESH_DEADLINE_MS);
+    timer = setTimeout(() => {
+      abandoned = true;
+      reject(new Error("rag-health refresh deadline exceeded"));
+    }, RAG_HEALTH_REFRESH_DEADLINE_MS);
   });
+  // The deadline cannot cancel the transaction, so stop it from starting another query.
+  const stopIfAbandoned = () => {
+    if (abandoned) throw new Error("rag-health refresh abandoned");
+  };
   try {
     const rows = await Promise.race([deadline, db.transaction(async (tx) => {
+      stopIfAbandoned();
       // SET LOCAL overrides the role-level 30 s statement_timeout for this
       // transaction only. The TOAST'd value_json aggregation can take ~115 s
       // on large datasets; 180 s gives comfortable headroom.
@@ -684,6 +700,7 @@ async function loadRagHealthBuckets(db: Db, companyId: string, days: number, cac
         select to_char(started_at at time zone 'UTC', 'YYYY-MM-DD HH24') as hr, count(*)::int as runs
         from heartbeat_runs where company_id = ${companyId} and started_at >= ${since.toISOString()}::timestamptz
         group by 1`);
+      stopIfAbandoned();
       const statusRows = await tx
         .select({ hour, status: gbrainStatus, count: sql<number>`count(*)::int` })
         .from(pluginState)
