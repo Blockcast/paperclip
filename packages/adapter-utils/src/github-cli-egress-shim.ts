@@ -272,6 +272,11 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
         const letter = arg[j] as string;
         if (switches.includes(letter)) continue;
         name = shorthands[letter];
+        // An alias for `api` hides the command, so still read `-f key=value` there as a field.
+        if (!name && letter === "f") {
+          const value = arg.slice(j + 1).replace(/^=/, "") || (argv[rest[r + 1] as number] ?? "");
+          if (/^\w[^=\s]*=/.test(value)) name = "--raw-field";
+        }
         if (!name) break;
         written = `-${arg[j]}`;
         if (j + 1 < arg.length) start = arg[j + 1] === "=" && j + 2 < arg.length ? j + 2 : j + 1;
