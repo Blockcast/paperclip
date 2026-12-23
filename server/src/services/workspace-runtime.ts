@@ -6435,7 +6435,7 @@ async function withReclaimFsDeadline<T>(operation: Promise<T>, target: string): 
  * reason to proceed.
  *
  * PEN-3692: the `git status --porcelain` below is a full tree walk charged to
- * the worker's own cgroup, and the collector makes it up to twice per candidate
+ * the worker's own cgroup, and the collector makes it up to three times per candidate
  * — so it is observed into the teardown duration histogram under
  * `method: "inspect_safety"`. `trigger` is required rather than defaulted
  * precisely so a new PRODUCTION call site has to declare itself instead of
@@ -6667,28 +6667,33 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         // branch in place. A stale row whose `branchName` still equals the lock
         // therefore classifies `owned` and would `--force --force` a live tree.
         // The operator archive is the one destructive caller with no reclaim
-        // probe of its own (the collector defers on `dirty` or `unverifiable`
-        // before reaching here), so refuse when the tree is dirty or its state
+        // probe of its own, so refuse when the tree is dirty or its state
         // cannot be verified. A clean tree with unpushed commits remains
         // removable only while HEAD is on a branch: its commits stay on the
         // branch and branch deletion below already refuses to discard an
         // unmerged branch. On a detached HEAD (BLO-45957) nothing but the
         // worktree's own HEAD reaches them, so removal would orphan them; a
         // `symbolic-ref` that fails for any reason counts as detached.
-        const operatorSafety = authorization.authorized && trigger === "operator"
+        // The collector's own probe ran before the registry list above, which can
+        // take minutes, and a run can take the worktree up again in that time. So
+        // probe again here, and refuse any unpushed commit as that probe does.
+        const safety = authorization.authorized && (trigger === "operator" || trigger === "collector")
           ? await inspectWorktreeReclaimSafety(workspacePath, { trigger, cleanupReason })
           : null;
-        const detachedUnpushed = operatorSafety?.reason === "unpushed"
-          && !(await runGit(["symbolic-ref", "-q", "HEAD"], workspacePath, { timeoutMs: WORKTREE_RECLAIM_GIT_TIMEOUT_MS })
-            .then(() => true, () => false));
-        if (operatorSafety?.reason === "dirty" || operatorSafety?.reason === "unverifiable" || detachedUnpushed) {
-          const safetyMessage = operatorSafety?.reason === "dirty"
+        const refusedUnpushed = safety?.reason === "unpushed"
+          && (trigger === "collector"
+            || !(await runGit(["symbolic-ref", "-q", "HEAD"], workspacePath, { timeoutMs: WORKTREE_RECLAIM_GIT_TIMEOUT_MS })
+              .then(() => true, () => false)));
+        if (safety?.reason === "dirty" || safety?.reason === "unverifiable" || refusedUnpushed) {
+          const safetyMessage = safety?.reason === "dirty"
             ? "it has uncommitted changes"
-            : detachedUnpushed
-              ? "its HEAD is detached with unpushed commits"
+            : refusedUnpushed
+              ? trigger === "collector"
+                ? "it has unpushed commits"
+                : "its HEAD is detached with unpushed commits"
               : "its state could not be verified";
           warnings.push(
-            `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${operatorSafety?.detail}).`,
+            `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${safety?.detail}).`,
           );
         } else if (authorization.authorized) {
           // Monotonic, for the reason given at `inspectWorktreeReclaimSafety`.

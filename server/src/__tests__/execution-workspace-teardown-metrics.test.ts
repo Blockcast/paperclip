@@ -258,7 +258,7 @@ describe("reclaim-safety inspection is in the work integral", () => {
   // Ally's Important #2 on this PR: the duration histogram's _sum was called
   // "the work integral to regress the cgroup's reclaimable-slab residual
   // against", but the measured region excluded `inspectWorktreeReclaimSafety`'s
-  // `git status --porcelain` tree walk — which the collector runs up to twice
+  // `git status --porcelain` tree walk — which the collector runs up to three times
   // per candidate and which the PR itself called the largest term. PEN-3692
   // §3(b) makes that integral the row's closing criterion, so an integral
   // missing its dominant term would reproduce the mis-attribution the row
