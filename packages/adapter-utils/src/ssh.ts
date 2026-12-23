@@ -1455,7 +1455,7 @@ async function integrateImportedGitHead(input: {
   localDir: string;
   importedHead: string;
   baseCommit?: string;
-}): Promise<void> {
+}): Promise<Error | undefined> {
   const isConcurrentRefUpdateError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     return message.includes("cannot lock ref") && message.includes("expected");
@@ -1501,6 +1501,7 @@ async function integrateImportedGitHead(input: {
         `Failed to merge concurrent SSH git histories for ${currentHead.slice(0, 12)} and ${input.importedHead.slice(0, 12)}: ${reason}`,
       );
     }
+    if (mergedTreeId instanceof Error) return mergedTreeId;
     if (!mergedTreeId) {
       throw new Error("Failed to compute a merged git tree for SSH workspace restore.");
     }
@@ -2152,6 +2153,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
     const importedRef = input.restoreGitHistory
       ? `refs/paperclip/ssh-sync/imported/${randomUUID()}`
       : null;
+    let historyError: Error | undefined;
     try {
       const importedHead = input.restoreGitHistory
         ? await exportGitWorkspaceFromSsh({
@@ -2180,7 +2182,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
         // No remote commits: merging the base back would undo the host's own changes.
         beforeApply: importedHead && importedHead !== input.baseHeadCommit
           ? async () => {
-            await integrateImportedGitHead({
+            historyError = await integrateImportedGitHead({
               localDir: input.localDir,
               importedHead,
               baseCommit: input.baseHeadCommit,
@@ -2188,6 +2190,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
           }
           : undefined,
       });
+      if (historyError) throw historyError;
     } finally {
       if (importedRef) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {

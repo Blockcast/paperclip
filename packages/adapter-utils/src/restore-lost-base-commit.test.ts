@@ -113,14 +113,16 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     const { prepared, remote } = await prepareSandbox();
     const base = await git(local, "rev-parse", "HEAD");
     await commit(remote, "run.txt", "from run\n");
+    const runHead = await git(remote, "rev-parse", "HEAD");
     await git(local, "commit", "--amend", "-m", "amended");
     await prune();
     await expect(git(local, "cat-file", "-e", base)).rejects.toThrow();
 
-    await prepared.restoreWorkspace();
+    const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
 
     expect(await read("run.txt")).toBe("from run\n");
-    expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
+    expect(await git(local, "rev-parse", ref)).toBe(runHead);
   }, 60_000);
 
   it("sandbox: fetches a lost base commit and parent from origin", async () => {
@@ -141,27 +143,39 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
   }, 60_000);
 
   for (const [name, prepare] of [["SSH", prepareSsh], ["sandbox", prepareSandbox]] as const) {
-    it(`${name}: keeps a host content amend of the base commit and adds the run commits`, async () => {
-      const { prepared, remote } = await prepare();
-      await commit(remote, "run.txt", "from run\n");
-      await write(local, "host.txt", "v2\n");
-      await git(local, "commit", "-a", "--amend", "-m", "amended");
-      await prune();
+    for (const [change, rewrite] of [
+      ["amended the base commit", async () => {
+        await write(local, "host.txt", "v2\n");
+        await git(local, "commit", "-a", "--amend", "-m", "amended");
+      }],
+      ["switched to a diverged branch", async () => {
+        await git(local, "checkout", "-b", "release", "HEAD~1");
+        await commit(local, "host.txt", "v2\n");
+      }],
+    ] as const) {
+      it(`${name}: after the host ${change}, returns the files without merging the run commits`, async () => {
+        const { prepared, remote } = await prepare();
+        await commit(remote, "run.txt", "from run\n");
+        const runHead = await git(remote, "rev-parse", "HEAD");
+        await rewrite();
+        const hostHead = await git(local, "rev-parse", "HEAD");
 
-      await prepared.restoreWorkspace();
+        const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+        await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
 
-      expect(await read("host.txt")).toBe("v2\n");
-      expect(await read("run.txt")).toBe("from run\n");
-      expect(await git(local, "show", "HEAD:host.txt")).toBe("v2");
-      expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
-    }, 60_000);
+        expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+        expect(await git(local, "rev-parse", ref)).toBe(runHead);
+        expect(await read("host.txt")).toBe("v2\n");
+        expect(await read("run.txt")).toBe("from run\n");
+      }, 60_000);
+    }
 
     it(`${name}: keeps the run commits under a named ref when they conflict with the host`, async () => {
       const { prepared, remote } = await prepare();
       await commit(remote, "host.txt", "from run\n");
       const runHead = await git(remote, "rev-parse", "HEAD");
       await write(local, "host.txt", "v2\n");
-      await git(local, "commit", "-a", "--amend", "-m", "amended");
+      await git(local, "commit", "-a", "-m", "host change");
       const hostHead = await git(local, "rev-parse", "HEAD");
 
       const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
@@ -172,6 +186,19 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await read("host.txt")).toBe("v2\n");
     }, 60_000);
   }
+
+  it("sandbox: still reports the merge failure when the run commits cannot be kept", async () => {
+    const { prepared, remote } = await prepareSandbox();
+    await commit(remote, "host.txt", "from run\n");
+    await commit(local, "host.txt", "v2\n");
+    // A ref at the parent path makes the kept-ref write fail.
+    await git(local, "update-ref", "refs/paperclip/git-sync/conflict", "HEAD");
+
+    const error = await prepared.restoreWorkspace().then(() => "", String);
+
+    expect(error).toContain("merge-tree --write-tree");
+    expect(error).not.toContain("are kept at");
+  }, 60_000);
 
   it("sandbox: still returns the file edits when the history cannot be imported, then reports it", async () => {
     await commit(local, "host.txt", "v2\n");

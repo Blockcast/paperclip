@@ -776,7 +776,7 @@ export async function prepareSandboxManagedRuntime(input: {
             targetDir: input.workspaceLocalDir,
             beforeApply: gitHeadToIntegrate
               ? async () => {
-                  await integrateImportedGitHead({
+                  historyError = await integrateImportedGitHead({
                     localDir: input.workspaceLocalDir,
                     importedHead: gitHeadToIntegrate,
                     baseCommit: gitSnapshot?.headCommit,
