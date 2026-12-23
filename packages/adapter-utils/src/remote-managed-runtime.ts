@@ -120,6 +120,7 @@ export async function prepareRemoteManagedRuntime(input: {
       remoteDir: workspaceRemoteDir,
       baselineSnapshot,
       restoreGitHistory: preparedWorkspace.gitBacked,
+      baseHeadCommit: preparedWorkspace.headCommit,
       onProgress: input.onProgress,
     });
     throw error;
@@ -138,6 +139,7 @@ export async function prepareRemoteManagedRuntime(input: {
         remoteDir: workspaceRemoteDir,
         baselineSnapshot,
         restoreGitHistory: preparedWorkspace.gitBacked,
+        baseHeadCommit: preparedWorkspace.headCommit,
         onProgress,
       });
     },

@@ -7,7 +7,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
-import { buildRemoteShallowBoundariesScript, fetchGitBundleRecoveringShallow } from "./git-workspace-sync.js";
+import { buildRemoteShallowBoundariesScript, fetchGitBundleRecoveringShallow, mergeImportedGitTree } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
@@ -1454,6 +1454,7 @@ async function exportGitWorkspaceFromSsh(input: {
 async function integrateImportedGitHead(input: {
   localDir: string;
   importedHead: string;
+  baseCommit?: string;
 }): Promise<void> {
   const isConcurrentRefUpdateError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -1491,19 +1492,15 @@ async function integrateImportedGitHead(input: {
       }
     }
 
-    let mergedTree;
+    let mergedTreeId;
     try {
-      mergedTree = await runLocalGit(input.localDir, ["merge-tree", "--write-tree", currentHead, input.importedHead], {
-        timeout: 60_000,
-        maxBuffer: 256 * 1024,
-      });
+      mergedTreeId = await mergeImportedGitTree({ ...input, currentHead });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
         `Failed to merge concurrent SSH git histories for ${currentHead.slice(0, 12)} and ${input.importedHead.slice(0, 12)}: ${reason}`,
       );
     }
-    const mergedTreeId = mergedTree.stdout.trim().split("\n")[0]?.trim() ?? "";
     if (!mergedTreeId) {
       throw new Error("Failed to compute a merged git tree for SSH workspace restore.");
     }
@@ -2096,7 +2093,7 @@ export async function prepareWorkspaceForSshExecution(input: {
   localDir: string;
   remoteDir?: string;
   onProgress?: RuntimeProgressSink;
-}): Promise<{ gitBacked: boolean }> {
+}): Promise<{ gitBacked: boolean; headCommit?: string }> {
   const remoteDir = input.remoteDir ?? input.spec.remoteCwd;
   const gitSnapshot = await readLocalGitWorkspaceSnapshot(input.localDir);
 
@@ -2121,7 +2118,7 @@ export async function prepareWorkspaceForSshExecution(input: {
       remoteDir,
       deletedPaths: gitSnapshot.deletedPaths,
     });
-    return { gitBacked: true };
+    return { gitBacked: true, headCommit: gitSnapshot.headCommit };
   }
 
   await clearRemoteDirectory({
@@ -2146,6 +2143,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
   remoteDir?: string;
   baselineSnapshot?: DirectorySnapshot;
   restoreGitHistory?: boolean;
+  baseHeadCommit?: string;
   onProgress?: RuntimeProgressSink;
 }): Promise<void> {
   const remoteDir = input.remoteDir ?? input.spec.remoteCwd;
@@ -2179,11 +2177,13 @@ export async function restoreWorkspaceFromSshExecution(input: {
         targetDir: input.localDir,
         // Git history advances via integrateImportedGitHead; the working tree
         // still comes from the remote file snapshot so dirty remote edits win.
-        beforeApply: importedHead
+        // No remote commits: merging the base back would undo the host's own changes.
+        beforeApply: importedHead && importedHead !== input.baseHeadCommit
           ? async () => {
             await integrateImportedGitHead({
               localDir: input.localDir,
               importedHead,
+              baseCommit: input.baseHeadCommit,
             });
           }
           : undefined,
