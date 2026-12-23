@@ -398,8 +398,8 @@ describe("githubRateLimitProbes", () => {
     //
     // Asserted as a NON-EMPTY INTERSECTION rather than by naming the probe,
     // because the property that matters is that some held route is sampled.
-    // Naming only `repos/pulls/requested_reviewers` would pass just as well if
-    // it were the last one left, which is the state this test exists to catch.
+    // Naming only `repos/pulls/files` would pass just as well if it were the
+    // last one left, which is the state this test exists to catch.
     const HELD_ROUTES = [
       "repos/check-runs",
       "repos/commits",
@@ -409,7 +409,6 @@ describe("githubRateLimitProbes", () => {
       "repos/pulls",
       "repos/pulls/commits",
       "repos/pulls/files",
-      "repos/pulls/requested_reviewers",
       "repos/pulls/reviews",
       "repos/statuses",
     ];
@@ -423,11 +422,11 @@ describe("githubRateLimitProbes", () => {
     // the hold counter writes, and a join keyed on a label that matches
     // nothing returns empty, i.e. the same false "no victims" as before.
     const probe = githubRateLimitProbes("Blockcast/paperclip").find(
-      (p) => p.route === "repos/pulls/requested_reviewers",
+      (p) => p.route === "repos/pulls/files",
     );
-    expect(probe?.path).toBe("/repos/Blockcast/paperclip/pulls/1/requested_reviewers");
+    expect(probe?.path).toBe("/repos/Blockcast/paperclip/pulls/1/files?per_page=1");
     expect(classifyGithubApiRoute(`https://api.github.com${probe?.path ?? ""}`)).toBe(
-      "repos/pulls/requested_reviewers",
+      "repos/pulls/files",
     );
   });
 

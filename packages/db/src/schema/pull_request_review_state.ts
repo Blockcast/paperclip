@@ -77,9 +77,13 @@ export const pullRequestReviewState = pgTable(
     url: text("url"),
     isDraft: boolean("is_draft").notNull().default(false),
 
-    /** False when the dedicated requested-reviewers probe did not answer. */
+    /** False when the pending review-request count could not be read. */
     requestsReadable: boolean("requests_readable").notNull().default(false),
-    /** `PendingReviewRequest[]`. Meaningless unless `requestsReadable`. */
+    /**
+     * `PendingReviewRequest[]`. Meaningless unless `requestsReadable`.
+     * `reviewerLogin`/`reviewerSlug` are no longer written (BLO-64503); only
+     * rows from before that carry them.
+     */
     pendingReviewRequests: jsonb("pending_review_requests")
       .$type<Array<{ requestedAt?: string | null; reviewerLogin?: string | null; reviewerSlug?: string | null }>>()
       .notNull()

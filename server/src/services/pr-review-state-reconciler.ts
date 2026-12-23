@@ -49,6 +49,12 @@ const MAX_OPEN_PR_PAGES = 10;
 
 /** GitHub's per-page maximum, matching the `per_page=100` the REST pager sent. */
 const OPEN_PR_PAGE_SIZE = 100;
+/** A PR whose review state could not be read with the enumeration. */
+const UNREADABLE_REVIEW_STATE: GraphQlPullRequestReviewState = {
+  pendingRequestCount: null,
+  requestEvents: null,
+  statusCreatedAt: undefined,
+};
 /** Review pages read per PR. */
 const MAX_REVIEW_PAGES = 10;
 
@@ -162,14 +168,22 @@ export async function listOpenPullRequests(input: {
   // loop lives here rather than inside the shared reader.
   try {
     for (let page = 1; page <= MAX_OPEN_PR_PAGES; page += 1) {
-      const result: GraphQlPullRequestPage = await ghGraphQlListPullRequests({
+      const query = {
         token: input.token,
         repoFullName: input.repoFullName,
-        states: ["OPEN"],
+        states: ["OPEN" as const],
         first: OPEN_PR_PAGE_SIZE,
         cursor,
+      };
+      let result: GraphQlPullRequestPage = await ghGraphQlListPullRequests({
+        ...query,
         reviewStateStatusContext: loadConfig().prCommentReviewGateStatusContext.trim(),
       });
+      // One bad review-state field fails the whole query. Read the page without
+      // them, so the sweep still runs and its PRs are stored as unreadable.
+      if (!result.ok && result.reason === "graphql_errors") {
+        result = await ghGraphQlListPullRequests(query);
+      }
       // An unreadable page is not an empty one. Treating it as one would report
       // a complete enumeration of zero open PRs and prune the entire repo.
       if (!result.ok) return null;
@@ -195,7 +209,7 @@ export async function listOpenPullRequests(input: {
           createdAt: pr.createdAt,
           isDraft: pr.isDraft,
           headSha: pr.headRefOid,
-          reviewState: pr.reviewState!,
+          reviewState: pr.reviewState ?? UNREADABLE_REVIEW_STATE,
         });
         if (pullRequests.length >= input.maxPullRequests) {
           return { pullRequests, truncated: true, malformed };
@@ -262,14 +276,21 @@ export async function fetchPullRequestReviews(input: {
  * ages from PR creation).
  *
  * Oldest, not newest: stacking a second request must not reset the age. Each
- * removal is paired positionally against the oldest request, because the
- * requestee is unreadable for teams. That can only return a newer time than the
- * truth, which delays the escalation rather than inventing one.
+ * removal is paired positionally against the oldest standing request, because
+ * the requestee is unreadable for teams. That errs towards a newer time, which
+ * delays the escalation rather than inventing one.
+ *
+ * `events` is only the newest window on a long history, so a removal with
+ * nothing standing belongs to an older request and is dropped.
  */
 function oldestStandingRequestAt(events: GraphQlPullRequestReviewState["requestEvents"]): string | null {
   if (events === null) return null;
-  const requested = events.filter((event) => !event.removed).map((event) => event.createdAt).sort();
-  return requested[events.length - requested.length] ?? null;
+  const standing: string[] = [];
+  for (const event of [...events].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    if (event.removed) standing.shift();
+    else standing.push(event.createdAt);
+  }
+  return standing[0] ?? null;
 }
 
 /** Probe and persist one repo's open-PR review state. */
