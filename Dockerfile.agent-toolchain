@@ -428,7 +428,8 @@ ENV CHROME_BIN=/usr/local/bin/google-chrome
 # against remote Chrome via CDP; the local shell is the deterministic fallback.
 ARG DESIGNER_VERSION=0.3.6
 ARG AGENT_BROWSER_VERSION=0.27.0
-RUN npm i -g \
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+  npm i -g --cache /root/.npm \
     @pro-vi/designer@${DESIGNER_VERSION} \
     agent-browser@${AGENT_BROWSER_VERSION} \
   && which designer && which agent-browser
