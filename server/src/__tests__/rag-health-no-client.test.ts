@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { sql } from "drizzle-orm";
 import { agents, companies, createDb, heartbeatRuns, pluginState, plugins } from "@paperclipai/db";
 import { ragHealthBucketCache, refreshRagHealthBuckets } from "../routes/plugins.js";
 import {
@@ -61,5 +62,46 @@ describeDb("rag-health OAuth no-client skips", () => {
     await refreshRagHealthBuckets(db, companyId, 7, "no-client");
 
     expect(ragHealthBucketCache.get("no-client")?.oauthNoClientSkips).toEqual([{ agentId, count: 2 }]);
+
+    // Third execute is the no-client count: a real Postgres error there must not cost the core buckets.
+    const flaky = {
+      transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+        db.transaction((tx) => {
+          let executes = 0;
+          const execute = tx.execute.bind(tx);
+          tx.execute = ((query: Parameters<typeof execute>[0]) =>
+            execute(++executes === 3 ? sql`select 1/0` : query)) as typeof tx.execute;
+          return fn(tx);
+        }),
+    } as unknown as typeof db;
+    await refreshRagHealthBuckets(flaky, companyId, 7, "no-client-fails");
+
+    const failed = ragHealthBucketCache.get("no-client-fails");
+    expect(failed?.result).toEqual([{ status: "error", count: 1 }, { status: "skipped", count: 3 }]);
+    expect(failed?.oauthNoClientSkips).toBeUndefined();
+    expect(failed?.failedAt).toBeUndefined();
+  });
+
+  it("keeps the core buckets when the deadline passes during the no-client count", async () => {
+    vi.useFakeTimers();
+    try {
+      const chain: any = { from: () => chain, innerJoin: () => chain, where: () => chain, groupBy: () => chain, orderBy: async () => [] };
+      const execute = vi.fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce([])
+        .mockImplementation(() => new Promise<never>(() => {}));
+      const hung = { transaction: (fn: (tx: unknown) => unknown) => fn({ execute, select: () => chain }) };
+      const done = refreshRagHealthBuckets(hung as never, randomUUID(), 7, "no-client-hangs");
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await done;
+
+      const entry = ragHealthBucketCache.get("no-client-hangs");
+      expect(entry?.ts).toBeGreaterThan(0);
+      expect(entry?.failedAt).toBeUndefined();
+      expect(entry?.oauthNoClientSkips).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
