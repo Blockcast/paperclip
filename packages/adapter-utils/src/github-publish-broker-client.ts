@@ -27,6 +27,7 @@ import {
   ServerFrameKind,
   type BrokeredTool,
   type PublishBrokerExit,
+  type PublishBrokerRepoChanges,
 } from "./github-publish-broker-protocol.js";
 
 /**
@@ -153,6 +154,17 @@ export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env):
   return usable(value);
 }
 
+/** Record in the checkout what a push from the broker's copy of it changed. */
+function applyRepoChanges(changes: PublishBrokerRepoChanges): void {
+  const git = (...args: string[]) => spawnSync("git", args, { cwd: changes.cwd, stdio: "ignore", timeout: 10_000 });
+  for (const [ref, oid] of changes.refs) {
+    if (oid === null) git("update-ref", "-d", ref);
+    // The message is the one the force-push refusal tells authors to look for in the reflog.
+    else git("update-ref", "-m", "update by push", ref, oid);
+  }
+  for (const [key, value] of changes.config) git("config", key, value);
+}
+
 export interface PublishBrokerClientOptions {
   socketPath: string;
   tool: BrokeredTool;
@@ -244,6 +256,7 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
             try {
               const parsed = JSON.parse(frame.payload.toString("utf8")) as PublishBrokerExit;
               exitCode = typeof parsed.code === "number" ? parsed.code : 1;
+              if (parsed.changes) applyRepoChanges(parsed.changes);
             } catch {
               exitCode = 1;
             }

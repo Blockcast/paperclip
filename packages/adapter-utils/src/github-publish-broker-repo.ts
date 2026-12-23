@@ -1,0 +1,243 @@
+// The git directory a brokered push runs in. It belongs to the broker and is
+// built from the checkout's data, so git running beside the credential never
+// opens a text file the agent can write: repository config can run programs and
+// redirect the connection, and a parse error echoes the line it read.
+
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  type Dirent,
+} from "node:fs";
+import path from "node:path";
+
+import { isUnderRoot, PublishBrokerRefusal } from "./github-publish-broker-policy.js";
+import type { PublishBrokerRepoChanges } from "./github-publish-broker-protocol.js";
+
+const GIT = "/usr/bin/git";
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const PACKED_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (refs\/\S+)$/;
+const COPIED_CONFIG_KEY =
+  /^(?:remote\.(?:pushdefault|.+\.(?:url|pushurl|fetch|push|promisor|partialclonefilter))|branch\..+\.(?:remote|merge|pushremote)|push\.(?:default|autosetupremote|followtags)|core\.repositoryformatversion|extensions\.(?:objectformat|partialclone|refstorage))$/;
+
+// Never names the resolved path or quotes a line: either could be something only the broker can read.
+const refuseCheckout = (why: string) => new PublishBrokerRefusal(`refusing to publish from this checkout: ${why}`);
+
+/** A checkout file's text, or null if there is none. Refuses one that is not a file under `root`. */
+function readContained(file: string, root: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw refuseCheckout("one of its git files cannot be opened");
+  }
+  try {
+    // Asked of the open file, not the path, so swapping a link after this changes nothing.
+    const opened = readlinkSync(`/proc/self/fd/${fd}`);
+    const stat = fstatSync(fd);
+    if (!isUnderRoot(opened, root) || !stat.isFile() || stat.size > MAX_FILE_BYTES) {
+      throw refuseCheckout("one of its git files is not an ordinary file inside the shared workspace");
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function list(dir: string): Dirent[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+function readRefs(dir: string, root: string): Map<string, string> {
+  const refs = new Map<string, string>();
+  for (const line of (readContained(path.join(dir, "packed-refs"), root) ?? "").split("\n")) {
+    const match = PACKED_REF.exec(line);
+    if (match) refs.set(match[2]!, match[1]!);
+  }
+  const walk = (name: string) => {
+    for (const entry of list(path.join(dir, name))) {
+      // A file name may hold a newline, which would add lines to the broker's packed-refs.
+      if (/\s/.test(entry.name)) continue;
+      const child = `${name}/${entry.name}`;
+      if (entry.isDirectory()) walk(child);
+      else if (entry.isFile()) {
+        const oid = readContained(path.join(dir, child), root)?.trim();
+        if (oid && OID.test(oid)) refs.set(child, oid);
+      }
+    }
+  };
+  walk("refs");
+  return refs;
+}
+
+/** Parse config text with git itself. `--no-includes` keeps it to this one text. */
+function parseConfig(text: string, scratch: string): [string, string][] {
+  writeFileSync(scratch, text);
+  const result = spawnSync(GIT, ["config", "--file", scratch, "--no-includes", "--null", "--list"], {
+    encoding: "utf8",
+    maxBuffer: MAX_FILE_BYTES,
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  if (result.status !== 0) throw refuseCheckout("its git config does not parse");
+  return result.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => {
+      const newline = entry.indexOf("\n");
+      return newline < 0 ? [entry, "true"] : [entry.slice(0, newline), entry.slice(newline + 1)];
+    });
+}
+
+function formatConfig(entries: readonly [string, string][]): string {
+  const quote = (text: string) => `"${text.replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n")}"`;
+  return entries
+    .map(([key, value]) => {
+      const first = key.indexOf(".");
+      const last = key.lastIndexOf(".");
+      const subsection = first === last ? "" : ` ${quote(key.slice(first + 1, last))}`;
+      return `[${key.slice(0, first)}${subsection}]\n\t${key.slice(last + 1)} = ${quote(value)}\n`;
+    })
+    .join("");
+}
+
+function findGitDir(cwd: string, root: string): { gitDir: string; commonDir: string } {
+  for (let dir = cwd; isUnderRoot(dir, root); dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, ".git");
+    let gitDir: string | undefined;
+    if (statSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) {
+      gitDir = dotGit;
+    } else {
+      const pointer = readContained(dotGit, root);
+      if (pointer !== null) {
+        const target = /^gitdir: (.+?)\r?\n?$/.exec(pointer)?.[1];
+        if (!target) throw refuseCheckout("its `.git` file is not a `gitdir:` pointer");
+        gitDir = path.resolve(dir, target);
+      } else if (existsSync(path.join(dir, "HEAD")) && existsSync(path.join(dir, "objects"))) {
+        gitDir = dir;
+      }
+    }
+    if (gitDir) {
+      const common = readContained(path.join(gitDir, "commondir"), root)?.trim();
+      return { gitDir, commonDir: common ? path.resolve(gitDir, common) : gitDir };
+    }
+    if (dir === root) break;
+  }
+  throw refuseCheckout("it is not inside a git repository");
+}
+
+/**
+ * Make an object directory git may read. Only `pack` and the two-hex fan-out
+ * are linked: they hold binary data, while `info/` holds text git would echo.
+ */
+function linkObjects(source: string, target: string): void {
+  mkdirSync(path.join(target, "info"), { recursive: true });
+  for (const entry of list(source)) {
+    if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
+      symlinkSync(path.join(source, entry.name), path.join(target, entry.name));
+    }
+  }
+}
+
+export interface BrokerGitDir {
+  gitDir: string;
+  /** What the push recorded here that the checkout would otherwise have recorded. */
+  changes(): PublishBrokerRepoChanges;
+  cleanup(): void;
+}
+
+export function createBrokerGitDir(options: {
+  cwd: string;
+  workspaceRoot: string;
+  privateDir: string;
+}): BrokerGitDir {
+  const root = realpathSync(options.workspaceRoot);
+  const source = findGitDir(options.cwd, root);
+  mkdirSync(options.privateDir, { recursive: true, mode: 0o700 });
+  const gitDir = realpathSync(mkdtempSync(path.join(options.privateDir, "git-")));
+  const cleanup = () => rmSync(gitDir, { recursive: true, force: true });
+  try {
+    const head = readContained(path.join(source.gitDir, "HEAD"), root)?.trim();
+    if (!head || !(OID.test(head) || /^ref: refs\/\S+$/.test(head))) throw refuseCheckout("its HEAD is not readable");
+
+    const config = parseConfig(
+      readContained(path.join(source.commonDir, "config"), root) ?? "",
+      path.join(gitDir, "config"),
+    ).filter(([key]) => COPIED_CONFIG_KEY.test(key));
+    if (config.some(([key]) => key === "extensions.refstorage")) {
+      throw refuseCheckout("it uses a ref storage format the broker cannot read");
+    }
+    writeFileSync(
+      path.join(gitDir, "config"),
+      formatConfig([...config, ["core.bare", "true"], ["core.logallrefupdates", "true"]]),
+    );
+
+    const refs = readRefs(source.commonDir, root);
+    // Replace refs would let the pre-push scan read something other than what is sent.
+    for (const name of refs.keys()) if (name.startsWith("refs/replace/")) refs.delete(name);
+    mkdirSync(path.join(gitDir, "refs"));
+    writeFileSync(path.join(gitDir, "HEAD"), `${head}\n`);
+    writeFileSync(path.join(gitDir, "packed-refs"), [...refs].map(([name, oid]) => `${oid} ${name}\n`).join(""));
+    const shallow = readContained(path.join(source.commonDir, "shallow"), root);
+    if (shallow !== null) {
+      const oids = shallow.split("\n").filter((line) => OID.test(line));
+      writeFileSync(path.join(gitDir, "shallow"), oids.map((oid) => `${oid}\n`).join(""));
+    }
+
+    const objects = [path.join(source.commonDir, "objects")];
+    const alternates: string[] = [];
+    for (let index = 0; index < objects.length && index <= 5; index += 1) {
+      const target = path.join(gitDir, index === 0 ? "objects" : `alternate-${index}`);
+      linkObjects(objects[index]!, target);
+      if (index > 0) alternates.push(target);
+      const listed = readContained(path.join(objects[index]!, "info", "alternates"), root) ?? "";
+      for (const line of listed.split("\n")) {
+        if (line && !line.startsWith("#")) objects.push(path.resolve(objects[index]!, line));
+      }
+    }
+    writeFileSync(
+      path.join(gitDir, "objects", "info", "alternates"),
+      alternates.map((dir) => `${dir}\n`).join(""),
+    );
+
+    const seenConfig = new Set(config.map(([key, value]) => `${key}\n${value}`));
+    return {
+      gitDir,
+      cleanup,
+      changes() {
+        const after = readRefs(gitDir, gitDir);
+        const names = new Set([...refs.keys(), ...after.keys()]);
+        const changedRefs = [...names]
+          .filter((name) => name.startsWith("refs/remotes/") && refs.get(name) !== after.get(name))
+          .map((name): [string, string | null] => [name, after.get(name) ?? null]);
+        const written = readContained(path.join(gitDir, "config"), gitDir) ?? "";
+        const upstream = parseConfig(written, path.join(gitDir, "config.after")).filter(
+          ([key, value]) => key.startsWith("branch.") && !seenConfig.has(`${key}\n${value}`),
+        );
+        return { refs: changedRefs, config: upstream };
+      },
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}

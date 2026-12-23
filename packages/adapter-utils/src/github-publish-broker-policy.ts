@@ -67,35 +67,58 @@ export interface GitConfigAssignment {
   assignment: string;
 }
 
+export interface GitGlobals {
+  assignments: GitConfigAssignment[];
+  /** `-C` values, in order. */
+  directories: string[];
+  /** Every other global option. */
+  others: string[];
+  /** The subcommand and what follows it. */
+  rest: string[];
+}
+
 /**
- * Every `-c` / `--config-env` assignment among an invocation's GLOBAL options.
+ * Split an invocation into its GLOBAL options and the rest.
  *
- * Three spellings, all of them real: `-c k=v`, `--config-env k=v` and
- * `--config-env=k=v`. git rejects the sticky `-ck=v` outright (measured on
- * 2.47.3), so there is no attached short form to miss. `--config-env` takes the
- * VALUE from a named environment variable — the broker builds its child's
- * environment itself, so such a variable resolves to nothing, but the KEY is
- * still attacker-chosen and is what this scan is reading.
+ * Three spellings of a config assignment, all of them real: `-c k=v`,
+ * `--config-env k=v` and `--config-env=k=v`. git rejects the sticky `-ck=v`
+ * outright (measured on 2.47.3). `-C` takes a separate value, so it has to be
+ * consumed here or the scan would stop at the directory and miss what follows.
  */
-export function gitConfigAssignments(argv: readonly string[]): GitConfigAssignment[] {
-  const found: GitConfigAssignment[] = [];
+export function splitGitGlobals(argv: readonly string[]): GitGlobals {
+  const globals: GitGlobals = { assignments: [], directories: [], others: [], rest: [] };
   let index = 0;
   while (index < argv.length) {
     const token = argv[index]!;
     if (!token.startsWith("-")) break;
+    const value = argv[index + 1];
     if (CONFIG_OPTION_TOKENS.has(token)) {
-      const value = argv[index + 1];
-      if (value !== undefined) found.push({ spelling: `${token} ${value}`, assignment: value });
+      if (value !== undefined) globals.assignments.push({ spelling: `${token} ${value}`, assignment: value });
+      index += 2;
+      continue;
+    }
+    if (token === "-C") {
+      if (value !== undefined) globals.directories.push(value);
       index += 2;
       continue;
     }
     if (token.startsWith("--config-env=")) {
-      found.push({ spelling: token, assignment: token.slice("--config-env=".length) });
+      globals.assignments.push({ spelling: token, assignment: token.slice("--config-env=".length) });
+    } else {
+      globals.others.push(token);
     }
     index += 1;
   }
-  return found;
+  globals.rest = argv.slice(index);
+  return globals;
 }
+
+export function gitConfigAssignments(argv: readonly string[]): GitConfigAssignment[] {
+  return splitGitGlobals(argv).assignments;
+}
+
+/** The only other global options a brokered push may carry. */
+const ADMITTED_GIT_GLOBALS = new Set(["--no-pager", "-P"]);
 
 /**
  * Config assignments the broker injects on every push it performs.
@@ -121,19 +144,10 @@ export function gitConfigAssignments(argv: readonly string[]): GitConfigAssignme
  * completes the transport and then fails to authenticate, rather than handing
  * the token to the host the caller named.
  *
- * The remaining four pin config keys that can make git EXECUTE something, and
- * they are a named set rather than a claim of completeness. The repository the
- * broker is asked to publish belongs to uid 1000, so its `.git/config` is
- * attacker-chosen input read by the one process that holds the credential —
- * which is precisely the hazard git's own `safe.directory` check exists to warn
- * about, and which the broker has to suppress (below) in order to work at all.
- * `core.askpass` and `core.fsmonitor` are run by git directly; `http.proxy`
- * together with `http.sslVerify=false` would route the authenticated request
- * through a host of the caller's choosing. ⚠ This list closes the vectors that
- * have been enumerated. It is NOT a proof that no other config key can reach an
- * exec during a push, and it must not be described as one — see the residual
- * recorded in `docs/security/PEN-3183-git-egress-enforcement-boundary-decision.md`
- * §7.3.
+ * These are a second line only. A push runs in a git directory the broker owns
+ * (`github-publish-broker-repo.ts`), so the checkout's config is never read:
+ * pinning keys on top of it cannot work, because a more specific key in the
+ * repository outranks a generic `-c`.
  */
 export const BROKER_INJECTED_GIT_CONFIG: readonly string[] = [
   "protocol.allow=never",
@@ -144,20 +158,6 @@ export const BROKER_INJECTED_GIT_CONFIG: readonly string[] = [
   "http.sslVerify=true",
   ...WRAPPER_CREDENTIAL_CONFIG_ASSIGNMENTS,
 ];
-
-/**
- * Config the broker injects that depends on the resolved working directory.
- *
- * `safe.directory` is required, not optional: the broker runs as a different
- * uid from the one that owns the repository, and git refuses to operate on a
- * repository of "dubious ownership" without it. It is scoped to the ONE
- * directory this request resolved to, never `*` — a wildcard would also admit
- * any other repository the broker's mounts can reach, including ones belonging
- * to other agents on the same shared volume.
- */
-export function brokerGitConfigForCwd(cwd: string): string[] {
-  return [`safe.directory=${cwd}`];
-}
 
 export interface AdmittedGitPush {
   /** argv with caller config assignments removed and the broker's own prepended. */
@@ -221,33 +221,18 @@ export function admitGitPush(argv: readonly string[], env: GitEgressEnv = {}): A
     );
   }
 
-  // Strip, then prepend. Stripping first means a caller echoing the wrapper's
-  // own flags gains nothing: whatever they sent is discarded, and the set git
-  // actually sees is this process's.
-  const stripped = stripGitConfigAssignments(argv);
-  const injected = BROKER_INJECTED_GIT_CONFIG.flatMap((assignment) => ["-c", assignment]);
-  return { argv: [...injected, ...stripped] };
-}
-
-/** Remove every `-c` / `--config-env` assignment from an invocation's globals. */
-export function stripGitConfigAssignments(argv: readonly string[]): string[] {
-  const out: string[] = [];
-  let index = 0;
-  while (index < argv.length) {
-    const token = argv[index]!;
-    if (!token.startsWith("-")) break;
-    if (CONFIG_OPTION_TOKENS.has(token)) {
-      index += 2;
-      continue;
-    }
-    if (token.startsWith("--config-env=")) {
-      index += 1;
-      continue;
-    }
-    out.push(token);
-    index += 1;
+  const { others, rest } = splitGitGlobals(argv);
+  const unknown = others.filter((option) => !ADMITTED_GIT_GLOBALS.has(option));
+  if (unknown.length > 0) {
+    throw new PublishBrokerRefusal(
+      `refusing a push with the global option ${unknown.map((o) => `\`${o}\``).join(", ")}: global options ` +
+        "can choose which programs and which repository git uses. A brokered push takes only `-C` and `--no-pager`.",
+    );
   }
-  return [...out, ...argv.slice(index)];
+
+  // Caller config is dropped here, so the set git sees is this process's. `-C` is applied to the cwd.
+  const injected = BROKER_INJECTED_GIT_CONFIG.flatMap((assignment) => ["-c", assignment]);
+  return { argv: [...injected, ...others, ...rest] };
 }
 
 /**
@@ -447,7 +432,7 @@ export function resolveBrokerCwd(
 }
 
 /** Is `candidate` the directory `root`, or something under it? */
-function isUnderRoot(candidate: string, root: string): boolean {
+export function isUnderRoot(candidate: string, root: string): boolean {
   return candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 }
 

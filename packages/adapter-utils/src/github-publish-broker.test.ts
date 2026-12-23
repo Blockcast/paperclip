@@ -74,6 +74,7 @@ beforeEach(() => {
   workspaceRoot = path.join(workdir, "workspace");
   mkdirSync(wrapperDir, { recursive: true });
   mkdirSync(workspaceRoot, { recursive: true });
+  spawnSync("/usr/bin/git", ["init", "-q", workspaceRoot]);
   logged = [];
 });
 
@@ -185,10 +186,12 @@ describe("the broker performs the publish and never emits the credential", () =>
       wrapperDir,
       env: {},
       realpath: (p) => p,
+      privateDir: path.join(workdir, "private"),
     });
     expect(prepared.command).toBe(path.join(wrapperDir, "git"));
     expect(prepared.argv).toContain("protocol.allow=never");
-    expect(prepared.argv).toContain(`safe.directory=${workspaceRoot}`);
+    expect(prepared.env.GIT_DIR).toBe(prepared.cwd);
+    prepared.cleanup();
   });
 
   it("gives gh a fresh config directory, so no alias survives an invocation", () => {

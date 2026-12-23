@@ -104,6 +104,17 @@ export const BROKER_REPO_PATTERN = /^[\w-][\w.-]*\/[\w.-]+$/;
 export interface PublishBrokerExit {
   /** Process exit code, or 128+n for a signal, matching the runtimes' own convention. */
   code: number;
+  /** After a push: what the checkout should record, since git wrote it to the broker's copy. */
+  changes?: PublishBrokerRepoChanges;
+}
+
+export interface PublishBrokerRepoChanges {
+  /** Remote-tracking refs, `null` for one that was deleted. */
+  refs: [string, string | null][];
+  /** Upstream settings from `push -u`. */
+  config: [string, string][];
+  /** The checkout, set by the broker. */
+  cwd?: string;
 }
 
 export class PublishBrokerProtocolError extends Error {

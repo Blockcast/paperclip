@@ -836,22 +836,21 @@ Four things a reader should not infer from that paragraph:
    then doing no work. The uid split (broker at 1001) is kept as defence in
    depth against a future `shareProcessNamespace`, not as the boundary.
 4. **A successor residual replaces the old one, and it is smaller but real.**
-   The broker runs `git` and `gh` against a repository owned by uid 1000, so
-   the agent still chooses some of the input the credential-holding process
-   reads — `.git/config` in particular, which is exactly what git's own
-   `safe.directory` check warns about and which the broker has to suppress in
-   order to work. The enumerated routes from that input back to the credential
-   are closed (`github-publish-broker-policy.ts`: pushes only, no caller config
-   assignments, `protocol.allow` pinned, `core.askpass`/`core.fsmonitor`/
-   `http.proxy`/`http.sslVerify` pinned, `gh auth`/`alias`/`extension` refused,
-   a broker-private ephemeral `GH_CONFIG_DIR`, `--hostname` refused, every
-   file-path argument confined to the workspace or the shared `/tmp`, and the
-   working directory confined to the same). ⚠ That is a list of vectors
-   closed, **not a proof that no other git config key can reach an exec during
-   a push**, and it must not be written up as one. It is strictly better than
-   §7.1, where the agent simply holds the token, and it is strictly weaker than
-   "the broker cannot be made to run attacker-chosen code". Review it on the
-   same date.
+   The broker publishes data that belongs to uid 1000, so the agent still
+   chooses some of what the credential-holding process reads. For `git` that is
+   refs, objects and an allowlist of remote and branch settings, copied into a
+   git directory the broker owns (`github-publish-broker-repo.ts`); git itself
+   does not open the checkout's config or other text files. This replaced
+   pinning keys on top of the checkout's config, which did not hold
+   (BLO-64918). Beyond that: pushes only, `GIT_ALLOW_PROTOCOL=https`, no caller
+   config and no global option other than `-C`/`--no-pager`, `gh
+   auth`/`alias`/`extension` refused, a broker-private ephemeral
+   `GH_CONFIG_DIR`, `--hostname` refused, every file-path argument confined to
+   the workspace or the shared `/tmp`, and the working directory confined to
+   the same. ⚠ Object packs are still read in place from the checkout, so git
+   parses agent-written binary data. This is strictly better than §7.1, where
+   the agent simply holds the token, and strictly weaker than "the broker
+   cannot be made to run attacker-chosen code". Review it on the same date.
 
    Three things in that list are only true because of a container boundary, and
    each was wrong in the first implementation before review (#3080) caught it.
@@ -929,21 +928,6 @@ Four things a reader should not infer from that paragraph:
      broker execs, say — is that the broker runs non-root against a
      root-owned image, which is a different control and a weaker one than a
      refusal.
-   - The repository's own `.git/config` is not cleared wholesale; the broker
-     pins a named set of keys. Two keys in that file that would otherwise
-     reach an exec inside the credential-holding container are closed
-     ELSEWHERE, which is worth knowing because neither is visible in the
-     broker's own list: `diff.<driver>.textconv` cannot run, because both
-     `git show` reads in `github-git-egress-shim.ts` pass `--no-textconv`
-     (a documented security flag with its own test); and a repository
-     `core.hooksPath` cannot redirect the hook, because the runtime injects
-     its own immediately before the subcommand, where git takes it last —
-     measured against 2.47.3 as beating repo config, `--config-env` and
-     `GIT_CONFIG_KEY_*`. Both are load-bearing for the broker and neither is
-     stated in `github-publish-broker-policy.ts`. **A change to either file
-     that drops them silently re-opens an exec route into the broker**, so
-     they belong on the review-date checklist even though they are closed
-     today.
 
 5. **The §5 starvation assertion is satisfied; the rollout gate still is not.**
    §5 requires that `/etc/gitconfig`'s system credential helper be *shown* to
