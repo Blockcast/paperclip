@@ -371,6 +371,41 @@ describe("claude remote execution", () => {
     }));
   });
 
+  it("returns the result and reports a rejected workspace restore to the caller", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-claude-restore-reject-"));
+    cleanupDirs.push(rootDir);
+    const restoreError = new Error("restore rejected");
+    const onWorkspaceRestoreFailure = vi.fn();
+    const ctx: Parameters<typeof execute>[0] = {
+      runId: "run-restore-reject",
+      agent: { id: "agent-1", companyId: "company-1", name: "Claude Coder", adapterType: "claude_local", adapterConfig: {} },
+      runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+      config: { engine: "cli", command: "claude" },
+      context: { paperclipWorkspace: { cwd: rootDir, source: "project_primary" } },
+      executionTransport: {
+        remoteExecution: {
+          host: "127.0.0.1",
+          port: 2222,
+          username: "fixture",
+          remoteWorkspacePath: "/remote/workspace",
+          remoteCwd: "/remote/workspace",
+          privateKey: "PRIVATE KEY",
+          knownHosts: "[127.0.0.1]:2222 ssh-ed25519 AAAA",
+          strictHostKeyChecking: true,
+        },
+      },
+      onLog: async () => {},
+    };
+
+    restoreWorkspaceFromSshExecution.mockRejectedValueOnce(restoreError);
+    const result = await execute({ ...ctx, onWorkspaceRestoreFailure });
+    expect(result.sessionId).toBe("claude-session-1");
+    expect(onWorkspaceRestoreFailure).toHaveBeenCalledWith(restoreError);
+
+    restoreWorkspaceFromSshExecution.mockRejectedValueOnce(restoreError);
+    await expect(execute(ctx)).rejects.toThrow("restore rejected");
+  });
+
   it("does not resume saved Claude sessions for remote SSH execution without a matching remote identity", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-claude-remote-resume-"));
     cleanupDirs.push(rootDir);
