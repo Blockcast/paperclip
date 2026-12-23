@@ -230,6 +230,23 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(connections).toBe(0);
   });
 
+  it("reads a relative alternate from where a linked object directory really is, as git does", async () => {
+    const clone = path.join(workspaceRoot, "borrower");
+    git(workspaceRoot, "clone", "-q", "--shared", checkout, clone);
+    const moved = path.join(workspaceRoot, "store", "a", "b", "objects");
+    mkdirSync(path.dirname(moved), { recursive: true });
+    renameSync(path.join(clone, ".git", "objects"), moved);
+    symlinkSync(moved, path.join(clone, ".git", "objects"));
+    writeFileSync(
+      path.join(moved, "info", "alternates"),
+      `${path.relative(moved, path.join(checkout, ".git", "objects"))}\n`,
+    );
+    const remote = bare("remote.git");
+    const result = await brokered(["push", remote, "main"], { cwd: clone, allowFile: true });
+    expect(result).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(checkout));
+  });
+
   it("follows a link before the `..` after it in an include path, as git does", async () => {
     const elsewhere = path.join(workspaceRoot, "elsewhere");
     mkdirSync(path.join(elsewhere, "sub"), { recursive: true });

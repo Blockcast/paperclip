@@ -631,11 +631,25 @@ function startChild(
     privateDir: ctx.privateDir,
     env: ctx.env,
   });
-  const child = ctx.spawnChild(prepared.command, prepared.argv, {
-    cwd: prepared.cwd,
-    env: prepared.env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  // A failed removal must not throw out of a child event handler and take the broker down.
+  const cleanup = (): void => {
+    try {
+      prepared.cleanup();
+    } catch {
+      ctx.log("paperclip-github-broker: warning: could not remove a publish's temporary directory");
+    }
+  };
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = ctx.spawnChild(prepared.command, prepared.argv, {
+      cwd: prepared.cwd,
+      env: prepared.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
   // ⚠ AFTER the spawn returns, not before, and the ordering is the §5.3
   // accept-vs-outcome invariant rather than taste.
   //
@@ -662,7 +676,7 @@ function startChild(
   child.stdout?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDOUT, data)));
   child.stderr?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDERR, data)));
   child.on("error", (error: NodeJS.ErrnoException) => {
-    prepared.cleanup();
+    cleanup();
     socket.write(
       encodeFrame(
         ServerFrameKind.STDERR,
@@ -688,7 +702,7 @@ function startChild(
         ),
       );
     }
-    prepared.cleanup();
+    cleanup();
     sendExit(code ?? (signal ? 128 + (signal === "SIGINT" ? 2 : 15) : 1), "exit", undefined, changes);
   });
   return child;
