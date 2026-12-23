@@ -460,6 +460,30 @@ describeEmbeddedPostgres("issue comment effect ledger", () => {
       .toEqual(["wake:flaky", "watchdog_evaluation"]);
   }, 60_000);
 
+  it("keeps the watchdog queued when another worker claims a held wake after the listing (BLO-64841)", async () => {
+    await seed();
+    await enqueueCommentEffects(db as never, {
+      companyId,
+      issueId,
+      commentId,
+      effects: [
+        { effectKind: "wake", effectKey: "wake:first", payload: {} },
+        { effectKind: "wake", effectKey: "wake:held", payload: {} },
+        { effectKind: "watchdog_evaluation", effectKey: "watchdog_evaluation", payload: {} },
+      ],
+    });
+    const [, held] = await listUnfinishedEffects(db as never, commentId);
+    await db.update(issueCommentEffects).set({ lastError: "Error: Wake held: paused" })
+      .where(eq(issueCommentEffects.id, held.id));
+    const executed: string[] = [];
+
+    expect(await processCommentEffects(db as never, commentId, async (effect) => {
+      executed.push(effect.effectKey);
+      await claimEffect(db as never, held.id, 60_000);
+    })).toBe(false);
+    expect(executed).toEqual(["wake:first"]);
+  }, 60_000);
+
   it("stops the pipeline on lost ownership instead of running later effects", async () => {
     await seed();
     await enqueueCommentEffects(db as never, { companyId, issueId, commentId, effects: intents });

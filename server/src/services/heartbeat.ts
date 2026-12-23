@@ -20526,7 +20526,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .innerJoin(agents, eq(agents.id, issues.assigneeAgentId))
       .where(and(lapsedUnfiredPark, eq(agents.status, "paused"), eq(agents.pauseReason, "budget")));
     for (const { companyId, agentId } of budgetPaused) {
-      await budgets.getInvocationBlock(companyId, agentId);
+      // One agent's failure must not skip every company's sweep.
+      try {
+        await budgets.getInvocationBlock(companyId, agentId);
+      } catch (err) {
+        logger.warn({ err, companyId, agentId }, "issue park sweep: budget pause check failed");
+      }
     }
 
     const candidates = await db
