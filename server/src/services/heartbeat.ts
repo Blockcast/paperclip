@@ -44075,6 +44075,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           commentWakeIsSelfAuthored: deferredCommentWakeIsSelfAuthored,
           requestedByActorType: deferred.requestedByActorType,
           wakeReason: deferredWakeReason,
+          targetsAssignee: deferred.agentId === issue.assigneeAgentId,
           completedAt: issue.completedAt,
           cancelledAt: issue.cancelledAt,
           commentCreatedAtById: deferredCommentCreatedAtById,
