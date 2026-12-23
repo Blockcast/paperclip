@@ -352,7 +352,11 @@ function overwrittenHostFileLines(
     lines.push(
       `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
     );
-    if (runCopyDir) lines.push(`The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`);
+    lines.push(
+      runCopyDir
+        ? `The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`
+        : "The run's files could not be kept on this host; recover them from the run's own workspace before it is removed",
+    );
   }
   if (recreated.length > 0) {
     lines.push(`The run's files brought back paths the host had deleted: ${recreated.join(", ")}`);
