@@ -401,6 +401,29 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(git(remote, "rev-parse", "x")).toBe(tip(checkout));
   });
 
+  it.each(["refs", "refs/heads"])("lists no `%s` linked from outside the workspace", async (name) => {
+    const linked = path.join(checkout, ".git", name);
+    const outside = path.join(workdir, "outside-refs");
+    renameSync(linked, outside);
+    symlinkSync(outside, linked);
+    const result = await brokered(["push", "origin", "main"]);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("ref directories is outside the shared workspace");
+  });
+
+  it("refuses links that fan ref directories out without end", async () => {
+    // Ten links per level and no loop: 10^5 names over six directories.
+    const level = (depth: number) => path.join(workspaceRoot, `fan-${depth}`);
+    for (let depth = 0; depth <= 5; depth += 1) mkdirSync(level(depth));
+    for (let depth = 0; depth < 5; depth += 1) {
+      for (let link = 0; link < 10; link += 1) symlinkSync(level(depth + 1), path.join(level(depth), `${link}`));
+    }
+    symlinkSync(level(0), path.join(checkout, ".git", "refs", "heads", "fan"));
+    const result = await brokered(["push", "origin", "main"]);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("too many refs");
+  }, 60_000);
+
   it("refuses an endless alternates list", async () => {
     writeFileSync(path.join(checkout, ".git", "objects", "info", "alternates"), "missing\n".repeat(200));
     const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });

@@ -29,6 +29,8 @@ import type { PublishBrokerRepoChanges } from "./github-publish-broker-protocol.
 
 const GIT = "/usr/bin/git";
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
+// shortcut: a checkout with more loose ref entries than this is refused; raise it if a real one is.
+const MAX_REF_ENTRIES = 100_000;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // What git can use from a loose ref file: an object id, then anything after a space, or a symbolic ref.
 const LOOSE_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})(?=\s|$)|ref:\s*refs\/\S+$)/;
@@ -83,6 +85,20 @@ function list(dir: string): Dirent[] {
   }
 }
 
+/** Where a directory really is, or null if there is none. Refuses one outside `root`. */
+function resolveDir(dir: string, root: string, what: string): string | null {
+  let real: string;
+  try {
+    real = realpathSync.native(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw refuseCheckout(`${what} cannot be resolved`);
+  }
+  if (!isUnderRoot(real, root)) throw refuseCheckout(`${what} is outside the shared workspace`);
+  return real;
+}
+
 function isDirectory(file: string): boolean {
   try {
     return statSync(file).isDirectory();
@@ -94,8 +110,13 @@ function isDirectory(file: string): boolean {
 /** Every ref git would read, as an object id or a `ref: ...` line. */
 function readRefs(dir: string, root: string): Map<string, string> {
   const refs = new Map<string, string>();
+  let entries = 0;
   const walk = (name: string) => {
-    for (const entry of list(path.join(dir, name))) {
+    const real = resolveDir(path.join(dir, name), root, "one of its ref directories");
+    if (real === null) return;
+    for (const entry of list(real)) {
+      // Links can show one directory under exponentially many names, and this walk is synchronous.
+      if ((entries += 1) > MAX_REF_ENTRIES) throw refuseCheckout("it has too many refs to read");
       // A file name may hold a newline, which would add lines to the broker's packed-refs.
       if (/\s/.test(entry.name)) continue;
       const child = `${name}/${entry.name}`;
@@ -211,20 +232,6 @@ function findGitDir(cwd: string, root: string): { gitDir: string; commonDir: str
   throw refuseCheckout("it is not inside a git repository");
 }
 
-/** Where an object directory really is, or null if there is none. Refuses one outside `root`. */
-function resolveStore(dir: string, root: string): string | null {
-  let real: string;
-  try {
-    real = realpathSync.native(dir);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw refuseCheckout("its object store cannot be resolved");
-  }
-  if (!isUnderRoot(real, root)) throw refuseCheckout("its object store is outside the shared workspace");
-  return real;
-}
-
 /**
  * Make an object directory git may read. Only `pack` and the two-hex fan-out
  * are linked: they hold binary data, while `info/` holds text git would echo.
@@ -233,7 +240,7 @@ function linkObjects(source: string, target: string, root: string): void {
   mkdirSync(path.join(target, "info"), { recursive: true });
   for (const entry of list(source)) {
     if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
-      const real = resolveStore(path.join(source, entry.name), root);
+      const real = resolveDir(path.join(source, entry.name), root, "its object store");
       if (real) symlinkSync(real, path.join(target, entry.name));
     }
   }
@@ -313,7 +320,7 @@ export function createBrokerGitDir(options: {
     const alternates: string[] = [];
     for (const { listedAs, depth } of stores) {
       // git follows the links in an object directory before reading it, or anything it lists relative to itself.
-      const dir = resolveStore(listedAs, root);
+      const dir = resolveDir(listedAs, root, "its object store");
       if (dir === null) {
         if (depth === 0) throw refuseCheckout("it has no object store");
         continue; // git skips a missing alternate too
