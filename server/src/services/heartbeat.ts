@@ -42819,7 +42819,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // retirement won the terminal CAS. Keep that accounting, but never
         // let the superseded adapter result become the runtime state's last
         // error/result for a cancelled stage-owned run.
-        const runtimeResult = terminalDecision.pipelineStageExited || workspaceRestoreError !== null
+        const runtimeResult = terminalDecision.pipelineStageExited
           ? {
               ...adapterResult,
               errorCode: terminalDecision.errorCode ?? adapterResult.errorCode,
