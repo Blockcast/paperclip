@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,50 @@ describe("workspace restore merge", () => {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
+
+  it.each(["symlink", "file"] as const)(
+    "replaces a %s the host put where the run changed a directory, without writing through it",
+    async (kind) => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+      cleanupDirs.push(rootDir);
+      const targetDir = path.join(rootDir, "target");
+      const sourceDir = path.join(rootDir, "source");
+      const outsideDir = path.join(rootDir, "outside");
+      const backupDir = path.join(rootDir, "backup");
+      // "gone" is a directory the run removes; the link target has one too.
+      await mkdir(path.join(targetDir, "d", "gone"), { recursive: true });
+      await writeFile(path.join(targetDir, "d", "child.txt"), "base\n", "utf8");
+      await writeFile(path.join(targetDir, "d", "same.txt"), "same\n", "utf8");
+      const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+      await cp(targetDir, sourceDir, { recursive: true });
+      await rm(path.join(sourceDir, "d", "gone"), { recursive: true });
+      await writeFile(path.join(sourceDir, "d", "child.txt"), "from run\n", "utf8");
+
+      await mkdir(path.join(outsideDir, "gone"), { recursive: true });
+      await writeFile(path.join(outsideDir, "child.txt"), "outside\n", "utf8");
+
+      const result = await mergeDirectoryWithBaseline({
+        baseline,
+        sourceDir,
+        targetDir,
+        beforeApply: async () => {
+          await rm(path.join(targetDir, "d"), { recursive: true });
+          if (kind === "symlink") await symlink(outsideDir, path.join(targetDir, "d"));
+          else await writeFile(path.join(targetDir, "d"), "host file\n", "utf8");
+          return backupDir;
+        },
+      });
+
+      await expect(readFile(path.join(outsideDir, "child.txt"), "utf8")).resolves.toBe("outside\n");
+      await expect(readdir(outsideDir)).resolves.toEqual(["child.txt", "gone"]);
+      expect((await lstat(path.join(targetDir, "d"))).isDirectory()).toBe(true);
+      await expect(readFile(path.join(targetDir, "d", "child.txt"), "utf8")).resolves.toBe("from run\n");
+      await expect(readFile(path.join(targetDir, "d", "same.txt"), "utf8")).resolves.toBe("same\n");
+      expect(result).toEqual({ saved: ["d"], skipped: [] });
+      if (kind === "symlink") await expect(readlink(path.join(backupDir, "d"))).resolves.toBe(outsideDir);
+      else await expect(readFile(path.join(backupDir, "d"), "utf8")).resolves.toBe("host file\n");
+    },
+  );
 
   it("preserves sibling files when sequential stale-baseline restores create the same nested directory tree", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));

@@ -109,6 +109,24 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     return { prepared, remote };
   };
 
+  it("SSH: still returns the file edits when the history cannot be exported, then reports it", async () => {
+    const { prepared, remote } = await prepareSsh();
+    await write(remote, "run.txt", "from run\n");
+    await write(remote, "host.txt", "from run\n");
+    // An unborn HEAD makes the remote history export fail.
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/unborn");
+    await write(local, "host.txt", "uncommitted\n");
+
+    const message = await prepared.restoreWorkspace().then(() => "", String);
+
+    expect(message).toContain("HEAD: not a valid SHA1");
+    expect(message).toContain("replaced host changes to: host.txt");
+    const dir = message.split("The host copies are saved in ")[1]!.trim();
+    expect(await readFile(path.join(dir, "host.txt"), "utf8")).toBe("uncommitted\n");
+    expect(await read("host.txt")).toBe("from run\n");
+    expect(await read("run.txt")).toBe("from run\n");
+  }, 60_000);
+
   it("sandbox: brings back run commits and edits after the host amended and pruned the base commit", async () => {
     const { prepared, remote } = await prepareSandbox();
     const base = await git(local, "rev-parse", "HEAD");
@@ -133,13 +151,19 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     await git(root, "clone", "--bare", local, origin);
     await git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
     await git(local, "remote", "add", "origin", origin);
+    const runHead = await git(remote, "rev-parse", "HEAD");
     await git(local, "reset", "--hard", "HEAD~2");
     await prune();
+    const hostHead = await git(local, "rev-parse", "HEAD");
 
-    await prepared.restoreWorkspace();
+    // The host reset the base away, so the commits are kept, not fast-forwarded onto its HEAD.
+    const ref = `refs/paperclip/git-sync/conflict/${runHead}`;
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(ref);
 
     expect(await read("run.txt")).toBe("from run\n");
-    expect(await git(local, "log", "--pretty=%s")).toContain("run.txt from run");
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
+    // Walking the whole history proves the base and its parent came back from origin.
+    expect(await git(local, "log", "--pretty=%s", ref)).toContain("run.txt from run");
   }, 60_000);
 
   it("sandbox: a run with no commits leaves an amended host HEAD alone without reporting an error", async () => {
@@ -217,15 +241,19 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await read("new.txt")).toBe("from run\n");
     }, 60_000);
 
-    for (const [change, rewrite] of [
+    for (const [change, rewrite, hostFile] of [
       ["amended the base commit", async () => {
         await write(local, "host.txt", "v2\n");
         await git(local, "commit", "-a", "--amend", "-m", "amended");
-      }],
+      }, "v2\n"],
       ["switched to a diverged branch", async () => {
         await git(local, "checkout", "-b", "release", "HEAD~1");
         await commit(local, "host.txt", "v2\n");
-      }],
+      }, "v2\n"],
+      // Without the base check this one is a fast-forward, which brings the removed commit back.
+      ["reset to an earlier commit", async () => {
+        await git(local, "reset", "--hard", "HEAD~1");
+      }, "v0\n"],
     ] as const) {
       it(`${name}: after the host ${change}, returns the files without merging the run commits`, async () => {
         const { prepared, remote } = await prepare();
@@ -239,7 +267,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
 
         expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
         expect(await git(local, "rev-parse", ref)).toBe(runHead);
-        expect(await read("host.txt")).toBe("v2\n");
+        expect(await read("host.txt")).toBe(hostFile);
         expect(await read("run.txt")).toBe("from run\n");
       }, 60_000);
     }

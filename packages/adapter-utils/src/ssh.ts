@@ -10,6 +10,7 @@ import type { RunProcessResult } from "./server-utils.js";
 import {
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
+  hostDroppedBaseCommit,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
   withOverwrittenHostFiles,
@@ -1485,7 +1486,7 @@ async function integrateImportedGitHead(input: {
       return;
     }
 
-    if (mergeBaseHead === currentHead) {
+    if (mergeBaseHead === currentHead && !(await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead))) {
       try {
         await runLocalGit(input.localDir, ["update-ref", headRef, input.importedHead, currentHead], {
           timeout: 10_000,
@@ -2159,7 +2160,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
     const importedRef = input.restoreGitHistory
       ? `refs/paperclip/ssh-sync/imported/${randomUUID()}`
       : null;
-    let historyError: Error | undefined;
+    let historyError: unknown;
     try {
       const importedHead = input.restoreGitHistory
         ? await exportGitWorkspaceFromSsh({
@@ -2169,6 +2170,10 @@ export async function restoreWorkspaceFromSshExecution(input: {
           importedRef: importedRef ?? undefined,
           resetLocalWorkspace: false,
           onProgress: input.onProgress,
+        }).catch((error: unknown) => {
+          // The remote may be gone after this, so bring the files back before reporting it.
+          historyError = error;
+          return null;
         })
         : null;
       await syncDirectoryFromSsh({
@@ -2186,18 +2191,19 @@ export async function restoreWorkspaceFromSshExecution(input: {
         targetDir: input.localDir,
         // Git history advances via integrateImportedGitHead; the working tree
         // still comes from the remote file snapshot so dirty remote edits win.
-        // No remote commits: merging the base back would undo the host's own changes.
-        beforeApply: importedHead && importedHead !== input.baseHeadCommit
-          ? async () => {
+        beforeApply: async () => {
+          // No remote commits: merging the base back would undo the host's own changes.
+          if (importedHead && importedHead !== input.baseHeadCommit) {
             historyError = await integrateImportedGitHead({
               localDir: input.localDir,
               importedHead,
               baseCommit: input.baseHeadCommit,
             });
-            if (historyError) backupDir = await overwrittenHostFilesDir(input.localDir);
-            return backupDir;
           }
-          : undefined,
+          // Set by a failed export too.
+          if (historyError) backupDir = await overwrittenHostFilesDir(input.localDir);
+          return backupDir;
+        },
       });
       if (historyError) throw withOverwrittenHostFiles(historyError, overwritten, backupDir);
     } finally {
