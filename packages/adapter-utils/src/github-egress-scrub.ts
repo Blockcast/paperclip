@@ -1397,6 +1397,28 @@ function isAndroidPermissionBinding(name: string, value: string, whole: string, 
   );
 }
 
+/** BLO-65031: a dotted scope path on an AngularJS attribute, `ng-model="scope.someField"`.
+ *  ASSIGNMENT_RE sees the binding as `model=` (`-` is outside its name alphabet), so the
+ *  anchor is a listed directive right after `ng-`, a quote, AND a fixed shape: at least one
+ *  dot, segments of camelCase or snake_case words, one digit per word at most. A trailing
+ *  dot is allowed because `$` stops the capture in `someForm.$invalid`. An acronym run must
+ *  end at a word, `_` or segment boundary, which also keeps the pattern linear.
+ *  Residual under the anchor, random `8chars.rest` values that the entropy rule refuses
+ *  elsewhere: ~1.3% (base62, 24), ~0.6% (base62, 32), ~23% (letters only, 32). */
+const NG_PATH_BINDING_NAMES = new Set(["model", "show", "hide", "if", "disabled", "readonly", "required"]);
+const NG_PATH_SEGMENT = String.raw`[a-z]+\d?(?:_[a-z]+\d?|[A-Z][a-z]+\d?|[A-Z]{1,5}\d?(?=[A-Z][a-z]|[._]|$))*`;
+const NG_PATH_RE = new RegExp(String.raw`^${NG_PATH_SEGMENT}(?:\.${NG_PATH_SEGMENT})*\.(?:${NG_PATH_SEGMENT})?$`);
+function isAngularPathBinding(name: string, quote: string, value: string, whole: string, offset: number): boolean {
+  return (
+    quote !== "" &&
+    NG_PATH_BINDING_NAMES.has(name) &&
+    whole.slice(Math.max(0, offset - 3), offset) === "ng-" &&
+    !/[A-Za-z0-9_.-]/.test(whole.charAt(offset - 4)) &&
+    digitRunCount(value) <= ALERT_NAME_MAX_DIGIT_RUNS &&
+    NG_PATH_RE.test(value)
+  );
+}
+
 /** True when a NAME=VALUE pair is a content digest pin rather than a secret. */
 function isContentDigestAssignment(name: string, value: string): boolean {
   if (name === "patch_hash" && PNPM_PATCH_HASH_RE.test(value)) return true;
@@ -2405,6 +2427,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       // bytes can establish — the name this pattern captures is bare `lease`.
       if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
       if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
+      if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
       if (isContentDigestAssignment(name, value)) return match;
       if (!isOpaqueSecretValue(value)) return match;
       fired.add("high-entropy-assignment");

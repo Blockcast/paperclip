@@ -3161,3 +3161,47 @@ describe("BLO-64350: CDN delivery-service hostnames", () => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
   });
 });
+
+// BLO-65031: dotted scope paths on AngularJS attributes.
+describe("BLO-65031: AngularJS path bindings", () => {
+  // Assembled from parts: the guard refuses the contiguous literal in a pushed blob (this issue).
+  const path = (...segments: string[]) => segments.join(".");
+  const attr = (attribute: string, value: string) => `<input ${attribute}="${value}" />`;
+  const field = path("deliveryService", "rangeRequestHandling");
+
+  it.each([
+    attr("ng-model", field),
+    attr("ng-show", field),
+    attr("ng-required", field),
+    attr("ng-model", path("deliveryService", "geoLimitRedirectURL")),
+    attr("ng-model", path("cache", "originCacheControl", "honorSMaxAge")),
+    attr("ng-model", path("auth", "oauth2Config", "tokenEndpoint")),
+    attr("ng-model", path("deliveryMethod", "broadcast_base_pattern")),
+    attr("ng-disabled", path("cdnGenerateDnssecKeysForm", "$invalid")),
+    `ng-show="${field} && ready"`,
+  ])("passes byte-exact: %s", (line) => {
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["an opaque token", attr("ng-model", SYNTHETIC_OPAQUE_VALUE)],
+    ["an opaque token as a segment", attr("ng-model", path("scope", SYNTHETIC_OPAQUE_VALUE))],
+    ["no dot", attr("ng-model", "secondaryParentCachegroupId")],
+    ["a capitalised first segment", attr("ng-model", path("DeliveryService", "rangeRequestHandling"))],
+    ["three digit runs", attr("ng-model", path("auth2", "oauth2Config", "ipv6Endpoint"))],
+    ["an acronym run over five", attr("ng-model", path("deliveryService", "geoRedirectABCDEFGH"))],
+    ["a binding outside the list", attr("ng-init", field)],
+    ["the name without ng-", attr("model", field)],
+    ["ng- with no left boundary", attr("evil.ng-model", field)],
+    ["no quote", `ng-model=${field}`],
+  ])("still refuses %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
+  });
+
+  it("stays linear on a long capital run that does not match", () => {
+    const value = path("a", "ABCDEFGHIJKLMNOPQRSTUVWXYZ".repeat(200) + "-end");
+    expect(scrubGitHubEgressText(attr("ng-model", value)).redacted).toBe(true);
+  });
+});
