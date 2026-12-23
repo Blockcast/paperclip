@@ -4016,30 +4016,21 @@ export async function startServer(): Promise<StartedServer> {
         try {
           const { secretService } = await import("./services/index.js");
           const svc = secretService(db as any);
-          // Find any company with a Linear token
           const allCompanies = await (db as any).select().from(companies);
-          for (const company of allCompanies) {
-            const linearSecret = await svc.getByName(company.id, "linear-oauth-token");
-            if (linearSecret) {
-              const token = await svc.resolveSecretValue(company.id, linearSecret.id, "latest");
-              // Get teamId from plugin config
-              const [plugin] = await (db as any).select().from(plugins).where(eq(plugins.pluginKey, "paperclip-plugin-linear")).limit(1);
-              let teamId = "";
-              let webhookSecret: string | undefined;
-              if (plugin) {
-                const { pluginConfig: pluginConfigTable } = await import("@paperclipai/db");
-                const [cfg] = await (db as any).select().from(pluginConfigTable).where(eq(pluginConfigTable.pluginId, plugin.id));
-                teamId = (cfg?.configJson as Record<string, unknown>)?.teamId as string ?? "";
-                webhookSecret = ((cfg?.configJson as Record<string, unknown>)?.linearWebhookSigningSecret as string | undefined)?.trim() || undefined;
-              }
-              if (token && teamId && !stopped) {
-                const { startLinearTunnel, stopLinearTunnel } = await import("./linear-tunnel.js");
-                await startLinearTunnel({ port: listenPort, linearToken: token, teamId, webhookSecret });
-                // Lost the lease while the tunnel was coming up.
-                if (stopped) await stopLinearTunnel();
-              }
-              break; // Only need one company's token
-            }
+          const { findLinearTunnelTarget } = await import("./routes/linear-auth.js");
+          const target = await findLinearTunnelTarget(
+            db as any,
+            allCompanies.map((company: { id: string }) => company.id),
+            async (companyId) => {
+              const linearSecret = await svc.getByName(companyId, "linear-oauth-token");
+              return linearSecret ? svc.resolveSecretValue(companyId, linearSecret.id, "latest") : null;
+            },
+          );
+          if (target && !stopped) {
+            const { startLinearTunnel, stopLinearTunnel } = await import("./linear-tunnel.js");
+            await startLinearTunnel({ port: listenPort, ...target });
+            // Lost the lease while the tunnel was coming up.
+            if (stopped) await stopLinearTunnel();
           }
         } catch (err) {
           logger.info("[linear-tunnel] skipped (not connected or cloudflared unavailable)");

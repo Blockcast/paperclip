@@ -88,6 +88,7 @@
     "src/__tests__/issue-wake-diagnostics-analyze-probe.test.ts",
     "src/__tests__/issue-wake-diagnostics-statement-budget.test.ts",
     "src/__tests__/issues-last-activity-drift-repair-metrics.test.ts",
+    "src/__tests__/linear-webhook-signature-route.test.ts",
     "src/__tests__/metrics-help-cross-reference.test.ts",
     "src/__tests__/metrics-model-profile-unapplied.test.ts",
     "src/__tests__/monitor-clear-activity-defer-publish.test.ts",

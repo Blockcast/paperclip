@@ -58,6 +58,23 @@ async function readLinearPluginSetting(
   }
 }
 
+/** The first company with both a Linear token and a teamId; every value is that company's own. */
+export async function findLinearTunnelTarget(
+  db: Db,
+  companyIds: string[],
+  readToken: (companyId: string) => Promise<string | null>,
+) {
+  for (const companyId of companyIds) {
+    const linearToken = await readToken(companyId);
+    if (!linearToken) continue;
+    const teamId = await readLinearPluginSetting(db, companyId, "teamId");
+    if (!teamId) continue;
+    const webhookSecret = (await readLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
+    return { linearToken, teamId, webhookSecret };
+  }
+  return null;
+}
+
 /** Companies whose signing secret produced this `Linear-Signature`. None means refuse. */
 async function companiesSigningLinearWebhook(
   db: Db,
@@ -1617,6 +1634,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     const signedCompanies = signedCompanyIds.map((id) => ({ id }));
 
     const payload = req.body as Record<string, unknown>;
+    // Same rule as Linear's SDK. The timestamp is inside the signed body, so a captured delivery expires.
+    const sentAt = payload?.webhookTimestamp;
+    if (typeof sentAt !== "number" || !(Math.abs(Date.now() - sentAt) <= 60_000)) {
+      console.warn("[linear-webhook] refused: webhookTimestamp is missing or more than 60s from server time");
+      res.status(401).json({ error: "Stale Linear webhook delivery" });
+      return;
+    }
     if (!payload) {
       res.status(200).json({ ok: true }); // Always return 200 to Linear
       return;

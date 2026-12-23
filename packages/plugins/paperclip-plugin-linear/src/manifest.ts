@@ -97,7 +97,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "string",
         title: "Linear Webhook Signing Secret",
         description:
-          "Linear workspace webhook signing secret (begins with 'lin_wh_'). When set, inbound webhooks are HMAC-SHA256 verified and rejected on mismatch.",
+          "Linear workspace webhook signing secret (begins with 'lin_wh_'). Required by the server webhook (/api/auth/linear/webhook), which refuses every delivery while this is unset or does not match. The plugin webhook endpoint verifies only when it is set.",
       },
       teamId: {
         type: "string",

@@ -109,6 +109,9 @@ async function registerLinearWebhook(
 ): Promise<string | null> {
   const webhookUrl = `${publicUrl}/api/auth/linear/webhook`;
   const label = "Paperclip Sync (auto)";
+  if (!secret) {
+    logger.error("[linear-tunnel] linearWebhookSigningSecret is unset: every delivery to this webhook will be refused with 401");
+  }
 
   // Find existing Paperclip webhook to update
   try {
@@ -140,6 +143,12 @@ async function registerLinearWebhook(
           }),
         });
         if (updateRes.ok) {
+          // Linear reports mutation failures as 200 + errors. Return rather than throw: the catch would create a duplicate.
+          const updated = (await updateRes.json().catch(() => null)) as { errors?: Array<{ message: string }> } | null;
+          if (!updated || updated.errors?.length) {
+            logger.warn({ errors: updated?.errors }, "[linear-tunnel] webhook update failed");
+            return null;
+          }
           logger.info({ id: existing.id }, "[linear-tunnel] updated existing webhook URL");
           return existing.id;
         }
