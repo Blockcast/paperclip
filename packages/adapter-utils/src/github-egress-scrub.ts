@@ -2535,13 +2535,11 @@ export function locateGitHubEgressMatches(input: string): GitHubEgressMatchLocat
   const located: GitHubEgressMatchLocation[] = [];
   const lines = input.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] as string;
-    const scrubbed = scrubGitHubEgressText(line);
+    // The newline stays on: the AngularJS exemption accepts it as the byte after a path.
+    const scrubbed = scrubGitHubEgressText(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
     if (!scrubbed.redacted) continue;
-    const excerpt =
-      scrubbed.text.length > EXCERPT_MAX_LENGTH
-        ? `${scrubbed.text.slice(0, EXCERPT_MAX_LENGTH)}…`
-        : scrubbed.text;
+    const text = scrubbed.text.replace(/\n$/, "");
+    const excerpt = text.length > EXCERPT_MAX_LENGTH ? `${text.slice(0, EXCERPT_MAX_LENGTH)}…` : text;
     located.push({ line: i + 1, classes: scrubbed.classes, excerpt });
   }
   return located;
