@@ -1403,6 +1403,8 @@ function isAndroidPermissionBinding(name: string, value: string, whole: string, 
  *  dot, segments of camelCase or snake_case words, one digit per word at most. A trailing
  *  dot is allowed because `$` stops the capture in `someForm.$invalid`. An acronym run must
  *  end at a word, `_` or segment boundary, which also keeps the pattern linear.
+ *  The capture must be followed by the matching quote, whitespace, `[` or `(` (after an
+ *  optional `$word`), so `path:<tail>` and an unclosed quote stay refused.
  *  Residual under the anchor, random `8chars.rest` values that the entropy rule refuses
  *  elsewhere: ~1.3% (base62, 24), ~0.6% (base62, 32), ~23% (letters only, 32). */
 const NG_PATH_MAX_LENGTH = 80;
@@ -1410,8 +1412,11 @@ const NG_PATH_BINDING_NAMES = new Set(["model", "show", "hide", "if", "disabled"
 const NG_PATH_SEGMENT = String.raw`[a-z]+\d?(?:_[a-z]+\d?|[A-Z][a-z]+\d?|[A-Z]{1,5}\d?(?=[A-Z][a-z]|[._]|$))*`;
 const NG_PATH_RE = new RegExp(String.raw`^${NG_PATH_SEGMENT}(?:\.${NG_PATH_SEGMENT})*\.(?:${NG_PATH_SEGMENT})?$`);
 function isAngularPathBinding(name: string, quote: string, value: string, whole: string, offset: number): boolean {
+  const end = offset + name.length + 1 + quote.length + value.length;
+  const tail = whole.slice(end, end + 18).replace(/^\$[a-z]{1,16}/i, "");
   return (
     quote !== "" &&
+    (tail.startsWith(quote) || /^[\s[(]/.test(tail)) &&
     NG_PATH_BINDING_NAMES.has(name) &&
     whole.slice(Math.max(0, offset - 3), offset) === "ng-" &&
     !/[A-Za-z0-9_.-]/.test(whole.charAt(offset - 4)) &&

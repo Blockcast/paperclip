@@ -3223,6 +3223,8 @@ describe("BLO-65031: AngularJS path bindings", () => {
     attr("ng-model", path("deliveryMethod", "broadcast_base_pattern")),
     attr("ng-disabled", path("cdnGenerateDnssecKeysForm", "$invalid")),
     `ng-show="${field} && ready"`,
+    attr("ng-model", `${field}[$index]`),
+    attr("ng-show", `${field}.startsWith('HS')`),
   ])("passes byte-exact: %s", (line) => {
     const result = scrubGitHubEgressText(line);
     expect(result.redacted).toBe(false);
@@ -3240,6 +3242,10 @@ describe("BLO-65031: AngularJS path bindings", () => {
     ["the name without ng-", attr("model", field)],
     ["ng- with no left boundary", attr("evil.ng-model", field)],
     ["no quote", `ng-model=${field}`],
+    ["a tail joined by a colon", attr("ng-model", `${field}:${SYNTHETIC_OPAQUE_VALUE}`)],
+    ["a tail joined by a dollar", attr("ng-model", `${field}$${SYNTHETIC_OPAQUE_VALUE}`)],
+    ["a mismatched quote", `ng-model="${field}'`],
+    ["an unclosed quote", `ng-model="${field}`],
     ["a path over 80 characters", attr("ng-model", path(...Array(4).fill("rangeRequestHandling")))],
   ])("still refuses %s", (_label, line) => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
