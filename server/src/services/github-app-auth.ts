@@ -3381,7 +3381,7 @@ export type GraphQlPullRequestReviewState = {
   /** Pending user and team requests; `null` when unreadable. */
   pendingRequestCount: number | null;
   /** The newest 100 request and removal events, oldest first; `null` when unreadable. */
-  requestEvents: Array<{ removed: boolean; createdAt: string }> | null;
+  requestEvents: Array<{ removed: boolean; createdAt: string; reviewerLogin: string | null }> | null;
   /** Newest status for the context at the head: `null` = none, `undefined` = unknown. */
   statusCreatedAt: string | null | undefined;
 };
@@ -3465,7 +3465,7 @@ query(
         timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) @include(if: $withReviewState) {
           nodes {
             __typename
-            ... on ReviewRequestedEvent { createdAt }
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
             ... on ReviewRequestRemovedEvent { createdAt }
           }
         }
@@ -3480,7 +3480,11 @@ query(
 type PullRequestListNode = {
   reviewRequests?: { totalCount?: unknown } | null;
   timelineItems?: {
-    nodes?: Array<{ __typename?: unknown; createdAt?: unknown } | null> | null;
+    nodes?: Array<{
+      __typename?: unknown;
+      createdAt?: unknown;
+      requestedReviewer?: { login?: unknown } | null;
+    } | null> | null;
   } | null;
   commits?: {
     nodes?: Array<{
@@ -3519,7 +3523,14 @@ function readGraphQlReviewState(node: PullRequestListNode): GraphQlPullRequestRe
       Array.isArray(events?.nodes)
         ? events.nodes.flatMap((event) =>
             typeof event?.createdAt === "string"
-              ? [{ removed: event.__typename === "ReviewRequestRemovedEvent", createdAt: event.createdAt }]
+              ? [
+                  {
+                    removed: event.__typename === "ReviewRequestRemovedEvent",
+                    createdAt: event.createdAt,
+                    reviewerLogin:
+                      typeof event.requestedReviewer?.login === "string" ? event.requestedReviewer.login : null,
+                  },
+                ]
               : [],
           )
         : null,

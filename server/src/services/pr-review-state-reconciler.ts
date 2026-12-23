@@ -291,19 +291,28 @@ export async function fetchPullRequestReviews(input: {
  * the requestee is unreadable for teams. On a full history that errs towards a
  * newer time, which delays the escalation rather than inventing one.
  *
+ * A submitted review answers its author's request without emitting a removal
+ * event, so it clears that request here. Team requests carry no login and stay.
+ *
  * `events` is only the newest window on a long history. A removal whose request
  * fell outside it either finds nothing standing and is dropped, or consumes a
  * standing in-window request, which can date the age later or, if none is left,
  * back to PR creation.
  */
-function oldestStandingRequestAt(events: GraphQlPullRequestReviewState["requestEvents"]): string | null {
+function oldestStandingRequestAt(
+  events: GraphQlPullRequestReviewState["requestEvents"],
+  reviews: Array<{ authorLogin: string | null; submittedAt: string }> | null,
+): string | null {
   if (events === null) return null;
-  const standing: string[] = [];
-  for (const event of [...events].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-    if (event.removed) standing.shift();
-    else standing.push(event.createdAt);
+  const answers = (reviews ?? []).map((review) => ({ createdAt: review.submittedAt, answeredBy: review.authorLogin }));
+  let standing: Array<{ createdAt: string; reviewerLogin: string | null }> = [];
+  for (const step of [...events, ...answers].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    if ("answeredBy" in step) {
+      standing = standing.filter((request) => request.reviewerLogin === null || request.reviewerLogin !== step.answeredBy);
+    } else if (step.removed) standing.shift();
+    else standing.push(step);
   }
-  return standing[0] ?? null;
+  return standing[0]?.createdAt ?? null;
 }
 
 /** Probe and persist one repo's open-PR review state. */
@@ -347,7 +356,7 @@ export async function reconcileRepoReviewState(
       token: input.token,
     });
 
-    const requestedAt = oldestStandingRequestAt(requestEvents);
+    const requestedAt = oldestStandingRequestAt(requestEvents, reviews);
 
     const reasons: string[] = [];
     if (pendingRequestCount === null) reasons.push("review request read failed");
