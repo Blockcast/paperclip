@@ -15,6 +15,7 @@ import {
   gitConfigAssignments,
   PublishBrokerRefusal,
   resolveBrokerCwd,
+  wantsSubmoduleRecursion,
   splitGitGlobals,
   WRAPPER_CREDENTIAL_CONFIG_ASSIGNMENTS,
 } from "./github-publish-broker-policy.js";
@@ -447,4 +448,17 @@ describe("refused gh verbs behind a leading flag", () => {
       expect(() => admitInvocation("gh", command.split(" "))).toThrow(/refusing `gh/);
     },
   );
+});
+
+describe("wantsSubmoduleRecursion", () => {
+  it.each([
+    [["push", "--recurse-submodules", "on-demand"], [], true],
+    [["push", "--recu=only"], [], true],
+    [["push", "--no-recu"], [["push.recursesubmodules", "check"]], false],
+    [["push"], [["submodule.recurse", "false"]], false],
+    [["push"], [["push.recursesubmodules", "no"]], false],
+    [["push", "--", "--recurse-submodules=check"], [], false],
+  ] as [string[], [string, string][], boolean][])("%j with %j is %s", (args, config, expected) => {
+    expect(wantsSubmoduleRecursion(args, config)).toBe(expected);
+  });
 });

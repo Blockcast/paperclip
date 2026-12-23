@@ -2,7 +2,17 @@
 // repositories that try to steer the broker's git, and run real git against them.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -54,7 +64,9 @@ async function brokered(argv: string[], { cwd = checkout, allowFile = false } = 
   const wrapperDir = path.join(workdir, "bin");
   mkdirSync(wrapperDir, { recursive: true });
   const protocols = allowFile ? "GIT_ALLOW_PROTOCOL=https:file " : "";
-  writeFileSync(path.join(wrapperDir, "git"), `#!/bin/sh\n${protocols}exec /usr/bin/git "$@"\n`);
+  // Records the config the broker's git ran with, which is gone once the push returns.
+  const seen = `/usr/bin/git config --list > '${path.join(workdir, "seen-config")}'\n`;
+  writeFileSync(path.join(wrapperDir, "git"), `#!/bin/sh\n${seen}${protocols}exec /usr/bin/git "$@"\n`);
   chmodSync(path.join(wrapperDir, "git"), 0o755);
   const socketPath = path.join(workdir, "broker.sock");
   server ??= await createPublishBrokerServer({
@@ -157,5 +169,122 @@ describe("a brokered push does not take instructions from the checkout", () => {
     });
     expect(git(worktree, "for-each-ref", "refs/remotes/origin/topic")).toBe("");
     git(worktree, "fsck", "--connectivity-only");
+  });
+
+  const bare = (name: string) => {
+    const dir = path.join(workspaceRoot, name);
+    git(workspaceRoot, "init", "-q", "--bare", dir);
+    return dir;
+  };
+  const tip = (repo: string) => git(repo, "rev-parse", "main");
+
+  it("echoes nothing from a text file planted beside the packs", async () => {
+    const secret = path.join(workdir, "secret");
+    writeFileSync(secret, `${SECRET}-${"x".repeat(40)}\n`);
+    const chain = path.join(checkout, ".git", "objects", "pack", "multi-pack-index.d");
+    mkdirSync(chain, { recursive: true });
+    symlinkSync(secret, path.join(chain, "multi-pack-index-chain"));
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result).toMatchObject({ code: 0 });
+    expect(result.output).not.toContain(SECRET);
+  });
+
+  it("never maintains the checkout's object store", async () => {
+    await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    const seen = readFileSync(path.join(workdir, "seen-config"), "utf8");
+    expect(seen).toContain("gc.auto=0\n");
+    expect(seen).toContain("maintenance.auto=false\n");
+  });
+
+  it("ignores the global config under HOME", async () => {
+    let connections = 0;
+    const proxy = net.createServer((socket) => {
+      connections += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+    const { port } = proxy.address() as net.AddressInfo;
+    writeFileSync(
+      path.join(workdir, ".gitconfig"),
+      `[http "https://publish.invalid/"]\n\tproxy = http://127.0.0.1:${port}\n`,
+    );
+    await brokered(["push", "https://publish.invalid/a/b.git", "main"]);
+    proxy.close();
+    expect(connections).toBe(0);
+  });
+
+  it.each([
+    ["asked on the command line", ["--recurse-submodules=check"], [] as string[]],
+    ["asked by config", [], ["submodule.recurse", "true"]],
+  ])("refuses a push that would recurse into submodules, %s", async (_name, flags, config) => {
+    if (config.length) git(checkout, "config", ...config);
+    const remote = bare("remote.git");
+    const refused = await brokered(["push", ...flags, remote, "main"], { allowFile: true });
+    expect(refused.code).toBe(64);
+    expect(refused.output).toContain("submodule");
+    const allowed = await brokered(["push", "--no-recurse-submodules", remote, "main"], { allowFile: true });
+    expect(allowed).toMatchObject({ code: 0 });
+  });
+
+  it("follows url rewrites and the worktree's own config", async () => {
+    const remote = bare("remote.git");
+    git(checkout, "config", "url." + workspaceRoot + "/.pushInsteadOf", "short:");
+    git(checkout, "config", "extensions.worktreeConfig", "true");
+    git(checkout, "config", "--worktree", "remote.origin.url", "short:remote.git");
+    expect(await brokered(["push", "origin", "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(checkout));
+  });
+
+  it("refuses an included file that says where to push, and allows any other", async () => {
+    const remote = bare("remote.git");
+    const included = path.join(checkout, ".git", "extra");
+    git(checkout, "config", "include.path", "extra");
+    writeFileSync(included, "[core]\n\tautocrlf = false\n");
+    expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    writeFileSync(included, `[remote "origin"]\n\tpushurl = ${remote}\n`);
+    expect((await brokered(["push", remote, "main"], { allowFile: true })).code).toBe(64);
+  });
+
+  it("changes directory through each -C in turn, as git does", async () => {
+    const other = path.join(workspaceRoot, "other");
+    git(workspaceRoot, "clone", "-q", checkout, other);
+    git(other, "commit", "-q", "--allow-empty", "-m", "only in other");
+    mkdirSync(path.join(other, "sub"));
+    symlinkSync(path.join(other, "sub"), path.join(checkout, "dep"));
+    const remote = bare("remote.git");
+    expect(await brokered(["-C", "dep/..", "push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(other));
+  });
+
+  it("says so when the checkout cannot record the push", async () => {
+    git(checkout, "remote", "add", "origin", bare("remote.git"));
+    writeFileSync(path.join(checkout, ".git", "config.lock"), "");
+    const result = await brokered(["push", "-u", "origin", "main"], { allowFile: true });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("warning: could not record this push");
+  });
+
+  it("refuses an environment that names another repository", async () => {
+    const other = path.join(workspaceRoot, "other");
+    git(workspaceRoot, "clone", "-q", checkout, other);
+    const remote = bare("remote.git");
+    process.env.GIT_DIR = path.join(other, ".git");
+    try {
+      expect((await brokered(["push", remote, "main"], { allowFile: true })).code).toBe(64);
+      process.env.GIT_DIR = path.join(checkout, ".git");
+      expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    } finally {
+      delete process.env.GIT_DIR;
+    }
+  });
+
+  it("refuses an object store outside the workspace", async () => {
+    const outside = path.join(workdir, "outside-objects");
+    const objects = path.join(checkout, ".git", "objects");
+    renameSync(objects, outside);
+    symlinkSync(outside, objects);
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("object store is outside");
   });
 });

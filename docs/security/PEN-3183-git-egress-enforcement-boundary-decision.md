@@ -848,7 +848,11 @@ Four things a reader should not infer from that paragraph:
    `GH_CONFIG_DIR`, `--hostname` refused, every file-path argument confined to
    the workspace or the shared `/tmp`, and the working directory confined to
    the same. ⚠ Object packs are still read in place from the checkout, so git
-   parses agent-written binary data. This is strictly better than §7.1, where
+   parses agent-written binary data. A brokered push differs from a local one:
+   sources that need a reflog or pseudo-ref (`FETCH_HEAD`, `ORIG_HEAD`,
+   `HEAD@{1}`) do not resolve, submodule recursion is refused, `~` include paths
+   are not followed, and the brokered tools get a `HOME` of the broker's own, so
+   no global git config applies. This is strictly better than §7.1, where
    the agent simply holds the token, and strictly weaker than "the broker
    cannot be made to run attacker-chosen code". Review it on the same date.
 
