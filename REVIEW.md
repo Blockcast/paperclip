@@ -16,6 +16,7 @@ What a reviewer checks in this repository. Ally, the AI PR reviewer, reads this 
 These paths get the deep tier (full multi-angle review plus security review) and are flagged "human review recommended":
 
 - CI and supply chain: `.github/workflows/**`, `.github/actions/**`, `.github/scripts/**`, `.github/CODEOWNERS`, `.github/dependabot.yml`, `REVIEW.md`, `.gitleaks*.toml`, `**/package.json`, `pnpm-workspace.yaml`, `.npmrc`, `patches/**`
+- Agent instructions, which steer every agent here: `CLAUDE.md`, `AGENTS.md`, `.claude/**`
 - Auth, secrets and egress: `server/src/auth/**`, `server/src/middleware/auth.ts`, `server/src/agent-auth-jwt.ts`, `server/src/routes/*auth*.ts`, `server/src/routes/access.ts`, `server/src/routes/secrets.ts`, `server/src/services/access.ts`, `server/src/services/authorization.ts`, `server/src/services/*-auth.ts`, `server/src/secrets/**`, `server/src/services/*secret*.ts`, `server/src/services/plugin-database.ts`, `packages/adapter-utils/src/github-*`
 - Vendored k8s adapters, which template each agent Job's spec, PATH included: `vendor/*/src/**`
 - Approvals, budgets and spend: `server/src/services/approval*.ts`, `server/src/services/budgets.ts`, `server/src/services/costs.ts`, `server/src/services/quota-*.ts`
@@ -42,7 +43,8 @@ These paths get the deep tier (full multi-angle review plus security review) and
 ## Recurring issues
 
 - A route added under `server/src/routes/` must be registered in `server/src/routes/openapi.ts`, and a new route file needs its prefix in `server/src/__tests__/openapi-routes.test.ts`. The server test that catches a miss runs only after review.
-- A fallback, retry or catch-all must not count a failed or half-done operation as success, and every retry or re-dispatch needs a bound. A failed worker must not leave a handle that throws later.
+- A fallback, retry or catch-all must not count a failed or half-done operation as success, and every retry or re-dispatch needs a bound. A failed worker must not leave a handle that throws later. A child process that failed or timed out must not be read as an empty answer: check its exit status.
+- A guard in front of `gh` or `git` (`packages/adapter-utils/src/github-*`) must read a command the way the tool does. Check a value that looks like a flag, `--`, `--help` as another flag's value, attached short flags (`-Fvalue`), `=` forms, stdin and file input, escaped JSON, and environment settings such as `GH_REPO` and `GIT_DIR`. When `Dockerfile*` bumps `gh`, check its new flags against the guard's tables.
 - Periodic collectors and hot queries stay bounded: aggregate in SQL instead of loading rows to filter in JS, and keep long synchronous loops off the main event loop.
 - An allowlist or exemption in front of a secret or entropy detector must not skip the detector or admit unbounded content.
 - A property of a write or query, such as a one-shot read being consumed atomically, must be proven by a test against the real database, not by a mock of the query.
