@@ -79,6 +79,7 @@ select w.id,
        w.agent_id,
        w.reason,
        w.error,
+       w.run_id,
        w.payload ->> 'taskKey' as task_key,
        w.finished_at,
        now() - w.finished_at as age,
@@ -140,7 +141,7 @@ wake table has no `error_code` column, only free-text `error`.
 | `pr_review_output_missing` | the reviewer exited but left no review or skip marker, and the GitHub rescue read found no review at the run's head | check the PR first: closed/merged, or a review at the **current** head, means accept. Otherwise re-request once; a repeat on the same PR is a reviewer-output bug, not infra ([BLO-51129](https://paperclip.blockcast.net/BLO/issues/BLO-51129)) |
 | `pr_review_verification_unavailable` | the reviewer ran, but the GitHub read that verifies its output failed (token, rate limit, API error) | GitHub/credential fault; check the PR for a review at the current head before re-requesting ([BLO-51129](https://paperclip.blockcast.net/BLO/issues/BLO-51129)) |
 | `setup_failed` | the run failed in heartbeat setup, usually before any Job started (e.g. a DB lock timeout during a deploy migration, [BLO-51377](https://paperclip.blockcast.net/BLO/issues/BLO-51377)); can also be a DB write failure after the adapter ran | check the PR for a review at the current head, and if none, re-request once the setup fault has cleared ([BLO-51129](https://paperclip.blockcast.net/BLO/issues/BLO-51129)) |
-| `k8s_job_identity_unacknowledged` | the adapter created the reviewer Job but the server could not record its identity (e.g. a failed DB query), so the adapter deleted the Job | check the PR for a review at the current head, and if none, re-request once the server can write again; `error` on the run names the failed call ([BLO-35067](https://paperclip.blockcast.net/BLO/issues/BLO-35067)) |
+| `k8s_job_identity_unacknowledged` | the server did not record the reviewer Job's identity (e.g. a failed DB query, a Job with no UID, or no acknowledgment callback); the adapter tries to delete a Job it created, but the Job can survive | wait at least 5 minutes, confirm no Job labelled `paperclip.io/run-id=<run_id>` is still active, then check the PR for a review at the current head before re-requesting; `error` on the run gives the reason ([BLO-35067](https://paperclip.blockcast.net/BLO/issues/BLO-35067)) |
 | `agent_not_found` | the wake targeted an agent that no longer resolves | do **not** re-request; fix the routing |
 | `none` | no run row, or no code recorded (e.g. the "deferred wake could not be promoted" path) | inspect `w.error` prose |
 | `other` | a code missing from `KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES` | triage it into that list in `server/src/services/metrics.ts` |
