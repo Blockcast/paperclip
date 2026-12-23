@@ -3257,3 +3257,21 @@ describe("BLO-65031: AngularJS path bindings", () => {
     expect(locateGitHubEgressMatches(input).map((match) => match.line)).toEqual([3]);
   });
 });
+
+describe("BLO-65153: private keys that share END dashes", () => {
+  const edge = (kind: "BEGIN" | "END") => ["-----", kind, " PRIVATE KEY-----"].join("");
+  const second = "U0VDT05ELVNZTlRIRVRJQy1LRVktQk9EWS1ub3QtcmVhbA";
+
+  it.each([
+    ["all five dashes", ""],
+    ["some of the dashes", "--"],
+  ])("redacts the second key when it shares %s", (_name, extra) => {
+    for (const end of [`\n${edge("END")}`, ""]) {
+      const first = `${edge("BEGIN")}\nZmlyc3Q\n${edge("END")}`;
+      const text = `${first}${extra}${edge("BEGIN").slice(5)}\n${second}${end}`;
+      const result = scrubGitHubEgressText(text);
+      expect(result.text).not.toContain(second);
+      expect(result.classes).toContain("private-key-block");
+    }
+  });
+});
