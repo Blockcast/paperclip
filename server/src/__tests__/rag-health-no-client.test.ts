@@ -18,7 +18,7 @@ describeDb("rag-health OAuth no-client skips", () => {
   beforeAll(async () => {
     temp = await startEmbeddedPostgresTestDatabase("paperclip-rag-health-");
     db = createDb(temp.connectionString);
-  }, 60_000);
+  });
 
   afterAll(async () => {
     await temp?.cleanup();
