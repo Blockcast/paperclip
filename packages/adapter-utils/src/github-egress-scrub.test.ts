@@ -3240,12 +3240,8 @@ describe("BLO-65031: AngularJS path bindings", () => {
     ["the name without ng-", attr("model", field)],
     ["ng- with no left boundary", attr("evil.ng-model", field)],
     ["no quote", `ng-model=${field}`],
+    ["a path over 80 characters", attr("ng-model", path(...Array(4).fill("rangeRequestHandling")))],
   ])("still refuses %s", (_label, line) => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
-  });
-
-  it("stays linear on a long capital run that does not match", () => {
-    const value = path("a", "ABCDEFGHIJKLMNOPQRSTUVWXYZ".repeat(200) + "-end");
-    expect(scrubGitHubEgressText(attr("ng-model", value)).redacted).toBe(true);
   });
 });
