@@ -17,9 +17,9 @@ describe("workspace restore merge", () => {
     }
   });
 
-  it.each(["symlink", "file"] as const)(
-    "replaces a %s the host put where the run changed a directory, without writing through it",
-    async (kind) => {
+  it.each([["symlink", false], ["file", false], ["file", true]] as const)(
+    "replaces a %s the host put where the run changed a directory, without writing through it (history error: %s)",
+    async (kind, historyError) => {
       const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
       cleanupDirs.push(rootDir);
       const targetDir = path.join(rootDir, "target");
@@ -46,6 +46,8 @@ describe("workspace restore merge", () => {
           await rm(path.join(targetDir, "d"), { recursive: true });
           if (kind === "symlink") await symlink(outsideDir, path.join(targetDir, "d"));
           else await writeFile(path.join(targetDir, "d"), "host file\n", "utf8");
+          // A returned directory is what a history error does.
+          return historyError ? backupDir : undefined;
         },
         // No history error, as on a successful restore: the replaced host entry is still saved.
         replacedBackupDir: async () => backupDir,
@@ -56,7 +58,7 @@ describe("workspace restore merge", () => {
       expect((await lstat(path.join(targetDir, "d"))).isDirectory()).toBe(true);
       await expect(readFile(path.join(targetDir, "d", "child.txt"), "utf8")).resolves.toBe("from run\n");
       await expect(readFile(path.join(targetDir, "d", "same.txt"), "utf8")).resolves.toBe("same\n");
-      expect(result).toEqual({ saved: ["d"], skipped: [], backupDir });
+      expect(result).toEqual({ saved: ["d"], skipped: [], recreated: [], backupDir });
       if (kind === "symlink") await expect(readlink(path.join(backupDir, "d"))).resolves.toBe(outsideDir);
       else await expect(readFile(path.join(backupDir, "d"), "utf8")).resolves.toBe("host file\n");
     },

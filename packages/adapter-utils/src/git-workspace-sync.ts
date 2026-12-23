@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { DirectoryMergeResult } from "./workspace-restore-merge.js";
 
 export interface GitCommandResult {
   stdout: string;
@@ -343,14 +344,18 @@ export async function overwrittenHostFilesDir(localDir: string): Promise<string>
   return path.resolve(localDir, stdout.trim(), "paperclip", "overwritten", randomUUID());
 }
 
-type OverwrittenHostFiles = { saved: string[]; skipped: string[]; backupDir: string };
-
-function overwrittenHostFileLines({ saved, skipped, backupDir }: OverwrittenHostFiles): string[] {
+function overwrittenHostFileLines(
+  { saved, skipped, recreated, backupDir, runCopyDir }: DirectoryMergeResult,
+): string[] {
   const lines: string[] = [];
   if (skipped.length > 0) {
     lines.push(
       `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
     );
+    if (runCopyDir) lines.push(`The run's files are kept in ${runCopyDir}`);
+  }
+  if (recreated.length > 0) {
+    lines.push(`The run's files brought back paths the host had deleted: ${recreated.join(", ")}`);
   }
   if (saved.length > 0) {
     lines.push(`The run's files replaced host changes to: ${saved.join(", ")}`, `The host copies are saved in ${backupDir}`);
@@ -358,14 +363,14 @@ function overwrittenHostFileLines({ saved, skipped, backupDir }: OverwrittenHost
   return lines;
 }
 
-export function withOverwrittenHostFiles(error: unknown, overwritten: OverwrittenHostFiles): unknown {
+export function withOverwrittenHostFiles(error: unknown, overwritten: DirectoryMergeResult): unknown {
   const lines = overwrittenHostFileLines(overwritten);
   if (lines.length === 0) return error;
   return new Error([error instanceof Error ? error.message : String(error), ...lines].join("\n"), { cause: error });
 }
 
 // What a finished restore must still throw: the history error, or run files that were left out.
-export function restoreFailure(historyError: unknown, overwritten: OverwrittenHostFiles, runCopy: string): unknown {
+export function restoreFailure(historyError: unknown, overwritten: DirectoryMergeResult, runCopy: string): unknown {
   if (historyError) return withOverwrittenHostFiles(historyError, overwritten);
   if (overwritten.skipped.length === 0) return undefined;
   return withOverwrittenHostFiles(new Error(`The workspace restore is incomplete. The run's copy is ${runCopy}.`), overwritten);
@@ -373,7 +378,7 @@ export function restoreFailure(historyError: unknown, overwritten: OverwrittenHo
 
 // A restore that succeeds has no error to carry this, so it goes to the run log.
 export async function reportOverwrittenHostFiles(
-  overwritten: OverwrittenHostFiles,
+  overwritten: DirectoryMergeResult,
   sink: (line: string) => void | Promise<void> = console.warn,
 ): Promise<void> {
   const lines = overwrittenHostFileLines(overwritten);
