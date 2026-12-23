@@ -471,6 +471,11 @@ describe("PEN-5424: run_log_unwritable is enrolled where adapter_failed is", () 
     );
   });
 
+  // Replaces `adapter_failed` on a repeat fault, so it must not reset the breaker.
+  it("counts a standing gateway allocation fault toward the breaker", () => {
+    expect(countsTowardAdapterFailedCircuitBreaker("allocation_missing_standing")).toBe(true);
+  });
+
   it("does not count an unrelated terminal code toward the breaker", () => {
     // The negative control: without it the assertion above passes vacuously the
     // day the predicate is widened to return true for everything.
