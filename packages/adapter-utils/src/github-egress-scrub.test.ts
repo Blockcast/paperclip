@@ -3251,4 +3251,9 @@ describe("BLO-65031: AngularJS path bindings", () => {
   ])("still refuses %s", (_label, line) => {
     expect(scrubGitHubEgressText(line).classes).toEqual(["high-entropy-assignment"]);
   });
+
+  it.each(["\n", "\r\n"])("does not locate a path binding that breaks right after the path (%j)", (eol) => {
+    const input = [`<input ng-show="${field}`, `  && ready" />`, attr("ng-init", field)].join(eol);
+    expect(locateGitHubEgressMatches(input).map((match) => match.line)).toEqual([3]);
+  });
 });
