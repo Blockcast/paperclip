@@ -110,6 +110,12 @@ describe("BLO-35668: terminal-failed wake error codes match their runbook rows",
     expect(runbookCodes).toContain("process_lost");
   });
 
+  it("emits k8s_job_identity_unacknowledged as its own label, not `other`", () => {
+    expect(normalizeTerminalFailedWakeErrorCode("k8s_job_identity_unacknowledged")).toBe(
+      "k8s_job_identity_unacknowledged",
+    );
+  });
+
   // BLO-51129: these used to collapse to `other`, hiding the setup-failure
   // window of BLO-51377 behind the escape hatch.
   it("emits the BLO-51129 codes as their own label, not `other`", () => {
