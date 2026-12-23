@@ -105,7 +105,9 @@ export type DeferredWakeReopenVerdict = "reopen" | "predates_close" | "ineligibl
  * - **newer than the close.** A wake can be delivered long after its comment was
  *   written. When every referenced comment predates the last close, the closer
  *   had it in front of them. An unresolved comment id or a missing close stamp
- *   reads as newer, so the wake still reopens.
+ *   reads as newer, so the wake still reopens. `issue_commented` is exempt: it
+ *   is the assignee's own follow-up, typically written while the closing run was
+ *   in flight and never read by it.
  */
 export function classifyDeferredWakeReopen(
   input: DeferredWakeReopenEligibility,
@@ -119,7 +121,7 @@ export function classifyDeferredWakeReopen(
   if (!eligible) return "ineligible";
 
   const closedAt = input.issueStatus === "done" ? input.completedAt : input.cancelledAt;
-  if (!closedAt) return "reopen";
+  if (!closedAt || input.wakeReason === "issue_commented") return "reopen";
   const predatesClose = input.commentIds.every((id) => {
     const createdAt = input.commentCreatedAtById.get(id);
     return createdAt !== undefined && createdAt < closedAt;
