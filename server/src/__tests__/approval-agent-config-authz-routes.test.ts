@@ -224,7 +224,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
       "requestedConfigurationSnapshot.adapterConfig",
       "requestedConfigurationSnapshot.runtimeConfig",
     ]);
-  }, 15000);
+  });
 
   it("hides the MCP upstream topology from the company approvals list for the same agent", async () => {
     decideWithAgentConfigRead(false);
@@ -238,7 +238,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
     expect(res.body).toHaveLength(1);
     expect(res.body[0].payload.adapterConfig).toEqual({});
     expect(res.body[0].payload.requestedConfigurationSnapshot.adapterConfig).toEqual({});
-  }, 15000);
+  });
 
   it("hides the topology when the config arrives in a non-object shape", async () => {
     // Cards filed through `POST /companies/:companyId/approvals` carry whatever
@@ -266,7 +266,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
     expect(res.body.payload.runtimeConfig).toEqual({});
     expect(res.body.payload.name).toBe("New Worker");
     expect(res.body.withheldFields).toEqual(["adapterConfig", "runtimeConfig"]);
-  }, 15000);
+  });
 
   it("still shows the config to an agent that does hold agent_config:read", async () => {
     // Scoped to gate 1 only. `decideWithAgentConfigRead` leaves every other action allowed, so
@@ -283,7 +283,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
     expect(res.body.withheldFields).toEqual([]);
     // The pre-existing credential redaction is unaffected by the new gate.
     expect(res.body.payload.adapterConfig.env.TOKEN).toEqual({ type: "plain", value: "***REDACTED***" });
-  }, 15000);
+  });
 
   it("keeps the board approval queue whole: a board reader still gets the config and can decide the card", async () => {
     decideWithAgentConfigRead(false);
@@ -310,7 +310,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe("approved");
     expect(approved.body.payload.adapterConfig.mcpServers.k8s.url).toContain("k8s-mcp-admin.internal");
-  }, 15000);
+  });
 
   it("leaves non-hire approval payloads untouched", async () => {
     decideWithAgentConfigRead(false);
@@ -326,7 +326,7 @@ describe("hire_agent approval reads withhold agent config without agent_config:r
     expect(res.status).toBe(200);
     expect(res.body.payload).toEqual({ title: "Ship it", adapterConfig: { note: "not a hire card" } });
     expect(res.body.withheldFields).toEqual([]);
-  }, 15000);
+  });
 });
 
 /**
@@ -388,7 +388,7 @@ describe("hire_agent approval reads withhold host-executed workspace commands (P
     // distinguishable, rather than one collapsing into the other.
     expect(res.body.payload.adapterConfig.mcpServers.k8s.url).toContain("k8s-mcp-admin.internal");
     expect(res.body.withheldFields).toEqual([]);
-  }, 15000);
+  });
 
   it("withholds them from the company approvals list for the same peer", async () => {
     decideAsConfiguringPeer();
@@ -400,7 +400,7 @@ describe("hire_agent approval reads withhold host-executed workspace commands (P
     expect(res.status).toBe(200);
     expect(res.body).toHaveLength(1);
     expectCommandsWithheld(res.body[0].payload);
-  }, 15000);
+  });
 
   it("still discloses them to a board reader, who clears workspace_runtime:read", async () => {
     // The other direction, and the reason this is a viewer gate rather than an unconditional
@@ -414,7 +414,7 @@ describe("hire_agent approval reads withhold host-executed workspace commands (P
     expect(res.body.payload.adapterConfig.workspaceStrategy.provisionCommand).toBe(PROVISION_COMMAND);
     expect(res.body.payload.adapterConfig.workspaceStrategy.teardownCommand).toBe(TEARDOWN_COMMAND);
     expect(res.body.payload.adapterConfig.workspaceStrategy.worktreeParentDir).toBe(WORKTREE_PARENT_DIR);
-  }, 15000);
+  });
 
   it("withholds them from the resolution response, which is a fourth serializer", async () => {
     // `approvalResolutionResponse` spreads `redactApprovalPayload` and adds `applied`. It shares
@@ -443,7 +443,7 @@ describe("hire_agent approval reads withhold host-executed workspace commands (P
     expect(res.body.applied).toBe(true);
     expect(res.body.status).toBe("approved");
     expectCommandsWithheld(res.body.payload);
-  }, 15000);
+  });
 
   it("withholds them from `/withdraw`, the resolution-shaped route an agent CAN reach", async () => {
     // The threat-model half. `approve`/`reject`/`requestRevision` are board-only, but `withdraw`
@@ -465,5 +465,5 @@ describe("hire_agent approval reads withhold host-executed workspace commands (P
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("withdrawn");
     expectCommandsWithheld(res.body.payload);
-  }, 15000);
+  });
 });
