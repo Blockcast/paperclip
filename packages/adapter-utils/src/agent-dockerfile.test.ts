@@ -518,6 +518,12 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileToolchain).toContain("paperclip-browser-smoke");
   });
 
+  it("keeps the npm download cache out of the toolchain image layers", () => {
+    expect(dockerfileToolchain).toMatch(
+      /^RUN --mount=type=cache,target=\/root\/\.npm,sharing=locked \\\n  npm i -g --cache \/root\/\.npm \\\n    @pro-vi\/designer@/m,
+    );
+  });
+
   it("derives stable image tags from their declared inputs", () => {
     const script = path.join(repoRoot, "scripts/container-base-tag.sh");
     const tagScript = readFileSync(script, "utf8");
