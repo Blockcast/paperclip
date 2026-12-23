@@ -879,14 +879,17 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     expect(sent).not.toContain(keyLine);
   });
 
-  it("scrubs object keys beside file content in a commented body", async () => {
-    const other = `${syntheticCredential.slice(0, -1)}e`;
-    const sent = await runInput(
-      `/* c */{"files":{"${syntheticCredential}":{"content":"aGk="},"${other}":{"content":"aG8="}}}`,
-    );
+  const other = `${syntheticCredential.slice(0, -1)}e`;
+  it("keeps both of two object keys that redact to one marker", async () => {
+    const sent = await runInput(`/* c */{"files":{"${syntheticCredential}":{"n":1},"${other}":{"n":2}}}`);
     expect(sent).not.toContain(syntheticCredential.slice(4, -1));
-    const files = Object.values((JSON.parse(sent) as { files: object }).files);
-    expect(files).toEqual([{ content: "aGk=" }, { content: "aG8=" }]);
+    expect(Object.values((JSON.parse(sent) as { files: object }).files)).toEqual([{ n: 1 }, { n: 2 }]);
+  });
+
+  it("refuses, not renames, a matching object key beside file content", async () => {
+    await expect(runInput(`/* c */{"files":{"${syntheticCredential}":{"content":"aGk="}}}`)).rejects.toThrow(
+      "refusing to rewrite GitHub repository content",
+    );
   });
 
   const clean = { homepage: "http://localhost:3000", email: "dev@example.com" };
