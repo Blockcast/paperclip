@@ -92,7 +92,10 @@ test("pr.yml guards the install against an ambient NODE_ENV=production", () => {
     "worktree_install must pin NODE_ENV: production so removing the .npmrc setting fails CI.",
   );
 
-  assert.match(jobBody, /git worktree add --detach/);
+  assert.match(jobBody, /git worktree add --detach "\$RUNNER_TEMP\/\.\.\//);
+  // BLO-65490: deleting the tree, here or via the runner's $RUNNER_TEMP cleanup,
+  // can outlast timeout-minutes.
+  assert.doesNotMatch(jobBody, /git worktree remove|(?:RUNNER_TEMP|runner\.temp \}\})\/worktree-install-check/);
   assert.match(jobBody, /pnpm install --frozen-lockfile/);
 
   // A worktree materializes files from git HEAD, so it would otherwise miss a

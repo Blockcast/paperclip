@@ -2534,20 +2534,23 @@ jobs:
         if: steps.trim.outputs.run == 'true'
         run: |
           set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/worktree-install-check" HEAD
+          # BLO-65490: outside $RUNNER_TEMP and never removed. The runner empties
+          # $RUNNER_TEMP before it reports the job done, and deleting a full
+          # node_modules can outlast timeout-minutes. The pod is thrown away.
+          git worktree add --detach "$RUNNER_TEMP/../worktree-install-check" HEAD
           # The worktree materializes files from git HEAD, so it would miss a
           # lockfile the policy job regenerated and uploaded. Carry that one over
           # or --frozen-lockfile fails on ERR_PNPM_OUTDATED_LOCKFILE.
-          cp pnpm-lock.yaml "$RUNNER_TEMP/worktree-install-check/pnpm-lock.yaml"
+          cp pnpm-lock.yaml "$RUNNER_TEMP/../worktree-install-check/pnpm-lock.yaml"
 
       - name: Install into the worktree
         if: steps.trim.outputs.run == 'true'
-        working-directory: ${{ runner.temp }}/worktree-install-check
+        working-directory: ${{ runner.temp }}/../worktree-install-check
         run: pnpm install --frozen-lockfile
 
       - name: Assert the install is complete
         if: steps.trim.outputs.run == 'true'
-        working-directory: ${{ runner.temp }}/worktree-install-check
+        working-directory: ${{ runner.temp }}/../worktree-install-check
         run: |
           set -euo pipefail
           echo "NODE_ENV=${NODE_ENV:-<unset>}"
@@ -2577,10 +2580,6 @@ jobs:
           fi
 
           pnpm exec vitest --version
-
-      - name: Remove the scratch worktree
-        if: always() && steps.trim.outputs.run == 'true'
-        run: git worktree remove --force "$RUNNER_TEMP/worktree-install-check" || true
 
   opencode_responses_replay:
     name: OpenCode Responses replay
