@@ -29,6 +29,7 @@
     "src/__tests__/cgroup-memory-metrics.test.ts",
     "src/__tests__/cold-in-review-issue-metrics.test.ts",
     "src/__tests__/costs-by-project-statement-naming-postgres.test.ts",
+    "src/__tests__/deferred-wake-reopen.test.ts",
     "src/__tests__/dep-blocked-retry-dispersion.test.ts",
     "src/__tests__/event-loop-stall-log.test.ts",
     "src/__tests__/external-runtime-isolation-waiter-order.test.ts",
