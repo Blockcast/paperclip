@@ -1157,6 +1157,16 @@ describe("gh argv spellings (BLO-64621)", () => {
       expect(result.stderr).not.toContain(syntheticCredential);
       expect(result.status).not.toBe(0);
       expect(result.seen).toBeNull();
+      },
+    );
+
+  it.each(["agent-task create x -b", "agent create x --base", "agents create x -a", "agent-tasks create x --custom-agent"])(
+    "leaves branch and agent names alone: gh %s",
+    (command) => {
+      const result = run(() => [...command.split(" "), syntheticCredential]);
+
+      expect(result.status).toBe(0);
+      expect(result.seen).toContain(syntheticCredential);
     },
   );
 
