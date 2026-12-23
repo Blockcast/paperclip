@@ -14,6 +14,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { logger } from "../middleware/logger.js";
 
 /**
  * BLO-36922: the dispatch critical path must run ONE fleet-wide orphan sweep
@@ -431,8 +432,14 @@ describeEmbeddedPostgres("start-lock orphan reap coalescing (BLO-36922)", () => 
         await vi.waitFor(() => expect(gates).toHaveLength(sweeps));
       }
 
+      const errorLog = vi.spyOn(logger, "error");
       await reapLater();
       expect(gates).toHaveLength(4);
+      expect(errorLog).toHaveBeenCalledWith(
+        expect.objectContaining({ abandonedStartLockReaps: 3 }),
+        expect.stringContaining("every abandon slot is held"),
+      );
+      errorLog.mockRestore();
 
       gates[0].resolve(null);
       await vi.waitFor(async () => {

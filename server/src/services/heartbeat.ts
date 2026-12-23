@@ -31845,19 +31845,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     if (
       inFlightStartLockReap &&
       waitBoundMs > 0 &&
-      inFlightAgeMs >= waitBoundMs * START_LOCK_REAP_ABANDON_AFTER_BOUNDS &&
-      abandonedStartLockReaps < START_LOCK_REAP_MAX_ABANDONED
+      inFlightAgeMs >= waitBoundMs * START_LOCK_REAP_ABANDON_AFTER_BOUNDS
     ) {
-      logger.error({ inFlightAgeMs }, "abandoning a start-lock orphan reap sweep that has not settled");
-      abandonedStartLockReaps += 1;
-      const release = () => {
-        abandonedStartLockReaps -= 1;
-      };
-      // The slot is held until the sweep and anything chained behind it settle.
-      void (joinableStartLockReap ?? inFlightStartLockReap).then(release, release);
-      inFlightStartLockReap = null;
-      // Chained behind the abandoned sweep, so it is just as stuck.
-      joinableStartLockReap = null;
+      if (abandonedStartLockReaps >= START_LOCK_REAP_MAX_ABANDONED) {
+        logger.error(
+          { inFlightAgeMs, abandonedStartLockReaps },
+          "not replacing a hung start-lock orphan reap sweep: every abandon slot is held until one settles or the process restarts",
+        );
+      } else {
+        logger.error({ inFlightAgeMs }, "abandoning a start-lock orphan reap sweep that has not settled");
+        abandonedStartLockReaps += 1;
+        const release = () => {
+          abandonedStartLockReaps -= 1;
+        };
+        // The slot is held until the sweep and anything chained behind it settle.
+        void (joinableStartLockReap ?? inFlightStartLockReap).then(release, release);
+        inFlightStartLockReap = null;
+        // Chained behind the abandoned sweep, so it is just as stuck.
+        joinableStartLockReap = null;
+      }
     }
     if (joinableStartLockReap) {
       if (timedOut(await awaitStartLockSweepBounded(joinableStartLockReap, waitBoundMs))) {
