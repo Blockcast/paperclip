@@ -317,6 +317,16 @@ describe("open-PR enumeration: head sha capture (BLO-39871)", () => {
     expect(listed?.pullRequests[0]?.reviewState.statusCreatedAt).toBeUndefined();
   });
 
+  it("still falls back when the retry after a field error fails some other way", async () => {
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1 });
+    ghFetchMock
+      .mockImplementationOnce(async () => jsonResponse({ data: null, errors: [{ type: "FORBIDDEN" }] }))
+      .mockImplementationOnce(async () => jsonResponse(null, false));
+    const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
+    expect(listed?.pullRequests[0]?.reviewState.pendingRequestCount).toBeNull();
+    expect(ghFetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("re-reads a page without review state when those fields error, marking it unreadable", async () => {
     routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1, reviewStateErrors: Infinity });
     const warn = vi.fn();
