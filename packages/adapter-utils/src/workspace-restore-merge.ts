@@ -239,9 +239,24 @@ export interface DirectoryMergeResult {
   runCopyDir?: string;
 }
 
+export const RUN_COPY_RETENTION_DAYS = 7;
+
+// Bounds the kept copies, which could otherwise fill the disk that made a backup fail.
+async function pruneRunCopies(): Promise<void> {
+  const cutoff = Date.now() - RUN_COPY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  for (const name of await fs.readdir(os.tmpdir()).catch(() => [])) {
+    if (!name.startsWith("paperclip-unrestored-")) continue;
+    const dir = path.join(os.tmpdir(), name);
+    const stats = await fs.lstat(dir).catch(() => null);
+    if (!stats?.isDirectory() || stats.mtimeMs >= cutoff) continue;
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 // Moves the run's copy out of the caller's temp directory, which is deleted when the restore returns.
 // shortcut: kept in the OS temp directory, so it does not survive a host restart; move it somewhere durable if that is too short.
 async function keepRunCopy(sourceDir: string): Promise<string | undefined> {
+  await pruneRunCopies();
   try {
     // mkdtemp is private to this user; the source directory may not be.
     const kept = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-unrestored-")), "workspace");
