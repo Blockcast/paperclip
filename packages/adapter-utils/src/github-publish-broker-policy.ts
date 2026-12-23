@@ -19,6 +19,7 @@
 // Everything in this module is pure so the refusals can be exercised without a
 // socket, a repository, or a credential.
 
+import { isUtf8 } from "node:buffer";
 import path from "node:path";
 
 import { parseGitHubCliArgv } from "./github-cli-egress-shim.js";
@@ -439,20 +440,22 @@ export interface FilePathConfinement {
   /** Resolved working directory, for relative candidates. */
   cwd: string;
   realpath: (p: string) => string;
-  readlink: (p: string) => string;
+  /** Raw bytes: a target that is not UTF-8 does not survive decoding. */
+  readlink: (p: string) => Buffer;
 }
 
 /**
  * `file` with links and `..` followed the way the tool's kernel will follow them, or null when
- * there is nothing to open. Refuses `/proc` and `/dev/fd`: what a name there means depends on
- * which process opens it, so the broker cannot check it for the tool.
+ * there is nothing to open. Refuses what the broker cannot check for the tool: `/proc` and
+ * `/dev/fd`, whose names depend on which process opens them, and any path it cannot read.
  */
 function followPath(file: string, readlink: FilePathConfinement["readlink"], token: string): string | null {
-  const parts = file.split("/");
+  // A stack with the next part last: `shift` is quadratic on a long argument.
+  const parts = file.split("/").reverse();
   let current = "/";
   let links = 0;
   while (parts.length > 0) {
-    const part = parts.shift()!;
+    const part = parts.pop()!;
     if (part === "" || part === ".") continue;
     if (part === "..") {
       current = path.dirname(current);
@@ -462,18 +465,27 @@ function followPath(file: string, readlink: FilePathConfinement["readlink"], tok
     if (/^\/(proc|dev\/fd)(\/|$)/.test(next)) {
       throw new PublishBrokerRefusal(`refusing an argument that goes through /proc or /dev/fd: \`${token}\``);
     }
-    let target: string;
+    const unchecked = () => new PublishBrokerRefusal(`refusing an argument whose path cannot be checked: \`${token}\``);
+    let target: Buffer;
     try {
       target = readlink(next);
     } catch (error) {
-      // EINVAL: it exists and is not a link. Anything else: it cannot be opened.
-      if ((error as NodeJS.ErrnoException).code !== "EINVAL") return null;
-      current = next;
-      continue;
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "EINVAL") {
+        current = next; // It exists and is not a link.
+        continue;
+      }
+      // A name over NAME_MAX is free text. A long expanded path is not: the tool may open a shorter spelling.
+      if (code === "ENOENT" || code === "ENOTDIR" || (code === "ENAMETOOLONG" && Buffer.byteLength(part) > 255)) {
+        return null;
+      }
+      throw unchecked();
     }
+    if (!isUtf8(target)) throw unchecked();
     if (++links > 40) return null; // The kernel gives up here too.
-    if (path.isAbsolute(target)) current = "/";
-    parts.unshift(...target.split("/"));
+    const link = target.toString();
+    if (path.isAbsolute(link)) current = "/";
+    parts.push(...link.split("/").reverse());
   }
   return current;
 }
