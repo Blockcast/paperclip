@@ -800,9 +800,8 @@ export async function prepareSandboxManagedRuntime(input: {
                   });
                 }
               : undefined,
+            report: (result) => reportOverwrittenHostFiles(result, restoreSink),
           });
-
-          await reportOverwrittenHostFiles(overwritten, restoreSink);
 
           // Per-asset teardown/outbound contributions. Generic: an asset with
           // no `restore` is a no-op. The contribution reads back from the

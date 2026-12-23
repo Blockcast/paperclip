@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
-import { prepareSandboxManagedRuntime } from "./sandbox-managed-runtime.js";
+import { prepareSandboxManagedRuntime, type SandboxManagedRuntimeAsset } from "./sandbox-managed-runtime.js";
 
 const execFile = promisify(execFileCallback);
 
@@ -86,8 +86,9 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     return { prepared, remote: prepared.workspaceRemoteDir };
   };
 
-  const prepareSandbox = async (onProgress?: (line: string) => void) => {
+  const prepareSandbox = async (onProgress?: (line: string) => void, assets?: SandboxManagedRuntimeAsset[]) => {
     const remote = path.join(root, "remote");
+    for (const asset of assets ?? []) await mkdir(asset.localDir, { recursive: true });
     const prepared = await prepareSandboxManagedRuntime({
       spec: {
         transport: "sandbox",
@@ -108,6 +109,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       },
       workspaceLocalDir: local,
       onProgress,
+      assets,
     });
     return { prepared, remote };
   };
@@ -321,6 +323,42 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await read("d")).toBe("untracked\n");
       expect(await read("host.txt")).toBe("uncommitted\n");
       expect(await read("new.txt")).toBe("from run\n");
+      // The run's versions of the skipped paths outlive the restore.
+      const runCopy = message.split("The run's files are kept in ")[1]!.split("\n")[0]!;
+      expect(await readFile(path.join(runCopy, "host.txt"), "utf8")).toBe("from run\n");
+      expect(await readFile(path.join(runCopy, "d/child.txt"), "utf8")).toBe("from run\n");
+      await rm(path.dirname(runCopy), { recursive: true, force: true });
+    }, 60_000);
+
+    it(`${name}: names a host-deleted file that the run's change brings back`, async () => {
+      const { prepared, remote } = await prepare();
+      await commit(remote, "host.txt", "from run\n");
+      await git(local, "commit", "--amend", "-m", "amended");
+      await rm(path.join(local, "host.txt"));
+
+      await expect(prepared.restoreWorkspace()).rejects.toThrow("brought back paths the host had deleted: host.txt");
+
+      expect(await read("host.txt")).toBe("from run\n");
+    }, 60_000);
+
+    it(`${name}: still logs the saved host copies when a later file copy fails`, async () => {
+      const lines: string[] = [];
+      const { prepared, remote } = await prepare((line) => void lines.push(line));
+      await mkdir(path.join(remote, "locked"));
+      await commit(remote, "host.txt", "from run\n");
+      await commit(remote, "locked/new.txt", "from run\n");
+      const runHead = await git(remote, "rev-parse", "HEAD");
+      await git(local, "commit", "--amend", "-m", "amended");
+      await write(local, "host.txt", "uncommitted\n");
+      // The run's new file cannot be written into a read-only host directory.
+      await mkdir(path.join(local, "locked"), { mode: 0o500 });
+
+      const message = await prepared.restoreWorkspace().then(() => "", String);
+
+      expect(message).toContain("EACCES");
+      expect(message).toContain(`refs/paperclip/git-sync/conflict/${runHead}`);
+      const dir = lines.join("").split("The host copies are saved in ")[1]!.split("\n")[0]!;
+      expect(await readFile(path.join(dir, "host.txt"), "utf8")).toBe("uncommitted\n");
     }, 60_000);
 
     for (const [change, rewrite, hostFile] of [
@@ -368,6 +406,26 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       expect(await git(local, "rev-parse", ref)).toBe(runHead);
       expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
       expect(await read("host.txt")).toBe("v2\n");
+    }, 60_000);
+  }
+
+  for (const [step, fail] of [
+    ["index reset", async () => write(local, ".git/index.lock", "")],
+    ["asset restore", async () => undefined],
+  ] as const) {
+    it(`sandbox: still reports the history error when the ${step} fails`, async () => {
+      const { prepared, remote } = await prepareSandbox(undefined, step === "asset restore"
+        ? [{ key: "asset", localDir: path.join(root, "asset"), restore: async () => { throw new Error("asset boom"); } }]
+        : undefined);
+      await commit(remote, "run.txt", "from run\n");
+      const runHead = await git(remote, "rev-parse", "HEAD");
+      await git(local, "commit", "--amend", "-m", "amended");
+      await fail();
+
+      const message = await prepared.restoreWorkspace().then(() => "", String);
+
+      expect(message).toContain(`refs/paperclip/git-sync/conflict/${runHead}`);
+      expect(message).toContain(step === "asset restore" ? "asset boom" : "index.lock");
     }, 60_000);
   }
 

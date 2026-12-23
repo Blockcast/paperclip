@@ -2212,8 +2212,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
         replacedBackupDir: input.restoreGitHistory
           ? () => overwrittenHostFilesDir(input.localDir)
           : undefined,
+        report: (result) => reportOverwrittenHostFiles(result, input.onProgress),
       });
-      await reportOverwrittenHostFiles(overwritten, input.onProgress);
       const failure = restoreFailure(
         historyError,
         overwritten,

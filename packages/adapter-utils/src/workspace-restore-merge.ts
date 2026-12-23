@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants as fsConstants, promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { shouldExcludePath } from "./exclude-patterns.js";
 
@@ -227,6 +228,30 @@ export async function captureDirectorySnapshot(
   };
 }
 
+export interface DirectoryMergeResult {
+  saved: string[];
+  // Host paths left as they were because they could not be copied aside first.
+  skipped: string[];
+  // Paths the host had deleted that the run's change brought back, so there was nothing to copy.
+  recreated: string[];
+  backupDir: string;
+  // Where the run's copy was kept, when a path was skipped.
+  runCopyDir?: string;
+}
+
+// Moves the run's copy out of the caller's temp directory, which is deleted when the restore returns.
+// shortcut: kept in the OS temp directory, so it does not survive a host restart; move it somewhere durable if that is too short.
+async function keepRunCopy(sourceDir: string): Promise<string | undefined> {
+  try {
+    // mkdtemp is private to this user; the source directory may not be.
+    const kept = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-unrestored-")), "workspace");
+    await fs.rename(sourceDir, kept);
+    return kept;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function mergeDirectoryWithBaseline(input: {
   baseline: DirectorySnapshot;
   sourceDir: string;
@@ -236,12 +261,13 @@ export async function mergeDirectoryWithBaseline(input: {
   // Used when `beforeApply` returns none, for host content that a change of entry type removes.
   replacedBackupDir?: () => Promise<string>;
   afterApply?: () => Promise<void>;
-}): Promise<{ saved: string[]; skipped: string[]; backupDir: string }> {
+  // Called even when the merge throws, so host files already moved aside are still reported.
+  report?: (result: DirectoryMergeResult) => Promise<void>;
+}): Promise<DirectoryMergeResult> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
-  const saved: string[] = [];
-  // Host paths not replaced because they could not be copied aside first.
-  const skipped: string[] = [];
-  let usedBackupDir = "";
+  // `skipped` holds host paths not replaced because they could not be copied aside first.
+  const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], backupDir: "" };
+  const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
@@ -278,7 +304,7 @@ export async function mergeDirectoryWithBaseline(input: {
           [...changed].some((relative) => relative === dir || relative.startsWith(`${dir}/`));
       })
       .map(([dir]) => dir);
-    usedBackupDir = backupDir || "";
+    result.backupDir = backupDir || "";
     const changedSourceEntries = [...source.entries.entries()]
       .filter(([relative]) =>
         changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
@@ -296,9 +322,9 @@ export async function mergeDirectoryWithBaseline(input: {
           ? await holdsFiles(hostPath)
           : !entriesMatch(host, input.baseline.entries.get(relative)) && await fs.lstat(hostPath).catch(() => null);
         // Asked for only once something needs saving. Each call makes a new directory, so keep the first.
-        if (holdsHostContent) usedBackupDir ||= (await input.replacedBackupDir?.()) ?? "";
-        if (holdsHostContent && usedBackupDir) {
-          const backupPath = path.join(usedBackupDir, relative);
+        if (holdsHostContent) result.backupDir ||= (await input.replacedBackupDir?.()) ?? "";
+        if (holdsHostContent && result.backupDir) {
+          const backupPath = path.join(result.backupDir, relative);
           try {
             await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true, filter: isCopyable });
           } catch {
@@ -311,11 +337,21 @@ export async function mergeDirectoryWithBaseline(input: {
         }
       }
       await copySnapshotEntry(input.sourceDir, input.targetDir, relative, entry);
+      // Under a replaced directory the host entry is missing because of the replacement, which `saved` names.
+      if (
+        backupDir && !host && input.baseline.entries.has(relative) &&
+        !replacedDirs.some((dir) => relative.startsWith(`${dir}/`))
+      ) {
+        recreated.push(relative);
+      }
     }
 
     await input.afterApply?.();
+  }).finally(async () => {
+    if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
+    await input.report?.(result);
   });
-  return { saved, skipped, backupDir: usedBackupDir };
+  return result;
 }
 
 export async function directoryEntryMatchesBaseline(
