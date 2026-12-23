@@ -37,8 +37,9 @@
  * A PR is a candidate only while its gate status at the head is older than the
  * reviewer's latest review, or absent entirely. Re-driving writes a status whose
  * `created_at` postdates that review, so the next sweep skips it. A PR whose
- * status already postdates its latest review is never probed past one cheap
- * status read, and a PR with no reviewer review at all costs nothing.
+ * status already postdates its latest review costs nothing when the enumeration
+ * showed that status and one cheap status read otherwise, and a PR with no
+ * reviewer review at all costs nothing.
  *
  * That argument holds only while the gate actually publishes, and one reachable
  * path does not: an author-blind `success` with `authorUnknown` plus an

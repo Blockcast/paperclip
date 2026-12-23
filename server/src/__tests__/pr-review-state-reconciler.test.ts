@@ -129,7 +129,6 @@ function graphQlPullRequestsEnvelope(
                 events === null
                   ? null
                   : {
-                      pageInfo: { hasNextPage: false },
                       nodes: (events ?? []).map((event) => ({
                         __typename:
                           event.event === "review_request_removed" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
@@ -140,7 +139,7 @@ function graphQlPullRequestsEnvelope(
                 nodes: [
                   {
                     commit: {
-                      oid: r.head?.sha ?? null,
+                      oid: handlers.statusOid?.(prNumber) ?? r.head?.sha ?? null,
                       status: statusAt ? { context: { createdAt: statusAt } } : null,
                     },
                   },
@@ -209,6 +208,10 @@ type GithubHandlers = {
   reviews?: (prNumber: number) => unknown;
   timeline?: (prNumber: number) => unknown;
   statusAt?: (prNumber: number) => string | null;
+  /** The commit the status hangs off, when it is not the head. */
+  statusOid?: (prNumber: number) => string;
+  /** Fail any enumeration that asks for the review-state fields. */
+  reviewStateErrors?: boolean;
 };
 
 /** Route a mocked GitHub call. Everything the sweep reads is GraphQL. */
@@ -229,6 +232,9 @@ function routeGithub(handlers: GithubHandlers) {
       const body = pages[index];
       if (body === undefined) return jsonResponse(graphQlPullRequestsEnvelope([], false, null));
       if (body === null) return jsonResponse(null, false);
+      if (handlers.reviewStateErrors && graphQlVariables(init).withReviewState === true) {
+        return jsonResponse({ data: null, errors: [{ type: "FORBIDDEN" }] });
+      }
       const hasNextPage = index + 1 < pages.length;
       return jsonResponse(
         graphQlPullRequestsEnvelope(body, hasNextPage, hasNextPage ? String(index + 1) : null, handlers),
@@ -296,6 +302,27 @@ describe("open-PR enumeration: head sha capture (BLO-39871)", () => {
     });
     const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
     expect(listed?.pullRequests.map((pr) => pr.reviewState.statusCreatedAt)).toEqual(["2026-08-20T00:00:00Z", null]);
+  });
+
+  it("does not trust a status that hangs off a commit other than the head", async () => {
+    routeGithub({
+      openPrPages: [[openPr(1, { head: { sha: "a" } })]],
+      statusAt: () => "2026-08-20T00:00:00Z",
+      statusOid: () => "older",
+    });
+    const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
+    // `undefined`, not the stale time: the gate re-drive must still read over REST.
+    expect(listed?.pullRequests[0]?.reviewState.statusCreatedAt).toBeUndefined();
+  });
+
+  it("re-reads a page without review state when those fields error, marking it unreadable", async () => {
+    routeGithub({ openPrPages: [[openPr(1)]], requests: () => 1, reviewStateErrors: true });
+    const listed = await listOpenPullRequests({ repoFullName: REPO, token: "t", maxPullRequests: 10 });
+    expect(listed?.pullRequests[0]?.reviewState).toEqual({
+      pendingRequestCount: null,
+      requestEvents: null,
+      statusCreatedAt: undefined,
+    });
   });
 
   it("keeps a PR with no readable head sha, and does not call it malformed", async () => {
@@ -468,6 +495,25 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
       timeline: () => [
         { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z" },
         { event: "review_request_removed", created_at: "2026-08-02T00:00:00.000Z" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
+  });
+
+  it("ignores a removal whose request fell outside the newest-100 window", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2602)]],
+      requests: () => 1,
+      reviews: () => [],
+      // Churn cut mid-pair: one removal per request, then the standing one.
+      timeline: () => [
+        { event: "review_request_removed", created_at: "2026-08-01T00:00:00.000Z" },
+        { event: "review_requested", created_at: "2026-08-02T00:00:00.000Z" },
+        { event: "review_request_removed", created_at: "2026-08-03T00:00:00.000Z" },
         { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z" },
       ],
     });

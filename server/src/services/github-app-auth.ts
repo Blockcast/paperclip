@@ -3380,7 +3380,7 @@ export type GraphQlPullRequestSummary = {
 export type GraphQlPullRequestReviewState = {
   /** Pending user and team requests; `null` when unreadable. */
   pendingRequestCount: number | null;
-  /** Request and removal events; `null` when unreadable or past the first 100. */
+  /** The newest 100 request and removal events, oldest first; `null` when unreadable. */
   requestEvents: Array<{ removed: boolean; createdAt: string }> | null;
   /** Newest status for the context at the head: `null` = none, `undefined` = unknown. */
   statusCreatedAt: string | null | undefined;
@@ -3462,8 +3462,7 @@ query(
         mergeCommit { oid }
         author { login __typename }
         reviewRequests @include(if: $withReviewState) { totalCount }
-        timelineItems(first: 100, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) @include(if: $withReviewState) {
-          pageInfo { hasNextPage }
+        timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) @include(if: $withReviewState) {
           nodes {
             __typename
             ... on ReviewRequestedEvent { createdAt }
@@ -3481,7 +3480,6 @@ query(
 type PullRequestListNode = {
   reviewRequests?: { totalCount?: unknown } | null;
   timelineItems?: {
-    pageInfo?: { hasNextPage?: unknown } | null;
     nodes?: Array<{ __typename?: unknown; createdAt?: unknown } | null> | null;
   } | null;
   commits?: {
@@ -3518,7 +3516,7 @@ function readGraphQlReviewState(node: PullRequestListNode): GraphQlPullRequestRe
   return {
     pendingRequestCount: typeof count === "number" ? count : null,
     requestEvents:
-      Array.isArray(events?.nodes) && events.pageInfo?.hasNextPage === false
+      Array.isArray(events?.nodes)
         ? events.nodes.flatMap((event) =>
             typeof event?.createdAt === "string"
               ? [{ removed: event.__typename === "ReviewRequestRemovedEvent", createdAt: event.createdAt }]
