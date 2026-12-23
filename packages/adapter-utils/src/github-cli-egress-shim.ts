@@ -164,6 +164,7 @@ const COMMON_SHORTHANDS: Record<string, string> = {
 const RELEASE_SHORTHANDS = { F: "--notes-file", n: "--notes", t: "--title", R: "--repo" };
 const CLOSE_SHORTHANDS = { c: "--comment", R: "--repo" };
 const SHORTHANDS: Record<string, Record<string, string>> = {
+  "agent-task create": { b: "--base", a: "--custom-agent", F: "--from-file", R: "--repo" },
   api: { F: "--field", f: "--raw-field", H: "--header", q: "--jq", X: "--method", p: "--preview", t: "--template" },
   "workflow run": { F: "--field", f: "--raw-field", r: "--ref", R: "--repo" },
   "pr create": {
@@ -341,6 +342,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     }
   }
   if (command[1] === "new") command[1] = "create";
+  if (command[1] === "create" && /^(agent|agents|agent-tasks)$/.test(command[0] as string)) command[0] = "agent-task";
 
   const shorthands = SHORTHANDS[command.join(" ")] ?? COMMON_SHORTHANDS;
   const switches = SWITCHES[command.join(" ")] ?? "";
@@ -874,7 +876,7 @@ export function scrubGitHubCliInvocation(
   }
 
   // `gh agent-task create` takes its task description as a positional.
-  if (/^(agent|agents|agent-tasks?) create$/.test(parsed.command.join(" "))) {
+  if (parsed.command.join(" ") === "agent-task create") {
     for (const index of parsed.positionalIndexes) {
       const value = argv[index] as string;
       const scrubbed = scrubGitHubEgressText(value);
