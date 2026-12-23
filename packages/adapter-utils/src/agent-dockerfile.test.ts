@@ -71,6 +71,22 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileRuntime).not.toContain("@latest");
   });
 
+  it.each([
+    ["GO_SHA256", "/tmp/go.tgz", "tar "],
+    ["TINYGO_SHA256", "/tmp/tinygo.deb", "apt-get update"],
+    ["RUSTUP_INIT_SHA256", "/tmp/rustup-init", "chmod +x /tmp/rustup-init"],
+    ["KUBECTL_SHA256", "/usr/local/bin/kubectl", "chmod +x /usr/local/bin/kubectl"],
+    ["BUN_SHA256", "/tmp/bun.zip", "unzip "],
+    ["PROTOC_SHA256", "/tmp/protoc.zip", "unzip "],
+  ])("checks the download against a pinned %s before using it", (arg, file, next) => {
+    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(dockerfileToolchain).toMatch(new RegExp(`^ARG ${arg}=[0-9a-f]{64}$`, "m"));
+    const check = `&& printf '%s  %s\\n' "\${${arg}}" ${file} | sha256sum -c - \\`;
+    expect(dockerfileToolchain).toMatch(
+      new RegExp(`-o ${literal(file)} \\\\\n\\s*${literal(check)}\n\\s*&& ${literal(next)}`),
+    );
+  });
+
   it("installs server adapters and stable dependencies before the changing app payload", () => {
     const installIndex = dockerfileServer.indexOf(
       "npm install --prefix /opt/paperclip-bundled-adapters",
