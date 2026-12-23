@@ -446,6 +446,24 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(Buffer.concat(stdout).toString("utf8")).toBe("body text");
   });
 
+  it("survives a tool that closes its input while it is still arriving", async () => {
+    // Still running: once a tool has exited, Node drops the pipe without an error.
+    writeFakeTool("gh", "exec 0<&-; sleep 1");
+    const socketPath = await start();
+    const stdin = new PassThrough();
+    stdin.end(Buffer.alloc(8 * 1024 * 1024));
+    const run = runPublishBrokerClient({
+      socketPath,
+      tool: "gh",
+      argv: ["pr", "comment"],
+      cwd: workspaceRoot,
+      stdin,
+      stdout: collect([]),
+      stderr: collect([]),
+    });
+    await expect(run).resolves.toBe(0);
+  });
+
   it("end to end: refuses `git credential fill`, the shortest route back to the token", async () => {
     writeFakeTool("git", 'echo "SHOULD NOT RUN: $*"');
     const socketPath = await start();

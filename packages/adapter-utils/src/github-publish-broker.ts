@@ -679,6 +679,8 @@ function startChild(
   // on #3409.
   ctx.log(`paperclip-github-broker: ${request.tool} in ${prepared.workCwd}`);
 
+  // A tool may close its input with some still on the way; unhandled, that EPIPE ends the broker.
+  child.stdin?.on("error", () => {});
   child.stdout?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDOUT, data)));
   child.stderr?.on("data", (data: Buffer) => socket.write(encodeFrame(ServerFrameKind.STDERR, data)));
   child.on("error", (error: NodeJS.ErrnoException) => {

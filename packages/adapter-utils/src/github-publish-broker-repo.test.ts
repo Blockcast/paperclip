@@ -357,6 +357,117 @@ describe("a brokered push does not take instructions from the checkout", () => {
     }
   });
 
+  /** `x` packed at the first commit, `main` one commit on, and a loose `x` holding `loose`. */
+  const staleRef = (loose: string) => {
+    git(checkout, "branch", "x");
+    git(checkout, "pack-refs", "--all");
+    git(checkout, "commit", "-q", "--allow-empty", "-m", "second");
+    writeFileSync(path.join(checkout, ".git", "refs", "heads", "x"), loose);
+  };
+  const branches = (repo: string) => git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+
+  it.each([
+    ["empty", ""],
+    ["zero-filled", "\0".repeat(41)],
+    ["not a ref", "x\n"],
+  ])("does not fall back to the packed value when the loose ref is %s", async (_name, loose) => {
+    staleRef(loose);
+    const remote = bare("remote.git");
+    const result = await brokered(["push", remote, "x"], { allowFile: true });
+    expect(result.code).not.toBe(0);
+    expect(branches(remote)).toBe("");
+  });
+
+  it("pushes a symbolic branch where git would", async () => {
+    staleRef("ref: refs/heads/main\n");
+    const local = bare("local.git");
+    git(checkout, "push", "-q", local, "x");
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, "x"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(branches(remote)).toBe(branches(local));
+  });
+
+  it("follows a linked refs directory, as git does", async () => {
+    git(checkout, "branch", "x");
+    git(checkout, "pack-refs", "--all");
+    git(checkout, "commit", "-q", "--allow-empty", "-m", "second");
+    git(checkout, "branch", "-f", "x", "main");
+    const heads = path.join(checkout, ".git", "refs", "heads");
+    const shared = path.join(workspaceRoot, "shared-heads");
+    renameSync(heads, shared);
+    symlinkSync(shared, heads);
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, "x"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(git(remote, "rev-parse", "x")).toBe(tip(checkout));
+  });
+
+  it("refuses an endless alternates list", async () => {
+    writeFileSync(path.join(checkout, ".git", "objects", "info", "alternates"), "missing\n".repeat(200));
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("too many alternates");
+  });
+
+  // root lists a directory whatever its mode
+  it.skipIf(process.getuid?.() === 0)("refuses refs it cannot list", async () => {
+    const heads = path.join(checkout, ".git", "refs", "heads");
+    chmodSync(heads, 0o100);
+    try {
+      const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+      expect(result.code).toBe(64);
+      expect(result.output).toContain("cannot be listed");
+    } finally {
+      chmodSync(heads, 0o755);
+    }
+  });
+
+  /** Move the checkout's objects into a store that only an alternates chain or list reaches. */
+  const borrowObjects = (link: (objects: string, store: string) => void) => {
+    const objects = path.join(checkout, ".git", "objects");
+    const store = path.join(workspaceRoot, "store");
+    renameSync(objects, store);
+    mkdirSync(path.join(objects, "info"), { recursive: true });
+    link(objects, store);
+  };
+  const listAlternates = (objects: string, alternates: string[]) => {
+    mkdirSync(path.join(objects, "info"), { recursive: true });
+    writeFileSync(path.join(objects, "info", "alternates"), alternates.map((dir) => `${dir}\n`).join(""));
+  };
+  const emptyStores = (count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const dir = path.join(workspaceRoot, `empty-${index}`);
+      mkdirSync(dir);
+      return dir;
+    });
+
+  it.each([
+    ["listed side by side", (objects: string, store: string) => listAlternates(objects, [...emptyStores(8), store])],
+    [
+      "nested as deeply as git follows",
+      (objects: string, store: string) => {
+        const chain = [objects, ...emptyStores(5), store];
+        chain.slice(0, -1).forEach((dir, index) => listAlternates(dir, [chain[index + 1]!]));
+      },
+    ],
+  ])("reads every alternate git reads, %s", async (_name, link) => {
+    borrowObjects(link);
+    git(checkout, "cat-file", "-e", "HEAD");
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(checkout));
+  });
+
+  it.each(["pack", "ab"])("refuses a `%s` object directory linked from outside the workspace", async (name) => {
+    const outside = path.join(workdir, "outside-objects");
+    mkdirSync(outside);
+    const planted = path.join(checkout, ".git", "objects", name);
+    rmSync(planted, { recursive: true, force: true });
+    symlinkSync(outside, planted);
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("object store is outside");
+  });
+
   it("refuses an object store outside the workspace", async () => {
     const outside = path.join(workdir, "outside-objects");
     const objects = path.join(checkout, ".git", "objects");

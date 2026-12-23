@@ -30,6 +30,8 @@ import type { PublishBrokerRepoChanges } from "./github-publish-broker-protocol.
 const GIT = "/usr/bin/git";
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// What git can use from a loose ref file: an object id, then anything after a space, or a symbolic ref.
+const LOOSE_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})(?=\s|$)|ref:\s*refs\/\S+$)/;
 const PACKED_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (refs\/\S+)$/;
 const COPIED_CONFIG_KEY =
   /^(?:remote\.(?:pushdefault|.+\.(?:url|pushurl|fetch|push|promisor|partialclonefilter))|url\..+\.(?:insteadof|pushinsteadof)|branch\..+\.(?:remote|merge|pushremote)|push\.(?:default|autosetupremote|followtags)|core\.repositoryformatversion|extensions\.(?:objectformat|partialclone|refstorage))$/;
@@ -74,11 +76,22 @@ function realDir(base: string, value: string): string {
 function list(dir: string): Dirent[] {
   try {
     return readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw refuseCheckout("one of its git directories cannot be listed");
   }
 }
 
+function isDirectory(file: string): boolean {
+  try {
+    return statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Every ref git would read, as an object id or a `ref: ...` line. */
 function readRefs(dir: string, root: string): Map<string, string> {
   const refs = new Map<string, string>();
   const walk = (name: string) => {
@@ -86,10 +99,14 @@ function readRefs(dir: string, root: string): Map<string, string> {
       // A file name may hold a newline, which would add lines to the broker's packed-refs.
       if (/\s/.test(entry.name)) continue;
       const child = `${name}/${entry.name}`;
-      if (entry.isDirectory()) walk(child);
-      else if (entry.isFile()) {
-        const oid = readContained(path.join(dir, child), root)?.trim();
-        if (oid && OID.test(oid)) refs.set(child, oid);
+      // git follows a linked directory too. A loop of links ends at ELOOP and refuses.
+      if (entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(path.join(dir, child)))) walk(child);
+      else {
+        const text = readContained(path.join(dir, child), root);
+        // Gone since it was listed: `pack-refs` moved it. A dangling link is still there.
+        if (text === null && !entry.isSymbolicLink()) continue;
+        // "" hides the packed value, as a loose ref git cannot use does.
+        refs.set(child, LOOSE_REF.exec(text?.trimEnd() ?? "")?.[1] ?? "");
       }
     }
   };
@@ -99,6 +116,7 @@ function readRefs(dir: string, root: string): Map<string, string> {
     const match = PACKED_REF.exec(line);
     if (match && !refs.has(match[2]!)) refs.set(match[2]!, match[1]!);
   }
+  for (const [name, value] of refs) if (!value) refs.delete(name);
   return refs;
 }
 
@@ -193,15 +211,30 @@ function findGitDir(cwd: string, root: string): { gitDir: string; commonDir: str
   throw refuseCheckout("it is not inside a git repository");
 }
 
+/** Where an object directory really is, or null if there is none. Refuses one outside `root`. */
+function resolveStore(dir: string, root: string): string | null {
+  let real: string;
+  try {
+    real = realpathSync.native(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw refuseCheckout("its object store cannot be resolved");
+  }
+  if (!isUnderRoot(real, root)) throw refuseCheckout("its object store is outside the shared workspace");
+  return real;
+}
+
 /**
  * Make an object directory git may read. Only `pack` and the two-hex fan-out
  * are linked: they hold binary data, while `info/` holds text git would echo.
  */
-function linkObjects(source: string, target: string): void {
+function linkObjects(source: string, target: string, root: string): void {
   mkdirSync(path.join(target, "info"), { recursive: true });
   for (const entry of list(source)) {
     if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
-      symlinkSync(path.join(source, entry.name), path.join(target, entry.name));
+      const real = resolveStore(path.join(source, entry.name), root);
+      if (real) symlinkSync(real, path.join(target, entry.name));
     }
   }
 }
@@ -258,28 +291,45 @@ export function createBrokerGitDir(options: {
     for (const name of refs.keys()) if (name.startsWith("refs/replace/")) refs.delete(name);
     mkdirSync(path.join(gitDir, "refs"));
     writeFileSync(path.join(gitDir, "HEAD"), `${head}\n`);
-    writeFileSync(path.join(gitDir, "packed-refs"), [...refs].map(([name, oid]) => `${oid} ${name}\n`).join(""));
+    const packed: string[] = [];
+    for (const [name, value] of refs) {
+      if (!value.startsWith("ref:")) {
+        packed.push(`${value} ${name}\n`);
+        continue;
+      }
+      // `packed-refs` cannot hold a symbolic ref, and git pushes one to the branch it names.
+      mkdirSync(path.dirname(path.join(gitDir, name)), { recursive: true });
+      writeFileSync(path.join(gitDir, name), `${value}\n`);
+    }
+    writeFileSync(path.join(gitDir, "packed-refs"), packed.join(""));
     const shallow = readContained(path.join(source.commonDir, "shallow"), root);
     if (shallow !== null) {
       const oids = shallow.split("\n").filter((line) => OID.test(line));
       writeFileSync(path.join(gitDir, "shallow"), oids.map((oid) => `${oid}\n`).join(""));
     }
 
-    const objects = [path.join(source.commonDir, "objects")];
+    const stores = [{ listedAs: path.join(source.commonDir, "objects"), depth: 0 }];
+    const linked = new Set<string>();
     const alternates: string[] = [];
-    for (let index = 0; index < objects.length && index <= 5; index += 1) {
+    for (const { listedAs, depth } of stores) {
       // git follows the links in an object directory before reading it, or anything it lists relative to itself.
-      const listedAs = objects[index]!;
-      const dir = existsSync(listedAs) ? realpathSync.native(listedAs) : listedAs;
-      if (existsSync(dir) && !isUnderRoot(dir, root)) {
-        throw refuseCheckout("its object store is outside the shared workspace");
+      const dir = resolveStore(listedAs, root);
+      if (dir === null) {
+        if (depth === 0) throw refuseCheckout("it has no object store");
+        continue; // git skips a missing alternate too
       }
-      const target = path.join(gitDir, index === 0 ? "objects" : `alternate-${index}`);
-      linkObjects(dir, target);
-      if (index > 0) alternates.push(target);
+      if (linked.has(dir)) continue;
+      const target = path.join(gitDir, linked.size === 0 ? "objects" : `alternate-${linked.size}`);
+      linkObjects(dir, target, root);
+      if (linked.size > 0) alternates.push(target);
+      linked.add(dir);
+      // git limits how deeply alternates nest, not how many there are.
+      if (depth > 5) continue;
       const listed = readContained(path.join(dir, "info", "alternates"), root) ?? "";
       for (const line of listed.split("\n")) {
-        if (line && !line.startsWith("#")) objects.push(from(dir, line));
+        if (!line || line.startsWith("#")) continue;
+        if (stores.length > 100) throw refuseCheckout("its object store lists too many alternates");
+        stores.push({ listedAs: from(dir, line), depth: depth + 1 });
       }
     }
     writeFileSync(
