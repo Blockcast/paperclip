@@ -583,3 +583,55 @@ describe("scrubGitHubCliInvocation", () => {
     expect(result.classes).toContain("private-key-block");
   });
 });
+
+describe("gh api field names and nested file bytes (BLO-65153)", () => {
+  const token = ["ghp", "S7kq2Vt9Lm4Xb8Nd3Wp6Zc1Yr5Hj0TgAbCd"].join("_");
+  const api = ["api", "repos/o/r/git/trees"];
+
+  const expectRefused = (argv: string[], files: Record<string, string> = {}) => {
+    const io = makeIo(files);
+    const result = scrubGitHubCliInvocation(argv, io);
+    expect(result.refusals.length).toBeGreaterThan(0);
+    expect(JSON.stringify(result.refusals)).not.toContain(token);
+    expect(result.argv).toEqual(argv);
+    expect(io.written).toEqual([]);
+  };
+
+  it.each([
+    ["-f", `files[a.ts][content]=${token}`],
+    ["-F", `tree[][content]=${token}`],
+    ["-f", `content[]=${token}`],
+  ])("refuses nested file bytes: %s %s", (flag, field) => {
+    expectRefused([...api, flag, field]);
+  });
+
+  it("refuses nested file bytes read from a file", () => {
+    expectRefused([...api, "-F", "files[a.ts][content]=@/tmp/a.ts"], { "/tmp/a.ts": token });
+  });
+
+  it("replays nested file bytes read from a pipe", () => {
+    const io = { ...makeIo({ "/dev/fd/63": "bytes" }), isRegularFile: () => false };
+    const result = scrubGitHubCliInvocation([...api, "-F", "files[a][content]=@/dev/fd/63"], io);
+    expect(result.argv.at(-1)).toBe("files[a][content]=@/tmp/scrubbed-1");
+    expect(io.written).toEqual(["bytes"]);
+  });
+
+  it.each([
+    ["-f", `files[${token}][content]=hi`],
+    ["-F", `${token}=1`],
+    ["-f", `${token}[]`],
+  ])("refuses a secret in a field name: %s", (flag, field) => {
+    expectRefused([...api, flag, field]);
+  });
+
+  it.each([
+    ["tree[].path", { tree: [{ path: token, content: "hi" }] }],
+    ["a gist filename after the bytes", { files: { a: { content: "hi", filename: token } } }],
+  ])("refuses to rename %s beside file bytes in an --input body", (_name, body) => {
+    expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": JSON.stringify(body) });
+  });
+
+  it.each([`tree[][path]=${token}`, `files[a][filename]=${token}`])("refuses to rewrite a file name field", (field) => {
+    expectRefused([...api, "-f", field]);
+  });
+});

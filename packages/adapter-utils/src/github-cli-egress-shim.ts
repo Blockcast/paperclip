@@ -358,6 +358,9 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
  *  can see and route around. Fail toward the visible error. */
 const CONTENT_FIELD_KEYS = new Set(["content"]);
 
+/** Fields that name the file beside the bytes: rewriting one writes a different file. */
+const FILE_NAME_KEYS = new Set(["path", "filename"]);
+
 /** Report order for scrub classes: severity-ish, stable across calls. */
 const CLASS_ORDER: readonly GitHubEgressScrubClass[] = [
   "private-key-block",
@@ -723,6 +726,7 @@ function splitRequestBody(body: string): {
   // locations are what the rewrite notice reports. Same attribution the
   // refusal path already does for content values.
   const proseLocations: GitHubCliContentLocation[] = [];
+  const renamed: [key: string, value: string][] = [];
 
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
@@ -758,7 +762,9 @@ function splitRequestBody(body: string): {
         if (scrubbed.redacted) contentLocations.push(...locateContent(rawKey, value));
         out.set(key, value); // byte-exact, always — refuse instead of rewriting
       } else {
-        out.set(key, scrubProse(key, value));
+        const text = scrubProse(key, value);
+        if (text !== value && FILE_NAME_KEYS.has(rawKey)) renamed.push([rawKey, value]);
+        out.set(key, text);
       }
     }
     return Object.fromEntries(out);
@@ -769,6 +775,12 @@ function splitRequestBody(body: string): {
   if (splitKey) return "split-key";
   if (!sawContent && proseFired.size === 0) return null;
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
+
+  // Checked after the walk: the content key can come after the name.
+  for (const [key, value] of renamed) {
+    for (const cls of scrubGitHubEgressText(value).classes) contentFired.add(cls);
+    contentLocations.push(...locateContent(key, value));
+  }
 
   return {
     // Never rescan the serialized document: one match could span fields and drop them.
@@ -800,12 +812,18 @@ function scrubField(
   refuse: (refusal: GitHubCliContentRefusal) => void,
 ): string {
   const equals = expression.indexOf("=");
+  const key = equals < 0 ? expression : expression.slice(0, equals);
+  // A field name is published too (a gist's file name), and rewriting it changes the request.
+  const named = scrubGitHubEgressText(key);
+  if (named.redacted) {
+    refuse({ field: "field name", path: null, classes: named.classes, locations: locateContent(null, key) });
+    return expression;
+  }
   if (equals < 0) return expression;
 
-  const key = expression.slice(0, equals);
   const value = expression.slice(equals + 1);
-  // `gh api` nests `files[a.txt][content]`, so the last segment names the field.
-  const isContent = CONTENT_FIELD_KEYS.has(/\[([^\]]*)\]$/.exec(key)?.[1] ?? key);
+  // `gh` builds `files[a][content]` into nested objects, so any bracket part counts.
+  const isContent = key.split(/[[\]]/).some((part) => CONTENT_FIELD_KEYS.has(part) || FILE_NAME_KEYS.has(part));
 
   if (typed && value.startsWith("@") && value.length > 1) {
     const filePath = value.slice(1);

@@ -109,8 +109,9 @@ const HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5;
 // -- detectors ---------------------------------------------------------------
 
 // Whole PEM envelope. `[\s\S]*?` because the body is newline-separated base64.
+// An END whose dashes the next key's BEGIN shares does not close the match.
 const PEM_BLOCK_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----(?!-{0,4}BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/g;
 
 // An envelope whose END never arrives — a dump truncated by a length cap, or a
 // key pasted into prose that ran out. Fail closed: take the rest of the text.
