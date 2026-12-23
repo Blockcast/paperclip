@@ -30,9 +30,6 @@
 // and inner framings alias, and a frame boundary that depends on the payload's
 // content is a parser bug waiting for a payload that contains it.
 
-/** Protocol version. Bumped on any change an older peer would get wrong: 2 added `exit.changes`, which the client must apply. */
-export const PUBLISH_BROKER_PROTOCOL_VERSION = 2;
-
 /** Frames the agent-side client sends. */
 export const ClientFrameKind = {
   /** JSON {@link PublishBrokerRequest}. Exactly one, first, per connection. */
@@ -70,6 +67,16 @@ export const MAX_REQUEST_BYTES = 1024 * 1024;
 /** The three doors PEN-3183 §4.1 identifies as sharing one credential. */
 export const BROKERED_TOOLS = ["git", "gh", "github-mcp-server"] as const;
 export type BrokeredTool = (typeof BROKERED_TOOLS)[number];
+
+/**
+ * Protocol version of each tool's requests. Bump a tool's only when an older peer would get that tool wrong, so
+ * that images on either side of a bump refuse no more than they must. `git` is 2 for `exit.changes`.
+ */
+export const PUBLISH_BROKER_PROTOCOL_VERSIONS: Readonly<Record<BrokeredTool, number>> = {
+  git: 2,
+  gh: 1,
+  "github-mcp-server": 1,
+};
 
 export function isBrokeredTool(value: unknown): value is BrokeredTool {
   return typeof value === "string" && (BROKERED_TOOLS as readonly string[]).includes(value);
@@ -197,14 +204,15 @@ export function parsePublishBrokerRequest(payload: Buffer): PublishBrokerRequest
     throw new PublishBrokerProtocolError("request is not a JSON object");
   }
   const candidate = parsed as Record<string, unknown>;
-  if (candidate.v !== PUBLISH_BROKER_PROTOCOL_VERSION) {
-    throw new PublishBrokerProtocolError(
-      `unsupported protocol version ${String(candidate.v)}; this broker speaks ${PUBLISH_BROKER_PROTOCOL_VERSION}`,
-    );
-  }
   if (!isBrokeredTool(candidate.tool)) {
     throw new PublishBrokerProtocolError(
       `unknown tool ${JSON.stringify(candidate.tool)}; expected one of ${BROKERED_TOOLS.join(", ")}`,
+    );
+  }
+  const version = PUBLISH_BROKER_PROTOCOL_VERSIONS[candidate.tool];
+  if (candidate.v !== version) {
+    throw new PublishBrokerProtocolError(
+      `unsupported protocol version ${String(candidate.v)}; this broker speaks ${version} for ${candidate.tool}`,
     );
   }
   if (!Array.isArray(candidate.argv) || candidate.argv.some((a) => typeof a !== "string")) {
@@ -226,7 +234,7 @@ export function parsePublishBrokerRequest(payload: Buffer): PublishBrokerRequest
     throw new PublishBrokerProtocolError("repo must be `owner/name`");
   }
   return {
-    v: PUBLISH_BROKER_PROTOCOL_VERSION,
+    v: version,
     tool: candidate.tool,
     argv: candidate.argv as string[],
     cwd: candidate.cwd,
@@ -237,6 +245,6 @@ export function parsePublishBrokerRequest(payload: Buffer): PublishBrokerRequest
 export function encodePublishBrokerRequest(request: Omit<PublishBrokerRequest, "v">): Buffer {
   return encodeFrame(
     ClientFrameKind.REQUEST,
-    JSON.stringify({ v: PUBLISH_BROKER_PROTOCOL_VERSION, ...request }),
+    JSON.stringify({ v: PUBLISH_BROKER_PROTOCOL_VERSIONS[request.tool], ...request }),
   );
 }
