@@ -255,6 +255,11 @@ export function prepareBrokeredInvocation(options: {
   const extraEnv: Record<string, string> = { HOME: home };
   if (options.request.tool === "gh") {
     extraEnv.GH_CONFIG_DIR = home;
+    // No hook runs under `gh`: command-scope config outranks templates and repository config.
+    // A push still scans, because its `-c core.hooksPath` outranks this.
+    extraEnv.GIT_CONFIG_COUNT = "1";
+    extraEnv.GIT_CONFIG_KEY_0 = "core.hooksPath";
+    extraEnv.GIT_CONFIG_VALUE_0 = "/dev/null";
     // `gh` would otherwise run git in a checkout this uid does not own, and be refused.
     if (options.request.repo) extraEnv.GH_REPO = options.request.repo;
   }

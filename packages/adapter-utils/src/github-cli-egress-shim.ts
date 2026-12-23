@@ -50,7 +50,7 @@ const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input"]);
 /** Published text only some commands take as a value (`pr review --comment` is
  *  a switch), so these stay out of LONG_VALUE_FLAGS: the command's shorthand
  *  table says whether the flag consumes the next element. */
-const COMMAND_TEXT_FLAGS = new Set(["--comment", "--description", "--desc"]);
+const COMMAND_TEXT_FLAGS = new Set(["--comment", "--description", "--desc", "--homepage"]);
 
 /** `gh api` fields are request payload values. Scrub every field, rather than
  *  only the conventional `body` key: nested issue/PR/comment payloads and
@@ -356,7 +356,24 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
  *  from the list silently corrupts (the #1542 failure), whereas an unrelated
  *  API that happens to use `content` for prose gets a loud refusal the operator
  *  can see and route around. Fail toward the visible error. */
-const CONTENT_FIELD_KEYS = new Set(["content"]);
+// `contents` is GraphQL `createCommitOnBranch`.
+const CONTENT_FIELD_KEYS = new Set(["content", "contents"]);
+
+/** Scan file bytes as sent and, when they read as base64, as GitHub will store them.
+ *  Never rewrites; returns null when nothing fires. */
+function scanContent(
+  key: string | null,
+  value: string,
+): { classes: GitHubEgressScrubClass[]; locations: GitHubCliContentLocation[] } | null {
+  let text = value;
+  let { redacted, classes } = scrubGitHubEgressText(text);
+  const packed = value.replace(/\s+/g, "");
+  if (!redacted && /^[A-Za-z0-9+/]+={0,2}$/.test(packed)) {
+    text = Buffer.from(packed, "base64").toString("utf8");
+    ({ redacted, classes } = scrubGitHubEgressText(text));
+  }
+  return redacted ? { classes, locations: locateContent(key, text) } : null;
+}
 
 /** Fields that name the file beside the bytes: rewriting one writes a different file. */
 const FILE_NAME_KEYS = new Set(["path", "filename"]);
@@ -571,6 +588,14 @@ export function scrubGitHubCliInvocation(
     checkContentFile("gist file", path, io, refuse);
   }
 
+  // The name is published as written, and a rewrite would create a different label: refuse.
+  if (command.join(" ") === "label create") {
+    for (const name of parsed.positionals) {
+      const { redacted, classes } = scrubGitHubEgressText(name);
+      if (redacted) refuse({ field: "label name", path: null, classes, locations: locateContent(null, name) });
+    }
+  }
+
   return {
     argv: out,
     redacted: fired.size > 0,
@@ -660,10 +685,8 @@ function checkContentFile(
   refuse: (refusal: GitHubCliContentRefusal) => void,
 ): string {
   const contents = io.readText(path);
-  const scrubbed = scrubGitHubEgressText(contents);
-  if (scrubbed.redacted) {
-    refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
-  }
+  const found = scanContent(null, contents);
+  if (found) refuse({ field, path, ...found });
   return contents;
 }
 
@@ -759,9 +782,9 @@ function splitRequestBody(body: string): {
         out.set(key, walk(value));
       } else if (CONTENT_FIELD_KEYS.has(rawKey)) {
         sawContent = true;
-        const scrubbed = scrubGitHubEgressText(value);
-        for (const cls of scrubbed.classes) contentFired.add(cls);
-        if (scrubbed.redacted) contentLocations.push(...locateContent(rawKey, value));
+        const found = scanContent(rawKey, value);
+        for (const cls of found?.classes ?? []) contentFired.add(cls);
+        contentLocations.push(...(found?.locations ?? []));
         out.set(key, value); // byte-exact, always — refuse instead of rewriting
       } else {
         const text = scrubProse(key, value);
@@ -846,17 +869,13 @@ function scrubField(
     return expression;
   }
 
-  const scrubbed = scrubGitHubEgressText(value);
-  if (!scrubbed.redacted) return expression;
   if (isContent) {
-    refuse({
-      field: key,
-      path: null,
-      classes: scrubbed.classes,
-      locations: locateContent(null, value),
-    });
+    const found = scanContent(null, value);
+    if (found) refuse({ field: key, path: null, ...found });
     return expression;
   }
+  const scrubbed = scrubGitHubEgressText(value);
+  if (!scrubbed.redacted) return expression;
   record({
     field: key,
     path: null,

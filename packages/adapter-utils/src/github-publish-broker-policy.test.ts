@@ -187,6 +187,18 @@ describe("gh admission", () => {
     expect(() => admitGhInvocation(["api", "repos/o/r/pulls"])).not.toThrow();
   });
 
+  // BLO-65565: these commands pass what follows `--` to another program.
+  it.each([
+    ["repo", "clone", "o/r", "d", "--", "--template=/workspace/tpl"],
+    ["repo", "clone", "o/r", "--", "-c", "core.hooksPath=/workspace/hooks"],
+    ["repo", "fork", "o/r", "--clone", "--", "--template=/workspace/tpl"],
+    ["gist", "clone", "abc", "--", "--template=/workspace/tpl"],
+    ["codespace", "ssh", "--", "-o", "ProxyCommand=true"],
+    ["-R", "o/r", "repo", "clone", "o/r", "--", "-q"],
+  ])("refuses git or ssh options after `--`: %s %s %s", (...argv) => {
+    expectRefusal(() => admitGhInvocation(argv), /containing `--`/);
+  });
+
   it("refuses a caller-chosen hostname anywhere in argv", () => {
     // gh sends `Authorization: token <GH_TOKEN>` to whichever host it is
     // pointed at, so this is one flag between the broker and exfiltration.
