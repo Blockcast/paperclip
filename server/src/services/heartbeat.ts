@@ -41558,6 +41558,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
       let adapterResult: Awaited<ReturnType<typeof adapter.execute>>;
+      let workspaceRestoreError: string | null = null;
       try {
         const adapterContext = { ...context };
         // Re-attach the document bodies for the adapter only. `context` carries
@@ -41698,6 +41699,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 onLog,
                 onMeta: onAdapterMeta,
                 onEvent: onAdapterEvent,
+                onWorkspaceRestoreFailure: (err) => {
+                  workspaceRestoreError = err instanceof Error ? err.message : String(err);
+                },
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
                 },
@@ -41880,13 +41884,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               );
               await sleepMs(retryDelayMs);
             }
-            // Adapter returned cleanly, which means its workspace-restore finally
-            // block also ran without throwing. Record the workspace_finalize
-            // barrier so dependents that share this executionWorkspace can wake.
-            // If recording the barrier itself fails, propagate as a run failure
-            // rather than silently leaving dependents stranded behind a missing
-            // finalize row.
-            await recordWorkspaceFinalize("succeeded");
+            // Adapter returned and reported no workspace-restore failure. Record
+            // the workspace_finalize barrier so dependents that share this
+            // executionWorkspace can wake. If recording the barrier itself fails,
+            // propagate as a run failure rather than silently leaving dependents
+            // stranded behind a missing finalize row.
+            if (workspaceRestoreError === null) {
+              await recordWorkspaceFinalize("succeeded");
+            } else {
+              // The workspace is incomplete, so the run still fails; the result
+              // is kept for its session, usage and cost.
+              adapterResult = {
+                ...adapterResult,
+                errorMessage: adapterResult.errorMessage ?? workspaceRestoreError,
+              };
+              await recordWorkspaceFinalize("failed", { errorMessage: workspaceRestoreError });
+            }
           }
         }
       } catch (adapterErr) {

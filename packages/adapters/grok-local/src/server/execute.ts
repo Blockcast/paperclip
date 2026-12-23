@@ -590,7 +590,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     return toResult(initial);
   } finally {
     await Promise.all([
-      restoreRemoteWorkspace?.(),
+      restoreRemoteWorkspace?.().catch(ctx.onWorkspaceRestoreFailure ?? ((err) => Promise.reject(err))),
       stagedAssets.cleanup(),
     ]);
   }

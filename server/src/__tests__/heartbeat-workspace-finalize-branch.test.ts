@@ -537,4 +537,42 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
       },
     });
   }, 90_000);
+
+  it("records the result but fails finalization when the workspace restore rejects", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { agentId, issueId } = await seedRunTarget(db, repoRoot);
+
+    adapterExecute.mockImplementationOnce(async (input) => {
+      await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+      input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        resultJson: { subtype: "success" },
+        summary: "Adapter completed; restore failed.",
+        sessionId: "session-after-restore-failure",
+        usage: { inputTokens: 11, outputTokens: 7 },
+        costUsd: 0.25,
+        provider: "test",
+        model: "test-model",
+      };
+    });
+
+    const heartbeat = createHeartbeat();
+    const run = await wakeIssue(heartbeat, agentId, issueId);
+
+    const finishedRun = await waitForRunToFinish(heartbeat, run!.id, 30_000);
+    expect(finishedRun).toMatchObject({
+      status: "failed",
+      errorCode: "adapter_failed",
+      error: "restore rejected",
+      sessionIdAfter: "session-after-restore-failure",
+      usageJson: { inputTokens: 11, outputTokens: 7, costUsd: 0.25 },
+    });
+
+    const finalizeOps = await listFinalizeOperations(db, run!.id);
+    expect(finalizeOps.map((op) => op.status)).toEqual(["failed"]);
+  }, 90_000);
 });

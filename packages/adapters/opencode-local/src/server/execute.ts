@@ -1053,7 +1053,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     } finally {
       await Promise.all([
         paperclipBridge?.stop(),
-        restoreRemoteWorkspace?.(),
+        restoreRemoteWorkspace?.().catch(ctx.onWorkspaceRestoreFailure ?? ((err) => Promise.reject(err))),
         localSkillsDir ? fs.rm(path.dirname(localSkillsDir), { recursive: true, force: true }).catch(() => undefined) : Promise.resolve(),
       ]);
     }

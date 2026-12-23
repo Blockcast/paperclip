@@ -779,7 +779,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         "stdout",
         `[paperclip] Restoring workspace changes from ${describeAdapterExecutionTarget(executionTarget)}.\n`,
       );
-      await restoreRemoteWorkspace();
+      await restoreRemoteWorkspace().catch(ctx.onWorkspaceRestoreFailure ?? ((err) => Promise.reject(err)));
     }
     if (localSkillsDir) {
       await fs.rm(localSkillsDir, { recursive: true, force: true }).catch(() => undefined);

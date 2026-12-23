@@ -236,6 +236,11 @@ export interface AdapterExecutionContext {
   onExternalRuntimeLaunched?: (identity: { jobName: string; jobUid: string }) => Promise<void>;
   onEvent?: (event: AdapterRuntimeEvent) => Promise<void>;
   onRuntimeProgress?: RuntimeStatusSink;
+  /**
+   * Report a failed teardown workspace restore and still return the run's result, so its
+   * session, usage and cost are recorded. Without it the adapter rejects.
+   */
+  onWorkspaceRestoreFailure?: (error: unknown) => void;
   /** Stage a private rendered prompt for an out-of-process adapter runtime. */
   stageRuntimePrompt?: (prompt: string) => Promise<string>;
   onSpawn?: (meta: { pid: number; processGroupId: number | null; startedAt: string }) => Promise<void>;
