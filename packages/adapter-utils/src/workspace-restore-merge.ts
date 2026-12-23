@@ -170,6 +170,17 @@ export async function withDirectoryMergeLock<T>(
   }
 }
 
+// True when removing this host directory could lose a file or link.
+async function holdsFiles(dir: string): Promise<boolean> {
+  try {
+    const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+    return entries.some((entry) => !entry.isDirectory());
+  } catch (error) {
+    // Unreadable means not shown to be empty, so try to save it.
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 async function copySnapshotEntry(sourceDir: string, targetDir: string, relative: string, entry: SnapshotEntry): Promise<void> {
   const sourcePath = path.join(sourceDir, relative);
   const targetPath = path.join(targetDir, relative);
@@ -216,7 +227,7 @@ export async function mergeDirectoryWithBaseline(input: {
   targetDir: string;
   // May return a directory: host changes the source is about to replace are copied there.
   beforeApply?: () => Promise<string | void>;
-  // Used when `beforeApply` returns none, for a host file or link that a run directory replaces.
+  // Used when `beforeApply` returns none, for host content that a change of entry type removes.
   replacedBackupDir?: () => Promise<string>;
   afterApply?: () => Promise<void>;
 }): Promise<{ saved: string[]; skipped: string[]; backupDir: string }> {
@@ -252,17 +263,20 @@ export async function mergeDirectoryWithBaseline(input: {
         .filter(([relative, entry]) => !entriesMatch(input.baseline.entries.get(relative), entry))
         .map(([relative]) => relative),
     );
-    // Where the host put a file or symlink over a directory the run changed something in, restore
+    // Where the host has a file or symlink where the run created or changed a directory, restore
     // the run's whole directory. Copying just the changed paths would write through the link.
     const replacedDirs = [...source.entries]
       .filter(([dir, entry]) => {
         const host = current.entries.get(dir);
         return entry.kind === "dir" && host && host.kind !== "dir" &&
-          [...changed].some((relative) => relative.startsWith(`${dir}/`));
+          [...changed].some((relative) => relative === dir || relative.startsWith(`${dir}/`));
       })
       .map(([dir]) => dir);
+    // A run file or link over a host directory removes everything in it.
+    const replacesHostDir = [...changed].some((relative) =>
+      source.entries.get(relative)?.kind !== "dir" && current.entries.get(relative)?.kind === "dir");
     const replacedBackupDir =
-      backupDir || (replacedDirs.length > 0 ? await input.replacedBackupDir?.() : undefined);
+      backupDir || (replacedDirs.length > 0 || replacesHostDir ? await input.replacedBackupDir?.() : undefined);
     usedBackupDir = replacedBackupDir || "";
     const changedSourceEntries = [...source.entries.entries()]
       .filter(([relative]) =>
@@ -272,15 +286,15 @@ export async function mergeDirectoryWithBaseline(input: {
     for (const [relative, entry] of changedSourceEntries) {
       if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
       const host = current.entries.get(relative);
-      const copyTo = backupDir || (replacedDirs.includes(relative) ? replacedBackupDir : undefined);
-      // A directory about to be replaced may hold host files, so it always counts as changed.
-      if (
-        copyTo && host && !entriesMatch(host, entry) &&
-        (host.kind === "dir" || !entriesMatch(host, input.baseline.entries.get(relative)))
-      ) {
+      const copyTo =
+        backupDir || (host?.kind === "dir" || replacedDirs.includes(relative) ? replacedBackupDir : undefined);
+      if (copyTo && host && !entriesMatch(host, entry)) {
         const hostPath = path.join(input.targetDir, relative);
-        // An emptied directory was already removed above.
-        if (await fs.lstat(hostPath).catch(() => null)) {
+        // Unchanged files were already deleted above, so whatever a directory still holds is the host's.
+        const holdsHostContent = host.kind === "dir"
+          ? await holdsFiles(hostPath)
+          : !entriesMatch(host, input.baseline.entries.get(relative)) && await fs.lstat(hostPath).catch(() => null);
+        if (holdsHostContent) {
           const backupPath = path.join(copyTo, relative);
           try {
             await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true });
