@@ -1394,6 +1394,8 @@ async function exportGitWorkspaceFromSsh(input: {
   try {
     const exportScript = [
       "set -e",
+      // Without this, git exports an enclosing checkout when the workspace has lost its own repository.
+      `export GIT_DIR=${shellQuote(path.posix.join(input.remoteDir, ".git"))}`,
       `git -C ${shellQuote(input.remoteDir)} update-ref refs/paperclip/ssh-sync/export HEAD`,
       `mkdir -p ${shellQuote(path.posix.join(input.remoteDir, ".paperclip-runtime"))}`,
       `tmp_bundle=$(mktemp ${shellQuote(path.posix.join(input.remoteDir, ".paperclip-runtime", "export-XXXXXX.bundle"))})`,

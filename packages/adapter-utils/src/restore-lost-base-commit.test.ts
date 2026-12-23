@@ -129,14 +129,25 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
-  it("SSH: applies nothing when the remote lost its repository and files", async () => {
+  it.each([
+    ["", false],
+    [" inside another checkout", true],
+  ])("SSH: applies nothing when the remote lost its repository and files%s", async (_name, nested) => {
     await write(local, "kept.txt", "untracked\n");
     const { prepared, remote } = await prepareSsh();
+    if (nested) {
+      // The run workspace sits under remoteCwd, so git finds this repository once the run's own is gone.
+      const parent = path.join(root, "remote");
+      await git(parent, "init", "-b", "main");
+      await commit(parent, "parent.txt", "parent\n");
+    }
+    const hostHead = await git(local, "rev-parse", "HEAD");
     await rm(path.join(remote, ".git"), { recursive: true });
     await rm(path.join(remote, "kept.txt"));
     await write(remote, "run.txt", "from run\n");
 
     await expect(prepared.restoreWorkspace()).rejects.toThrow("not a git repository");
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
 
     expect(await read("kept.txt")).toBe("untracked\n");
     await expect(read("run.txt")).rejects.toThrow("ENOENT");
