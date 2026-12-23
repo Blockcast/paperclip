@@ -36,7 +36,8 @@ To ask whether park wakes fired, read `agent_wakeup_requests` — see
    still owe a release wake (`issueParkOwesReleaseWake`). It leaves out rows
    whose assignee is `paused`, `terminated` or `pending_approval` (BLO-64841):
    they are not claimed or enqueued, and no wake request is written. The park
-   fires on a later tick once the assignee is invokable.
+   fires on a later tick once the assignee is invokable. A budget pause that has
+   expired is lifted by the sweep itself, so that park fires on the same tick.
 3. For each, it **claims** the park with a conditional
    `UPDATE issues SET parked_wake_fired_at = now()` guarded on
    `parked_wake_fired_at IS NULL OR parked_wake_fired_at < parked_at`. A row

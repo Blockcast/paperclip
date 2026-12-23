@@ -38,6 +38,9 @@ export interface CommentEffectIntent {
   readonly payload: Record<string, unknown>;
 }
 
+/** Starts the error of a wake that waits on a pause or budget block rather than a fault. */
+export const WAKE_HELD_PREFIX = "Wake held: ";
+
 /** How long a claim is held before another worker may reclaim it. */
 export const DEFAULT_CLAIM_LEASE_MS = 60_000;
 /** Attempts after which an effect uses the slower exhausted-retry backoff. */
@@ -508,18 +511,26 @@ export async function processCommentEffects(
 ): Promise<boolean> {
   const effects = await listUnfinishedEffects(db, commentId);
   let wakeFailure: { err: unknown } | null = null;
-  // Nothing reads a wake's result, so a wake that cannot run yet never holds the
-  // effects behind it (BLO-64841). Every other effect stops here to keep order.
+  // A wake that cannot run yet never holds the effects behind it (BLO-64841); every
+  // other effect stops here to keep order. The one exception is the watchdog, which
+  // counts wake requests: it waits for an earlier wake that may still create one.
+  let wakeOutstanding = false;
   for (const effect of effects) {
     const claimed = await claimEffect(db, effect.id, leaseMs);
     // Someone else owns this effect. Stopping here (rather than skipping ahead)
     // is what preserves execution order: later effects may read this one's result.
     if (!claimed) {
-      if (effect.effectKind === "wake") continue;
-      return false;
+      if (effect.effectKind !== "wake") return false;
+      wakeOutstanding ||= effect.status === "processing" || !effect.lastError?.includes(WAKE_HELD_PREFIX);
+      continue;
     }
     const claimToken = claimed.claimToken;
     if (!claimToken) return false;
+    // Released into backoff, not just skipped, so the reconciler does not reselect it every pass.
+    if (claimed.effectKind === "watchdog_evaluation" && wakeOutstanding) {
+      await releaseEffect(db, claimed, new Error("Waiting on an earlier wake"));
+      continue;
+    }
 
     // Renew well inside the lease so one slow renewal round-trip cannot let it
     // lapse. `lostOwnership` latches: once reclaimed we must not complete.
@@ -543,6 +554,7 @@ export async function processCommentEffects(
     } catch (err) {
       await releaseEffect(db, claimed, err);
       if (claimed.effectKind !== "wake") throw err;
+      wakeOutstanding ||= !String(err).includes(WAKE_HELD_PREFIX);
       wakeFailure ??= { err };
     } finally {
       clearInterval(renewalTimer);

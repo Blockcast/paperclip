@@ -328,6 +328,30 @@ describeEmbeddedPostgres("issue park expiry sweep", () => {
     expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
   }, 120_000);
 
+  // No budget policy governs the agent, so its budget pause has nothing left to stand on.
+  const expiredBudgetPause = { status: "paused", pauseReason: "budget", pausedAt: new Date() };
+
+  it("lifts an expired budget pause, on a wake retry and on the sweep (BLO-64841)", async () => {
+    const retried = await seedParkedIssue({ parkedUntil: null });
+    const parked = await seedParkedIssue();
+    for (const { agentId } of [retried, parked]) {
+      await db.update(agents).set(expiredBudgetPause).where(eq(agents.id, agentId));
+    }
+    const heartbeat = createHeartbeat();
+    const hold = () =>
+      heartbeat.getWakeHold(retried.agentId, { issueId: retried.issueId, projectId: null });
+
+    expect(await hold()).toBeNull();
+    const swept = await heartbeat.__test_tickExpiredIssueParks();
+    await waitForHeartbeatIdle();
+    expect(swept.woken).toBe(1);
+    expect(await parkWakesFor(parked.issueId)).toHaveLength(1);
+
+    await db.update(companies).set({ status: "paused", pauseReason: "manual" })
+      .where(eq(companies.id, retried.companyId));
+    expect(await hold()).toBe("company.paused");
+  }, 120_000);
+
   it("does not wake a row whose park is still live (PEN-4114 window unchanged)", async () => {
     const live = await seedParkedIssue({ parkedUntil: new Date(Date.now() + 60 * 60 * 1000) });
     const heartbeat = createHeartbeat();

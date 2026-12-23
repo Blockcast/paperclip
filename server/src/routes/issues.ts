@@ -284,6 +284,7 @@ import {
   getEffectResult,
   hasCommentEffects,
   processCommentEffects,
+  WAKE_HELD_PREFIX,
   type CommentEffectIntent,
   type CommentEffectRow,
 } from "../services/issue-comment-effects.js";
@@ -5048,7 +5049,7 @@ export function issueRoutes(
         if (effect.attempts > 1) {
           const hold = await heartbeat.getWakeHold(agentId, { issueId: issue.id, projectId: issue.projectId });
           if (hold === "terminated") return skip(hold);
-          if (hold) throw new Error(`Wake held: ${hold}`);
+          if (hold) throw new Error(`${WAKE_HELD_PREFIX}${hold}`);
         }
         try {
           await heartbeat.wakeup(agentId, wakeup);
