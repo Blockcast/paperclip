@@ -3430,6 +3430,55 @@ describe("paperclip-plugin-linear", () => {
       expect(wake).toHaveBeenCalledTimes(6);
     });
 
+    it("counts overlapping deliveries against the cap", async () => {
+      await linkedIssue("agent-1");
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
+
+      await Promise.all(Array.from({ length: 9 }, (_, i) => deliver("create", `c-burst-${i}`)));
+
+      expect(wake).toHaveBeenCalledTimes(6);
+    });
+
+    it.each([
+      ["a coded host refusal", () => Promise.reject(Object.assign(new Error("blocked"), { data: { code: "issue.blocked" } })), 7],
+      ["a declined wake", () => Promise.resolve({ queued: false, runId: null, undeliveredReason: "heartbeat.disabled" }), 7],
+      ["an uncoded fault", () => Promise.reject(new Error("timeout")), 6],
+      ["a capacity deferral", () => Promise.resolve({ queued: false, runId: null, deferredForCapacity: true }), 6],
+    ])("counts toward the cap only a wake that may have started a run: %s", async (_name, outcome, calls) => {
+      await linkedIssue("agent-1");
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup").mockImplementation(outcome);
+
+      for (let i = 0; i < 7; i++) await deliver("create", `c-slot-${i}`);
+
+      expect(wake).toHaveBeenCalledTimes(calls);
+    });
+
+    it.each(["sync comments is off", "the link is paperclip-to-linear"])("mirrors but does not wake when %s", async (reason) => {
+      const issue = await linkedIssue("agent-1");
+      if (reason === "sync comments is off") {
+        harness.setConfig({ linearWebhookSigningSecret: secret, syncComments: false });
+      } else {
+        syncModule.getLinkByLinear.mockResolvedValue({
+          ...(await syncModule.getLinkByLinear()),
+          syncDirection: "paperclip-to-linear",
+        });
+      }
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
+
+      await deliver("create", "c-off");
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(await harness.ctx.issues.listComments(issue.id, "comp-1")).toHaveLength(1);
+    });
+
+    it("test harness refuses a wake naming another issue's comment", async () => {
+      const issue = await linkedIssue("agent-1");
+
+      await expect(
+        harness.ctx.issues.requestWakeup(issue.id, "comp-1", { commentId: "elsewhere" }),
+      ).rejects.toThrow("Comment not found on issue");
+    });
+
     it("logs a wake the host declines", async () => {
       await linkedIssue("agent-1");
       vi.spyOn(harness.ctx.issues, "requestWakeup").mockResolvedValue({

@@ -403,7 +403,8 @@ function isCommentDrivenWake(run: HeartbeatRunRow) {
   const wakeReason = readString(context.wakeReason);
   return wakeReason === "issue_commented" ||
     wakeReason === "issue_comment_mentioned" ||
-    wakeReason === "issue_reopened_via_comment";
+    wakeReason === "issue_reopened_via_comment" ||
+    wakeReason === "linear_comment";
 }
 
 function isProductiveSuccessfulRun(input: {

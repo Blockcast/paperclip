@@ -44,9 +44,24 @@ import {
 // Caps a loop where the assignee writes to Linear itself and is woken by its own comment.
 const LINEAR_COMMENT_WAKES_PER_HOUR = 6;
 
+const wakeSlotQueues = new Map<string, Promise<unknown>>();
+
+// Deliveries overlap, so one issue's slots are read, checked and written one at a time.
+function updateWakeSlots(ctx: PluginContext, issueId: string, update: (recent: number[]) => number[] | null): Promise<boolean> {
+  const key = { scopeKind: "issue" as const, scopeId: issueId, stateKey: STATE_KEYS.commentWakes };
+  const result = (wakeSlotQueues.get(issueId) ?? Promise.resolve()).then(async () => {
+    const stored = ((await ctx.state.get(key)) as number[] | null) ?? [];
+    const next = update(stored.filter((at) => Date.now() - at < 3_600_000));
+    if (next) await ctx.state.set(key, next);
+    return next !== null;
+  });
+  wakeSlotQueues.set(issueId, result.catch(() => {}));
+  return result;
+}
+
 async function wakeForLinearComment(
   ctx: PluginContext,
-  link: { paperclipIssueId: string; paperclipCompanyId: string; linearIdentifier: string },
+  link: Pick<sync.IssueLink, "paperclipIssueId" | "paperclipCompanyId" | "linearIdentifier" | "syncDirection">,
   commentId: string,
   verified: boolean,
 ): Promise<void> {
@@ -57,25 +72,39 @@ async function wakeForLinearComment(
     return;
   }
   try {
-    const key = { scopeKind: "issue" as const, scopeId: link.paperclipIssueId, stateKey: STATE_KEYS.commentWakes };
+    if ((await ctx.config.get()).syncComments === false || link.syncDirection === "paperclip-to-linear") return;
     const now = Date.now();
-    const recent = (((await ctx.state.get(key)) as number[] | null) ?? []).filter((at) => now - at < 3_600_000);
     // shortcut: over-cap wakes are skipped, not delayed (the mirror stays); add a delaying job if real threads hit this.
-    if (recent.length >= LINEAR_COMMENT_WAKES_PER_HOUR) {
+    const reserved = await updateWakeSlots(ctx, link.paperclipIssueId, (recent) =>
+      recent.length >= LINEAR_COMMENT_WAKES_PER_HOUR ? null : [...recent, now]);
+    if (!reserved) {
       ctx.logger.warn(`${skipped}: ${LINEAR_COMMENT_WAKES_PER_HOUR} comment wakes in the last hour`);
       return;
     }
-    await ctx.state.set(key, [...recent, now]);
-    const result = await ctx.issues.requestWakeup(link.paperclipIssueId, link.paperclipCompanyId, {
-      reason: "linear_comment",
-      contextSource: "linear.comment",
-      commentId,
-    });
-    if (result.undeliveredReason || result.deferredForCapacity) {
-      ctx.logger.warn(`${skipped} yet: ${result.undeliveredReason ?? "deferred for provider capacity"}`);
+    let refused = false;
+    try {
+      const result = await ctx.issues.requestWakeup(link.paperclipIssueId, link.paperclipCompanyId, {
+        reason: "linear_comment",
+        contextSource: "linear.comment",
+        commentId,
+      });
+      if (result.undeliveredReason || result.deferredForCapacity) {
+        ctx.logger.warn(`${skipped} yet: ${result.undeliveredReason ?? "deferred for provider capacity"}`);
+        refused = !result.deferredForCapacity;
+      }
+    } catch (err) {
+      // A coded error is the host refusing before a run exists; any other fault may have queued one.
+      refused = typeof (err as { data?: { code?: unknown } }).data?.code === "string";
+      ctx.logger.warn(`${skipped}: ${err}`);
+    }
+    // A wake that started no run does not count against the cap.
+    if (refused) {
+      await updateWakeSlots(ctx, link.paperclipIssueId, (recent) => {
+        const index = recent.indexOf(now);
+        return index < 0 ? null : recent.filter((_, i) => i !== index);
+      });
     }
   } catch (err) {
-    // A host refusal (unassigned, done, cancelled, blocked) or a fault; neither is retried.
     ctx.logger.warn(`${skipped}: ${err}`);
   }
 }

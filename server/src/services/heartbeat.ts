@@ -11445,17 +11445,18 @@ export function mergeCoalescedContextSnapshot(
   // BLO-65422: only another comment wake may take over the comment wake a
   // non-assignee was woken for; the claim and hold screens key on reason + source.
   // Recovery and execution-stage wakes run a non-assignee on their own reason.
-  // BLO-65785: a Linear comment wake never takes over either, whoever it wakes.
+  // BLO-65785: a Linear comment wake never takes over any queued reason.
   const existingWakeReason = readNonEmptyString(existing.wakeReason);
   if (
-    (wakesNonAssignee || incomingWakeReason === "linear_comment") &&
     existingWakeReason &&
-    ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingWakeReason) &&
-    mergeWakeCommentIds(existing).length > 0 &&
-    !(mergeWakeCommentIds(incoming).length > 0 &&
-      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(incomingWakeReason ?? "")) &&
-    incomingWakeReason !== "source_scoped_recovery_action" &&
-    !incomingWakeReason?.startsWith("execution_")
+    (incomingWakeReason === "linear_comment" ||
+      (wakesNonAssignee &&
+        ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingWakeReason) &&
+        mergeWakeCommentIds(existing).length > 0 &&
+        !(mergeWakeCommentIds(incoming).length > 0 &&
+          ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(incomingWakeReason ?? "")) &&
+        incomingWakeReason !== "source_scoped_recovery_action" &&
+        !incomingWakeReason?.startsWith("execution_")))
   ) {
     merged.wakeReason = existingWakeReason;
     merged.source = existing.source;
