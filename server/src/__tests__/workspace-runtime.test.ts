@@ -5129,6 +5129,110 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readFile(path.join(repoRoot, "vendor/codec/codec.txt"), "utf8")).resolves.toBe("codec fixture\n");
     }, 120_000);
 
+    it("repairs a nested submodule whose gitdir still points at its old remote under a de-initialized parent", async () => {
+      const oldInner = await createTempRepo("main");
+      const newInner = await makeTempDir("paperclip-submodule-nested-moved-");
+      await runGit(newInner, ["clone", "-q", oldInner, "."]);
+      await runGit(newInner, ["config", "user.email", "paperclip@example.com"]);
+      await runGit(newInner, ["config", "user.name", "Paperclip Test"]);
+      await fs.writeFile(path.join(newInner, "inner.txt"), "inner fixture\n", "utf8");
+      await runGit(newInner, ["add", "inner.txt"]);
+      await runGit(newInner, ["commit", "-m", "Commit the old remote does not have"]);
+
+      const codecRepo = await createTempRepo("main");
+      const commitInnerPin = async (url: string, pin: string) => {
+        await fs.writeFile(
+          path.join(codecRepo, ".gitmodules"),
+          `[submodule "inner"]\n\tpath = inner\n\turl = ${url}\n`,
+          "utf8",
+        );
+        await runGit(codecRepo, ["add", ".gitmodules"]);
+        await runGit(codecRepo, ["update-index", "--add", "--cacheinfo", `160000,${pin},inner`]);
+        await runGit(codecRepo, ["commit", "-m", "Pin inner"]);
+        return readGit(codecRepo, ["rev-parse", "HEAD"]);
+      };
+      await commitInnerPin(oldInner, await readGit(oldInner, ["rev-parse", "HEAD"]));
+      const codecPin = await commitInnerPin(newInner, await readGit(newInner, ["rev-parse", "HEAD"]));
+
+      // Gitdirs left behind by an earlier checkout, built without `git submodule`.
+      const repoRoot = await createTempRepo("main");
+      const codecGitDir = path.join(repoRoot, ".git/modules/vendor/codec");
+      const scratch = await makeTempDir("paperclip-submodule-nested-scratch-");
+      await fs.mkdir(path.join(repoRoot, ".git/modules/vendor"), { recursive: true });
+      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}`, codecRepo, "codec"]);
+      await runGit(scratch, ["--git-dir", codecGitDir, "config", "submodule.inner.url", oldInner]);
+      await fs.mkdir(path.join(codecGitDir, "modules"));
+      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}/modules/inner`, oldInner, "inner"]);
+
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n`,
+        "utf8",
+      );
+      await runGit(repoRoot, ["config", "submodule.vendor/codec.url", codecRepo]);
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin codec"]);
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        await realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-nested-moved",
+            workspaceId: "workspace-submodule-nested-moved",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-nested-moved", identifier: "PAP-SUBMODULE-NESTED", title: "Nested moved submodule" },
+          agent: { id: "agent-submodule-nested-moved", name: "Codex Coder", companyId: "company-submodule-nested-moved" },
+        });
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+
+      await expect(fs.readFile(path.join(repoRoot, "vendor/codec/inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+    }, 120_000);
+
+    it("stops retrying a submodule repair once it fails the same way twice", async () => {
+      const repoRoot = await createTempRepo("main");
+      const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${path.join(repoRoot, "gone")}\n`,
+        "utf8",
+      );
+      const pin = await readGit(repoRoot, ["rev-parse", "HEAD"]);
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${pin},vendor/codec`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin a submodule nobody can clone"]);
+
+      await expect(
+        realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-gone",
+            workspaceId: "workspace-submodule-gone",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-gone", identifier: "PAP-SUBMODULE-GONE", title: "Unreachable submodule" },
+          agent: { id: "agent-submodule-gone", name: "Codex Coder", companyId: "company-submodule-gone" },
+          recorder,
+        }),
+      ).rejects.toThrow("could not restore them");
+
+      expect(
+        operations.filter((operation) => operation.metadata?.action === "repair_uninitialized_submodules"),
+      ).toHaveLength(2);
+    }, 120_000);
+
     it("repairs missing project_primary submodules before returning the workspace", async () => {
       const { repoRoot, submodulePath } = await createTempRepoWithSubmodule();
       const { recorder, operations } = createWorkspaceOperationRecorderDouble();
