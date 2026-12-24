@@ -1718,9 +1718,8 @@ describe("startServer feedback export wiring", () => {
       releaseTail = null;
       await tickUntilTailRuns(2);
 
-      // (b2) ...and when it REJECTS. The chain's terminal `.catch` swallows the
-      // error, so a latch released on the happy path only would leave recovery
-      // wedged estate-wide until restart, with no output at all.
+      // (b2) ...and when it REJECTS. A failed pass 1 must not leave the latch
+      // set, or recovery would be wedged estate-wide until restart.
       heartbeatServiceMock.reconcileStrandedAssignedIssues.mockRejectedValueOnce(
         new Error("recovery pass blew up"),
       );
