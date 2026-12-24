@@ -30,9 +30,12 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
  * `triggered_at`: a scheduled run's `triggered_at` is its cron slot, so the
  * first fire after a resume carries the pre-pause slot and read as a gap the
  * length of the pause (BLO-48715). The max is over the 10 newest rows by
- * `triggered_at`, so migration 0266's index still serves the probe and a
- * manual run made during the pause, which sorts above that stale slot, does
- * not hide it.
+ * `triggered_at`, so migration 0266's index still serves the probe.
+ * shortcut: manual and API runs made during a pause sort above that stale
+ * slot, so 10 or more of them push it out of the window, and the age then
+ * comes from the newest of those until the next slot dispatches. If that ever
+ * pages, also read the newest `source = 'schedule'` dispatch and take the
+ * later of the two.
  *
  * ⚠ Its predicate is the load-bearing part, and the obvious shorter version is
  * WRONG. `skip_if_active` and `coalesce_if_active` both finalize their run with
