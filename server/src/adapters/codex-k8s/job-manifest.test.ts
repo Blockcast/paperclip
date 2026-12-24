@@ -7,6 +7,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -539,18 +541,9 @@ describe("buildJobManifest", () => {
     expect(command).toContain("__pcdocs_src='/paperclip/source-worktree';");
   });
 
-  // The pre-existing `docs/` symlink bridge is not a substitute for the copy above and
-  // the two are not redundant: the bridge links a whole company `docs/` directory in and
-  // does nothing at all when a `docs/` already exists — which is every project repo that
-  // ships its own docs, i.e. exactly the case where the materialized company docs are
-  // missing and the tracked ones are not. They compose in one order only: BRIDGE FIRST.
-  //
-  // The first revision of PEN-3329 had it backwards, and the test that was here could not
-  // see it, because it only compared string positions. The copy's `mkdir -p` creates a
-  // real `docs/`, the bridge's guard is `[ -e docs ] || ln -sfn …`, so on a repo with no
-  // `docs/` of its own the bridge never fired and the pod silently lost every company doc
-  // that is referenced only from inside another doc. So this runs the composed shell.
-  it("runs the docs symlink bridge before the shared-doc copy", () => {
+  // Order matters: a declared doc comes from the bundle first, so the company's doc of the
+  // same name must not be there before it.
+  it("adds the company docs after the declared ones", () => {
     const ctx = withRuntimeIsolation({
       ...mockCtx,
       config: {
@@ -581,38 +574,31 @@ describe("buildJobManifest", () => {
     const command = result.job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
 
     const copyAt = command.indexOf("__pcdocs_src=");
-    const bridgeAt = command.indexOf('__pcd="$(dirname');
-    expect(copyAt).toBeGreaterThan(-1);
-    expect(bridgeAt).toBeGreaterThan(-1);
-    expect(bridgeAt).toBeLessThan(copyAt);
+    expect(command.indexOf("__pcdocs_add=0;")).toBeGreaterThan(-1);
+    expect(copyAt).toBeGreaterThan(command.indexOf("__pcdocs_add=0;"));
+    expect(command.indexOf('if [ "$__pcdocs_add" = 1 ]')).toBeGreaterThan(copyAt);
   });
 
-  // The behavioural half of the test above. Takes the bridge and the copy out of the
-  // command the manifest actually generated — in the order it generated them — and runs
-  // that slice against a repo with no `docs/` of its own, which is the case the bridge
-  // exists for and the case the wrong order broke.
+  // The behavioural half of the test above: runs the generated steps in a workspace.
   it("gives a repo with no docs/ of its own the whole company docs directory", () => {
     const root = mkdtempSync(join(tmpdir(), "pen3329-compose-"));
     try {
-      // `AGENT_HOME` is the per-agent bundle root; the bridge derives the company docs
-      // directory as its grandparent + `/docs`, which is where Paperclip materializes.
+      // `AGENT_HOME` is the per-agent bundle root; the company docs are its grandparent + `/docs`.
       const agentHome = join(root, "companies", "acme", "agents", "cto");
       const companyDocs = join(root, "companies", "acme", "docs");
       const runWorkspace = join(root, "run-workspace");
-      // The execution workspace the server materializes into, and the overlay copies
-      // from. It holds only the DECLARED path, which is the whole point.
+      const git = (...args: string[]) => spawnSync("git", args, { cwd: runWorkspace, encoding: "utf8" }).stdout;
+      // Stands in for the Secret: the declared docs only.
       const execWorkspace = join(root, "exec-workspace");
       mkdirSync(agentHome, { recursive: true });
-      mkdirSync(companyDocs, { recursive: true });
+      mkdirSync(join(companyDocs, "sub"), { recursive: true });
       mkdirSync(runWorkspace, { recursive: true });
       mkdirSync(join(execWorkspace, "docs"), { recursive: true });
-      // Declared: the server reports this one on `paperclipSharedDocs`.
-      writeFileSync(join(companyDocs, "pr-conventions.md"), "# PR Conventions\n\nreal\n");
-      writeFileSync(join(execWorkspace, "docs", "pr-conventions.md"), "# PR Conventions\n\nreal\n");
-      // NOT declared — referenced only from inside another doc, so it never reaches the
-      // declared set. Only the bridge can serve it, which is why losing the bridge is a
-      // real regression and not a cosmetic ordering preference.
-      writeFileSync(join(companyDocs, "backlog-template.md"), "# Backlog Template\n\nreal\n");
+      writeFileSync(join(execWorkspace, "docs", "pr-conventions.md"), "# bundle\n");
+      writeFileSync(join(execWorkspace, "docs", "only-in-bundle.md"), "# bundle\n");
+      for (const name of ["pr-conventions.md", "backlog-template.md", "sub/odd [name] #1.md"]) {
+        writeFileSync(join(companyDocs, name), "# company\n");
+      }
 
       const ctx = withRuntimeIsolation({
         ...mockCtx,
@@ -623,7 +609,7 @@ describe("buildJobManifest", () => {
         context: {
           ...mockCtx.context,
           paperclipWorkspace: { cwd: execWorkspace },
-          paperclipSharedDocs: { sourceCwd: execWorkspace, paths: ["docs/pr-conventions.md"] },
+          paperclipSharedDocs: { sourceCwd: execWorkspace, paths: ["docs/pr-conventions.md", "docs/only-in-bundle.md"] },
         },
       }, {
         isolationMode: "run",
@@ -640,39 +626,92 @@ describe("buildJobManifest", () => {
       const command = buildJobManifest({ providerConfig: PROVIDER, ctx, selfPod: mockSelfPod })
         .job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
 
-      // Both snippets are located independently and then replayed in whatever order the
-      // command put them, so this test reports the lost document rather than the index.
-      // Asserting the order here instead would make the mutation fail on an arithmetic
-      // precondition and never exercise the shell, which is how the string-position test
-      // this replaces missed the defect in the first place.
-      const bridgeAt = command.indexOf("( [ -e docs ]");
-      const copyAt = command.indexOf("__pcdocs_src=");
-      expect(bridgeAt).toBeGreaterThan(-1);
-      expect(copyAt).toBeGreaterThan(-1);
-      const bridgeEnd = command.indexOf("|| true;", bridgeAt) + "|| true;".length;
-      const copyEnd = command.indexOf("true;", copyAt) + "true;".length;
-      const composed = [
-        { at: bridgeAt, text: command.slice(bridgeAt, bridgeEnd) },
-        { at: copyAt, text: command.slice(copyAt, copyEnd) },
-      ]
-        .sort((left, right) => left.at - right.at)
-        .map((snippet) => snippet.text)
-        .join(" ");
+      // The steps as the command has them, reading the company docs of this test.
+      const from = command.indexOf("__pcdocs_add=0;");
+      const composed = command
+        .slice(from, command.indexOf("{ mkdir -p '", from))
+        .replaceAll(`/paperclip/instances/default/companies/${mockCtx.agent.companyId}/docs`, companyDocs);
+      git("init", "-q");
+      git("config", "user.email", "t@example.com");
+      git("config", "user.name", "t");
+      git("commit", "-q", "--allow-empty", "-m", "i");
+      const replay = (cwd = runWorkspace) => {
+        const result = spawnSync(BASH_BIN || "/bin/sh", ["-c", `set -o pipefail; ${composed.replaceAll(runWorkspace, cwd)}`], { cwd, encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stderr;
+      };
+      const at = (...parts: string[]) => join(runWorkspace, "docs", ...parts);
+      const doc = (name: string) => readFileSync(at(name), "utf8");
+      const reset = () => rmSync(join(runWorkspace, "docs"), { recursive: true, force: true });
+      replay();
 
-      const result = spawnSync("/bin/sh", ["-c", composed], {
-        cwd: runWorkspace,
-        encoding: "utf8",
-        env: { ...process.env, AGENT_HOME: agentHome },
-      });
+      // `docs/` is the workspace's own directory, and a declared doc wins over the
+      // company's doc of the same name.
+      expect(lstatSync(at()).isDirectory()).toBe(true);
+      expect(doc("pr-conventions.md")).toContain("bundle");
+      expect(doc("only-in-bundle.md")).toContain("bundle");
+      // The docs nothing declared.
+      expect(doc("backlog-template.md")).toContain("company");
+      expect(doc("sub/odd [name] #1.md")).toContain("company");
+      expect(git("status", "--porcelain")).toBe("");
 
-      expect(result.status).toBe(0);
-      // The bridge fired: `docs/` is the company directory, not a partial copy of it.
-      expect(lstatSync(join(runWorkspace, "docs")).isSymbolicLink()).toBe(true);
-      expect(readFileSync(join(runWorkspace, "docs", "pr-conventions.md"), "utf8")).toContain("real");
-      // The doc nothing declared — lost entirely under the wrong order.
-      expect(readFileSync(join(runWorkspace, "docs", "backlog-template.md"), "utf8")).toContain("real");
-      // And the copy wrote nothing through the link into the shared company directory.
-      expect(readdirSync(companyDocs).sort()).toEqual(["backlog-template.md", "pr-conventions.md"]);
+      // A later run in the same workspace: a newer company doc replaces its own copy, a new
+      // one is added, a local file and the declared docs stay, and nothing is excluded twice.
+      const exclude = readFileSync(join(runWorkspace, ".git/info/exclude"), "utf8");
+      const later = new Date(Date.now() + 60_000);
+      for (const name of ["backlog-template.md", "later.md", "pr-conventions.md"]) {
+        writeFileSync(join(companyDocs, name), "# company, changed\n");
+        utimesSync(join(companyDocs, name), later, later);
+      }
+      replay();
+      expect(doc("backlog-template.md")).toContain("changed");
+      expect(doc("later.md")).toContain("changed");
+      expect(doc("pr-conventions.md")).toContain("bundle");
+      expect(readFileSync(join(runWorkspace, ".git/info/exclude"), "utf8")).toBe(`${exclude}/docs/later.md\n`);
+
+      // A copy of the company's doc from an earlier run does not hide the bundle's.
+      writeFileSync(at("pr-conventions.md"), readFileSync(join(companyDocs, "pr-conventions.md")));
+      replay();
+      expect(doc("pr-conventions.md")).toContain("bundle");
+
+      // A subdirectory that is a link is not written through.
+      const elsewhere = join(root, "elsewhere");
+      mkdirSync(elsewhere);
+      rmSync(at("sub"), { recursive: true });
+      symlinkSync(elsewhere, at("sub"));
+      git("config", "core.excludesFile", join(root, "ignore"));
+      writeFileSync(join(root, "ignore"), "/docs/sub\n");
+      replay();
+      expect(readdirSync(elsewhere)).toEqual([]);
+
+      // A repo with docs of its own, committed or not, gets the declared ones only.
+      for (const commit of [false, true]) {
+        reset();
+        mkdirSync(at());
+        writeFileSync(at("own.md"), "# own\n");
+        if (commit) git("add", "-f", "docs/own.md");
+        replay();
+        expect(readdirSync(at()).sort()).toEqual(["only-in-bundle.md", "own.md", "pr-conventions.md"]);
+      }
+
+      // `docs` that is a link is left alone.
+      git("rm", "-q", "--cached", "docs/own.md");
+      reset();
+      symlinkSync(companyDocs, at());
+      expect(replay()).toContain("only-in-bundle.md is absent under a symlinked docs/ directory");
+      expect(readdirSync(companyDocs)).not.toContain("only-in-bundle.md");
+      rmSync(at());
+
+      // A workspace below the top of its repository, and one that is no repository.
+      const below = join(runWorkspace, "pkg");
+      mkdirSync(below);
+      replay(below);
+      expect(readFileSync(join(below, "docs/backlog-template.md"), "utf8")).toContain("company");
+      expect(git("status", "--porcelain")).toBe("");
+      const plain = join(root, "plain");
+      mkdirSync(plain);
+      replay(plain);
+      expect(readFileSync(join(plain, "docs/backlog-template.md"), "utf8")).toContain("company");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1228,7 +1267,7 @@ describe("buildJobManifest — env wiring branches", () => {
     expect(env.find((e) => e.name === "AGENT_HOME")?.value).toBe("/home/agent");
   });
 
-  it("symlinks company shared-docs into cwd for an external bundle (BLO-10315), and skips otherwise", () => {
+  it("adds the company docs to the workspace for an external bundle (BLO-10315), and not otherwise", () => {
     const shell = (r: ReturnType<typeof buildJobManifest>) =>
       (r.job.spec?.template?.spec?.containers?.find((c) => c.name === "codex")?.command?.[2] ?? "");
     const ext = buildJobManifest({
@@ -1242,15 +1281,10 @@ describe("buildJobManifest — env wiring branches", () => {
       },
       selfPod: mockSelfPod,
     });
-    const c = shell(ext);
-    expect(c).toContain("[ -e docs ]");
-    expect(c).toContain('ln -sfn "$__pcd" docs');
-    expect(c).toContain('"$(dirname "$(dirname "${AGENT_HOME:-/nonexistent}")")/docs"');
-    // no external bundle → no shared-docs symlink bridge (the unrelated
-    // Chrome BrowserMetrics redirect also uses `ln -sfn`, so match the docs
-    // bridge specifically rather than any symlink).
+    expect(shell(ext)).toContain('if [ "$__pcdocs_add" = 1 ]');
+    expect(shell(ext)).toContain("__pcd='/paperclip/instances/default/companies/co123/docs';");
     const plain = buildJobManifest({ providerConfig: PROVIDER, ctx: { ...mockCtx, config: { instructionsFilePath: "/x/AGENTS.md" } }, selfPod: mockSelfPod });
-    expect(shell(plain)).not.toContain('ln -sfn "$__pcd" docs');
+    expect(shell(plain)).not.toContain("__pcdocs_add");
   });
 
   it("sets PAPERCLIP_LINKED_ISSUE_IDS from non-empty issueIds array (skipping blanks)", () => {

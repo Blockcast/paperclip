@@ -203,28 +203,40 @@ export function buildSharedDocSecretProjection(overlay: SharedDocOverlay): Share
 }
 
 /**
+ * Shell functions both steps below use. `<dir>` is the workspace, `<doc>` a path in it.
+ *
+ *   * `__pcdoc_linked <dir> <doc>`: whether a directory on the way to the doc is a link.
+ *   * `__pcdoc_tracked <dir> <doc>`: whether git tracks it.
+ *   * `__pcdoc_exclude <dir> <doc>`: adds it to `info/exclude`, relative to the top of the
+ *     repository and escaped. `--git-path` because in a linked worktree `.git` is a file
+ *     and the exclude list is in the shared git directory. Does nothing outside a repository.
+ */
+const DOC_SHELL_FUNCTIONS = [
+  `__pcdoc_linked() { __pcd_up="$(dirname "$2")"; while [ "$__pcd_up" != . ] && [ "$__pcd_up" != / ]; do [ -L "$1/$__pcd_up" ] && return 0; __pcd_up="$(dirname "$__pcd_up")"; done; return 1; };`,
+  `__pcdoc_tracked() { [ -n "$(git -C "$1" ls-files -- "$2" 2>/dev/null)" ]; };`,
+  `__pcdoc_exclude() { __pcd_ex="$(git -C "$1" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null)" || return 0;`,
+  `__pcd_en="$(printf '/%s%s' "$(git -C "$1" rev-parse --show-prefix 2>/dev/null)" "$2" | sed 's/[][*?\\!# ]/\\\\&/g')";`,
+  `grep -qxF -e "$__pcd_en" "$__pcd_ex" 2>/dev/null && return 0;`,
+  `mkdir -p "$(dirname "$__pcd_ex")" 2>/dev/null; [ -z "$(tail -c 1 "$__pcd_ex" 2>/dev/null)" ] || echo >> "$__pcd_ex"; printf '%s\\n' "$__pcd_en" >> "$__pcd_ex"; } 2>/dev/null;`,
+].join(" ");
+
+/**
  * Builds the bootstrap step, or `""` when there is nothing to carry.
  *
  * Every property below is load-bearing:
  *
- *   * **Never overwrites.** `[ -e ] || [ -L ]` short-circuits, so a doc the clone already
- *     carries as a tracked file keeps the cloned revision's content. This step fills
- *     absences only. `-L` is tested as well as `-e` because `-e` follows symlinks, so a
- *     tracked *dangling* symlink at `docs/<name>.md` reads as absent. GNU `cp` refuses
- *     that write on its own ("not writing through dangling symlink"), so the `-L` test is
- *     not what stops the escape there — it stops `cp` exiting 1 and the step reporting a
- *     copy failure that is really a file already being present. It does close the escape
- *     under a `cp` that follows the link, which POSIX permits and busybox does.
- *   * **Never writes through a symlinked directory.** Where some earlier bootstrap step
- *     has already symlinked `docs/` at a shared source — this adapter's
- *     `sharedDocsBridge` (BLO-10315) links the whole company `docs/` in when the repo has
- *     none of its own — a `cp` into it would land in that shared directory, outside this
- *     run, and a placeholder would overwrite the real company document for every later
- *     run. So each destination's ancestors are checked and a symlinked one is reported and
- *     stepped over. This is also what makes the bridge and this step compose: the bridge
- *     runs first and serves the whole directory, and this step then fills nothing, which
- *     is correct — the bridge covers transitively-referenced docs that are not in the
- *     declared set, and this step cannot.
+ *   * **Never overwrites**, except its own kind of placeholder. `[ -e ] || [ -L ]`
+ *     short-circuits, so a doc the clone already carries as a tracked file keeps the
+ *     cloned revision's content. `-L` is tested as well as `-e` because `-e` follows
+ *     symlinks, so a tracked *dangling* symlink reads as absent. A regular file whose first
+ *     line is the `# Missing Shared Documentation:` heading for this very path is what
+ *     Paperclip leaves in a workspace when a doc cannot be found; it is replaced once the
+ *     doc is delivered. So is an untracked, unchanged copy of the company's doc, which
+ *     `buildCompanyDocsShell` added in an earlier run: the bundle's own doc comes first.
+ *   * **Never writes through a symlinked directory.** `docs/` can be a link, for example
+ *     to the company's shared docs, and a write into it would land outside this run's
+ *     workspace. So each destination's ancestors are checked, and a symlinked one is
+ *     reported and stepped over.
  *   * **Never fails the run.** A missing source, an unwritable destination and a
  *     read-only `.git` are each reported on stderr and stepped over. The whole step ends
  *     `true`, so a caller can splice it into a `&&`/`|| exit` chain without the pod's
@@ -251,6 +263,8 @@ export function buildSharedDocOverlayShell(input: {
    * PEN-3329's second round; see the `contents` field above.
    */
   sourceDir?: string;
+  /** The company's docs in the pod, where the workspace can have copies of them. */
+  companyDocsDir?: string;
 }): string {
   const { overlay, workspaceRoot, quote } = input;
   if (!workspaceRoot || overlay.paths.length === 0) return "";
@@ -259,29 +273,24 @@ export function buildSharedDocOverlayShell(input: {
   const src = "$__pcdocs_src/$__pcdoc";
   const dst = "$__pcdocs_dst/$__pcdoc";
   return [
+    DOC_SHELL_FUNCTIONS,
     `__pcdocs_src=${quote(sourceDir)};`,
     `__pcdocs_dst=${quote(workspaceRoot)};`,
+    `__pcdocs_company=${quote(input.companyDocsDir ?? "")};`,
     `for __pcdoc in ${overlay.paths.map(quote).join(" ")}; do`,
     // `-L` as well as `-e`: `-e` follows symlinks, so a dangling one reads as absent.
-    // Either shape means "something is already here" and must not be touched.
-    `if [ -e "${dst}" ] || [ -L "${dst}" ]; then continue; fi;`,
+    // Either shape means "something is already here" and must not be touched, unless it is
+    // the placeholder for exactly this path.
+    `if [ -f "${dst}" ] && [ ! -L "${dst}" ] && [ "$(head -n 1 "${dst}" 2>/dev/null)" = "# Missing Shared Documentation: $__pcdoc" ]; then :;`,
+    `elif [ -n "$__pcdocs_company" ] && [ -f "${dst}" ] && [ ! -L "${dst}" ] && cmp -s "${dst}" "$__pcdocs_company/\${__pcdoc#docs/}" && ! __pcdoc_tracked "$__pcdocs_dst" "$__pcdoc"; then :;`,
+    `elif [ -e "${dst}" ] || [ -L "${dst}" ]; then continue; fi;`,
     // Walk the destination's ancestors under the workspace root and refuse to write when
     // any of them is a symlink: the copy would land outside this run, in whatever shared
-    // directory the link points at. Reached when a doc is absent from a symlinked `docs/`,
-    // which is exactly the case this adapter's `sharedDocsBridge` creates.
-    `__pcdoc_dir="$(dirname "$__pcdoc")"; __pcdoc_linked=0;`,
-    `while [ "$__pcdoc_dir" != "." ] && [ "$__pcdoc_dir" != "/" ]; do`,
-    `if [ -L "$__pcdocs_dst/$__pcdoc_dir" ]; then __pcdoc_linked=1; break; fi;`,
-    `__pcdoc_dir="$(dirname "$__pcdoc_dir")";`,
-    `done;`,
-    `if [ "$__pcdoc_linked" = 1 ]; then echo "[paperclip] shared doc $__pcdoc is absent under a symlinked docs/ directory; not copying, because that would write into the shared directory the link points at" >&2; continue; fi;`,
+    // directory the link points at.
+    `if __pcdoc_linked "$__pcdocs_dst" "$__pcdoc"; then echo "[paperclip] shared doc $__pcdoc is absent under a symlinked docs/ directory; not copying, because that would write into the shared directory the link points at" >&2; continue; fi;`,
     `if [ ! -f "${src}" ]; then echo "[paperclip] shared doc $__pcdoc was not delivered to this pod; the run workspace will not have it" >&2; continue; fi;`,
     `if mkdir -p "$(dirname "${dst}")" && cp -- "${src}" "${dst}"; then`,
-    // info/exclude needs no glob escaping: `isSafeSharedDocPath` rejects every character
-    // git would read as a pattern. A test pins that.
-    // `--git-path` because in a linked worktree `.git` is a file and the exclude
-    // list lives in the shared git directory.
-    `if [ -e "$__pcdocs_dst/.git" ] && __pcdocs_ex="$(git -C "$__pcdocs_dst" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null)"; then mkdir -p "$(dirname "$__pcdocs_ex")" 2>/dev/null && { grep -qxF "/$__pcdoc" "$__pcdocs_ex" 2>/dev/null || printf '/%s\\n' "$__pcdoc" >> "$__pcdocs_ex" 2>/dev/null; }; fi;`,
+    `__pcdoc_exclude "$__pcdocs_dst" "$__pcdoc";`,
     `case "$(head -n 1 "${dst}" 2>/dev/null)" in "# Missing Shared Documentation:"*) echo "[paperclip] shared doc $__pcdoc is a Paperclip placeholder, not the real document; its source did not resolve on the server" >&2 ;; "") echo "[paperclip] shared doc $__pcdoc arrived empty" >&2 ;; esac;`,
     `else echo "[paperclip] shared doc $__pcdoc could not be copied into the run workspace" >&2; fi;`,
     `done;`,
@@ -289,4 +298,45 @@ export function buildSharedDocOverlayShell(input: {
     // not become this step's exit code.
     `true`,
   ].join(" ");
+}
+
+/**
+ * Adds the company's other docs to the workspace of an external bundle, as copies. They
+ * are referenced only from inside another doc, so they are never declared.
+ *
+ * Two steps, because the overlay creates `docs/` in between. Run both in the workspace.
+ *
+ *   * `check`: whether the checkout has no docs of its own, so that the company's are not
+ *     mixed with a project's. In a repository that means nothing in `docs/` but ignored
+ *     files, such as the ones Paperclip added before. A `docs` that is a link is left alone.
+ *   * `add`: per file, never through a link and never over something that is there. The
+ *     exception is the company's own older copy: it is refreshed when the company's doc is
+ *     newer. A copy is excluded from git status, and the exclude entry tells it apart.
+ *
+ * Copies and not links: a link whose doc is deleted later would make another writer create
+ * the file in the company's directory. Neither step fails the run.
+ */
+export function buildCompanyDocsShell(input: {
+  companyDocsDir: string;
+  declared: string[];
+  quote: (value: string) => string;
+}): { check: string; add: string } {
+  const { companyDocsDir, declared, quote } = input;
+  const check = [
+    `__pcdocs_add=0; if [ -L docs ]; then :;`,
+    `elif git rev-parse --git-dir >/dev/null 2>&1; then [ -n "$(git ls-files -co --exclude-standard -- docs 2>/dev/null | head -n 1)" ] || __pcdocs_add=1;`,
+    `elif [ ! -e docs ]; then __pcdocs_add=1; fi`,
+  ].join(" ");
+  const add = [
+    `if [ "$__pcdocs_add" = 1 ] && [ -d ${quote(companyDocsDir)} ]; then ( ${DOC_SHELL_FUNCTIONS}`,
+    `__pcd=${quote(companyDocsDir)};`,
+    `( cd "$__pcd" && find . ! -type d ) | while IFS= read -r __pcf; do __pcf="docs/\${__pcf#./}"; __pcs="$__pcd/\${__pcf#docs/}";`,
+    ...(declared.length > 0 ? [`case "$__pcf" in ${declared.map(quote).join("|")}) continue ;; esac;`] : []),
+    `__pcdoc_linked . "$__pcf" && continue;`,
+    `if [ -e "$__pcf" ] || [ -L "$__pcf" ]; then`,
+    `[ -f "$__pcf" ] && [ ! -L "$__pcf" ] && [ "$__pcs" -nt "$__pcf" ] && git check-ignore -v -- "$__pcf" 2>/dev/null | grep -q "info/exclude:" || continue; fi;`,
+    `mkdir -p "$(dirname "$__pcf")" && cp -- "$__pcs" "$__pcf" && __pcdoc_exclude . "$__pcf";`,
+    `done ) || echo "[paperclip] could not add the company docs to the workspace" >&2; fi; true`,
+  ].join(" ");
+  return { check, add };
 }

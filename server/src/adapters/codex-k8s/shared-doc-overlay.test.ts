@@ -266,6 +266,40 @@ describe("shared docs survive the run-isolated pod bootstrap", () => {
     expect(existsSync(join(run, "docs", "vision-template.md"))).toBe(true);
   });
 
+  it("replaces the placeholder left in a workspace, and only that", () => {
+    const placeholder = (doc: string) => `# Missing Shared Documentation: ${doc}\n\nplaceholder\n`;
+    mkdirSync(join(run, "docs"), { recursive: true });
+    const at = (name: string) => join(run, "docs", name);
+    writeFileSync(at("definition-of-done.md"), placeholder("docs/definition-of-done.md"));
+    // Another doc's heading, a longer one, a link to a placeholder, and one with no doc to replace it.
+    writeFileSync(at("pr-conventions.md"), placeholder("docs/other.md"));
+    writeFileSync(join(base, "docs", "long.md"), "# real\n");
+    writeFileSync(at("long.md"), placeholder("docs/long.md.bak"));
+    writeFileSync(join(base, "docs", "linked.md"), "# real\n");
+    writeFileSync(at("target.md"), placeholder("docs/linked.md"));
+    symlinkSync("target.md", at("linked.md"));
+    writeFileSync(at("gone.md"), placeholder("docs/gone.md"));
+
+    const result = runOverlay(["definition-of-done", "pr-conventions", "long", "linked", "gone"].map((name) => `docs/${name}.md`));
+
+    expect(result.status).toBe(0);
+    expect(readFileSync(at("definition-of-done.md"), "utf8")).toBe(readFileSync(join(base, "docs", "definition-of-done.md"), "utf8"));
+    for (const [name, doc] of [["pr-conventions.md", "docs/other.md"], ["long.md", "docs/long.md.bak"], ["target.md", "docs/linked.md"], ["gone.md", "docs/gone.md"]]) {
+      expect(readFileSync(at(name!), "utf8"), name).toBe(placeholder(doc!));
+    }
+    expect(result.stderr).toContain("docs/gone.md was not delivered");
+  });
+
+  it("does not replace a placeholder through a symlinked docs/ directory", () => {
+    const company = join(root, "company-docs");
+    mkdirSync(company, { recursive: true });
+    mkdirSync(run, { recursive: true });
+    writeFileSync(join(company, "definition-of-done.md"), "# Missing Shared Documentation: docs/definition-of-done.md\n");
+    symlinkSync(company, join(run, "docs"));
+    expect(runOverlay(["docs/definition-of-done.md"]).stderr).toContain("under a symlinked docs/ directory");
+    expect(readFileSync(join(company, "definition-of-done.md"), "utf8")).toContain("Missing Shared Documentation");
+  });
+
   it("does not fail the pod when the destination cannot be written", () => {
     bootstrapClone();
     // A directory where the file should go: `cp` fails, nothing else does.
@@ -316,7 +350,7 @@ describe("shared docs survive the run-isolated pod bootstrap", () => {
     const company = join(root, "company-docs");
     mkdirSync(company, { recursive: true });
     writeFileSync(join(company, "pr-conventions.md"), "# PR Conventions\n\ncompany copy\n");
-    // A repo with no `docs/` of its own: the bridge links the company directory in.
+    // `docs/` is a link to the company directory.
     rmSync(run, { recursive: true, force: true });
     mkdirSync(run, { recursive: true });
     symlinkSync(company, join(run, "docs"));
@@ -328,7 +362,7 @@ describe("shared docs survive the run-isolated pod bootstrap", () => {
     expect(result.status).toBe(0);
     expect(existsSync(join(company, "definition-of-done.md"))).toBe(false);
     expect(result.stderr).toContain("docs/definition-of-done.md is absent under a symlinked docs/ directory");
-    // The one the bridge does serve is left exactly as the company directory has it.
+    // The one that is there is left exactly as the company directory has it.
     expect(readFileSync(join(company, "pr-conventions.md"), "utf8")).toContain("company copy");
   });
 

@@ -1,6 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import { PassThrough } from "node:stream";
-import { dirname } from "node:path";
+import path, { dirname } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 
@@ -360,7 +360,6 @@ describe("codex_k8s execute", () => {
     ["a server file", "/paperclip/.env"],
     ["the server process", "/proc/self/environ"],
     ["traversal", `${AGENT_DIR}/../agent-2/instructions/AGENTS.md`],
-    ["a relative path", "AGENTS.md"],
   ])("does not put %s into the prompt", async (_label, instructionsFilePath) => {
     volume.files[instructionsFilePath] = "not yours";
     await expect(execute(context({ config: { instructionsFilePath, paperclipRuntimeSkills: [] } }))).rejects.toThrow(
@@ -373,6 +372,88 @@ describe("codex_k8s execute", () => {
     expect(api.core.createNamespacedSecret).not.toHaveBeenCalled();
     expect(api.batch.createNamespacedJob).not.toHaveBeenCalled();
   });
+
+  const sentPrompt = () =>
+    (api.core.createNamespacedSecret.mock.calls.map(([r]) => r.body.stringData?.prompt).find(Boolean) as string | undefined) ??
+    JSON.stringify(api.batch.createNamespacedJob.mock.calls[0]![0]);
+  const sharedDocs = () =>
+    api.core.createNamespacedSecret.mock.calls.map(([r]) => r.body).find((b) => b.metadata.name.endsWith("-shared-docs"))?.stringData;
+
+  it("resolves a relative instructions path against the configured cwd", async () => {
+    volume.files[`${AGENT_DIR}/instructions/AGENTS.md`] = "Follow these rules. Read docs/a.md";
+    volume.files[`${AGENT_DIR}/instructions/docs/a.md`] = "# A";
+    await execute(context({ config: { cwd: `${AGENT_DIR}/instructions`, instructionsFilePath: "AGENTS.md", paperclipRuntimeSkills: [] } }));
+    expect(sentPrompt()).toContain("Follow these rules.");
+    expect(sentPrompt()).toContain(`loaded from ${AGENT_DIR}/instructions/AGENTS.md`);
+    expect(sharedDocs()).toEqual({ "doc-0": "# A" });
+  });
+
+  it.each([
+    ["without a cwd", undefined, "AGENTS.md"],
+    ["with a cwd that is not on the volume", "/home/someone/repo", "AGENTS.md"],
+    ["that leaves the run's own trees", `${AGENT_DIR}/instructions`, "../../agent-2/instructions/AGENTS.md"],
+  ])("runs without a relative instructions path %s, and says so", async (_label, cwd, instructionsFilePath) => {
+    volume.files[path.posix.resolve(cwd ?? "/", instructionsFilePath)] = "not yours";
+    const warnings: string[] = [];
+    const result = await execute(context({
+      config: { cwd, instructionsFilePath, paperclipRuntimeSkills: [] },
+      onLog: async (stream: string, chunk: string) => void (stream === "stderr" && warnings.push(chunk)),
+    }));
+    expect(result.exitCode).toBe(0);
+    expect(sentPrompt()).not.toContain("not yours");
+    expect(warnings.join("")).toContain(`running without instructionsFilePath "${instructionsFilePath}"`);
+  });
+
+  it("delivers the docs named by the entry file of a bundle configured by its root only", async () => {
+    const instructionsRootPath = `${AGENT_DIR}/instructions`;
+    volume.files[`${instructionsRootPath}/AGENTS.md`] = "Read docs/a.md";
+    volume.files[`${instructionsRootPath}/ROLE.md`] = "Read docs/b.md";
+    volume.files[`${instructionsRootPath}/docs/a.md`] = "# A";
+    volume.files[`${instructionsRootPath}/docs/b.md`] = "# B";
+    await execute(context({ config: { instructionsRootPath, paperclipRuntimeSkills: [] } }));
+    expect(sharedDocs()).toEqual({ "doc-0": "# A" });
+    expect(sentPrompt()).not.toContain("agent instructions were loaded from");
+
+    api.core.createNamespacedSecret.mockClear();
+    await execute(context({ config: { instructionsRootPath, instructionsEntryFile: "ROLE.md", paperclipRuntimeSkills: [] } }));
+    expect(sharedDocs()).toEqual({ "doc-0": "# B" });
+  });
+
+  it.each([
+    ["missing", `${AGENT_DIR}/instructions`],
+    ["another agent's", "/paperclip/instances/default/companies/co-1/agents/agent-2/instructions"],
+  ])("runs without shared docs when a root-only bundle is %s, and says so", async (_label, instructionsRootPath) => {
+    if (_label !== "missing") volume.files[`${instructionsRootPath}/AGENTS.md`] = "Read docs/a.md";
+    const warnings: string[] = [];
+    const result = await execute(context({
+      config: { instructionsRootPath, paperclipRuntimeSkills: [] },
+      onLog: async (stream: string, chunk: string) => void (stream === "stderr" && warnings.push(chunk)),
+    }));
+    expect(result.exitCode).toBe(0);
+    expect(sharedDocs()).toBeUndefined();
+    expect(warnings.join("")).toContain("no shared docs");
+  });
+
+  it("cleans up when the pod read after completion never answers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    try {
+      api.core.listNamespacedPod
+        .mockResolvedValueOnce({ items: [{ metadata: { name: "pod-1" }, spec: { nodeName: "n" }, status: { phase: "Running" } }] })
+        .mockImplementation(() => new Promise(() => {}));
+      let settled = false;
+      const outcome = execute(context()).finally(() => (settled = true));
+      // Real I/O happens between the timers.
+      while (!settled) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await outcome;
+      expect(api.batch.deleteNamespacedJob).toHaveBeenCalledTimes(1);
+      expect(api.core.deleteNamespacedSecret).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
 
   it("fails the run when the instructions file resolves outside the run's own trees", async () => {
     const instructionsFilePath = `${AGENT_DIR}/instructions/AGENTS.md`;

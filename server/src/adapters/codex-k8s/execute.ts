@@ -1,5 +1,6 @@
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { inferOpenAiCompatibleBiller } from "@paperclipai/adapter-utils";
+import { normalizeInstructionsEntryFile } from "@paperclipai/adapter-opencode-local/server";
 import {
   asString,
   asNumber,
@@ -35,16 +36,16 @@ const sweepRunSecrets = createSweepGate();
 const JOB_STATUS_OUTAGE_CAP_MS = 10 * 60_000;
 const JOB_STATUS_WARN_INTERVAL_MS = 5 * 60_000;
 const KEEPALIVE_INTERVAL_MS = 15_000;
-const K8S_READ_TIMEOUT_MS = 15_000;
+const K8S_CALL_TIMEOUT_MS = 15_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
 
 /** The client sets no request timeout, so a half-open connection would never settle. */
-async function withK8sReadTimeout<T>(what: string, operation: Promise<T>): Promise<T> {
+async function withK8sTimeout<T>(what: string, operation: Promise<T>): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
-      reject(new Error(`${what} timed out after ${K8S_READ_TIMEOUT_MS / 1000}s`));
-    }, K8S_READ_TIMEOUT_MS);
+      reject(new Error(`${what} timed out after ${K8S_CALL_TIMEOUT_MS / 1000}s`));
+    }, K8S_CALL_TIMEOUT_MS);
   });
   try {
     return await Promise.race([operation, deadline]);
@@ -374,7 +375,7 @@ export async function waitForJobCompletion(
     const expired = deadline > 0 && Date.now() >= deadline;
     let job: Awaited<ReturnType<typeof batchApi.readNamespacedJob>>;
     try {
-      job = await withK8sReadTimeout("Job status read", batchApi.readNamespacedJob({ name: jobName, namespace }));
+      job = await withK8sTimeout("Job status read", batchApi.readNamespacedJob({ name: jobName, namespace }));
       outageStartedAt = 0;
     } catch (err) {
       if (isK8s404(err)) return { succeeded: false, timedOut: false, jobGone: true };
@@ -461,10 +462,10 @@ async function getPodTerminatedInfo(
   kubeconfigPath?: string,
 ): Promise<{ exitCode: number | null; reason: string | null; killed: boolean; podName: string | null }> {
   const coreApi = getCoreApi(kubeconfigPath);
-  const podList = await coreApi.listNamespacedPod({
+  const podList = await withK8sTimeout("Pod status read", coreApi.listNamespacedPod({
     namespace,
     labelSelector: `job-name=${jobName}`,
-  });
+  }));
   const pod = podList.items[0];
   if (!pod) return { exitCode: null, reason: null, killed: false, podName: null };
   const containerStatus = pod.status?.containerStatuses?.find((s) => s.name === "codex");
@@ -639,7 +640,7 @@ async function cleanupSecrets(
   );
   for (const secretName of names) {
     try {
-      await getCoreApi(kubeconfigPath).deleteNamespacedSecret({ name: secretName, namespace });
+      await withK8sTimeout("Secret delete", getCoreApi(kubeconfigPath).deleteNamespacedSecret({ name: secretName, namespace }));
     } catch {
       // best-effort: the Secret may already have been garbage-collected
     }
@@ -654,11 +655,11 @@ async function cleanupJob(
   kubeconfigPath?: string,
 ): Promise<void> {
   try {
-    await getBatchApi(kubeconfigPath).deleteNamespacedJob({
+    await withK8sTimeout("Job delete", getBatchApi(kubeconfigPath).deleteNamespacedJob({
       name: jobName,
       namespace,
       body: { propagationPolicy: "Background" },
-    });
+    }));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await onLog("stderr", `[paperclip] Warning: failed to cleanup job ${jobName}: ${msg}\n`);
@@ -693,12 +694,12 @@ export async function captureContainerLogTail(
       sink.on("error", () => resolve());
     });
     // follow:false → the API returns the buffered tail then closes the stream.
-    await logApi.log(namespace, podName, containerName, sink, {
+    await withK8sTimeout("Pod log read", logApi.log(namespace, podName, containerName, sink, {
       follow: false,
       tailLines,
       previous,
       pretty: false,
-    });
+    }));
     // logApi.log resolves once the request is established; the bytes arrive on
     // the sink afterwards. Wait for end, capped so a stuck stream can't hang.
     await Promise.race([drained, new Promise<void>((r) => setTimeout(r, 5000))]);
@@ -1079,7 +1080,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     while (true) {
       try {
         const batchApi = getBatchApi(kubeconfigPath);
-        const existing = await withK8sReadTimeout(
+        const existing = await withK8sTimeout(
           "Kubernetes Job concurrency guard",
           batchApi.listNamespacedJob({
             namespace: guardNamespace,
@@ -1213,29 +1214,60 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // isolation or instructions path is not the run's own.
   const { dataMounts } = buildJobManifest(baseArgs);
   const mountRoot = workspaceMountPath ?? SERVER_DATA_ROOT;
-  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
   const instructionsRootPath = asString(config.instructionsRootPath, "").trim();
   if (instructionsRootPath && asString(config.instructionsBundleMode, "").trim() === "external") {
     assertVisiblePath("instructionsRootPath", instructionsRootPath, dataMounts, mountRoot);
   }
+  // A create or hire stores the path as sent. A relative one counts from the
+  // configured cwd, as it does in the bundle API. One that leads to nothing the
+  // run may read is skipped with a warning: it was never a request for that file.
+  let instructionsFilePath = asString(config.instructionsFilePath, "").trim();
+  if (instructionsFilePath && !path.posix.isAbsolute(instructionsFilePath)) {
+    const configured = instructionsFilePath;
+    const configuredCwd = asString(config.cwd, "").trim();
+    if (path.posix.isAbsolute(configuredCwd)) instructionsFilePath = path.posix.resolve(configuredCwd, configured);
+    try {
+      assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
+    } catch (err) {
+      instructionsFilePath = "";
+      await onLog("stderr", `[paperclip] Warning: running without instructionsFilePath "${configured}": ${(err as Error).message}\n`);
+    }
+  }
+  const readVisible = (file: string) => readVisibleFile(file, dataMounts);
   let instructionsContent = "";
-  let paperclipSharedDocs: unknown = null;
+  // What names the shared docs: the instructions, or the entry file of a bundle
+  // that is configured by its root only, which is not part of the prompt.
+  let docsSource = { content: "", dir: "" };
   if (instructionsFilePath) {
     assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
     try {
-      instructionsContent = (await readVisibleFile(instructionsFilePath, dataMounts)).trim();
+      instructionsContent = (await readVisible(instructionsFilePath)).trim();
     } catch (err) {
       if (!(err as NodeJS.ErrnoException).code) throw err;
       await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
     }
-    paperclipSharedDocs = await collectSharedDocs({
-      instructions: instructionsContent,
-      instructionsDir: instructionsRootPath || path.dirname(instructionsFilePath),
-      companyDir: path.join(SERVER_DATA_ROOT, "instances", resolvePaperclipInstanceId(), "companies", ctx.agent.companyId),
-      sourceCwd: asString(parseObject(ctx.context.paperclipWorkspace).cwd, "") || SERVER_DATA_ROOT,
-      read: (file) => readVisibleFile(file, dataMounts),
-    });
+    docsSource = {
+      content: instructionsContent,
+      dir: path.posix.isAbsolute(instructionsRootPath) ? instructionsRootPath : path.dirname(instructionsFilePath),
+    };
+  } else if (instructionsRootPath) {
+    const entry = normalizeInstructionsEntryFile(asString(config.instructionsEntryFile, "").trim() || "AGENTS.md");
+    try {
+      assertVisiblePath("instructionsRootPath", instructionsRootPath, dataMounts, mountRoot);
+      docsSource = { content: await readVisible(path.posix.join(instructionsRootPath, entry)), dir: instructionsRootPath };
+    } catch (err) {
+      await onLog("stderr", `[paperclip] Warning: no shared docs, instructions entry not readable: ${(err as Error).message}\n`);
+    }
   }
+  const paperclipSharedDocs = docsSource.content
+    ? await collectSharedDocs({
+        instructions: docsSource.content,
+        instructionsDir: docsSource.dir,
+        companyDir: path.join(SERVER_DATA_ROOT, "instances", resolvePaperclipInstanceId(), "companies", ctx.agent.companyId),
+        sourceCwd: asString(parseObject(ctx.context.paperclipWorkspace).cwd, "") || SERVER_DATA_ROOT,
+        read: readVisible,
+      })
+    : null;
   if (serverHoldsDataVolume) {
     if (selfPod.pvcClaimName) await prepareDataDirs(dataMounts);
   } else {
@@ -1248,6 +1280,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     ...baseArgs,
     ctx: { ...ctx, context: { ...ctx.context, paperclipSharedDocs } },
     instructionsContent: instructionsContent || undefined,
+    instructionsFilePath: instructionsFilePath || undefined,
   };
   let built = buildJobManifest(buildArgs);
   const { jobName, namespace, prompt, codexArgs, promptMetrics } = built;

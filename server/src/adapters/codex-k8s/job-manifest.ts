@@ -35,6 +35,7 @@ import {
 } from "./codex-config.js";
 import { dataRoots, resolveDataMounts, SERVER_DATA_ROOT, type DataMount } from "./data-mounts.js";
 import {
+  buildCompanyDocsShell,
   buildSharedDocOverlayShell,
   buildSharedDocSecretProjection,
   parseSharedDocOverlay,
@@ -344,6 +345,8 @@ export interface JobBuildInput {
   selfPod: SelfPodInfo;
   /** Content of the agent's instructions file (e.g. AGENTS.md), prepended to the prompt. */
   instructionsContent?: string;
+  /** Where that file is, when the configured path is relative. */
+  instructionsFilePath?: string;
   /** Desired skills, linked into CODEX_HOME/skills so Codex discovers them. */
   skills?: Array<{ runtimeName: string; source: string }>;
   /** Paperclip-governed MCP gateways for this run. */
@@ -932,7 +935,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const useResumeDeltaPrompt = isResuming && paperclipWakeHasResumeDeltaContent(context.paperclipWake);
   const renderedPrompt = useResumeDeltaPrompt ? "" : renderTemplate(promptTemplate, templateData);
   const sessionHandoffNote = asString(context.paperclipSessionHandoffMarkdown, "").trim();
-  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
+  const instructionsFilePath = input.instructionsFilePath ?? asString(config.instructionsFilePath, "").trim();
   const instructionsContent = useResumeDeltaPrompt ? "" : input.instructionsContent?.trim() ?? "";
   const instructionsSection = instructionsContent
     ? `${instructionsContent}\n\nThe above agent instructions were loaded from ${instructionsFilePath}. ` +
@@ -1187,12 +1190,6 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     runAsGroup: 1000,
   };
 
-  // Link company docs into the working dir for external instruction bundles (BLO-10315).
-  const sharedDocsBridge =
-    asString(config.instructionsBundleMode, "").trim() === "external" &&
-    asString(config.instructionsRootPath, "").trim()
-      ? `( [ -e docs ] || { __pcd="$(dirname "$(dirname "\${AGENT_HOME:-/nonexistent}")")/docs"; [ -n "$(ls -A "$__pcd" 2>/dev/null)" ] && ln -sfn "$__pcd" docs; } ) 2>/dev/null || true; `
-      : "";
   const isolatedRuntimePrep = isIsolatedRunMode(isolation.mode)
     ? `mkdir -p ${[isolation.homeRoot, isolation.sessionRoot, isolation.cacheRoot, isolation.tmpRoot, isolation.workspaceRoot]
         .filter((p): p is string => Boolean(p))
@@ -1217,35 +1214,14 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
         `fi && cd ${shellQuote(isolation.workspaceRoot!)}`,
       ].join(" ")}; } || { echo "[paperclip] failed to prepare isolated workspace" >&2; exit 1; }; `
     : "";
-  // PEN-3329. The docs an agent's instructions name are not in its workspace. Nothing on
-  // the server writes them there for this adapter, so this adds the declared set in every
-  // mode, after `workspaceSetup` where there is a clone.
+  // PEN-3329. The docs an agent's instructions name are not in its workspace, and nothing
+  // on the server writes them there for this adapter. So the pod adds them in every mode,
+  // after `workspaceSetup` where there is a clone, in two steps whose order matters:
   //
-  // This does NOT replace `sharedDocsBridge` above, and the two are not redundant. That
-  // one symlinks a whole company `docs/` directory in, and does nothing at all when a
-  // `docs/` already exists — which is every project repo that ships its own docs, i.e.
-  // exactly the case where the materialized company docs are missing and the tracked
-  // ones are not. This copies the declared files individually and skips only the
-  // individual paths that are already present, so the two compose: the bridge keeps
-  // covering repos with no `docs/` of their own, this covers the rest.
-  //
-  // THE BRIDGE MUST RUN FIRST, and `baseMainCommand` orders it that way. Both halves of
-  // that sentence are load-bearing and the opposite order silently loses documents:
-  //
-  //   * Bridge first, overlay second — on a repo with no `docs/`, the bridge links the
-  //     whole company directory in and the overlay then finds every declared path already
-  //     present and copies nothing. The bridge's coverage is strictly wider, because it
-  //     serves docs referenced only from inside another doc, which never appear in the
-  //     declared set.
-  //   * Overlay first, bridge second — the overlay's `mkdir -p "$(dirname …)"` creates a
-  //     real `docs/`, and the bridge's own guard is `[ -e docs ] || ln -sfn …`, so the
-  //     bridge then never fires. The repo ends up with only the declared subset, and the
-  //     transitively-referenced company docs are gone with nothing logged. That was the
-  //     shape this PR shipped at `3d01f3e3` and Ally caught it on review.
-  //
-  // The overlay refuses to write through a symlinked ancestor (see `shared-doc-overlay.ts`),
-  // which is what keeps bridge-first safe: a declared doc that is absent even from the
-  // company directory is reported, not `cp`-ed through the link into shared storage.
+  //   1. The declared docs, from the Job's Secret. They come from the bundle first, so
+  //      they must not be hidden by a company doc of the same name.
+  //   2. For an external bundle (BLO-10315), the company's other docs, which are
+  //      referenced only from inside a doc and so are never declared.
   const sharedDocOverlay = parseSharedDocOverlay(context.paperclipSharedDocs);
   // The bodies travel with the Job, so delivery does not depend on what the pod mounts.
   const sharedDocProjection = sharedDocOverlay ? buildSharedDocSecretProjection(sharedDocOverlay) : null;
@@ -1267,11 +1243,18 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
       readOnly: true,
     });
   }
+  const companyDocsDir = path.posix.join(workspaceMountPath, "instances", instanceId, "companies", companyId, "docs");
+  const companyDocs =
+    asString(config.instructionsBundleMode, "").trim() === "external" &&
+    asString(config.instructionsRootPath, "").trim()
+      ? buildCompanyDocsShell({ companyDocsDir, declared: sharedDocOverlay?.paths ?? [], quote: shellQuote })
+      : null;
   const sharedDocOverlaySetup = sharedDocOverlay
     ? `${buildSharedDocOverlayShell({
         overlay: sharedDocOverlay,
         workspaceRoot: clonesWorkspace ? isolation.workspaceRoot! : workingDir,
         quote: shellQuote,
+        companyDocsDir,
         ...(sharedDocProjection ? { sourceDir: SHARED_DOC_SECRET_MOUNT_PATH } : {}),
       })}; `
     : "";
@@ -1298,7 +1281,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // is no unredacted copy of the transcript left on shared storage.
   // The env-dump guard is a node hook and Codex runs the command anyway if the
   // hook cannot start, so refuse to launch without its interpreter.
-  const baseMainCommand = `set -o pipefail; [ -x ${CODEX_HOOK_NODE} ] || { echo "[paperclip] ${CODEX_HOOK_NODE} missing; refusing to run without the env guard" >&2; exit 1; }; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${enterWorkspace}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${codexHomeSetup}cat /tmp/prompt/prompt.txt | ${codexCommand}`;
+  const baseMainCommand = `set -o pipefail; [ -x ${CODEX_HOOK_NODE} ] || { echo "[paperclip] ${CODEX_HOOK_NODE} missing; refusing to run without the env guard" >&2; exit 1; }; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${enterWorkspace}${workspaceSetup}${companyDocs ? `${companyDocs.check}; ` : ""}${sharedDocOverlaySetup}${companyDocs ? `${companyDocs.add}; ` : ""}${codexHomeSetup}cat /tmp/prompt/prompt.txt | ${codexCommand}`;
 
   // Redirect Chrome's BrowserMetrics spool off the shared CephFS HOME to the
   // main container's per-pod runtime-cache emptyDir. The
