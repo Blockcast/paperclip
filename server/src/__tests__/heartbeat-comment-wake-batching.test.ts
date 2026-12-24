@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { and, asc, eq } from "drizzle-orm";
 import { WebSocketServer } from "ws";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents,
   agentWakeupRequests,
@@ -1928,7 +1928,10 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
-  it("keeps the mention on a queued follow-up behind a run this instance does not own (BLO-65422)", async () => {
+  it.each([
+    ["behind a run this instance does not own", "openclaw_gateway", false],
+    ["when the capacity gate denies the incoming wake", "claude_local", true],
+  ])("keeps the mention on a queued follow-up %s (BLO-65422)", async (_case, adapterType, denied) => {
     const companyId = randomUUID();
     const assigneeAgentId = randomUUID();
     const mentionedAgentId = randomUUID();
@@ -1951,7 +1954,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         name: index === 0 ? "Assignee Agent" : "Mentioned Agent",
         role: "engineer",
         status: "idle",
-        adapterType: "openclaw_gateway",
+        adapterType,
         adapterConfig: {},
         runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } },
         permissions: {},
@@ -1985,7 +1988,18 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       },
     ]);
 
-    await heartbeatService(db).wakeup(mentionedAgentId, {
+    const checkAdapter = vi.fn(async () => ({
+      allow: false as const,
+      provider: "anthropic" as const,
+      reason: "penstock.model_capacity_unavailable" as const,
+      model: "claude-test",
+      probePath: "capacity" as const,
+      resumeAt: null,
+      retryAfterSeconds: null,
+    }));
+    const options = denied ? { penstockAvailabilityGate: { checkAdapter, _resetForTesting() {} } } : {};
+
+    await heartbeatService(db, options).wakeup(mentionedAgentId, {
       source: "automation",
       triggerDetail: "system",
       reason: "approval_approved",
@@ -1995,6 +2009,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       requestedByActorId: "user-1",
     });
 
+    expect(checkAdapter.mock.calls.length > 0).toBe(denied);
     const queued = await db
       .select()
       .from(heartbeatRuns)
