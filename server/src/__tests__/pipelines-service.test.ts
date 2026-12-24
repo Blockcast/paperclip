@@ -2245,9 +2245,11 @@ describeEmbeddedPostgres("pipelineService", () => {
   });
 
   // "nested": the last open descendant sits under a child whose own auto-advance completes the retried case.
+  // "chained": that child gets there through a second, stage-entry auto-advance.
   it.each([
     { shape: "direct", childGate: undefined },
     { shape: "nested", childGate: "done" },
+    { shape: "chained", childGate: "verify" },
   ])("does not auto-advance the retried case when retiring $shape descendants completes its rollup", async ({ childGate }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
@@ -2266,6 +2268,7 @@ describeEmbeddedPostgres("pipelineService", () => {
         },
         { key: "review", name: "Review", kind: "working" },
         { key: "waiting", name: "Waiting", kind: "working", config: childGate ? { autoAdvanceOnChildrenTerminal: childGate } : {} },
+        { key: "verify", name: "Verify", kind: "working", config: { autoAdvanceOnChildrenTerminal: "done" } },
         { key: "done", name: "Done", kind: "done" },
         { key: "cancelled", name: "Cancelled", kind: "cancelled" },
       ],

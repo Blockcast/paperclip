@@ -42,9 +42,11 @@ describeDb("POST /api/auth/linear/webhook issue removal", () => {
   const earlier = new Date("2026-01-01T00:00:00.000Z");
 
   it.each([
-    { before: "todo", cancelledBefore: null },
-    { before: "cancelled", cancelledBefore: earlier },
-  ])("sets cancelledAt on a $before issue, keeping an earlier cancel time", async ({ before, cancelledBefore }) => {
+    { before: "todo", cancelledBefore: null, keeps: false },
+    { before: "cancelled", cancelledBefore: earlier, keeps: true },
+    // Reopened from Linear: that update leaves the old cancel time behind.
+    { before: "todo", cancelledBefore: earlier, keeps: false },
+  ])("sets cancelledAt on a $before issue (keeps its own: $keeps)", async ({ before, cancelledBefore, keeps }) => {
     const id = randomUUID();
     const linearId = randomUUID();
     await db.insert(issues).values({ id, companyId, title: "linked", status: before, cancelledAt: cancelledBefore });
@@ -64,7 +66,7 @@ describeDb("POST /api/auth/linear/webhook issue removal", () => {
     expect(res.status).toBe(200);
     const [issue] = await db.select().from(issues).where(eq(issues.id, id));
     expect(issue!.status).toBe("cancelled");
-    if (cancelledBefore) expect(issue!.cancelledAt).toEqual(cancelledBefore);
+    if (keeps) expect(issue!.cancelledAt).toEqual(cancelledBefore);
     else expect(issue!.cancelledAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
   });
 });
