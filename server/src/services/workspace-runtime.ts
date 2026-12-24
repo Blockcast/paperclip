@@ -1688,13 +1688,26 @@ const GIT_IN_PROGRESS_OPERATION_LABELS: Record<GitWorktreeInProgressOperation, s
 
 // `--quit` clears the interrupted operation's state directory without touching
 // the working tree or moving HEAD, unlike `--abort` which resets both.
-const GIT_IN_PROGRESS_OPERATION_QUIT_ARGS: Record<GitWorktreeInProgressOperation, string[]> = {
+const GIT_IN_PROGRESS_OPERATION_QUIT_ARGS: Record<Exclude<GitWorktreeInProgressOperation, "bisect">, string[]> = {
   rebase: ["rebase", "--quit"],
   merge: ["merge", "--quit"],
   cherry_pick: ["cherry-pick", "--quit"],
   revert: ["revert", "--quit"],
-  bisect: ["bisect", "reset", "HEAD"],
 };
+
+/** What git removes when a bisect ends. `BISECT_START` comes last there too. */
+const GIT_BISECT_STATE_FILES = [
+  "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK", "BISECT_LOG", "BISECT_RUN", "BISECT_TERMS",
+  "BISECT_NAMES", "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_START",
+];
+
+/** `git bisect reset` always runs the repository's hooks, which the server does not use, so end it here. */
+async function clearGitBisectState(worktreePath: string, deleteRef: (ref: string) => Promise<unknown>) {
+  const refs = await runGit(["for-each-ref", "--format=%(refname)", "refs/bisect/"], worktreePath);
+  for (const ref of refs.split("\n").filter(Boolean)) await deleteRef(ref);
+  const paths = await runGit(["rev-parse", ...GIT_BISECT_STATE_FILES.flatMap((file) => ["--git-path", file])], worktreePath);
+  for (const file of paths.split("\n")) await fs.rm(path.resolve(worktreePath, file), { force: true });
+}
 
 async function detectGitWorktreeInProgressOperation(
   worktreePath: string,
@@ -3064,8 +3077,7 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
     const lingeringOperation = await detectGitWorktreeInProgressOperation(input.worktreePath);
     if (lingeringOperation) {
       const operationLabel = GIT_IN_PROGRESS_OPERATION_LABELS[lingeringOperation];
-      const quitArgs = GIT_IN_PROGRESS_OPERATION_QUIT_ARGS[lingeringOperation];
-      await recordGitOperation(input.recorder, {
+      const runQuit = (quitArgs: string[]) => recordGitOperation(input.recorder, {
         phase: input.phase ?? "worktree_prepare",
         args: quitArgs,
         cwd: input.worktreePath,
@@ -3076,6 +3088,11 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
         successMessage: `Cleared interrupted git ${operationLabel} state after dirty workspace rescue ${rescueBranch}\n`,
         failureLabel: `git ${quitArgs.join(" ")}`,
       });
+      if (lingeringOperation === "bisect") {
+        await clearGitBisectState(input.worktreePath, (ref) => runQuit(["update-ref", "--no-deref", "-d", ref]));
+      } else {
+        await runQuit(GIT_IN_PROGRESS_OPERATION_QUIT_ARGS[lingeringOperation]);
+      }
       const stillInProgress = await detectGitWorktreeInProgressOperation(input.worktreePath);
       if (stillInProgress) {
         input.evidence.safeRepair.succeeded = false;

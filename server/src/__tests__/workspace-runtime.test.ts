@@ -10060,6 +10060,41 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     expect(comments[0]?.body).toContain("Interrupted operation: `git rebase`");
   }, 20_000);
 
+  it("clears an interrupted bisect without running the repository's hooks", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-457-recorded", "PAP-457-live"];
+    const repoRoot = await createTempRepo("master");
+    const worktreePath = path.join(repoRoot, ".paperclip", "worktrees", expectedBranch);
+    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+    await runGit(repoRoot, ["branch", expectedBranch]);
+    await runGit(repoRoot, ["worktree", "add", "-b", actualBranch, worktreePath]);
+    await runGit(worktreePath, ["commit", "--allow-empty", "-m", "live"]);
+    await runGit(worktreePath, ["bisect", "start"]);
+    await runGit(worktreePath, ["bisect", "bad"]);
+    await runGit(repoRoot, ["branch", "bystander"]);
+    await runGit(worktreePath, ["symbolic-ref", "refs/bisect/skip-link", "refs/heads/bystander"]);
+    await fs.writeFile(path.join(worktreePath, "README.md"), "dirty\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-457", claimant: "none",
+    });
+    const ran = path.join(repoRoot, "..", `${path.basename(repoRoot)}-hook-ran`);
+    await fs.writeFile(path.join(repoRoot, ".git/hooks/reference-transaction"), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+
+    const { recorder } = createWorkspaceOperationRecorderDouble();
+    try {
+      const restored = await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids, recorder });
+      expect(restored?.warnings.join()).toContain("An interrupted git bisect was also cleared");
+      expect(existsSync(ran)).toBe(false);
+    } finally {
+      await fs.rm(ran, { force: true });
+      await fs.rm(path.join(repoRoot, ".git/hooks/reference-transaction"), { force: true });
+    }
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(expectedBranch);
+    await expect(readGit(worktreePath, ["for-each-ref", "refs/bisect"])).resolves.toBe("");
+    await expect(readGit(repoRoot, ["branch", "--list", "bystander"])).resolves.toContain("bystander");
+    const gitDir = await readGit(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    expect((await fs.readdir(gitDir)).filter((name) => name.startsWith("BISECT"))).toEqual([]);
+  }, 60_000);
+
   it("refuses dirty quarantine repair when the live branch has an active claimant", async () => {
     const expectedBranch = "PAP-456-recorded";
     const actualBranch = "PAP-456-live";
