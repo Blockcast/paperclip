@@ -316,6 +316,43 @@ describe("paperclip-plugin-linear", () => {
       })).toBe("app");
     });
 
+    async function connectWithTeamId(teamId: string) {
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockResolvedValueOnce([
+        { id: "team-1", key: "LUC", name: "Lucitra" },
+        { id: "team-2", key: "OPS", name: "Operations" },
+      ]);
+      harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456", teamId });
+      // A binding left by an earlier connect.
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, "team-old");
+      const redirectUri = "http://localhost:3000/callback";
+      const start = await harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, {
+        companyId: "comp-1",
+        redirectUri,
+      });
+      return harness.performAction<{ connected: boolean; teamId?: string }>(ACTION_KEYS.oauthCallback, {
+        code: "auth-code-xyz",
+        state: start.state,
+        redirectUri,
+      });
+    }
+
+    it("binds the configured team, not the first one listed", async () => {
+      const result = await connectWithTeamId("team-2");
+
+      expect(result.teamId).toBe("team-2");
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBe("team-2");
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey })).toBe("OPS");
+    });
+
+    it("binds no team when the configured one is not listed", async () => {
+      const result = await connectWithTeamId("team-missing");
+
+      expect(result.connected).toBe(true);
+      expect(result.teamId).toBeUndefined();
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBeUndefined();
+    });
+
     it("registers the Linear webhook with the configured signing secret", async () => {
       const { registerWebhook } = await import("../src/linear.js");
       harness.setConfig({
