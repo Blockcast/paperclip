@@ -842,7 +842,7 @@ Four things a reader should not infer from that paragraph:
    git directory the broker owns (`github-publish-broker-repo.ts`); git itself
    does not open the checkout's config or other text files. This replaced
    pinning keys on top of the checkout's config, which did not hold
-   (BLO-64918). Beyond that: pushes only, `GIT_ALLOW_PROTOCOL=https`, no caller
+   (BLO-64918). Beyond that: git pushes only, `GIT_ALLOW_PROTOCOL=https`, no caller
    config and no global option other than `-C`/`--no-pager`, `gh
    auth`/`alias`/`extension` refused, a broker-private ephemeral
    `GH_CONFIG_DIR`, `--hostname` refused, every file-path argument confined to
@@ -855,6 +855,13 @@ Four things a reader should not infer from that paragraph:
    `GIT_CONFIG_GLOBAL=/dev/null`, so no global git config applies. This is strictly better than §7.1, where
    the agent simply holds the token, and strictly weaker than "the broker
    cannot be made to run attacker-chosen code". Review it on the same date.
+
+   **Reads (BLO-65807).** The broker also listens on a loopback port that forwards
+   `git-upload-pack`, and only that, to github.com with the token added
+   (`github-publish-broker-fetch.ts`), so the agent's own `git clone` and `git fetch`
+   work on private repositories. The broker runs no git and opens no checkout file
+   for it. This gives the agent no read it lacked: brokered `gh api` already reads
+   the same repositories.
 
    Three things in that list are only true because of a container boundary, and
    each was wrong in the first implementation before review (#3080) caught it.

@@ -14,6 +14,7 @@
 
 import { createPublishBrokerServer } from "./github-publish-broker.js";
 import { BROKER_SOCKET_ENV } from "./github-publish-broker-client.js";
+import { BROKER_FETCH_PORT_ENV, startBrokerFetchProxy } from "./github-publish-broker-fetch.js";
 
 /** Where the Job manifest mounts the shared socket directory. */
 export const DEFAULT_BROKER_SOCKET_PATH = "/var/run/paperclip-github-broker/broker.sock";
@@ -34,6 +35,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
         "root to confine requests to",
     );
   }
+
+  const fetchPort = env[BROKER_FETCH_PORT_ENV];
+  if (fetchPort) await startBrokerFetchProxy({ port: Number(fetchPort), tokenFile: env.PAPERCLIP_GITHUB_TOKEN_FILE });
 
   const server = await createPublishBrokerServer({ socketPath, workspaceRoot, env });
   process.stderr.write(

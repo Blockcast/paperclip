@@ -183,6 +183,31 @@ describe("GitHub publish broker boundary (PEN-4933 / PEN-3183 D1)", () => {
     });
   });
 
+  it("points the agent's git at the broker's fetch door, on the port the broker listens on", () => {
+    const { job, envSecret } = buildJobManifest({ ctx: makeCtx({ enableGitHubPublishBroker: true }), selfPod: baseSelfPod });
+    const spec = job.spec!.template!.spec!;
+    const port = brokerContainer(spec)?.env?.find((e) => e.name === "PAPERCLIP_GITHUB_BROKER_FETCH_PORT")?.value;
+    expect(port).toMatch(/^\d+$/);
+    // What the agent container resolves to, whether an entry is a literal or comes from the env Secret.
+    const agent = Object.fromEntries(
+      (agentContainer(spec).env ?? [])
+        .filter((e) => e.name.startsWith("GIT_CONFIG_"))
+        .map((e) => [e.name, e.value ?? envSecret?.data[e.valueFrom!.secretKeyRef!.key]]),
+    );
+    expect(agent).toEqual({
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: `url.http://127.0.0.1:${port}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/",
+      GIT_CONFIG_KEY_1: "url.https://github.com/.pushInsteadOf",
+      GIT_CONFIG_VALUE_1: "https://github.com/",
+    });
+    expect(agentContainer(render(false)).env?.some((e) => e.name === "GIT_CONFIG_COUNT")).toBe(false);
+  });
+
+  it("refuses to overwrite a git config the agent container was already given", () => {
+    expect(() => render(true, { env: { GIT_CONFIG_COUNT: "1" } })).toThrow(/GIT_CONFIG_COUNT/);
+  });
+
   it("shares /tmp with the broker, ahead of the nested prompt mount", () => {
     const spec = render(true);
     const mounts = agentContainer(spec).volumeMounts ?? [];
