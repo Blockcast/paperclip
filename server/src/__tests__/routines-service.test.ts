@@ -4520,6 +4520,24 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({ fire: false });
   });
 
+  it("reads a saved evaluation whose ids are not a list", async () => {
+    const { companyId, routine, svc } = await seedFixture();
+    const at = new Date(Date.now() - 60_000);
+    await db.insert(routineRuns).values({
+      companyId,
+      routineId: routine.id,
+      source: "schedule",
+      status: "completed",
+      triggeredAt: at,
+      createdAt: at,
+      triggerPayload: { __paperclipActivityGateEvaluation: { at: at.toISOString(), settling: 1 } },
+    });
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGatePolicy: "require_external_activity" }, new Date()),
+    ).resolves.toMatchObject({ fire: false, windowStart: at });
+  });
+
   it("counts activity from the minute before a tick on that tick, once", async () => {
     const { companyId, routine, svc } = await seedFixture();
     await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
