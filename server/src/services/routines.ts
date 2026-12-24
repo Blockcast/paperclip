@@ -1576,13 +1576,8 @@ export function routineService(
         gt(activityLog.createdAt, after),
         lte(activityLog.createdAt, upTo),
         sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
-        sql`not (
-          ${activityLog.actorId} = 'routine-scheduler'
-          and (
-            (${activityLog.details} ->> 'routineId') = ${routine.id}
-            or (${activityLog.entityType} = 'routine' and ${activityLog.entityId} = ${routine.id})
-          )
-        )`,
+        // Any routine's bookkeeping: otherwise two quiet gates keep waking each other.
+        ne(activityLog.actorId, "routine-scheduler"),
         sql`not exists (
           select 1
           from ${heartbeatRuns} own_run
