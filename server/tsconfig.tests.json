@@ -71,6 +71,7 @@
     "src/__tests__/issue-adoption-execution-agent-name-key.test.ts",
     "src/__tests__/issue-approval-link-coverage-sql.test.ts",
     "src/__tests__/issue-approvals-link-coverage-read-boundary.test.ts",
+    "src/__tests__/issue-cancelled-at-linear-delete-webhook.test.ts",
     "src/__tests__/issue-comment-effect-outbox-routes.test.ts",
     "src/__tests__/issue-comment-mention-fallback-routes.test.ts",
     "src/__tests__/issue-comment-unkeyed-outbox-routes.test.ts",

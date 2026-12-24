@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { restoreWithheldPipelineStageConfig } from "../redaction.js";
 import type { Db, DbTransaction } from "@paperclipai/db";
@@ -88,8 +88,9 @@ export function pipelineStageExitAutomationCancellationNotice(input: {
   caseTitle: string;
   caseKey: string;
   stageName: string;
+  retried?: boolean;
 }) {
-  return `Pipeline item "${input.caseTitle}" (${input.caseKey}) left stage "${input.stageName}". This stage-entry automation issue was cancelled because its work is no longer current.`;
+  return `Pipeline item "${input.caseTitle}" (${input.caseKey}) ${input.retried ? "retried" : "left"} stage "${input.stageName}". This stage-entry automation issue was cancelled because its work is no longer current.`;
 }
 
 function legacyPipelineAutomationTitle(stageName: string) {
@@ -3045,6 +3046,8 @@ export function pipelineService(
       caseKey: string;
       stageName: string;
       runningRunIdsToCancel?: Set<string>;
+      /** Set when the current stage is retried in place rather than exited. */
+      retriedByAttemptId?: string;
     },
   ) {
     const candidate = await tx
@@ -3091,7 +3094,12 @@ export function pipelineService(
     const now = nowDate();
     const [retiredLink] = await tx
       .update(pipelineCaseIssueLinks)
-      .set({ retiredAt: now, retiredReason: "stage_exited", updatedAt: now })
+      .set({
+        retiredAt: now,
+        retiredByAttemptId: input.retriedByAttemptId,
+        retiredReason: input.retriedByAttemptId ? "automation_retry" : "stage_exited",
+        updatedAt: now,
+      })
       .where(and(
         eq(pipelineCaseIssueLinks.id, input.linkId),
         isNull(pipelineCaseIssueLinks.retiredAt),
@@ -3248,7 +3256,7 @@ export function pipelineService(
       companyId: input.companyId,
       issueId: cancelledIssue.id,
       authorType: "system",
-      body: pipelineStageExitAutomationCancellationNotice(input),
+      body: pipelineStageExitAutomationCancellationNotice({ ...input, retried: Boolean(input.retriedByAttemptId) }),
     });
     await finalizeSummarySlotsForTerminalIssue(tx, {
       ...cancelledIssue,
@@ -3942,6 +3950,7 @@ export function pipelineService(
       autoAdvanceVisitedStageIds?: Set<string>;
       skipChildrenTerminalGate?: boolean;
       runningRunIdsToCancel?: Set<string>;
+      holdCaseId?: string;
     },
   ) {
     if (input.transitionClass === "auto" && input.actor.type !== "system") {
@@ -4086,6 +4095,7 @@ export function pipelineService(
     if (!wasTerminal && isTerminal) {
       await handleChildrenTerminal(tx, input.companyId, current.parentCaseId, input.automationLedgers, {
         runningRunIdsToCancel: input.runningRunIdsToCancel,
+        holdCaseId: input.holdCaseId,
       });
     }
     if (!isTerminal) {
@@ -4152,10 +4162,15 @@ export function pipelineService(
     companyId: string,
     parentCaseId: string | null | undefined,
     automationLedgers?: Array<typeof pipelineAutomationExecutions.$inferSelect>,
-    options: { allowExplicitZeroChildrenPass?: boolean; runningRunIdsToCancel?: Set<string> } = {},
+    options: {
+      allowExplicitZeroChildrenPass?: boolean;
+      runningRunIdsToCancel?: Set<string>;
+      holdCaseId?: string;
+    } = {},
   ) {
     const ancestors = await getAncestorCases(tx, companyId, parentCaseId);
     for (const ancestor of ancestors) {
+      if (ancestor.case.id === options.holdCaseId) continue;
       const rollup = await computeCaseRollup(tx, companyId, ancestor.case.id);
       const gate = childrenGateConfig(stageConfig(ancestor.stage), {
         explicitZeroChildrenPass: options.allowExplicitZeroChildrenPass,
@@ -4199,6 +4214,7 @@ export function pipelineService(
           reason: "children_terminal",
           automationLedgers,
           runningRunIdsToCancel: options.runningRunIdsToCancel,
+          holdCaseId: options.holdCaseId,
         });
       } catch (error) {
         // Best-effort: an unsatisfied gate (drift, approval, blocker) on the
@@ -5462,13 +5478,12 @@ export function pipelineService(
             parentCaseId,
             terminalChildDelta,
           });
+          // The retry re-runs this case's work, so retiring its children must not advance it.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, undefined, {
             runningRunIdsToCancel,
+            holdCaseId: input.caseId,
           });
         }
-        const issueIdsToCancel = input.cleanup.cancelLinkedAutomationIssues
-          ? effects.linkedAutomationIssueIds
-          : [];
         const exitsCurrentStage = input.scope === "previous_stage" && detail.case.stageId !== plan.targetStageRow.id;
         const cancelledIssueIds: string[] = [];
         if (exitsCurrentStage) {
@@ -5484,11 +5499,9 @@ export function pipelineService(
           });
           cancelledIssueIds.push(...exitedIssueIds);
         }
-        // Generic retry cleanup predates coalesced stage automation. On a
-        // previous-stage retry it would cancel every linked issue, including a
-        // still-owned issue from another case. Retire only this prior attempt
-        // through the same locked last-owner path instead.
-        if (exitsCurrentStage && input.cleanup.cancelLinkedAutomationIssues && plan.previousAttemptId) {
+        // Only this case's links are retired, so an automation issue coalesced
+        // with another case stays open until its last owner lets go.
+        if (input.cleanup.cancelLinkedAutomationIssues && plan.previousAttemptId) {
           const previousAttemptLinks = await tx
             .select({ linkId: pipelineCaseIssueLinks.id })
             .from(pipelineCaseIssueLinks)
@@ -5507,47 +5520,10 @@ export function pipelineService(
               caseKey: detail.case.caseKey,
               stageName: plan.targetStageRow.name,
               runningRunIdsToCancel,
+              retriedByAttemptId: exitsCurrentStage ? undefined : ledger.id,
             });
             if (cancelledIssueId) cancelledIssueIds.push(cancelledIssueId);
           }
-        }
-        if (!exitsCurrentStage && issueIdsToCancel.length > 0) {
-          const cancelledIssues = await tx
-            .update(issues)
-            .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
-            .where(and(
-              eq(issues.companyId, input.companyId),
-              inArray(issues.id, issueIdsToCancel),
-              // An already-cancelled issue keeps its own close time.
-              notInArray(issues.status, ["done", "cancelled"]),
-            ))
-            .returning({
-              id: issues.id,
-              companyId: issues.companyId,
-              identifier: issues.identifier,
-              title: issues.title,
-              status: issues.status,
-            });
-          for (const issue of cancelledIssues) {
-            cancelledIssueIds.push(issue.id);
-            await finalizeSummarySlotsForTerminalIssue(tx, {
-              ...issue,
-              status: "cancelled",
-            });
-          }
-          await tx
-            .update(pipelineCaseIssueLinks)
-            .set({
-              retiredAt: now,
-              retiredByAttemptId: ledger.id,
-              retiredReason: "automation_retry",
-              updatedAt: now,
-            })
-            .where(and(
-              eq(pipelineCaseIssueLinks.companyId, input.companyId),
-              inArray(pipelineCaseIssueLinks.issueId, issueIdsToCancel),
-              isNull(pipelineCaseIssueLinks.retiredAt),
-            ));
         }
         await writeCaseEvent(tx, {
           companyId: input.companyId,
