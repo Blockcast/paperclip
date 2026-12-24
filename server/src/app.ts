@@ -59,7 +59,7 @@ import {
 import { llmRoutes } from "./routes/llms.js";
 import { agentImageBumpRoutes } from "./routes/agent-image-bump.js";
 import { authRoutes } from "./routes/auth.js";
-import { linearAuthRoutes } from "./routes/linear-auth.js";
+import { linearAuthRoutes, linearOAuthPopupPage } from "./routes/linear-auth.js";
 import { githubWebhookRoutes } from "./routes/github-webhook.js";
 import { assetRoutes } from "./routes/assets.js";
 import { accessRoutes } from "./routes/access.js";
@@ -513,21 +513,7 @@ export async function createApp(
   // back to the opener window via postMessage. The plugin settings UI listens
   // for this message and exchanges the code for a token via the plugin action.
   app.get("/api/auth/linear/callback", (req, res) => {
-    const code = req.query.code as string | undefined;
-    const state = req.query.state as string | undefined;
-    const error = req.query.error as string | undefined;
-    res.status(200).set("Content-Type", "text/html").send(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Linear OAuth</title>
-<style>body{background:#0a0a0a;color:#a1a1aa;font-family:ui-monospace,monospace;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.card{text-align:center;padding:2rem}.icon{font-size:48px;margin-bottom:1rem}h1{font-size:14px;font-weight:500;margin:0 0 .5rem}p{font-size:12px;color:#52525b;margin:0}</style></head>
-<body><div class="card">
-<div class="icon">${error ? "&#10007;" : "&#10003;"}</div>
-<h1>${error ? "OAuth Error: " + error : "Connecting to Linear..."}</h1>
-<p>${error ? "Please try again." : "This window will close automatically."}</p>
-</div>
-<script>
-if(window.opener){window.opener.postMessage({type:"linear-oauth-callback",code:${JSON.stringify(code ?? null)},state:${JSON.stringify(state ?? null)},error:${JSON.stringify(error ?? null)}},"*")}
-${error ? "" : "setTimeout(function(){window.close()},2000)"}
-</script></body></html>`);
+    res.status(200).set("Content-Type", "text/html").send(linearOAuthPopupPage(req.query));
   });
 
   // The /api/auth/{*authPath} catch-all that routes everything else to

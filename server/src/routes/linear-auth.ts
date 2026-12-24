@@ -2183,6 +2183,33 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   return router;
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+// A raw "<" inside an inline script can end the script element.
+function scriptLiteral(value: string | null): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+export function linearOAuthPopupPage(query: Record<string, unknown>): string {
+  const [code, state, error] = [query.code, query.state, query.error].map((v) =>
+    v === undefined ? null : String(v),
+  );
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Linear OAuth</title>
+<style>body{background:#0a0a0a;color:#a1a1aa;font-family:ui-monospace,monospace;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.card{text-align:center;padding:2rem}.icon{font-size:48px;margin-bottom:1rem}h1{font-size:14px;font-weight:500;margin:0 0 .5rem}p{font-size:12px;color:#52525b;margin:0}</style></head>
+<body><div class="card">
+<div class="icon">${error ? "&#10007;" : "&#10003;"}</div>
+<h1>${error ? "OAuth Error: " + escapeHtml(error) : "Connecting to Linear..."}</h1>
+<p>${error ? "Please try again." : "This window will close automatically."}</p>
+</div>
+<script>
+if(window.opener){window.opener.postMessage({type:"linear-oauth-callback",code:${scriptLiteral(code)},state:${scriptLiteral(state)},error:${scriptLiteral(error)}},"*")}
+${error ? "" : "setTimeout(function(){window.close()},2000)"}
+</script></body></html>`;
+}
+
 function callbackPage(status: "success" | "error", message: string): string {
   const color = status === "success" ? "#22c55e" : "#ef4444";
   const icon = status === "success" ? "&#10003;" : "&#10007;";
@@ -2197,7 +2224,7 @@ function callbackPage(status: "success" | "error", message: string): string {
 </style></head>
 <body><div class="card">
   <div class="icon">${icon}</div>
-  <h1>${message}</h1>
+  <h1>${escapeHtml(message)}</h1>
   <p>${status === "success" ? "Return to Paperclip to continue." : "Please try again."}</p>
 </div>
 <script>if("${status}"==="success")setTimeout(()=>window.close(),2000)</script>
