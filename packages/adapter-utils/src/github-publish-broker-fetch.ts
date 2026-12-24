@@ -52,6 +52,10 @@ export function startBrokerFetchProxy(options: {
     if (!isTrustedLoopbackClient(req) || !match || req.method !== (match[1] ? "GET" : "POST")) {
       return refuse(res, 403, "only git fetch from a local client is served here");
     }
+    // Node writes a GET body upstream unframed, which reads as a second request under our token.
+    if (match[1] && (req.headers["content-length"] ?? req.headers["transfer-encoding"]) !== undefined) {
+      return refuse(res, 403, "a fetch advertisement request carries no body");
+    }
     const token = readRotatingToken(tokenFile);
     if (!token.ok) return refuse(res, 503, token.reason);
     if (match[1]) log(req.url!);
@@ -59,7 +63,8 @@ export function startBrokerFetchProxy(options: {
     const authorization = `Basic ${Buffer.from(`x-access-token:${token.token}`).toString("base64")}`;
     const upstream = send(
       new URL(req.url!, origin),
-      { method: req.method, headers: { ...pick(req.headers, REQUEST_HEADERS), authorization } },
+      // No pooling: nothing one request leaves on a socket can reach the next.
+      { agent: false, method: req.method, headers: { ...pick(req.headers, REQUEST_HEADERS), authorization } },
       (answer) => {
         res.writeHead(answer.statusCode ?? 502, pick(answer.headers, RESPONSE_HEADERS));
         answer.on("error", () => res.destroy());
