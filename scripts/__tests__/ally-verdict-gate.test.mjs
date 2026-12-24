@@ -1326,6 +1326,9 @@ test("attestationLagFindings: only an empty read past check retention is expired
   // Anything still readable is evidence, so the head keeps alarming.
   assert.equal(finding(week, { runs: [attRun(1, "NEUTRAL", "2026-10-01T00:00:00Z")] }).expired, false);
   assert.equal(finding(week, { locks: [{ databaseId: 1, conclusion: "FAILURE" }] }).expired, false);
+  const findingsRun = attRun(1, "NEUTRAL", "2026-10-01T00:00:00Z", "gate/ally-comment-findings");
+  assert.equal(finding(week, { runs: [findingsRun] }).expired, false);
+  assert.equal(finding(week, { locks: [{ databaseId: 1, conclusion: null }] }).expired, false);
   // Expired heads are the oldest, but must not crowd live strands out of the report.
   const aged = (number, ageSeconds) =>
     ({ number, head: lagHead.stranded, reviews: [allyReview(lagHead.stranded, new Date(LAG_NOW - ageSeconds * 1000).toISOString())] });
@@ -1414,18 +1417,25 @@ test("attestation-lag mode: a `do-not-merge` head is reported but does not fail 
 });
 
 test("attestation-lag mode: a head older than check retention is reported but does not fail the run", async () => {
-  const result = await scriptAgainst(
-    "attestation-lag",
-    [["POST", /^\/graphql$/, () => [200, { data: { repository: lagNode([{
-      head: lagHead.stranded,
-      reviews: [allyReview(lagHead.stranded, new Date(Date.now() - 8 * 24 * 3600_000).toISOString())],
-    }]) } }]]],
-    {},
-  );
+  const expiredRun = (labels) =>
+    scriptAgainst(
+      "attestation-lag",
+      [["POST", /^\/graphql$/, () => [200, { data: { repository: lagNode([{
+        head: lagHead.stranded,
+        reviews: [allyReview(lagHead.stranded, new Date(Date.now() - 8 * 24 * 3600_000).toISOString())],
+        labels: { nodes: labels.map((name) => ({ name })) },
+      }]) } }]]],
+      {},
+    );
+  const held = await expiredRun(["do-not-merge"]);
+  assert.match(held.stdout, /::notice title=ally attestation lag::PR #3307.*Held by `do-not-merge`/);
+  assert.doesNotMatch(held.stdout, /push a new head/);
+  const result = await expiredRun([]);
   assert.equal(result.status, 0, result.stdout);
   assert.match(result.stdout, /::notice title=ally attestation lag::PR #3307.*past GitHub's check retention/);
   assert.match(result.stdout, /Older than check retention, so not alarming: #3307/);
   assert.doesNotMatch(result.stdout, /never published/);
+  assert.doesNotMatch(result.stdout, /do-not-merge/);
 });
 
 test("the attestation-lag warning names a remedy the PR's own author can take", () => {
