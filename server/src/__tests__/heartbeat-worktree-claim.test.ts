@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,9 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   agents,
   agentTaskSessions,
+  branchRunClaims,
   companies,
   createDb,
   executionWorkspaces,
+  externalRuntimeReservations,
   heartbeatRuns,
   issues,
   projects,
@@ -23,9 +25,16 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
+import { acquireBranchRunClaim } from "../services/branch-run-claims.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
-import { claimWorktreeForCollector, releaseWorktreeClaim } from "../services/worktree-claims.js";
+import {
+  claimWorktreeForCollector,
+  claimWorktreeForRun,
+  releaseWorktreeClaim,
+  releaseWorktreeClaimsForRun,
+  WorktreeClaimConflictError,
+} from "../services/worktree-claims.js";
 
 const adapterExecute = vi.hoisted(() =>
   vi.fn(async (_input: unknown) => ({
@@ -106,6 +115,69 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     }, { timeout: 10_000 });
   }
 
+  async function seedRunningRun() {
+    const [companyId, agentId, runId] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Holder", role: "engineer" });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "automation",
+    });
+    return { companyId, agentId, runId };
+  }
+
+  it("keeps a worktree while a run is in a directory inside it", async () => {
+    const { companyId, runId } = await seedRunningRun();
+    const root = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
+    await claimWorktreeForRun(db, { companyId, runId, worktreePath: path.join(root, "packages", "db") });
+
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath: root })).toBeNull();
+    // A sibling that only shares a name prefix is another worktree.
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath: `${root}-2` })).not.toBeNull();
+
+    await releaseWorktreeClaimsForRun(db, runId);
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath: root })).not.toBeNull();
+    await expect(claimWorktreeForRun(db, { companyId, runId, worktreePath: path.join(root, "server") }))
+      .rejects.toThrow(WorktreeClaimConflictError);
+  });
+
+  it("keeps a cancelled run's claim until its external runtime is released", async () => {
+    const { companyId, agentId, runId } = await seedRunningRun();
+    const worktreePath = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
+    await claimWorktreeForRun(db, { companyId, runId, worktreePath });
+    await db.insert(externalRuntimeReservations).values({ companyId, agentId, runId, slotId: 1, state: "launched" });
+    await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, runId));
+
+    await releaseWorktreeClaimsForRun(db, runId);
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath })).toBeNull();
+
+    await db.update(externalRuntimeReservations).set({ releasedAt: new Date(), releaseReason: "job_gone" });
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath })).not.toBeNull();
+  });
+
+  it("claims nothing under a path whose real path cannot be read", async () => {
+    const { companyId, runId } = await seedRunningRun();
+    const worktreePath = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
+    const stalled = vi.spyOn(fs, "realpath").mockRejectedValue(Object.assign(new Error("stale"), { code: "ESTALE" }));
+    try {
+      await expect(claimWorktreeForRun(db, { companyId, runId, worktreePath }))
+        .rejects.toThrow(WorktreeClaimConflictError);
+      expect(await claimWorktreeForCollector(db, { companyId, worktreePath })).toBeNull();
+    } finally {
+      stalled.mockRestore();
+    }
+    expect(await db.select().from(worktreeClaims)).toEqual([]);
+  });
+
   it.each(["on its workspace row", "on a new workspace row"] as const)(
     "waits for the collector before it takes a worktree up again %s",
     async (how) => {
@@ -181,6 +253,26 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
 
       const run = await wake();
       await expectDeferred(run!.id);
+      expect(adapterExecute).not.toHaveBeenCalled();
+      // Refused again while it holds a branch, as after a late claim in realization.
+      await acquireBranchRunClaim(db, {
+        companyId,
+        branchKey: "repo#held",
+        executionWorkspaceId: null,
+        issueId,
+        runId: run!.id,
+        agentId,
+      });
+      await retryDeferred(run!.id);
+      await vi.waitFor(async () => {
+        expect((await heartbeat.getRun(run!.id))!.contextSnapshot)
+          .toHaveProperty("paperclipWorktreeClaimRetryAttempt", 2);
+        const held = await db.select().from(branchRunClaims).where(eq(branchRunClaims.heartbeatRunId, run!.id));
+        expect(held.map((claim) => claim.releaseReason)).toEqual(["worktree_claim_deferred"]);
+      }, { timeout: 10_000 });
+      // Not branch contention, so its backoff is untouched.
+      expect((await heartbeat.getRun(run!.id))!.contextSnapshot)
+        .not.toHaveProperty("paperclipBranchClaimRetryAttempt");
       expect(adapterExecute).not.toHaveBeenCalled();
 
       await releaseWorktreeClaim(db, claimId!);
