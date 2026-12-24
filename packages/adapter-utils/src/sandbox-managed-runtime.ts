@@ -522,7 +522,6 @@ export async function prepareSandboxManagedRuntime(input: {
   );
   const baselineSnapshot = await captureDirectorySnapshot(input.workspaceLocalDir, {
     exclude: restoreExclude,
-    allowUnreadable: true,
   });
 
   await withTempDir("paperclip-sandbox-sync-", async (tempDir) => {
