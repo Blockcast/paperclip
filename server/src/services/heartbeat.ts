@@ -9588,7 +9588,7 @@ const SESSION_CONFIG_FINGERPRINT_KEY = "__paperclipConfigFingerprint";
 const SESSION_CONFIG_FINGERPRINT_VERSION_KEY = "__paperclipConfigFingerprintVersion";
 const SESSION_CONFIG_CATEGORIES_KEY = "__paperclipConfigCategories";
 const SESSION_CONFIG_CATEGORY_FINGERPRINTS_KEY = "__paperclipConfigCategoryFingerprints";
-// Set while the task session's conversation may describe edits the workspace never got back.
+// ID of the last run whose edits the workspace never got back, while the conversation may still describe them.
 const SESSION_WORKSPACE_RESTORE_FAILED_KEY = "__paperclipWorkspaceRestoreFailed";
 const PAPERCLIP_SESSION_METADATA_KEYS = new Set([
   SESSION_WORKSPACE_RESTORE_FAILED_KEY,
@@ -10577,12 +10577,9 @@ function attachPaperclipSessionMetadataToSessionParams(
   sessionParams: Record<string, unknown> | null | undefined,
   configuredModel: string | null,
   configMetadata?: EffectiveRunSessionConfigMetadata | null,
-  workspaceRestoreFailed = false,
 ) {
-  if (!sessionParams && !configuredModel && !configMetadata && !workspaceRestoreFailed) return null;
+  if (!configuredModel && !configMetadata) return sessionParams ?? null;
   const next = { ...(sessionParams ?? {}) };
-  delete next[SESSION_WORKSPACE_RESTORE_FAILED_KEY];
-  if (workspaceRestoreFailed) next[SESSION_WORKSPACE_RESTORE_FAILED_KEY] = true;
   if (configuredModel) next[SESSION_CONFIGURED_MODEL_KEY] = configuredModel;
   if (configMetadata) {
     next[SESSION_CONFIG_FINGERPRINT_KEY] = configMetadata.fingerprint;
@@ -21461,51 +21458,102 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     };
   }
 
-  async function upsertTaskSession(input: {
-    companyId: string;
-    agentId: string;
-    adapterType: string;
-    taskKey: string;
-    sessionParamsJson: Record<string, unknown> | null;
-    sessionDisplayId: string | null;
-    lastRunId: string | null;
-    lastError: string | null;
-  }) {
-    const existing = await getTaskSession(
-      input.companyId,
-      input.agentId,
-      input.adapterType,
-      input.taskKey,
+  type TaskSessionKey = { companyId: string; agentId: string; adapterType: string; taskKey: string };
+  const taskSessionConflictTarget = [
+    agentTaskSessions.companyId,
+    agentTaskSessions.agentId,
+    agentTaskSessions.adapterType,
+    agentTaskSessions.taskKey,
+  ];
+  const restoreFailureFlag = sql`${agentTaskSessions.sessionParamsJson} ->> ${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text`;
+  // Evaluated inside the write, so a flag set after the run read the row is never overwritten.
+  const keepsRestoreFailure = (spent: string | null) =>
+    sql`(${restoreFailureFlag} is not null and ${restoreFailureFlag} is distinct from ${spent}::text)`;
+  const taskSessionWhere = (key: TaskSessionKey) =>
+    and(
+      eq(agentTaskSessions.companyId, key.companyId),
+      eq(agentTaskSessions.agentId, key.agentId),
+      eq(agentTaskSessions.adapterType, key.adapterType),
+      eq(agentTaskSessions.taskKey, key.taskKey),
     );
-    if (existing) {
-      return db
-        .update(agentTaskSessions)
-        .set({
-          sessionParamsJson: input.sessionParamsJson,
-          sessionDisplayId: input.sessionDisplayId,
-          lastRunId: input.lastRunId,
-          lastError: input.lastError,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentTaskSessions.id, existing.id))
-        .returning()
-        .then((rows) => rows[0] ?? null);
-    }
 
+  async function upsertTaskSession(
+    input: TaskSessionKey & {
+      sessionParamsJson: Record<string, unknown> | null;
+      sessionDisplayId: string | null;
+      lastRunId: string | null;
+      lastError: string | null;
+      spentRestoreFailure?: string | null;
+    },
+  ) {
+    const { spentRestoreFailure = null, ...values } = input;
+    let params = values.sessionParamsJson;
+    if (params) {
+      // Only flagTaskSessionRestoreFailure may set the flag; drop any copy an adapter echoed back.
+      const { [SESSION_WORKSPACE_RESTORE_FAILED_KEY]: _echoed, ...rest } = params;
+      params = rest;
+    }
+    const nextJson = params ? JSON.stringify(params) : null;
     return db
       .insert(agentTaskSessions)
-      .values({
-        companyId: input.companyId,
-        agentId: input.agentId,
-        adapterType: input.adapterType,
-        taskKey: input.taskKey,
-        sessionParamsJson: input.sessionParamsJson,
-        sessionDisplayId: input.sessionDisplayId,
-        lastRunId: input.lastRunId,
-        lastError: input.lastError,
+      .values({ ...values, sessionParamsJson: params })
+      .onConflictDoUpdate({
+        target: taskSessionConflictTarget,
+        set: {
+          sessionParamsJson: sql`case when ${keepsRestoreFailure(spentRestoreFailure)}
+            then coalesce(${nextJson}::jsonb, '{}'::jsonb)
+              || jsonb_build_object(${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text, ${restoreFailureFlag})
+            else ${nextJson}::jsonb end`,
+          sessionDisplayId: values.sessionDisplayId,
+          lastRunId: values.lastRunId,
+          lastError: values.lastError,
+          updatedAt: new Date(),
+        },
       })
       .returning()
       .then((rows) => rows[0] ?? null);
+  }
+
+  // Touches only the flag on an existing row, so a newer session written meanwhile survives.
+  async function flagTaskSessionRestoreFailure(
+    input: TaskSessionKey & {
+      sessionParamsJson: Record<string, unknown> | null;
+      lastRunId: string;
+      lastError: string | null;
+    },
+  ) {
+    const flag = { [SESSION_WORKSPACE_RESTORE_FAILED_KEY]: input.lastRunId };
+    await db
+      .insert(agentTaskSessions)
+      .values({ ...input, sessionParamsJson: { ...input.sessionParamsJson, ...flag } })
+      .onConflictDoUpdate({
+        target: taskSessionConflictTarget,
+        set: {
+          sessionParamsJson: sql`coalesce(${agentTaskSessions.sessionParamsJson}, '{}'::jsonb) || ${JSON.stringify(flag)}::jsonb`,
+          updatedAt: new Date(),
+        },
+      });
+  }
+
+  // Deletes the row, unless it carries a restore failure this run did not clear: then only the session goes.
+  async function clearFinishedTaskSession(
+    input: TaskSessionKey & { spentRestoreFailure: string | null; lastRunId: string; lastError: string | null },
+  ) {
+    const deleted = await db
+      .delete(agentTaskSessions)
+      .where(and(taskSessionWhere(input), sql`not ${keepsRestoreFailure(input.spentRestoreFailure)}`))
+      .returning({ id: agentTaskSessions.id });
+    if (deleted.length > 0) return;
+    await db
+      .update(agentTaskSessions)
+      .set({
+        sessionParamsJson: sql`jsonb_build_object(${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text, ${restoreFailureFlag})`,
+        sessionDisplayId: null,
+        lastRunId: input.lastRunId,
+        lastError: input.lastError,
+        updatedAt: new Date(),
+      })
+      .where(taskSessionWhere(input));
   }
 
   async function clearTaskSessions(
@@ -39012,10 +39060,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const taskSession = taskKey
       ? await getTaskSession(agent.companyId, agent.id, agent.adapterType, taskKey)
       : null;
-    // Carried until a run succeeds, so a run that dies before reading the warning does not drop it.
-    const priorRestoreFailed =
-      parseObject(taskSession?.sessionParamsJson)[SESSION_WORKSPACE_RESTORE_FAILED_KEY] === true;
-    let workspaceRestoreError: string | null = null;
+    // Carried until a run that read it succeeds, so a run that dies before reading the warning does not drop it.
+    const priorRestoreFailure = readNonEmptyString(
+      parseObject(taskSession?.sessionParamsJson)[SESSION_WORKSPACE_RESTORE_FAILED_KEY],
+    );
     const taskSessionDecodedParams = normalizeSessionParams(
       sessionCodec.deserialize(taskSession?.sessionParamsJson ?? null),
     );
@@ -40554,7 +40602,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     });
     const runtimeWorkspaceWarnings = [
       // First, so the wake payload's warning cap cannot drop it.
-      ...(priorRestoreFailed
+      ...(priorRestoreFailure
         ? [
             "An earlier run on this task could not copy its workspace changes back. Files it edited or created may be missing or only partly applied here, even if the conversation says they were made. Check the files before relying on them.",
           ]
@@ -41606,6 +41654,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
       let adapterResult: Awaited<ReturnType<typeof adapter.execute>>;
+      let workspaceRestoreError: string | null = null;
       try {
         const adapterContext = { ...context };
         // Re-attach the document bodies for the adapter only. `context` carries
@@ -41753,21 +41802,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   );
                   // Written now because a run that was cancelled or stage-exited never writes its task session.
                   if (!taskKey) return;
-                  await (async () => {
-                    const row = await getTaskSession(agent.companyId, agent.id, agent.adapterType, taskKey);
-                    await upsertTaskSession({
-                      companyId: agent.companyId,
-                      agentId: agent.id,
-                      adapterType: agent.adapterType,
-                      taskKey,
-                      sessionParamsJson: row
-                        ? { ...row.sessionParamsJson, [SESSION_WORKSPACE_RESTORE_FAILED_KEY]: true }
-                        : attachPaperclipSessionMetadataToSessionParams(null, configuredModel, sessionConfigMetadata, true),
-                      sessionDisplayId: row?.sessionDisplayId ?? null,
-                      lastRunId: row ? row.lastRunId : run.id,
-                      lastError: row ? row.lastError : workspaceRestoreError,
-                    });
-                  })().catch((flagErr) =>
+                  await flagTaskSessionRestoreFailure({
+                    companyId: agent.companyId,
+                    agentId: agent.id,
+                    adapterType: agent.adapterType,
+                    taskKey,
+                    sessionParamsJson: attachPaperclipSessionMetadataToSessionParams(
+                      null,
+                      configuredModel,
+                      sessionConfigMetadata,
+                    ),
+                    lastRunId: run.id,
+                    lastError: workspaceRestoreError,
+                  }).catch((flagErr) =>
                     logger.warn({ err: flagErr, runId: run.id }, "failed to flag workspace restore failure"),
                   );
                 },
@@ -42940,15 +42987,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // the stage that owned it exited. The next stage gets to establish its
         // own session boundary instead.
         if (taskKey && !terminalDecision.pipelineStageExited) {
-          const restoreFailed = workspaceRestoreError !== null || (priorRestoreFailed && outcome !== "succeeded");
-          // A failed restore keeps a session-less row so the next run is still warned.
-          if (
-            !restoreFailed &&
-            (adapterResult.clearSession || (!nextSessionState.params && !nextSessionState.displayId))
-          ) {
-            await clearTaskSessions(agent.companyId, agent.id, {
-              taskKey,
+          const spentRestoreFailure = outcome === "succeeded" ? priorRestoreFailure : null;
+          if (adapterResult.clearSession || (!nextSessionState.params && !nextSessionState.displayId)) {
+            await clearFinishedTaskSession({
+              companyId: agent.companyId,
+              agentId: agent.id,
               adapterType: agent.adapterType,
+              taskKey,
+              spentRestoreFailure,
+              lastRunId: finalizedRun.id,
+              lastError: finalizedRun.error,
             });
           } else {
             await upsertTaskSession({
@@ -42960,11 +43008,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 scopeSessionParamsToIsolation(nextSessionState.params, k8sRunIsolation),
                 configuredModel,
                 sessionConfigMetadata,
-                restoreFailed,
               ),
               sessionDisplayId: nextSessionState.displayId,
               lastRunId: finalizedRun.id,
               lastError: finalizedRun.error,
+              spentRestoreFailure,
             });
           }
         }
@@ -43155,7 +43203,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               runtimeSessionParams,
               configuredModel,
               sessionConfigMetadata,
-              priorRestoreFailed || workspaceRestoreError !== null,
             ),
             sessionDisplayId: previousSessionDisplayId,
             lastRunId: livenessRun.id,
