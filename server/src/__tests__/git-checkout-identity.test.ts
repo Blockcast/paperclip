@@ -483,7 +483,7 @@ describe("provisioning call-site invariants", () => {
     // partial mirrors it currently only adopts, and every execution-workspace
     // clone from one becomes a fake "repository corruption" failure.
     const source = readService("heartbeat.ts");
-    const cloneIndex = source.indexOf('await execFile("git", ["clone"');
+    const cloneIndex = source.indexOf('await execFile("git", await guardGitArgs(["clone"');
     expect(cloneIndex).toBeGreaterThan(-1);
     const cloneCall = source.slice(cloneIndex, cloneIndex + 200);
     expect(cloneCall).not.toContain("--filter");
