@@ -100,6 +100,7 @@ export { heartbeatRunRuntimePrompts } from "./heartbeat_run_runtime_prompts.js";
 export { detachedQueuedRunRecoveries } from "./detached_queued_run_recoveries.js";
 export { externalRuntimeReservations } from "./external_runtime_reservations.js";
 export { branchRunClaims } from "./branch_run_claims.js";
+export { worktreeClaims } from "./worktree_claims.js";
 export { backstopSweepCursors } from "./backstop_sweep_cursors.js";
 export { schedulerLeases } from "./scheduler_leases.js";
 export { githubStatusKeyLeases } from "./github_status_key_leases.js";

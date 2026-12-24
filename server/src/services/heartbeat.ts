@@ -254,6 +254,11 @@ import {
   computeBranchClaimKey,
   releaseBranchRunClaimForKey,
 } from "./branch-run-claims.js";
+import {
+  claimWorktreeForRun,
+  releaseWorktreeClaimsForRun,
+  WorktreeClaimConflictError,
+} from "./worktree-claims.js";
 import { getServerAdapter, listAdapterModelProfiles, runningProcesses } from "../adapters/index.js";
 import type {
   AdapterRunIsolationDescriptor,
@@ -38787,7 +38792,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       eventType: "lifecycle",
       stream: "system",
       level: "info",
-      message: "Deferred run because another active run already claims this branch",
+      message: conflict instanceof WorktreeClaimConflictError
+        ? "Deferred run because the collector is removing its worktree"
+        : "Deferred run because another active run already claims this branch",
       payload: {
         branchKey: conflict.branchKey,
         holderRunId: conflict.holderRunId,
@@ -39936,6 +39943,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           sessionCodec.deserialize(taskSessionForRun?.sessionParamsJson ?? null),
         ),
       );
+    const claimWorktree = (worktreePath: string) =>
+      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath });
+    // A resumed session can work in a worktree that no row of this run names.
+    // Claimed before the directory is looked at.
+    const resumedSessionCwd = readNonEmptyString(previousSessionParams?.cwd);
+    if (resumedSessionCwd) await claimWorktree(resumedSessionCwd);
     const {
       selectedEnvironmentDriver: lowTrustPreflightEnvironmentDriver,
       workspace: resolvedWorkspace,
@@ -40101,6 +40114,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // one shared workspace. A brand-new workspace has no persisted branch
     // yet and cannot collide with an existing claim, so it is correctly
     // claimed post-realization by the re-key step further down.
+    // Before the branch claim, so a run that the collector turns away holds nothing while queued.
+    const reusableWorktreePath =
+      reusableExistingExecutionWorkspace?.providerRef ?? reusableExistingExecutionWorkspace?.cwd;
+    if (reusableWorktreePath) await claimWorktree(reusableWorktreePath);
     let activeBranchClaimKey: string | null = null;
     if (issueRef && reusableExistingExecutionWorkspace?.branchName) {
       activeBranchClaimKey = computeBranchClaimKey({
@@ -40187,6 +40204,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           enableWorkspaceDirtyQuarantineRepair:
             resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
           recorder: workspaceOperationRecorder,
+          claimWorktree,
         }),
       });
     const resolvedProjectId = executionWorkspace.projectId ?? issueRef?.projectId ?? executionProjectId ?? null;
@@ -43633,6 +43651,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   });
               }
             }
+            // After the stamp, so the collector never sees the old stamp without the claim.
+            // Best-effort: the claim of a run that is not `running` holds nothing.
+            await releaseWorktreeClaimsForRun(db, run.id).catch(() => undefined);
             if (runScratch && latestRun && isHeartbeatRunTerminalStatus(latestRun.status)) {
               const scratchForCleanup = runScratch;
               let scratchCleanup: Awaited<ReturnType<typeof cleanupHeartbeatRunScratch>> | null = null;
