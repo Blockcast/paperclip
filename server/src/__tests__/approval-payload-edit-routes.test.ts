@@ -196,7 +196,7 @@ describe("PATCH /approvals/:id", () => {
       corrected,
       { agentId: REQUESTER_AGENT_ID, userId: null },
     );
-  }, 15000);
+  });
 
   it("refuses an edit by an agent that did not file the card", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -209,7 +209,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.body.details.code).toBe("approval_payload_edit_forbidden");
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("refuses an edit by a board actor, pointing at request-revision instead", async () => {
     // Deliberately tighter than withdraw/resubmit, which do admit the board. The
@@ -223,7 +223,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.status).toBe(403);
     expect(res.body.details.remediation).toContain("request-revision");
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it.each([
     ["approved", "already decided"],
@@ -240,7 +240,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.body.details.code).toBe("approval_payload_edit_status");
     expect(res.body.details.allowedStatuses).toEqual(["pending"]);
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("refuses an edit that CHANGES the gate, because the gate is the retirement contract", async () => {
     mockApprovalService.getById.mockResolvedValue(
@@ -255,7 +255,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.status).toBe(422);
     expect(res.body.details.code).toBe("approval_payload_gate_immutable");
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("refuses an edit that DROPS the gate by omission rather than silently keeping it", async () => {
     // The dangerous direction: a caller that believes it just removed a gate must
@@ -273,7 +273,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.body.details.code).toBe("approval_payload_gate_immutable");
     expect(res.body.details.storedGate).toMatchObject({ prNumber: 2958 });
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("⭐ accepts an edit that resends the stored gate, which jsonb hands back REORDERED", async () => {
     // Not "byte-identically", which is what this case used to claim and why it
@@ -296,7 +296,7 @@ describe("PATCH /approvals/:id", () => {
 
     expect(res.status).toBe(200);
     expect(mockApprovalService.updatePayload).toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("refuses at edit a payload that `budgetAssertionRefusal` would refuse at create", async () => {
     // BLO-34008 the other way round: a budget card must not be able to shed the
@@ -325,7 +325,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.status).toBe(422);
     expect(res.body.details.code).toBe("budget_approval_missing_enforcement_assertion");
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("refuses at edit a gate that `gateAlreadyTerminalRefusal` would refuse at create", async () => {
     // A card filed against a live PR whose PR has since merged cannot be edited to
@@ -344,7 +344,7 @@ describe("PATCH /approvals/:id", () => {
     expect(res.status).toBe(422);
     expect(res.body.details.code).toBe("approval_gate_already_terminal");
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("re-stamps a hire card's agent binding onto an edit that omits it", async () => {
     // `payload` REPLACES the stored payload wholesale, so an edit that merely omits
@@ -379,7 +379,7 @@ describe("PATCH /approvals/:id", () => {
       expect.objectContaining({ agentId: LINKED_AGENT_ID }),
       { agentId: REQUESTER_AGENT_ID, userId: null },
     );
-  }, 15000);
+  });
 
   it("still refuses a hire edit that re-points the agent binding", async () => {
     const LINKED_AGENT_ID = "33333333-3333-4333-8333-333333333333";
@@ -401,7 +401,7 @@ describe("PATCH /approvals/:id", () => {
 
     expect(res.status).toBe(422);
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("rejects a body with no payload at all rather than clearing the card", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -412,7 +412,7 @@ describe("PATCH /approvals/:id", () => {
 
     expect(res.status).toBe(400);
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("rejects a payload with a blank title, exactly as create does", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -423,5 +423,5 @@ describe("PATCH /approvals/:id", () => {
 
     expect(res.status).toBe(400);
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
-  }, 15000);
+  });
 });
