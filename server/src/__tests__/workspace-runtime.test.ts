@@ -5515,6 +5515,31 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readdir(path.join(repoRoot, "vendor/alpha"))).resolves.toEqual([".git"]);
     }, 120_000);
 
+    it("keeps a staged submodule pointer that diff config would hide", async () => {
+      const zlib = await zlibFixture();
+      const codec = await createTempRepo("main");
+      await fs.writeFile(path.join(codec, ".gitmodules"), `[submodule "zz"]\n\tpath = zz\n\turl = ${zlib.repo}\n`, "utf8");
+      await runGit(codec, ["add", ".gitmodules"]);
+      await runGit(codec, ["update-index", "--add", "--cacheinfo", `160000,${zlib.pin},zz`]);
+      await runGit(codec, ["commit", "-m", "Pin zz"]);
+      await runGit(zlib.repo, ["commit", "--allow-empty", "-m", "Next zlib"]);
+      const next = await readGit(zlib.repo, ["rev-parse", "HEAD"]);
+      const repoRoot = await superprojectPinning({
+        "vendor/codec": { repo: codec, pin: await readGit(codec, ["rev-parse", "HEAD"]) },
+      });
+
+      // Inactive, holding only `.git`, with a new pointer for `zz` staged.
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/codec", codec, "vendor/codec"]);
+      const codecDir = path.join(repoRoot, "vendor/codec");
+      await runGit(codecDir, ["read-tree", "HEAD"]);
+      await runGit(codecDir, ["update-index", "--cacheinfo", `160000,${next},zz`]);
+      await runGit(codecDir, ["config", "diff.ignoreSubmodules", "all"]);
+
+      await realizeSubmodules(repoRoot).catch(() => {});
+
+      await expect(readGit(codecDir, ["ls-files", "--stage", "zz"])).resolves.toContain(next);
+    }, 120_000);
+
     it("still updates when a checkout fails before the update, then checks out", async () => {
       const zlib = await zlibFixture();
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
