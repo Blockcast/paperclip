@@ -8,6 +8,7 @@ import { Transform } from "node:stream";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
 import {
+  buildRemoteGitOpenCheckScript,
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
   hostDroppedBaseCommit,
@@ -1326,7 +1327,10 @@ async function importGitWorkspaceToSsh(input: {
       `tmp_bundle=$(mktemp ${shellQuote(path.posix.join(input.remoteDir, ".paperclip-runtime", "import-XXXXXX.bundle"))})`,
       'trap \'rm -f "$tmp_bundle"\' EXIT',
       'cat > "$tmp_bundle"',
-      `if [ ! -d ${shellQuote(path.posix.join(input.remoteDir, ".git"))} ]; then git init ${shellQuote(input.remoteDir)} >/dev/null; fi`,
+      // Without this, git rewrites an enclosing checkout when `.git` is not a usable repository.
+      `export GIT_DIR=${shellQuote(path.posix.join(input.remoteDir, ".git"))}`,
+      // Also repairs an emptied or HEAD-less `.git`.
+      `git init ${shellQuote(input.remoteDir)} >/dev/null`,
       `git -C ${shellQuote(input.remoteDir)} fetch --force "$tmp_bundle" '${tempRef}:${tempRef}' >/dev/null`,
       input.snapshot.branchName
         ? `git -C ${shellQuote(input.remoteDir)} checkout --force -B ${shellQuote(input.snapshot.branchName)} ${shellQuote(input.snapshot.headCommit)} >/dev/null`
@@ -2204,8 +2208,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
           onProgress: input.onProgress,
         }).catch(async (error: unknown) => {
           // A remote that lost its repository may have lost files too, which would read as deletions.
-          // `.git` can outlive the repository (emptied, no HEAD), so ask git to open it.
-          await runSshCommand(input.spec, `git --git-dir=${shellQuote(path.posix.join(remoteDir, ".git"))} rev-parse --git-dir`)
+          await runSshCommand(input.spec, buildRemoteGitOpenCheckScript(remoteDir))
             .catch(() => { throw error; });
           // The remote may be gone after this, so bring the files back before reporting it.
           historyError = error;
@@ -2224,6 +2227,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
         baseline: input.baselineSnapshot,
         sourceDir: stagingDir,
         targetDir: input.localDir,
+        // A repository that opens can still have lost files. Read before `beforeApply` sets this.
+        keepMissing: historyError !== undefined,
         // Git history advances via integrateImportedGitHead; the working tree
         // still comes from the remote file snapshot so dirty remote edits win.
         beforeApply: async () => {

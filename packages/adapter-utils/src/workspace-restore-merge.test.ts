@@ -58,7 +58,7 @@ describe("workspace restore merge", () => {
       expect((await lstat(path.join(targetDir, "d"))).isDirectory()).toBe(true);
       await expect(readFile(path.join(targetDir, "d", "child.txt"), "utf8")).resolves.toBe("from run\n");
       await expect(readFile(path.join(targetDir, "d", "same.txt"), "utf8")).resolves.toBe("same\n");
-      expect(result).toEqual({ saved: ["d"], skipped: [], recreated: [], backupDir });
+      expect(result).toEqual({ saved: ["d"], skipped: [], recreated: [], kept: [], backupDir });
       if (kind === "symlink") await expect(readlink(path.join(backupDir, "d"))).resolves.toBe(outsideDir);
       else await expect(readFile(path.join(backupDir, "d"), "utf8")).resolves.toBe("host file\n");
     },

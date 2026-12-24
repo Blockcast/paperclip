@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   buildRemoteGitDeltaBundleScript,
+  buildRemoteGitOpenCheckScript,
   buildRemoteShallowBoundariesScript,
   createImportedGitRef,
   createRemoteGitExportRef,
@@ -681,6 +682,7 @@ export async function prepareSandboxManagedRuntime(input: {
         let importedHead: string | null = null;
         let remoteWorkspaceStatus = "dirty";
         let historyError: unknown;
+        let exportFailed = false;
         try {
           if (gitSnapshot) {
             await emitRuntimeStatus(input.onRuntimeProgress, "export", "Exporting git changes from sandbox");
@@ -690,58 +692,72 @@ export async function prepareSandboxManagedRuntime(input: {
             const exportRef = createRemoteGitExportRef("sandbox");
             const hostHasBase = await runLocalGit(input.workspaceLocalDir, ["cat-file", "-e", `${gitSnapshot.headCommit}^{commit}`])
               .then(() => true, () => false);
-            await input.client.run(
-              `sh -c ${shellQuote(buildRemoteGitDeltaBundleScript({
-                remoteDir: workspaceRemoteDir,
-                baseSha: gitSnapshot.headCommit,
-                exportRef,
-                bundlePath: remoteGitBundle,
-                statusPath: remoteWorkspaceStatusPath,
-                includeBase: !hostHasBase,
-              }))}`,
-              { timeoutMs: input.spec.timeoutMs },
-            );
-            const gitExport = makeTransferProgress(
-              restoreSink,
-              "Exporting git history",
-              "from",
-              undefined,
-              { sink: input.onRuntimeProgress, phase: "export" },
-            );
-            const bundleBytes = await input.client.readFile(remoteGitBundle, gitExport.options);
-            const bundleBuffer = toBuffer(bundleBytes);
-            await gitExport.finish(bundleBuffer.byteLength, bundleBuffer.byteLength);
-            await input.client.remove(remoteGitBundle).catch(() => undefined);
-            remoteWorkspaceStatus = await input.client.readFile(remoteWorkspaceStatusPath)
-              .then((bytes) => toBuffer(bytes).toString("utf8").trim())
-              .catch(() => "dirty");
-            remoteWorkspaceStatus = remoteWorkspaceStatus === "clean" ? "clean" : "dirty";
-            await input.client.remove(remoteWorkspaceStatusPath).catch(() => undefined);
-            const bundlePath = path.join(tempDir, "git-delta.bundle");
-            await fs.writeFile(bundlePath, bundleBuffer);
-            importedHead = await fetchGitBundleIntoLocalRef({
-              localDir: input.workspaceLocalDir,
-              bundlePath,
-              exportRef,
-              importedRef,
-              baseSha: gitSnapshot.headCommit,
-              listRemoteShallowBoundaries: async () => {
-                const listPath = path.posix.join(runtimeRootDir, "shallow-boundaries.txt");
-                // The depth=1 sandbox clone makes the base commit a boundary, so drop it from the sandbox's list.
-                const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)} | grep -vxF ${shellQuote(gitSnapshot.headCommit)} > ${shellQuote(listPath)} || true`;
-                await input.client.run(`sh -c ${shellQuote(script)}`, { timeoutMs: input.spec.timeoutMs });
-                const listing = toBuffer(await input.client.readFile(listPath)).toString("utf8");
-                await input.client.remove(listPath).catch(() => undefined);
-                // If the host lost the base, fetch it even if the sandbox has since unshallowed past it.
-                // Checked before the bundle fetch, which can leave the base behind without its parents.
-                // Base first: the one-at-a-time fallback has a deadline and must reach it.
-                return hostHasBase ? listing : `${gitSnapshot.headCommit}\n${listing}`;
-              },
-            }).catch((error: unknown) => {
-              // The sandbox may be gone after this, so bring the files back before reporting it.
+            const bundleBuffer = await (async () => {
+              await input.client.run(
+                `sh -c ${shellQuote(buildRemoteGitDeltaBundleScript({
+                  remoteDir: workspaceRemoteDir,
+                  baseSha: gitSnapshot.headCommit,
+                  exportRef,
+                  bundlePath: remoteGitBundle,
+                  statusPath: remoteWorkspaceStatusPath,
+                  includeBase: !hostHasBase,
+                }))}`,
+                { timeoutMs: input.spec.timeoutMs },
+              );
+              const gitExport = makeTransferProgress(
+                restoreSink,
+                "Exporting git history",
+                "from",
+                undefined,
+                { sink: input.onRuntimeProgress, phase: "export" },
+              );
+              const bundleBytes = await input.client.readFile(remoteGitBundle, gitExport.options);
+              const buffer = toBuffer(bundleBytes);
+              await gitExport.finish(buffer.byteLength, buffer.byteLength);
+              return buffer;
+            })().catch(async (error: unknown) => {
+              // As over SSH: restore nothing from a sandbox that lost its repository.
+              await input.client.run(
+                `sh -c ${shellQuote(buildRemoteGitOpenCheckScript(workspaceRemoteDir))}`,
+                { timeoutMs: input.spec.timeoutMs },
+              ).catch(() => { throw error; });
               historyError = error;
+              exportFailed = true;
               return null;
             });
+            if (bundleBuffer) {
+              await input.client.remove(remoteGitBundle).catch(() => undefined);
+              remoteWorkspaceStatus = await input.client.readFile(remoteWorkspaceStatusPath)
+                .then((bytes) => toBuffer(bytes).toString("utf8").trim())
+                .catch(() => "dirty");
+              remoteWorkspaceStatus = remoteWorkspaceStatus === "clean" ? "clean" : "dirty";
+              await input.client.remove(remoteWorkspaceStatusPath).catch(() => undefined);
+              const bundlePath = path.join(tempDir, "git-delta.bundle");
+              await fs.writeFile(bundlePath, bundleBuffer);
+              importedHead = await fetchGitBundleIntoLocalRef({
+                localDir: input.workspaceLocalDir,
+                bundlePath,
+                exportRef,
+                importedRef,
+                baseSha: gitSnapshot.headCommit,
+                listRemoteShallowBoundaries: async () => {
+                  const listPath = path.posix.join(runtimeRootDir, "shallow-boundaries.txt");
+                  // The depth=1 sandbox clone makes the base commit a boundary, so drop it from the sandbox's list.
+                  const script = `${buildRemoteShallowBoundariesScript(workspaceRemoteDir)} | grep -vxF ${shellQuote(gitSnapshot.headCommit)} > ${shellQuote(listPath)} || true`;
+                  await input.client.run(`sh -c ${shellQuote(script)}`, { timeoutMs: input.spec.timeoutMs });
+                  const listing = toBuffer(await input.client.readFile(listPath)).toString("utf8");
+                  await input.client.remove(listPath).catch(() => undefined);
+                  // If the host lost the base, fetch it even if the sandbox has since unshallowed past it.
+                  // Checked before the bundle fetch, which can leave the base behind without its parents.
+                  // Base first: the one-at-a-time fallback has a deadline and must reach it.
+                  return hostHasBase ? listing : `${gitSnapshot.headCommit}\n${listing}`;
+                },
+              }).catch((error: unknown) => {
+                // The sandbox may be gone after this, so bring the files back before reporting it.
+                historyError = error;
+                return null;
+              });
+            }
           }
 
           const remoteWorkspaceTar = path.posix.join(runtimeRootDir, "workspace-download.tar");
@@ -778,6 +794,7 @@ export async function prepareSandboxManagedRuntime(input: {
             baseline: baselineSnapshot,
             sourceDir: extractedDir,
             targetDir: input.workspaceLocalDir,
+            keepMissing: exportFailed,
             beforeApply: async () => {
               if (gitHeadToIntegrate) {
                 historyError = await integrateImportedGitHead({

@@ -234,6 +234,8 @@ export interface DirectoryMergeResult {
   skipped: string[];
   // Paths the host had deleted that the run's change brought back, so there was nothing to copy.
   recreated: string[];
+  // Host files missing from the run's copy that `keepMissing` left in place.
+  kept: string[];
   backupDir: string;
   // Where the run's copy was kept, when a path was skipped.
   runCopyDir?: string;
@@ -276,12 +278,14 @@ export async function mergeDirectoryWithBaseline(input: {
   // Used when `beforeApply` returns none, for host content that a change of entry type removes.
   replacedBackupDir?: () => Promise<string>;
   afterApply?: () => Promise<void>;
+  // Delete nothing, for a source that may have lost files rather than removed them.
+  keepMissing?: boolean;
   // Called even when the merge throws, so host files already moved aside are still reported.
   report?: (result: DirectoryMergeResult) => Promise<void>;
 }): Promise<DirectoryMergeResult> {
   const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
   // `skipped` holds host paths not replaced because they could not be copied aside first.
-  const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], backupDir: "" };
+  const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], kept: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
@@ -292,10 +296,14 @@ export async function mergeDirectoryWithBaseline(input: {
 
     for (const [relative, baselineEntry] of deletedLeafEntries) {
       if (!entriesMatch(current.entries.get(relative), baselineEntry)) continue;
+      if (input.keepMissing) {
+        result.kept.push(relative);
+        continue;
+      }
       await fs.rm(path.join(input.targetDir, relative), { recursive: true, force: true }).catch(() => undefined);
     }
 
-    const deletedDirs = [...input.baseline.entries.entries()]
+    const deletedDirs = input.keepMissing ? [] : [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind === "dir" && !source.entries.has(relative))
       .sort(([left], [right]) => right.length - left.length);
 
@@ -360,6 +368,9 @@ export async function mergeDirectoryWithBaseline(input: {
         recreated.push(relative);
       }
     }
+
+    // A run file over a kept directory still replaced it, which `saved` names.
+    result.kept = result.kept.filter((relative) => !saved.some((dir) => relative.startsWith(`${dir}/`)));
 
     await input.afterApply?.();
   }).finally(async () => {
