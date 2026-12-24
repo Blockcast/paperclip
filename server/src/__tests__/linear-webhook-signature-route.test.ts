@@ -96,6 +96,15 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await statusOf(issue.id)).toBe("cancelled");
   });
 
+  it("refuses a delivery stamped further ahead than the allowed clock error", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const minutesAhead = (minutes: number) => Date.now() + minutes * 60_000;
+    expect((await sendRemove(issue.linearId, SECRET, minutesAhead(6))).status).toBe(401);
+    expect(await statusOf(issue.id)).toBe("todo");
+    expect((await sendRemove(issue.linearId, SECRET, minutesAhead(4))).status).toBe(200);
+    expect(await statusOf(issue.id)).toBe("cancelled");
+  });
+
   it("applies a replayed delivery only once", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const sentAt = Date.now();

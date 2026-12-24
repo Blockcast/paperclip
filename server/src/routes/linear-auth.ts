@@ -31,6 +31,8 @@ const SCOPES = ["read", "write", "initiative:read", "initiative:write"];
 const LINEAR_OAUTH_ACTOR = "app";
 // Longer than Linear's retry schedule (1m, 1h, 6h): it is not documented whether a retry is re-stamped.
 const LINEAR_WEBHOOK_MAX_AGE_MS = 8 * 60 * 60_000;
+// Clock error allowed between Linear and this server.
+const LINEAR_WEBHOOK_MAX_SKEW_MS = 5 * 60_000;
 const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 
 type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret";
@@ -1643,8 +1645,9 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     const payload = req.body as Record<string, unknown>;
     // The timestamp is inside the signed body, so a captured delivery expires.
     const sentAt = payload?.webhookTimestamp;
-    if (typeof sentAt !== "number" || !(Date.now() - sentAt <= LINEAR_WEBHOOK_MAX_AGE_MS)) {
-      console.warn("[linear-webhook] refused: webhookTimestamp is missing or too old");
+    const ageMs = typeof sentAt === "number" ? Date.now() - sentAt : NaN;
+    if (!(ageMs >= -LINEAR_WEBHOOK_MAX_SKEW_MS && ageMs <= LINEAR_WEBHOOK_MAX_AGE_MS)) {
+      console.warn("[linear-webhook] refused: webhookTimestamp is missing, too old or in the future");
       res.status(401).json({ error: "Stale Linear webhook delivery" });
       return;
     }
@@ -2158,7 +2161,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         }
       }
 
-      // Recorded only after processing succeeds, so a delivery that failed midway can be retried.
+      // Recorded only after processing succeeds, so a delivery cut off by a crash or timeout can be retried.
       await db.delete(pluginStateTable).where(
         and(deliveries, lt(pluginStateTable.updatedAt, new Date(Date.now() - 2 * LINEAR_WEBHOOK_MAX_AGE_MS))),
       );
