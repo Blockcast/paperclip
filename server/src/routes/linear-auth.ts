@@ -16,6 +16,7 @@ import type { SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logActivity, secretService } from "../services/index.js";
 import { logger } from "../middleware/logger.js";
+import { isDbError } from "../lib/db-retry.js";
 import { setCompanyIssueIdentity } from "../services/company-issue-identity.js";
 import {
   linearTeamResolutionError,
@@ -79,6 +80,8 @@ export async function findLinearTunnelTarget(
     if (!teamId) continue;
     // One company's unresolvable token must not end the search for the rest.
     const linearToken = await readToken(companyId).catch((err) => {
+      // A database fault must not hand the shared webhook to the next company.
+      if (isDbError(err)) throw err;
       logger.warn({ err, companyId }, "[linear-tunnel] could not resolve this company's Linear token");
       return null;
     });
