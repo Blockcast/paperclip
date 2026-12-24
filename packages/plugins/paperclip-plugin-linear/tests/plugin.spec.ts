@@ -418,6 +418,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await harness.performAction<{ error: string }>(
         ACTION_KEYS.oauthCallback,
         { code: "auth-code-xyz", state: "bogus-state" },
+        { companyId: "comp-1" },
       );
       expect(result.error).toContain("Invalid or expired OAuth state");
     });
