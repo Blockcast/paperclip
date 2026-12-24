@@ -384,13 +384,34 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     });
   }, 120_000);
 
-  it("gives a directory that never becomes readable to recovery instead of retrying it forever", async () => {
-    const { issueId, sessionDir, wake } = await seedResumedSession();
+  function failReadsOf(dir: string) {
     const realpath = fs.realpath;
-    const stalled = vi.spyOn(fs, "realpath").mockImplementation(((target: string) =>
-      target === sessionDir
+    return vi.spyOn(fs, "realpath").mockImplementation(((target: string) =>
+      target === dir
         ? Promise.reject(Object.assign(new Error("stale"), { code: "ESTALE" }))
         : realpath(target)) as typeof fs.realpath);
+  }
+
+  it("forgets failed reads once every claim of a dispatch has held", async () => {
+    const { sessionDir, wake } = await seedResumedSession();
+    const stalled = failReadsOf(sessionDir);
+    let runId: string;
+    try {
+      runId = (await wake())!.id;
+      await expectDeferred(runId);
+    } finally {
+      stalled.mockRestore();
+    }
+    await retryDeferred(runId);
+    await vi.waitFor(async () => {
+      expect((await heartbeat.getRun(runId))?.status).toBe("succeeded");
+    }, { timeout: 10_000 });
+    expect((await heartbeat.getRun(runId))!.contextSnapshot).not.toHaveProperty("paperclipWorktreeUnreadableAttempt");
+  }, 120_000);
+
+  it("gives a directory that never becomes readable to recovery instead of retrying it forever", async () => {
+    const { issueId, sessionDir, wake } = await seedResumedSession();
+    const stalled = failReadsOf(sessionDir);
     try {
       const run = await wake();
       await expectDeferred(run!.id);

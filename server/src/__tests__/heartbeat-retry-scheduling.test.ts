@@ -1928,6 +1928,50 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     expect(agent?.id).toBe(agentId);
   });
 
+  it("keeps the workspace when only a worktree path could not be read", async () => {
+    const { companyId, issueId, runId, now } = await seedMaxTurnFixture({ issueStatus: "in_review" });
+    const projectId = randomUUID();
+    const executionWorkspaceId = randomUUID();
+    await db.insert(projects).values({ id: projectId, companyId, name: "Paperclip App", status: "in_progress" });
+    await db.insert(executionWorkspaces).values({
+      id: executionWorkspaceId,
+      companyId,
+      projectId,
+      sourceIssueId: issueId,
+      mode: "isolated_workspace",
+      strategyType: "git_worktree",
+      name: "healthy-workspace",
+      status: "active",
+    });
+    await db.update(issues).set({ projectId, executionWorkspaceId }).where(eq(issues.id, issueId));
+    await db
+      .update(heartbeatRuns)
+      .set({
+        errorCode: "workspace_validation_failed",
+        resultJson: { workspaceValidation: { reason: "worktree_path_unreadable", worktreePath: "/gone", failedReads: 8 } },
+        contextSnapshot: { issueId, taskId: issueId, mutation: "interaction", interactionId: randomUUID() },
+      })
+      .where(eq(heartbeatRuns.id, runId));
+
+    const scheduled = await heartbeat.scheduleBoundedRetry(runId, {
+      now,
+      random: () => 0.5,
+      retryReason: INTERACTION_CONTINUATION_INFRA_RETRY_REASON,
+      wakeReason: INTERACTION_CONTINUATION_INFRA_WAKE_REASON,
+      maxAttempts: 3,
+    });
+
+    expect(scheduled.outcome).toBe("scheduled");
+    if (scheduled.outcome !== "scheduled") return;
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue!.executionWorkspaceId).toBe(executionWorkspaceId);
+    const [workspace] = await db.select().from(executionWorkspaces)
+      .where(eq(executionWorkspaces.id, executionWorkspaceId));
+    expect(workspace!.status).toBe("active");
+    const [retryRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, scheduled.run.id));
+    expect(retryRun!.contextSnapshot).not.toHaveProperty("workspaceValidationRecovery");
+  });
+
   // BLO-21605: the workspace-quarantine branch of `scheduleBoundedRetry` used
   // to fire `logActivity` from inside its `db.transaction` callback, so a
   // consumer could receive `activity.logged` before the workspace's

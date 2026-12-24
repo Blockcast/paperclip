@@ -511,6 +511,8 @@ describe("stripRunScopedSnapshotMarkers", () => {
         paperclipK8sIsolationWaitKey: "workspace-tree:project-primary:9f258778",
         paperclipBranchClaimRetryAttempt: 4,
         paperclipBranchClaimRetryAt: "2026-03-19T00:04:00.000Z",
+        paperclipWorktreeClaimRetryAttempt: 2,
+        paperclipWorktreeUnreadableAttempt: 7,
       }),
     ).toEqual({ issueId: "issue-1" });
   });
