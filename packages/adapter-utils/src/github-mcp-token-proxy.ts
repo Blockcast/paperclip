@@ -114,7 +114,7 @@ export const PROXY_HEALTH_PATH = "/__paperclip/github-mcp-token-proxy";
 /** Marker body for PROXY_HEALTH_PATH. Carries no credential material. */
 export const PROXY_HEALTH_MARKER = "paperclip-github-mcp-token-proxy";
 
-const DEFAULT_TOKEN_FILE = "/etc/paperclip/secrets/github-token/token";
+export const DEFAULT_TOKEN_FILE = "/etc/paperclip/secrets/github-token/token";
 
 /**
  * Upstream hosts this proxy will forward to, keyed by the GHES-shaped prefix

@@ -118,8 +118,11 @@ export function callerGhRepo(cwd: string, env: NodeJS.ProcessEnv = process.env):
   const usable = (repo: string | undefined) => (repo && BROKER_REPO_PATTERN.test(repo) ? repo : undefined);
   // An unusable `GH_REPO` is not replaced by the checkout's: a write could land in the wrong repository.
   if (env.GH_REPO) return usable(ghRepoFromEnv(env.GH_REPO));
+  // A brokered pod rewrites fetch URLs to the broker's loopback door through `GIT_CONFIG_*` (BLO-65807),
+  // which would read here as another host.
+  const { GIT_CONFIG_COUNT: _rewrites, ...recorded } = env;
   const git = (okStatuses: number[], ...args: string[]) => {
-    const run = spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 });
+    const run = spawnSync("git", args, { cwd, env: recorded, encoding: "utf8", timeout: 10_000 });
     return run.status !== null && okStatuses.includes(run.status) ? run.stdout.split("\n") : undefined;
   };
   const listed = git([0], "remote", "-v");

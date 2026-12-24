@@ -3318,6 +3318,9 @@ const GITHUB_BROKER_TMP_MOUNT_PATH = "/tmp";
 const GITHUB_BROKER_PRIVATE_VOLUME = "github-broker-private";
 const GITHUB_BROKER_PRIVATE_DIR = "/var/lib/paperclip-github-broker";
 
+/** Loopback port of the broker's read-only fetch door (BLO-65807). */
+const GITHUB_BROKER_FETCH_PORT = 17418;
+
 /** uid the broker runs as. Anything but 1000; see the uid note above. */
 const GITHUB_BROKER_UID = 1001;
 
@@ -3452,6 +3455,7 @@ function buildGitHubPublishBrokerSidecar(opts: {
       ...opts.env,
       { name: "PAPERCLIP_GITHUB_BROKER_SOCKET", value: GITHUB_BROKER_SOCKET_PATH },
       { name: "PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT", value: opts.workspaceRoot },
+      { name: "PAPERCLIP_GITHUB_BROKER_FETCH_PORT", value: String(GITHUB_BROKER_FETCH_PORT) },
     ],
     securityContext: {
       capabilities: { drop: ["ALL"] },
@@ -4110,8 +4114,6 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
       valueFrom: { secretKeyRef: { name: envSecretName, key: RUNTIME_PROMPT_TOKEN } },
     });
   }
-  const envSecret: EnvSecret | null =
-    Object.keys(sensitiveEnvData).length > 0 ? { name: envSecretName, namespace, data: sensitiveEnvData } : null;
 
   // Resource defaults — UI stores dotted keys (e.g. "resources.requests.cpu")
   // as flat config entries, so read them directly from config with the dotted key.
@@ -5388,7 +5390,37 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     volumeMounts.unshift({ name: GITHUB_BROKER_TMP_VOLUME, mountPath: GITHUB_BROKER_TMP_MOUNT_PATH });
     volumeMounts.push({ name: GITHUB_BROKER_SOCKET_VOLUME, mountPath: GITHUB_BROKER_SOCKET_DIR });
     envVars.push({ name: "PAPERCLIP_GITHUB_BROKER_SOCKET", value: GITHUB_BROKER_SOCKET_PATH });
+    // BLO-65807: the agent's own git fetches private repos through the broker. `pushInsteadOf`
+    // keeps push URLs on github.com, which is what the `gh` repository lookup reads.
+    if (envVars.some((v) => v.name === "GIT_CONFIG_COUNT")) {
+      throw new Error(
+        "claude_k8s: refusing to build Job manifest — enableGitHubPublishBroker sets GIT_CONFIG_COUNT for the " +
+          "agent container and it is already set; remove the agent- or project-scope env binding.",
+      );
+    }
+    const rewrites = [
+      [`url.http://127.0.0.1:${GITHUB_BROKER_FETCH_PORT}/.insteadOf`, "https://github.com/"],
+      ["url.https://github.com/.pushInsteadOf", "https://github.com/"],
+    ] as const;
+    const gitEnv = [
+      ["GIT_CONFIG_COUNT", String(rewrites.length)],
+      ...rewrites.flatMap(([key, value], i) => [
+        [`GIT_CONFIG_KEY_${i}`, key],
+        [`GIT_CONFIG_VALUE_${i}`, value],
+      ]),
+    ] as [string, string][];
+    for (const [name, value] of gitEnv) {
+      // `..._KEY_n` reads as sensitive by name, so it takes the Secret route or the guard below refuses the build.
+      if (isSensitiveEnvName(name)) {
+        sensitiveEnvData[name] = value;
+        envVars.push({ name, valueFrom: { secretKeyRef: { name: envSecretName, key: name } } });
+      } else {
+        envVars.push({ name, value });
+      }
+    }
   }
+  const envSecret: EnvSecret | null =
+    Object.keys(sensitiveEnvData).length > 0 ? { name: envSecretName, namespace, data: sensitiveEnvData } : null;
 
   // Decide prompt delivery strategy: env var (small) or Secret volume (large).
   const promptBytes = Buffer.byteLength(prompt, "utf-8");
