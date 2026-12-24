@@ -25,7 +25,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
-import { acquireBranchRunClaim } from "../services/branch-run-claims.js";
+import { acquireBranchRunClaim, computeBranchClaimKey, releaseBranchRunClaim } from "../services/branch-run-claims.js";
 import { releaseExternalRuntimeReservation } from "../services/external-runtime-reservations.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -295,6 +295,34 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       expect(adapterExecute).not.toHaveBeenCalled();
 
       await releaseWorktreeClaim(db, claimId!);
+
+      // Another run holds the branch. The worktree claims hold, so earlier failed reads no longer count.
+      const [holderAgentId, holderRunId] = [randomUUID(), randomUUID()];
+      await db.insert(agents).values({ id: holderAgentId, companyId, name: "Holder", role: "engineer" });
+      await db.insert(heartbeatRuns)
+        .values({ id: holderRunId, companyId, agentId: holderAgentId, status: "running", invocationSource: "automation" });
+      await acquireBranchRunClaim(db, {
+        companyId,
+        branchKey: computeBranchClaimKey({ repoUrl: row!.repoUrl, branchName: row!.branchName! }),
+        executionWorkspaceId: null,
+        issueId,
+        runId: holderRunId,
+        agentId: holderAgentId,
+      });
+      const context = (await heartbeat.getRun(run!.id))!.contextSnapshot as Record<string, unknown>;
+      await db.update(heartbeatRuns)
+        .set({ contextSnapshot: { ...context, paperclipWorktreeUnreadableAttempt: 7 } })
+        .where(eq(heartbeatRuns.id, run!.id));
+      await retryDeferred(run!.id);
+      await vi.waitFor(async () => {
+        const latest = (await heartbeat.getRun(run!.id))!;
+        expect(latest.status).toBe("queued");
+        expect(latest.contextSnapshot).toHaveProperty("paperclipBranchClaimRetryAttempt", 1);
+        expect(latest.contextSnapshot).not.toHaveProperty("paperclipWorktreeUnreadableAttempt");
+      }, { timeout: 30_000 });
+      expect(adapterExecute).not.toHaveBeenCalled();
+
+      await releaseBranchRunClaim(db, { runId: holderRunId, reason: "test" });
       await retryDeferred(run!.id);
       await vi.waitFor(() => expect(adapterExecute).toHaveBeenCalled(), { timeout: 30_000 });
       expect(JSON.stringify(adapterExecute.mock.calls[0]?.[0])).toContain(worktreePath);
