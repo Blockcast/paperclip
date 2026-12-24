@@ -6654,7 +6654,10 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
    * run-attributable work arrives here as `trigger="collector"`.
    */
   cleanupReason?: ExecutionWorkspaceCleanupReason;
-  /** Asked before the last git probe, so no run can arrive during it; `false` keeps the worktree. */
+  /**
+   * Asked before the last git probe, so no run can arrive during it, and also when the
+   * worktree is already missing. `false` keeps the worktree and its branch.
+   */
   claimForRemoval?: () => Promise<boolean>;
   /** Asked right before the removal, after the slow checks; `false` keeps the worktree. */
   isStillIdle?: () => Promise<boolean>;
@@ -6717,6 +6720,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
   // A stat that hits its deadline proves nothing either way: skip removal,
   // and do not stat the same wedged path again for the final check.
   let worktreeStatExpired = false;
+  let missingPathClaimRefused = false;
   if (input.workspace.providerType === "git_worktree" && workspacePath) {
     const worktreeExists = await withReclaimFsDeadline(directoryExists(workspacePath), workspacePath).catch((err) => {
       worktreeStatExpired = true;
@@ -6724,6 +6728,12 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
       return false;
     });
     let worktreeKept = worktreeExists || worktreeStatExpired;
+    // A run claims the path before it restores a missing worktree.
+    if (!worktreeKept && input.claimForRemoval && !(await input.claimForRemoval())) {
+      missingPathClaimRefused = true;
+      worktreeKept = true;
+      warnings.push(`Refusing to clean up missing git worktree "${workspacePath}": its path is claimed or cannot be read.`);
+    }
     if (worktreeExists) {
       if (!repoRoot) {
         warnings.push(`Could not resolve git repo root for "${workspacePath}".`);
@@ -6909,6 +6919,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
   const cleaned =
     !workspacePath ||
     (!worktreeStatExpired &&
+      !missingPathClaimRefused &&
       (await withReclaimFsDeadline(directoryExists(workspacePath), workspacePath).then((exists) => !exists, () => false)));
 
   return {

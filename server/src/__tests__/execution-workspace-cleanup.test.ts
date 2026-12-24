@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { agents, branchRunClaims, companies, createDb, executionWorkspaces, heartbeatRuns, issues, projects, worktreeClaims } from "@paperclipai/db";
+import { agents, branchRunClaims, companies, createDb, executionWorkspaces, heartbeatRuns, issues, projects, projectWorkspaces, worktreeClaims } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -688,6 +688,35 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 1, skipped: 0 });
     expect(fs.existsSync(worktreePath)).toBe(false);
     expect(await db.select().from(worktreeClaims).where(eq(worktreeClaims.worktreePath, worktreePath))).toEqual([]);
+  });
+
+  // A run claims the path before it restores the directory, so its branch and row have to wait.
+  it("keeps the branch and row of a missing worktree while a run has claimed its path", async () => {
+    const { repo, worktreePath, id } = await seedDueWorktree("wt-missing");
+    // Once the directory is gone, only the project workspace says which repo the branch is in.
+    const projectWorkspaceId = randomUUID();
+    await db.insert(projectWorkspaces)
+      .values({ id: projectWorkspaceId, companyId, projectId, name: "Primary", cwd: repo, isPrimary: true });
+    await db.update(executionWorkspaces)
+      .set({ metadata: { createdByRuntime: true }, projectWorkspaceId })
+      .where(eq(executionWorkspaces.id, id));
+    // Unregistered too: git itself refuses to delete the branch of a registered worktree.
+    git(["worktree", "unlock", worktreePath], repo);
+    git(["worktree", "remove", worktreePath], repo);
+    const run = await seedRunningRun();
+    await run.claim(worktreePath);
+    const branch = () => git(["branch", "--list", "wt-missing"], repo).trim();
+    const row = () => db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, id)).then((rows) => rows[0]);
+
+    expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject(kept);
+    expect(branch()).toBe("wt-missing");
+    expect(await row()).toMatchObject({ status: "active", closedAt: null });
+
+    await run.end();
+    await db.update(executionWorkspaces).set({ cleanupEligibleAt: hourAgo() }).where(eq(executionWorkspaces.id, id));
+    expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 1, skipped: 0 });
+    expect(branch()).toBe("");
+    expect(await row()).toMatchObject({ status: "archived" });
   });
 
   it("keeps a worktree that a run claimed through a symlinked spelling of its path", async () => {
