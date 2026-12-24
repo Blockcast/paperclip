@@ -1329,12 +1329,15 @@ jq '[.[]|select(.retryOfRunId!=null)|.retryOfRunId] as $p
 The retry arm is `heartbeat.ts` (BLO-17938), and it is scoped:
 
 ```ts
-if (run.errorCode === "k8s_concurrent_run_blocked" ||
-    run.errorCode === "k8s_concurrency_guard_unreachable" ||
-    run.errorCode === "k8s_agent_workspace_pvc_failed") {
+if (run.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(run.errorCode)) {
   return isIssueRun || isPrReviewRetryContext(contextSnapshot);
 }
 ```
+
+The set holds `k8s_concurrent_run_blocked`, `k8s_concurrency_guard_unreachable`,
+`k8s_agent_workspace_pvc_failed` and the five `k8s_*_secret_create_failed`
+codes (BLO-66094). On a restart reattach whose own Job is still live, none of
+them finalizes the run; it stays `running` for a later reattach.
 
 ⇒ **the tail splits, and only one half is by design.**
 
