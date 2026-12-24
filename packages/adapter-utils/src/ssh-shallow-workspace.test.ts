@@ -110,4 +110,55 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     expect(git(local, "rev-parse", keptRef)).toBe(runHead);
     expect(git(local, "rev-parse", "HEAD")).toBe(baseHeadCommit);
   });
+
+  it.each([
+    ["the git snapshot reads as null", "ls-files --deleted", "git-sync/conflict"],
+    ["the imported ref cannot be read", "rev-parse refs/paperclip/ssh-sync/imported/", "ssh-sync/imported"],
+  ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
+    root = await mkdtemp(path.join(os.tmpdir(), "ssh-unread-"));
+    const local = path.join(root, "local");
+    const remote = path.join(root, "remote");
+    await mkdir(local);
+    git(local, "init", "-b", "main");
+    git(local, "commit", "--allow-empty", "-m", "base");
+    const baseHeadCommit = git(local, "rev-parse", "HEAD");
+
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
+    await writeFile(
+      path.join(root, "git"),
+      `#!/bin/sh\ncase "$*" in *"${failingGitArgs}"*) [ -e "$0.down" ] && exit 1 ;; esac\nexec ${realGit} "$@"\n`,
+    );
+    await chmod(path.join(root, "ssh"), 0o755);
+    await chmod(path.join(root, "git"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const spec = {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd: remote,
+      remoteWorkspacePath: remote,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+
+    await prepareWorkspaceForSshExecution({ spec, localDir: local });
+    const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [".git"] });
+    git(remote, "commit", "--allow-empty", "-m", "from remote");
+    const runHead = git(remote, "rev-parse", "HEAD");
+    await writeFile(path.join(root, "git.down"), "");
+
+    await expect(
+      restoreWorkspaceFromSshExecution({
+        spec,
+        localDir: local,
+        baselineSnapshot,
+        restoreGitHistory: true,
+        baseHeadCommit,
+      }),
+    ).rejects.toThrow(`refs/paperclip/${keptUnder}/`);
+    await rm(path.join(root, "git.down"));
+    expect(git(local, "for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`)).toBe(runHead);
+  });
 });

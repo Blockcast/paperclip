@@ -482,7 +482,7 @@ export async function integrateImportedGitHead(input: {
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const snapshot = await readGitWorkspaceSnapshot(input.localDir);
-    if (!snapshot) return;
+    if (!snapshot) return new Error("The workspace's git state could not be read, so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
     if (!currentHead || currentHead === input.importedHead) return;
