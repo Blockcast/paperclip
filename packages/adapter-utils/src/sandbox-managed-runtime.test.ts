@@ -499,6 +499,78 @@ describe("sandbox managed runtime", () => {
     expect(await git(localWorkspaceDir, ["rev-parse", "HEAD"])).toBe(baseHead);
   });
 
+  it.each([
+    ["the git snapshot reads as null", "status --ignored", "git-sync/conflict"],
+    ["the imported ref cannot be read", "rev-parse refs/paperclip/git-sync/imported/", "git-sync/imported"],
+  ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unread-"));
+    cleanupDirs.push(rootDir);
+    const localWorkspaceDir = path.join(rootDir, "local");
+    const remoteWorkspaceDir = path.join(rootDir, "remote-workspace");
+    await mkdir(localWorkspaceDir, { recursive: true });
+    await git(localWorkspaceDir, ["init"]);
+    await git(localWorkspaceDir, ["config", "user.name", "Paperclip Test"]);
+    await git(localWorkspaceDir, ["config", "user.email", "test@paperclip.dev"]);
+    await writeFile(path.join(localWorkspaceDir, "kept.txt"), "base\n", "utf8");
+    await git(localWorkspaceDir, ["add", "kept.txt"]);
+    await git(localWorkspaceDir, ["commit", "-m", "base"]);
+
+    const client: SandboxManagedRuntimeClient = {
+      makeDir: async (remotePath) => {
+        await mkdir(remotePath, { recursive: true });
+      },
+      writeFile: async (remotePath, bytes) => {
+        await mkdir(path.dirname(remotePath), { recursive: true });
+        await writeFile(remotePath, Buffer.from(bytes));
+      },
+      readFile: async (remotePath) => await readFile(remotePath),
+      listFiles: async () => [],
+      remove: async (remotePath) => {
+        await rm(remotePath, { recursive: true, force: true });
+      },
+      run: async (command) => {
+        await execFile("sh", ["-c", command], { maxBuffer: 32 * 1024 * 1024 });
+      },
+    };
+    const prepared = await prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: remoteWorkspaceDir,
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client,
+      workspaceLocalDir: localWorkspaceDir,
+    });
+    await git(remoteWorkspaceDir, ["config", "user.name", "Paperclip Test"]);
+    await git(remoteWorkspaceDir, ["config", "user.email", "test@paperclip.dev"]);
+    await writeFile(path.join(remoteWorkspaceDir, "kept.txt"), "from run\n", "utf8");
+    await git(remoteWorkspaceDir, ["commit", "-am", "run commit"]);
+    const runHead = await git(remoteWorkspaceDir, ["rev-parse", "HEAD"]);
+
+    // A git on PATH that fails the one read under test.
+    const { stdout: realGit } = await execFile("sh", ["-c", "command -v git"]);
+    await writeFile(
+      path.join(rootDir, "git"),
+      `#!/bin/sh\ncase "$*" in *"${failingGitArgs}"*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${rootDir}${path.delimiter}${originalPath}`;
+    try {
+      await expect(prepared.restoreWorkspace()).rejects.toThrow(`refs/paperclip/${keptUnder}/`);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    expect(await git(localWorkspaceDir, ["for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`]))
+      .toBe(runHead);
+    await expect(readFile(path.join(localWorkspaceDir, "kept.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
   it("does not fail clean restore checks when local working tree changes survive", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-preserved-local-"));
     cleanupDirs.push(rootDir);

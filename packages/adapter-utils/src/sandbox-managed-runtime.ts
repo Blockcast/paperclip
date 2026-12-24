@@ -846,7 +846,8 @@ export async function prepareSandboxManagedRuntime(input: {
           });
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
-          if (importedRef) {
+          // A ref we could not read was never integrated, so it may be all that holds the run's commits.
+          if (importedRef && importedHead) {
             await deleteLocalGitRef({ localDir: input.workspaceLocalDir, ref: importedRef });
           }
         }

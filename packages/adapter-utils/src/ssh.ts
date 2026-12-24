@@ -1479,7 +1479,7 @@ async function integrateImportedGitHead(input: {
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const snapshot = await readLocalGitWorkspaceSnapshot(input.localDir);
-    if (!snapshot) return;
+    if (!snapshot) return new Error("The workspace's git state could not be read, so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
     if (!currentHead || currentHead === input.importedHead) return;
@@ -2264,7 +2264,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
         error: withHistoryError(error, historyError),
       });
     } finally {
-      if (importedRef) {
+      // A ref we could not read was never integrated, so it may be all that holds the run's commits.
+      if (importedRef && importedHead) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {
           timeout: 10_000,
           maxBuffer: 16 * 1024,
