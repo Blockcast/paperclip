@@ -258,7 +258,7 @@ export function prepareBrokeredInvocation(options: {
     // `gh` gets no git: a repository's config can name programs, and this process holds the credential.
     // The key is invalid on purpose, so every git under `gh` stops while reading config, and prints why.
     extraEnv.GIT_CONFIG_COUNT = "1";
-    extraEnv.GIT_CONFIG_KEY_0 = "the publish broker runs no git under gh; run git in your own container";
+    extraEnv.GIT_CONFIG_KEY_0 = "the publish broker runs no git under gh; run git in your own container (which can clone and fetch public repositories only, BLO-65807)";
     extraEnv.GIT_CONFIG_VALUE_0 = "";
     // With no git, `gh` cannot ask which repository this is.
     if (options.request.repo) extraEnv.GH_REPO = options.request.repo;

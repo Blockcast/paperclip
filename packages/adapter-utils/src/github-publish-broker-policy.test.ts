@@ -200,6 +200,15 @@ describe("gh admission", () => {
     "repo fork o/r --clone",
     "repo fork --remote",
     "repo fork o/r --clone -- --depth 1",
+    "repo fork o/r --clone=false --remote",
+    "repo create o/r --public -c=false --clone",
+    "repo create o/r --private -cy=false",
+    "repo clone o/r -- --help",
+    "issue develop 1 --base dev",
+    "issue develop 1 -bdev",
+    "issue develop 1 --checkout",
+    "issue develop 1 -c",
+    "issue develop 1 -cb=false",
   ])("refuses a command that needs a checkout: gh %s", (line) => {
     expectRefusal(() => admitGhInvocation(line.split(" ")), /runs no git under gh/);
   });
@@ -208,6 +217,16 @@ describe("gh admission", () => {
     "repo create o/r --public -d copy",
     "repo fork o/r",
     "repo view o/r",
+    "repo fork o/r --clone=false",
+    "repo fork --remote=0",
+    "repo create o/r --public --clone=false",
+    "repo create o/r --public -c=false",
+    "repo create o/r --private -yc=False",
+    "repo clone --help",
+    "gist clone -h",
+    "issue develop 1",
+    "issue develop 1 --list",
+    "issue develop 1 --name x --checkout=false",
   ])("admits a command that needs no checkout: gh %s", (line) => {
     expect(() => admitGhInvocation(line.split(" "))).not.toThrow();
   });

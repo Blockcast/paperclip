@@ -335,22 +335,45 @@ export function admitGhInvocation(argv: readonly string[]): void {
   }
 }
 
+/** Switches that ask for a checkout, by command. */
+const GH_CHECKOUT_SWITCHES: Record<string, RegExp> = {
+  // `-c` can sit in a group behind `-y`, the only other switch `repo create` has.
+  "repo create": /^(--clone(=|$)|-y*c)/,
+  "repo fork": /^--(clone|remote)(=|$)/,
+  "issue develop": /^(--checkout(=|$)|-l*c)/,
+};
+
+/** A switch given an explicit false value, which pflag attaches to the last letter of a group. */
+const GH_SWITCH_OFF = /^(--[a-z]+|-[a-z]*c)=(0|f|F|false|FALSE|False)$/;
+
 /**
  * Commands that need git to make or wire up a checkout, which the broker does not give `gh`. Refused up
- * front because `repo create` and `repo fork` would write to GitHub before failing.
+ * front because `repo create`, `repo fork` and `issue develop` would write to GitHub before failing.
  */
 function refuseGhCheckout(argv: readonly string[]): void {
-  const verb = parseGitHubCliArgv(argv).command.join(" ");
-  // `-c` can sit in a group behind `-y`, the only other switch `repo create` has.
-  const flag =
-    verb === "repo create" ? /^(--clone(=|$)|-y*c)/ : verb === "repo fork" ? /^--(clone|remote)(=|$)/ : undefined;
-  if (verb === "repo clone" || verb === "gist clone" || (flag && argv.some((token) => flag.test(token)))) {
-    throw new PublishBrokerRefusal(
-      `refusing \`gh ${verb}\`${flag ? " that sets up a checkout" : ""}: the publish broker runs no git ` +
-        "under gh. Clone in your own container" +
-        (flag ? " and drop `--clone`, `-c` and `--remote` here." : "."),
-    );
-  }
+  const { command, help } = parseGitHubCliArgv(argv);
+  const verb = command.join(" ");
+  const clone = verb === "repo clone" || verb === "gist clone";
+  // Only for clones: elsewhere the parser can report help for a command `gh` goes on to run.
+  if (clone && help) return;
+  const switches = GH_CHECKOUT_SWITCHES[verb];
+  const asked =
+    clone ||
+    (switches !== undefined && argv.some((token) => switches.test(token) && !GH_SWITCH_OFF.test(token))) ||
+    // `--base` takes a branch name, and `gh` records it in git config after creating the branch.
+    (verb === "issue develop" && argv.some((token) => /^(--base(=|$)|-[cl]*b)/.test(token)));
+  if (!asked) return;
+  const without =
+    verb === "issue develop"
+      ? "Without `--base` and `--checkout` the branch is created from the default branch. "
+      : clone
+        ? ""
+        : "Drop `--clone`, `-c` and `--remote` here. ";
+  throw new PublishBrokerRefusal(
+    `refusing \`gh ${verb}\`${clone ? "" : " that needs a checkout"}: the publish broker runs no git under gh. ` +
+      `${without}Clone or check out in your own container, which works for public repositories only: ` +
+      "private checkouts have no in-pod path yet (BLO-65807).",
+  );
 }
 
 /**
