@@ -389,12 +389,29 @@ const FILE_NAME_KEYS = new Set(["path", "filename"]);
 
 /** BLO-65798: GitHub also decodes base64 under other names: a GraphQL variable,
  *  or a string literal inside `query`. */
-function scanEncoded(key: string | null, value: string) {
-  let found = scanBase64(key, value);
+function scanEncoded(key: string | null, value: string, isQuery = key === "query") {
+  // GraphQL string literals take escapes, so a query is also read as GitHub reads it. What the plain
+  // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses.
+  const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubGitHubEgressText(value).text) : null;
+  let found = scanBase64(key, value) ?? (read === null ? null : scanContent(key, read));
   // The lookahead leaves the closing quote free to open the next match.
-  for (const match of value.matchAll(/"([A-Za-z0-9+/=\s]+)(?=")/g)) found ??= scanBase64(key, match[1] as string);
+  for (const text of [value, read ?? ""]) {
+    for (const match of text.matchAll(/"([A-Za-z0-9+/=\s]+)(?=")/g)) found ??= scanBase64(key, match[1] as string);
+  }
   return found;
 }
+
+const ESCAPED_CONTROLS: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+const unescapeLiterals = (value: string) =>
+  value.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([\s\S]))/g,
+    (_match, braced?: string, fixed?: string, other = "") => {
+      const hex = braced ?? fixed;
+      if (hex === undefined) return ESCAPED_CONTROLS[other] ?? other;
+      return String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff));
+    },
+  );
 
 /** Report order for scrub classes: severity-ish, stable across calls. */
 const CLASS_ORDER: readonly GitHubEgressScrubClass[] = [
@@ -728,7 +745,7 @@ function scrubTextFile(
   }
 
   // An api field's file is a value like any other; GitHub never decodes body or notes files.
-  const encoded = apiField ? scanEncoded(null, contents) : null;
+  const encoded = apiField ? scanEncoded(null, contents, field === "query") : null;
   if (encoded) {
     refuse({ field, path, ...encoded });
     return null;
@@ -971,7 +988,7 @@ function scrubField(
     if (found) refuse({ field: key, path: null, ...found });
     return expression;
   }
-  const encoded = scanEncoded(null, value);
+  const encoded = scanEncoded(null, value, key === "query");
   if (encoded) {
     refuse({ field: key, path: null, ...encoded });
     return expression;

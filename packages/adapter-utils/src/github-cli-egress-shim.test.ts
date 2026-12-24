@@ -644,6 +644,39 @@ describe("scrubGitHubCliInvocation", () => {
       expect(JSON.stringify(result.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
     });
 
+    // `?` runs encode to `/`, which GraphQL lets a literal write escaped.
+    const withSlash = Buffer.from(`???\n${redactable}\n`, "utf8").toString("base64");
+    const escaped = {
+      slash: withSlash.replaceAll("/", "\\/"),
+      unicode: `\\u00${encoded.charCodeAt(0).toString(16)}${encoded.slice(1)}`,
+      braced: `\\u{${encoded.charCodeAt(0).toString(16)}}${encoded.slice(1)}`,
+      newline: `${encoded}\\n`,
+      plain: [...redactable].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""),
+    };
+    const escapedQuery = (name: keyof typeof escaped) => `mutation { x(input: { v: "${escaped[name]}" }) }`;
+
+    it.each(Object.keys(escaped) as (keyof typeof escaped)[])("refuses an escaped literal: %s", (name) => {
+      const query = escapedQuery(name);
+      const routes = [
+        [[...api, "-f", `query=${query}`], makeIo()],
+        [[...api, "-F", "query=@/tmp/q"], makeIo({ "/tmp/q": query })],
+        [input, body({ query })],
+      ] as const;
+      for (const [argv, io] of routes) {
+        const result = scrubGitHubCliInvocation(argv, io);
+        expect(result.refusals).toHaveLength(1);
+        expect(io.written).toEqual([]);
+      }
+    });
+
+    it("still rewrites a plain value in an escaped query, and ignores escapes outside query", () => {
+      const rewritten = scrubGitHubCliInvocation([...api, "-f", `query={ x(a: "${redactable}\\n") }`], makeIo());
+      expect(rewritten.refusals).toEqual([]);
+      expect(rewritten.redacted).toBe(true);
+      const prose = scrubGitHubCliInvocation([...api, "-f", `body=${escaped.plain}`], makeIo());
+      expect(prose.refusals).toEqual([]);
+    });
+
     it("passes clean base64, and leaves a body file undecoded", () => {
       const clean = Buffer.from("export const x = 1;\n", "utf8").toString("base64");
       const argv = [...api, "-f", `blob=${clean}`, "-f", `query={ x(a: "${clean}") }`];
