@@ -450,7 +450,8 @@ export function attestationLagFindings(
     // there is nothing here for the operator to act on. Newest lock by id, not
     // `length === 1` as the backstop counts them -- a head released by `/test`
     // is on attempt 2 by construction, and that is the shape to drop.
-    const lock = newestByDatabaseId(newestPrWorkflowSuite(commit)?.checkRuns?.nodes ?? [])?.conclusion ?? null;
+    const lockRun = newestByDatabaseId(newestPrWorkflowSuite(commit)?.checkRuns?.nodes ?? []);
+    const lock = lockRun?.conclusion ?? null;
     if (lock === "SUCCESS") continue;
 
     const publishedAt = newestEpoch(attestations, (run) => run?.completedAt ?? run?.startedAt);
@@ -489,7 +490,9 @@ export function attestationLagFindings(
       lock,
       // Nothing left to read: report it, never alarm on it. The cost: a strand
       // nobody fixed within the window goes quiet.
-      expired: attestations.length === 0 && lock === null && strandedMs >= CHECK_RETENTION_SECONDS * 1000,
+      expired:
+        attestations.length === 0 && findingsRuns.length === 0 && lockRun === null &&
+        strandedMs >= CHECK_RETENTION_SECONDS * 1000,
       // `do-not-merge` is a deliberate hold: report the head, never alarm on it.
       held: (pr.labels?.nodes ?? []).some((label) => label?.name === "do-not-merge"),
     });
@@ -746,7 +749,10 @@ async function attestationLag() {
       console.log(
         `::notice title=ally attestation lag::PR #${f.number} head ${f.head.slice(0, 9)}: Ally reviewed at ` +
           `${f.reviewedAt}, past GitHub's check retention, so whether a verdict was published can no longer be read. ` +
-          `Not alarming. If its heavy lanes never ran, push a new head for a fresh review.`,
+          `Not alarming. ` +
+          (f.held
+            ? "Held by `do-not-merge`, so do not release it while the label is on."
+            : "If its heavy lanes never ran, push a new head for a fresh review."),
       );
       continue;
     }
