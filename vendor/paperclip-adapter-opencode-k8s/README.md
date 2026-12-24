@@ -185,7 +185,7 @@ Agent-level configuration fields:
 | `agentCommand` | no | `opencode` | One executable used to launch OpenCode; set to the reviewed Caveman/Penstock launcher to route through Penstock |
 | `ponytailPluginPath` | no | — | Absolute path to the installed Ponytail `.mjs` plugin file |
 | `ponytailDefaultMode` | no | — | `off`, `lite`, `full`, or `ultra`; explicit `PONYTAIL_DEFAULT_MODE` takes precedence |
-| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt (e.g. `/paperclip/.claude/projects/COMPANY/agents/AGENT/AGENTS.md`) |
+| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt. It must be in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`) or in a `<company>/agents/<name>` bundle set on the agent itself |
 | `dangerouslySkipPermissions` | no | `true` | Inject runtime config granting `permission.external_directory=allow` |
 | `agentDbMode` | no | `ephemeral` | `ephemeral` (emptyDir, lost on exit) or `dedicated_pvc` (per-agent RWX PVC at `/opencode-db`) |
 | `agentDbStorageClass` | no | Cluster default | StorageClass for dedicated agent DB PVC |
@@ -197,7 +197,7 @@ Agent-level configuration fields:
 |-------|----------|---------|-------------|
 | `namespace` | no | Deployment namespace | K8s namespace for agent Jobs |
 | `image` | no | Deployment image | Override container image for Jobs |
-| `opencodeVersion` | no | `1.19.6` | Exact `opencode-ai` version Job pods install once onto the data PVC and run (`"image"` = use the binary bundled in the container image) |
+| `opencodeVersion` | no | `1.19.6` | Exact `opencode-ai` version Job pods install once per company onto the data PVC and run (`"image"` = use the binary bundled in the container image) |
 | `imagePullPolicy` | no | — | Image pull policy for Job pods |
 | `kubeconfig` | no | In-cluster | Path to kubeconfig file |
 | `serviceAccountName` | no | Default SA | Service account for Job pods |
@@ -242,7 +242,7 @@ resources:
 2. **Concurrency guard** — only one Job per agent is allowed at a time, enforced via K8s label selectors before Job creation.
 3. **Prompt assembly** — instructions file, skills markdown bundle, bootstrap prompt, session handoff, and heartbeat are concatenated in order. Prompts under 256 KiB are delivered via environment variable; larger prompts are written to a K8s Secret and copied into the pod by a busybox init container.
 4. **Agent DB PVC** — if `agentDbMode: dedicated_pvc`, a per-agent RWX PVC named `opencode-db-{agentId}` is created if it does not exist, then mounted at `/opencode-db` with `OPENCODE_DB=/opencode-db`.
-5. **Job creation** — a Kubernetes Job is created in the target namespace. The Job pod mounts the shared RWX PVC at `/paperclip`, inherits all secrets and env vars, and runs the OpenCode agent.
+5. **Job creation** — a Kubernetes Job is created in the target namespace. The Job pod mounts the run's own directories of the RWX PVC under `/paperclip` (see `src/server/data-mounts.ts`), inherits all secrets and env vars, and runs the OpenCode agent.
 6. **Log streaming** — the adapter streams stdout/stderr from the Job pod back to the Paperclip UI in real time, with automatic reconnect on K8s API drops and replay deduplication to avoid duplicate output.
 7. **Cleanup** — completed Jobs are automatically deleted after `ttlSecondsAfterFinished` seconds (default 300), or retained if `retainJobs` is enabled.
 

@@ -10,7 +10,7 @@
  * bundled binary silently caps which models (and which bug fixes) the fleet
  * gets. This mirrors the claude_k8s adapter's `claudeCodeVersion` pin.
  *
- * The Job's main command installs the pinned `opencode-ai` once into a shared,
+ * The Job's main command installs the pinned `opencode-ai` once per company into a
  * versioned directory on the data PVC and prepends its bin dir to PATH before
  * anything calls `opencode` (the DB schema guard stamps `opencode --version`,
  * `/compact`, the launchers, the main run). Installs are serialized with a
@@ -35,7 +35,7 @@ export const DEFAULT_OPENCODE_VERSION = "1.19.6";
 /** Config sentinel: run the binary bundled in the container image, no bootstrap. */
 export const OPENCODE_RUNTIME_FROM_IMAGE = "image";
 
-/** Shared runtimes root, relative to the data PVC mount (HOME for Job pods). */
+/** Runtimes root, relative to the data PVC mount. */
 export const RUNTIMES_DIR_RELATIVE = ".local/lib/paperclip-k8s-runtimes";
 
 /** Exact npm versions only — the value is interpolated into a shell command. */
@@ -63,9 +63,18 @@ export function resolveOpencodeVersion(raw: unknown): string {
   return value;
 }
 
-/** Directory holding one installed OpenCode version on the shared data PVC. */
-export function opencodeRuntimeDir(dataMountPath: string, version: string): string {
-  return `${dataMountPath.replace(/\/+$/, "")}/${RUNTIMES_DIR_RELATIVE}/opencode/${version}`;
+/**
+ * The company's OpenCode installs, relative to the data PVC root. Per company
+ * because every agent that mounts the directory can replace the binary in it.
+ */
+export function opencodeRuntimeSubPath(companyId: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(companyId)) throw new Error(`invalid companyId: ${JSON.stringify(companyId)}`);
+  return `${RUNTIMES_DIR_RELATIVE}/companies/${companyId}/opencode`;
+}
+
+/** Directory holding one installed OpenCode version on the data PVC. */
+export function opencodeRuntimeDir(dataMountPath: string, companyId: string, version: string): string {
+  return `${dataMountPath.replace(/\/+$/, "")}/${opencodeRuntimeSubPath(companyId)}/${version}`;
 }
 
 /**
@@ -270,10 +279,10 @@ export function buildImageWrapperPreflightShell(): string {
  * - fail-open: if nothing usable exists afterwards the image binary is used and
  *   the pod log says so.
  */
-export function buildOpencodeRuntimeShell(opts: { version: string; dataMountPath: string }): string {
-  const { version, dataMountPath } = opts;
+export function buildOpencodeRuntimeShell(opts: { version: string; dataMountPath: string; companyId: string }): string {
+  const { version, dataMountPath, companyId } = opts;
   if (!EXACT_VERSION_RE.test(version)) throw new Error(`invalid opencode version: ${JSON.stringify(version)}`);
-  const root = `${dataMountPath.replace(/\/+$/, "")}/${RUNTIMES_DIR_RELATIVE}/opencode`;
+  const root = `${dataMountPath.replace(/\/+$/, "")}/${opencodeRuntimeSubPath(companyId)}`;
   const spec = `${OPENCODE_PACKAGE}@$__pover`;
   return [
     `__pover=${shellSingleQuote(version)}`,
