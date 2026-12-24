@@ -167,6 +167,13 @@ export function isK8s404(err: unknown): boolean {
   return false;
 }
 
+// A Secret the API rejects as invalid (e.g. a bad `config.labels` key) fails the same way every
+// time, so it keeps the generic code, which recovery does not route back to the same assignee.
+function secretCreateErrorCode(err: unknown, code: string): string {
+  const status = (err as { code?: unknown } | null)?.code;
+  return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
+}
+
 // Map a bare model id (no `provider/` prefix) to a provider by name prefix.
 // opencode accepts both `openai/gpt-5` and bare `gpt-5`; without this fallback
 // the heartbeat ledger lands at provider="unknown" for any agent that doesn't
@@ -1821,7 +1828,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create prompt Secret: ${msg}`,
-        errorCode: "k8s_prompt_secret_create_failed",
+        errorCode: secretCreateErrorCode(err, "k8s_prompt_secret_create_failed"),
       };
     }
     if (compressedPrompt) {
@@ -1851,7 +1858,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create env Secret: ${msg}`,
-        errorCode: "k8s_env_secret_create_failed",
+        errorCode: secretCreateErrorCode(err, "k8s_env_secret_create_failed"),
       };
     }
   }
@@ -1884,7 +1891,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create mcp-config Secret: ${msg}`,
-        errorCode: "k8s_mcp_config_secret_create_failed",
+        errorCode: secretCreateErrorCode(err, "k8s_mcp_config_secret_create_failed"),
       };
     }
   }
