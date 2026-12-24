@@ -473,6 +473,8 @@ paperclipai pipelines case transition \
 
 Assembly is also a `working` stage. This is the `autoAdvanceOnChildrenTerminal` gate: create a package child case, complete it, and the blog case auto-advances into `final_review`.
 
+Retrying a stage's automation does not advance an item on the children the retry retired. New child items advance it once they all finish; if the new attempt creates none, move the item yourself.
+
 ```sh
 jq -n --arg parent "$BLOG_CASE" '{
   items: [

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { restoreWithheldPipelineStageConfig } from "../redaction.js";
 import type { Db, DbTransaction } from "@paperclipai/db";
@@ -2317,7 +2317,7 @@ export function pipelineService(
           PIPELINE_STAGE_EXIT_CANCELLATION_REASON,
           {
             errorCode: "pipeline_stage_exited",
-            eventMessage: "run cancelled after pipeline stage exit",
+            eventMessage: "run cancelled after pipeline stage exit or retry",
           },
         );
       } catch (error) {
@@ -2583,6 +2583,7 @@ export function pipelineService(
     const linkRows = await dbOrTx
       .select({ issueId: pipelineCaseIssueLinks.issueId })
       .from(pipelineCaseIssueLinks)
+      .innerJoin(issues, eq(pipelineCaseIssueLinks.issueId, issues.id))
       .where(and(
         eq(pipelineCaseIssueLinks.companyId, input.companyId),
         eq(pipelineCaseIssueLinks.caseId, input.caseId),
@@ -2591,6 +2592,15 @@ export function pipelineService(
         input.previousAttemptId
           ? eq(pipelineCaseIssueLinks.automationAttemptId, input.previousAttemptId)
           : sql`false`,
+        // Count only what the retry can cancel; retireStageAutomationLink leaves the rest open.
+        eq(issues.originKind, "routine_execution"),
+        notInArray(issues.status, ["done", "cancelled"]),
+        sql`not exists (
+          select 1 from ${pipelineCaseIssueLinks} other_link
+          where other_link.issue_id = ${issues.id}
+            and other_link.retired_at is null
+            and other_link.id <> ${pipelineCaseIssueLinks.id}
+        )`,
       ));
     const linkedAutomationIssueIds = [...new Set(linkRows.map((row) => row.issueId))];
     const activeWorkRows = effectCaseIds.length === 0
@@ -5482,6 +5492,7 @@ export function pipelineService(
             terminalChildDelta,
           });
           // The retry re-runs this case's work, so retiring its children must not advance it.
+          // Nothing re-runs the gate later: without new children the item needs an explicit move.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, undefined, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,
@@ -5502,8 +5513,8 @@ export function pipelineService(
           });
           cancelledIssueIds.push(...exitedIssueIds);
         }
-        // Only this case's links are retired, so an automation issue coalesced
-        // with another case stays open until its last owner lets go.
+        // Only the previous attempt's automation link is retired, so an issue that another
+        // case, or this case's own work/origin link, still holds stays open (as on stage exit).
         if (input.cleanup.cancelLinkedAutomationIssues && plan.previousAttemptId) {
           const previousAttemptLinks = await tx
             .select({ linkId: pipelineCaseIssueLinks.id })
