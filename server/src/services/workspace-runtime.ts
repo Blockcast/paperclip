@@ -1444,13 +1444,23 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
   if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
 
   try {
-    await runGit([
+    const args = [
       "fetch",
       "--prune",
       remoteTracking.remote,
       `+refs/heads/${remoteTracking.branch}:refs/remotes/${remoteTracking.remote}/${remoteTracking.branch}`,
-    ], repoRoot);
-    return [];
+    ];
+    // Concurrent preparations share this clone, and the loser of a ref update is told "cannot lock ref".
+    // Only a lock that outlasts the retries (a leftover `.lock`) leaves the base stale.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await runGit(args, repoRoot);
+        return [];
+      } catch (error) {
+        if (attempt >= 3 || !gitErrorIncludes(error, "cannot lock ref")) throw error;
+        await delay(attempt * 1_000);
+      }
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // A branch the remote does not have and we never tracked is a config fallback (BLO-48207).
