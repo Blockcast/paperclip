@@ -141,10 +141,14 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
+  const removeGitDir = (dir: string) => rm(dir, { recursive: true });
+
   it.each([
-    ["", false],
-    [" inside another checkout", true],
-  ])("SSH: applies nothing when the remote lost its repository and files%s", async (_name, nested) => {
+    ["", false, removeGitDir],
+    [" inside another checkout", true, removeGitDir],
+    [" and left .git empty", false, async (dir: string) => void (await removeGitDir(dir), await mkdir(dir))],
+    [" and left .git without HEAD", false, (dir: string) => rm(path.join(dir, "HEAD"))],
+  ])("SSH: applies nothing when the remote lost its repository and files%s", async (_name, nested, breakGitDir) => {
     await write(local, "kept.txt", "untracked\n");
     const { prepared, remote } = await prepareSsh();
     if (nested) {
@@ -154,13 +158,33 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
       await commit(parent, "parent.txt", "parent\n");
     }
     const hostHead = await git(local, "rev-parse", "HEAD");
-    await rm(path.join(remote, ".git"), { recursive: true });
+    await breakGitDir(path.join(remote, ".git"));
     await rm(path.join(remote, "kept.txt"));
     await write(remote, "run.txt", "from run\n");
 
     await expect(prepared.restoreWorkspace()).rejects.toThrow("not a git repository");
     expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
 
+    expect(await read("kept.txt")).toBe("untracked\n");
+    await expect(read("run.txt")).rejects.toThrow("ENOENT");
+  }, 60_000);
+
+  it("sandbox: applies nothing when a nested workspace lost its repository and files", async () => {
+    await write(local, "kept.txt", "untracked\n");
+    const { prepared, remote } = await prepareSandbox();
+    // An enclosing checkout that has the base commit, with one of its own on top.
+    await git(root, "init", "-b", "main");
+    await git(root, "fetch", local, "main");
+    await git(root, "reset", "--soft", "FETCH_HEAD");
+    await commit(root, "parent.txt", "parent\n");
+    const hostHead = await git(local, "rev-parse", "HEAD");
+    await rm(path.join(remote, ".git"), { recursive: true });
+    await rm(path.join(remote, "kept.txt"));
+    await write(remote, "run.txt", "from run\n");
+
+    await expect(prepared.restoreWorkspace()).rejects.toThrow("not a git repository");
+
+    expect(await git(local, "rev-parse", "HEAD")).toBe(hostHead);
     expect(await read("kept.txt")).toBe("untracked\n");
     await expect(read("run.txt")).rejects.toThrow("ENOENT");
   }, 60_000);

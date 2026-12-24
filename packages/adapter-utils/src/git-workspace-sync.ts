@@ -306,6 +306,8 @@ export function buildRemoteGitDeltaBundleScript(input: {
   ];
   return [
     "set -e",
+    // Without this, git exports an enclosing checkout when the workspace has lost its own repository.
+    `export GIT_DIR=${shellQuote(path.posix.join(input.remoteDir, ".git"))}`,
     input.cleanupBundle ? `cleanup() { ${cleanupParts.join("; ")}; }` : "",
     input.cleanupBundle ? "trap cleanup EXIT" : "",
     `mkdir -p ${shellQuote(path.posix.dirname(input.bundlePath))}`,
