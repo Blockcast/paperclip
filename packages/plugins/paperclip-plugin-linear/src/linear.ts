@@ -129,7 +129,7 @@ export async function registerWebhook(
     label?: string;
     secret?: string;
     resourceTypes?: string[];
-    warn?: (message: string) => void;
+    logger?: { info: (message: string) => void; warn: (message: string) => void };
   },
 ): Promise<{ id: string; enabled: boolean }> {
   const label = params.label ?? "Paperclip Sync (auto)";
@@ -155,8 +155,9 @@ export async function registerWebhook(
 
   // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
   const covering = existing.webhooks.nodes.filter((w) => w.allPublicTeams || w.team?.id === params.teamId);
-  // Exact URL first: server/src/linear-tunnel.ts shares the label.
+  // Exact URL first (server/src/linear-tunnel.ts shares the label), labelled first so the kept hook is stable.
   const match =
+    covering.find((w) => w.url === params.url && w.label === label) ??
     covering.find((w) => w.url === params.url) ??
     covering.find((w) => w.label === label || w.url.includes("/api/plugins/"));
   let webhook: { id: string; enabled: boolean };
@@ -165,6 +166,7 @@ export async function registerWebhook(
     // Update existing
     const input: Record<string, unknown> = {
       url: params.url,
+      label,
       enabled: true,
       resourceTypes,
     };
@@ -201,11 +203,12 @@ export async function registerWebhook(
     webhook = created.webhookCreate.webhook;
   }
 
-  // Other copies of this URL go only once the kept one is in place; a failed delete is retried next time.
+  // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
   for (const w of existing.webhooks.nodes) {
-    if (w.url !== params.url || w.id === webhook.id) continue;
-    await deleteWebhook(fetch, token, w.id).catch((err) =>
-      params.warn?.(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
+    if (w.url !== params.url || w.label !== label || w.id === webhook.id) continue;
+    await deleteWebhook(fetch, token, w.id).then(
+      () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
+      (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
     );
   }
   return webhook;

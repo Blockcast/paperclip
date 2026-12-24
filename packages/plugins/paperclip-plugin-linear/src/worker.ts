@@ -615,7 +615,7 @@ async function refreshLinearWebhookRegistration(
     teamId,
     url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
     secret: (config.linearWebhookSigningSecret as string | undefined)?.trim(),
-    warn: (message) => ctx.logger.warn(message),
+    logger: ctx.logger,
   });
   return { registered: true, webhookId: webhook.id };
 }
