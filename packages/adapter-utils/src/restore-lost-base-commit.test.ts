@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { reportOverwrittenHostFiles } from "./git-workspace-sync.js";
 import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
 import { prepareSandboxManagedRuntime, type SandboxManagedRuntimeAsset } from "./sandbox-managed-runtime.js";
+import { prepareWorkspaceForSshExecution } from "./ssh.js";
 
 const execFile = promisify(execFileCallback);
 
@@ -49,7 +50,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
 
   it("says so when the run's copy could not be kept", async () => {
     let logged = "";
-    await reportOverwrittenHostFiles({ saved: [], skipped: ["a.txt"], recreated: [], backupDir: "" }, (line) => {
+    await reportOverwrittenHostFiles({ saved: [], skipped: ["a.txt"], recreated: [], kept: [], backupDir: "" }, (line) => {
       logged += line;
     });
     expect(logged).toContain("could not be kept on this host");
@@ -70,23 +71,26 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("run.txt")).toBe("from run\n");
   }, 60_000);
 
-  const prepareSsh = async (onProgress?: (line: string) => void) => {
+  const fakeSsh = async (remoteCwd: string) => {
     // A fake `ssh` that runs the remote command locally; no sshd needed.
     await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
     await chmod(path.join(root, "ssh"), 0o755);
     process.env.PATH = `${root}${path.delimiter}${originalPath}`;
-    const remoteCwd = path.join(root, "remote");
+    return {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd,
+      remoteWorkspacePath: remoteCwd,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+  };
+
+  const prepareSsh = async (onProgress?: (line: string) => void) => {
     const prepared = await prepareRemoteManagedRuntime({
-      spec: {
-        host: "example.invalid",
-        port: 22,
-        username: "u",
-        remoteCwd,
-        remoteWorkspacePath: remoteCwd,
-        privateKey: null,
-        knownHosts: null,
-        strictHostKeyChecking: false,
-      },
+      spec: await fakeSsh(path.join(root, "remote")),
       runId: "run-1",
       adapterKey: "test-adapter",
       workspaceLocalDir: local,
@@ -188,6 +192,57 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     expect(await read("kept.txt")).toBe("untracked\n");
     await expect(read("run.txt")).rejects.toThrow("ENOENT");
   }, 60_000);
+
+  it.each([
+    ["empty", async (gitDir: string) => void (await mkdir(gitDir, { recursive: true }))],
+    ["without HEAD", async (gitDir: string) => {
+      await git(root, "init", path.dirname(gitDir));
+      await rm(path.join(gitDir, "HEAD"));
+    }],
+  ])("SSH: upload leaves the enclosing checkout alone when .git is %s", async (_name, breakGitDir) => {
+    const parent = path.join(root, "parent");
+    await mkdir(parent);
+    await git(parent, "init", "-b", "main");
+    await commit(parent, "host.txt", "parent\n");
+    const parentHead = await git(parent, "rev-parse", "HEAD");
+    const remoteDir = path.join(parent, "ws");
+    await breakGitDir(path.join(remoteDir, ".git"));
+
+    await prepareWorkspaceForSshExecution({ spec: await fakeSsh(remoteDir), localDir: local });
+
+    expect(await git(parent, "rev-parse", "HEAD")).toBe(parentHead);
+    expect(await readFile(path.join(parent, "host.txt"), "utf8")).toBe("parent\n");
+    expect(await git(remoteDir, "rev-parse", "--show-toplevel")).toBe(await realpath(remoteDir));
+    expect(await git(remoteDir, "rev-parse", "HEAD")).toBe(await git(local, "rev-parse", "HEAD"));
+  }, 60_000);
+
+  for (const [transport, prepare] of [["SSH", prepareSsh], ["sandbox", prepareSandbox]] as const) {
+    it.each([
+      ["has an unborn HEAD", async (remote: string) => void (await git(remote, "symbolic-ref", "HEAD", "refs/heads/unborn"))],
+      ["lost its object files", async (remote: string) => {
+        await rm(path.join(remote, ".git", "objects"), { recursive: true });
+        await mkdir(path.join(remote, ".git", "objects"));
+      }],
+      ["was re-initialised", async (remote: string) => {
+        await rm(path.join(remote, ".git"), { recursive: true });
+        await git(remote, "init", "-b", "main");
+      }],
+    ])(`${transport}: returns the run files and deletes nothing when the remote repository %s`, async (_name, damage) => {
+      await mkdir(path.join(local, "d"));
+      await write(local, "d/kept.txt", "untracked\n");
+      const { prepared, remote } = await prepare();
+      await damage(remote);
+      await rm(path.join(remote, "d"), { recursive: true });
+      await write(remote, "run.txt", "from run\n");
+
+      const message = await prepared.restoreWorkspace().then(() => "", String);
+
+      expect(message).toContain("not deleted on the host");
+      expect(message).toContain("d/kept.txt");
+      expect(await read("d/kept.txt")).toBe("untracked\n");
+      expect(await read("run.txt")).toBe("from run\n");
+    }, 60_000);
+  }
 
   it("SSH: keeps the export error when the file sync then fails too", async () => {
     const { prepared, remote } = await prepareSsh();

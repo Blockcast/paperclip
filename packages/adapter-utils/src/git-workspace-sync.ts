@@ -283,6 +283,11 @@ export async function fetchGitBundleIntoLocalRef(input: {
   return importedHead.stdout.trim();
 }
 
+// `.git` can outlive the repository (emptied, no HEAD), so ask git to open it.
+export function buildRemoteGitOpenCheckScript(remoteDir: string): string {
+  return `git --git-dir=${shellQuote(path.posix.join(remoteDir, ".git"))} rev-parse --git-dir`;
+}
+
 export function buildRemoteGitDeltaBundleScript(input: {
   remoteDir: string;
   baseSha: string;
@@ -364,9 +369,16 @@ export async function overwrittenHostFilesDir(localDir: string): Promise<string>
 }
 
 function overwrittenHostFileLines(
-  { saved, skipped, recreated, backupDir, runCopyDir }: DirectoryMergeResult,
+  { saved, skipped, recreated, kept, backupDir, runCopyDir }: DirectoryMergeResult,
 ): string[] {
   const lines: string[] = [];
+  if (kept.length > 0) {
+    // A wiped remote makes this every file in the workspace.
+    const more = kept.length > 20 ? ` and ${kept.length - 20} more` : "";
+    lines.push(
+      `The run's history could not be exported, so these files missing from its copy were not deleted on the host: ${kept.slice(0, 20).join(", ")}${more}`,
+    );
+  }
   if (skipped.length > 0) {
     lines.push(
       `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
