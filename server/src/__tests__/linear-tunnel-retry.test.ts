@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../middleware/logger.js";
-import { startLinearTunnel, stopLinearTunnel } from "../linear-tunnel.js";
+import { registerWebhookWithToken, startLinearTunnel, stopLinearTunnel } from "../linear-tunnel.js";
 
 vi.mock("node:child_process", () => ({
   spawn: (command: string) => {
@@ -64,6 +64,41 @@ describe("Linear tunnel webhook registration", () => {
     await stopLinearTunnel();
     await vi.runAllTimersAsync();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a webhook with no URL while looking for its own", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            webhooks: {
+              nodes: [
+                { id: "app", label: "OAuth app", url: null },
+                { id: "w1", label: "Paperclip Sync (auto)", url: "" },
+              ],
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ data: {} }));
+    const info = vi.spyOn(logger, "info");
+    await start();
+    await vi.runAllTimersAsync();
+    expect(info).toHaveBeenCalledWith({ id: "w1" }, "[linear-tunnel] updated existing webhook URL");
+  });
+
+  it("drops a startup retry once a reconnect registers, and keeps the reconnect's webhook ID", async () => {
+    fetchMock
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(found())
+      .mockImplementation(async () => Response.json({ data: {} }));
+    await start();
+    await vi.advanceTimersByTimeAsync(0);
+    await registerWebhookWithToken("https://quick-tunnel.trycloudflare.com", "token2", "team", "s2");
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await stopLinearTunnel("token2");
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body).variables).toEqual({ id: "w1" });
   });
 
   it("does not retry a permission refusal, and says how to fix it", async () => {
