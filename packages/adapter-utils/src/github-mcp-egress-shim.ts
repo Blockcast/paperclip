@@ -132,11 +132,13 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
   } catch (error) {
     if (!(error instanceof SplitPrivateKey)) throw error;
     // Refuse the one call, not the session. Nothing from the payload is forwarded.
-    const refuse = (message: unknown) => ({
-      jsonrpc: "2.0",
-      id: (message as { id?: unknown } | null)?.id,
-      method: SPLIT_KEY_METHOD,
-    });
+    const refuse = (message: unknown) => {
+      const { id, method } = (message ?? {}) as { id?: unknown; method?: unknown };
+      // A response answers a server request, so it must stay a response.
+      return method === undefined
+        ? { jsonrpc: "2.0", id, error: { code: -32603, message: SPLIT_KEY_METHOD } }
+        : { jsonrpc: "2.0", id, method: SPLIT_KEY_METHOD };
+    };
     return {
       line: JSON.stringify(Array.isArray(parsed) ? parsed.map(refuse) : refuse(parsed)),
       redacted: true,

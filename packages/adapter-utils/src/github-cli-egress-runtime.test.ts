@@ -954,6 +954,16 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     expect(sent).not.toContain(syntheticCredential.slice(4));
   });
 
+  it("drops a hidden duplicate value that fires only once decoded", async () => {
+    const sent = await runInput(`{"body":"x\\n${syntheticCredential}","body":"ok"}`);
+    expect(sent).toBe(`{"body":"ok"}`);
+  });
+
+  it("handles a long run of zeros in a number in linear time", async () => {
+    const body = `{"n":1${"0".repeat(200_000)}1,"body":"ok"}`;
+    expect(await runInput(body)).toBe(body);
+  });
+
   it("leaves clean fields alone", async () => {
     const body = JSON.stringify(clean, null, 2);
     expect(await runInput(body)).toBe(body);

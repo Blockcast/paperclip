@@ -92,6 +92,16 @@ describe("scrubGitHubMcpClientFrame", () => {
     });
   });
 
+  it("keeps a refused response a response", () => {
+    const header = `-----BEGIN ${"PRIVATE"} KEY-----`;
+    const result = scrubGitHubMcpClientFrame(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { text: header } }));
+    expect(JSON.parse(result.line)).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      error: { code: -32603, message: "paperclip/refused-private-key-header-without-end-line" },
+    });
+  });
+
   describe("byte-exact pass-through", () => {
     it("returns the identical string when nothing matches", () => {
       const line = frame("tools/call", {

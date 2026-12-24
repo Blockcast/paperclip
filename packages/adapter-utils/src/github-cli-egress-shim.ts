@@ -740,7 +740,7 @@ function decimalValue(literal: string): string {
   if (!match) return literal;
   const [, sign, whole, fraction = "", exponent = "0"] = match;
   const digits = `${whole}${fraction}`.replace(/^0+/, "");
-  const significant = digits.replace(/0+$/, "");
+  const significant = digits.replace(/(?<!0)0+$/, ""); // the lookbehind keeps a long zero run linear
   if (!significant) return "0";
   return `${sign}${significant}e${Number(exponent) - fraction.length + digits.length - significant.length}`;
 }
@@ -748,8 +748,8 @@ function decimalValue(literal: string): string {
 /**
  * Split a `gh api --input` request body into content-role and prose values.
  *
- * Returns null when the body is not JSON, or only a string the parser dropped
- * fires; the caller then treats the whole document as prose.
+ * Returns null when the body is not JSON; the caller then treats the whole
+ * document as prose.
  * Returns "unreadable" when GitHub may still read a body this cannot: it looks
  * like JSON, does not parse, and may hide text behind escapes.
  * Returns "split-key" when one value starts a private key that it does not end.
@@ -847,14 +847,13 @@ function splitRequestBody(body: string): {
   };
 
   const rewritten = walk(parsed);
+  // A duplicate key hides its first value from walk(), but the body as written still carries it.
+  // Each string alone: one scan of the document matches across fields and reads `\n` as a letter.
+  if (proseFired.size === 0) {
+    for (const literal of uncommented.match(JSON_STRING_OR_COMMENT) ?? []) scrubProse(null, JSON.parse(literal));
+  }
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey) return "split-key";
-  // A duplicate key hides its first value from walk(). Check each string alone:
-  // one scan of the document matches across fields and reads `\n` as a letter.
-  if (!sawContent && proseFired.size === 0) {
-    const strings = uncommented.match(JSON_STRING_OR_COMMENT) ?? [];
-    if (strings.some((literal) => scrubGitHubEgressText(JSON.parse(literal)).redacted)) return null;
-  }
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
   // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
