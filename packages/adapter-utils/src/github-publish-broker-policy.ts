@@ -324,13 +324,29 @@ export function admitGhInvocation(argv: readonly string[]): void {
   }
   refuseGhFilePatterns(argv);
   // `clone`, `fork` and `codespace` hand what follows `--` to git or ssh, whose options can name a
-  // program to run beside the token. Refused everywhere, so this never depends on finding the command.
-  if (argv.includes("--")) {
-    throw new PublishBrokerRefusal(
-      "refusing a `gh` invocation containing `--`: what follows it can reach git or ssh, which would run " +
-        "programs it names beside the push credential. Drop it, and apply git options in your own container.",
-    );
+  // program to run beside the token. The two exceptions are read from the literal leading tokens, so
+  // neither depends on finding the command: `search` runs neither, and uses `--` for `-qualifier:x`.
+  const dashes = argv.indexOf("--");
+  if (dashes === -1 || argv[0] === "search") return;
+  if (argv[0] === "repo" && argv[1] === "clone" && isPlainCloneOptions(argv.slice(dashes + 1))) return;
+  throw new PublishBrokerRefusal(
+    "refusing a `gh` invocation containing `--`: what follows it can reach git or ssh, which would run " +
+      "programs it names beside the push credential. Only `gh repo clone` may pass " +
+      `${CLONE_GIT_OPTIONS.join(", ")} there; apply other git options in your own container.`,
+  );
+}
+
+/** git options `gh repo clone … --` may carry: each takes one value and names no program. */
+const CLONE_GIT_OPTIONS = ["--depth", "--branch", "--filter"];
+
+/** Exact names only: git also accepts abbreviations of its long options. */
+function isPlainCloneOptions(options: readonly string[]): boolean {
+  for (let index = 0; index < options.length; index += 1) {
+    const [name = "", inline] = (options[index] ?? "").split(/=(.*)/s);
+    const value = inline ?? options[(index += 1)];
+    if (!CLONE_GIT_OPTIONS.includes(name) || !value || value.startsWith("-")) return false;
   }
+  return true;
 }
 
 /**

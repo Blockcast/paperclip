@@ -195,8 +195,25 @@ describe("gh admission", () => {
     ["gist", "clone", "abc", "--", "--template=/workspace/tpl"],
     ["codespace", "ssh", "--", "-o", "ProxyCommand=true"],
     ["-R", "o/r", "repo", "clone", "o/r", "--", "-q"],
+    // Near misses of the clone exception: abbreviation, option-like value, no value, a second option.
+    ["repo", "clone", "o/r", "--", "--dep", "1"],
+    ["repo", "clone", "o/r", "--", "--branch", "--template=/workspace/tpl"],
+    ["repo", "clone", "o/r", "--", "--depth"],
+    ["repo", "clone", "o/r", "--", "--depth="],
+    ["repo", "clone", "o/r", "--", "--depth", "1", "-c", "core.hooksPath=/workspace/hooks"],
+    ["repo", "fork", "o/r", "--clone", "--", "--depth", "1"],
+    ["gist", "clone", "search", "--", "--depth", "1"],
   ])("refuses git or ssh options after `--`: %s %s %s", (...argv) => {
     expectRefusal(() => admitGhInvocation(argv), /containing `--`/);
+  });
+
+  it.each([
+    ["search", "issues", "--", "-label:bug"],
+    ["search", "prs", "--repo", "o/r", "--", "-author:x"],
+    ["repo", "clone", "o/r", "d", "--", "--depth", "1"],
+    ["repo", "clone", "o/r", "--", "--filter=blob:none", "--branch", "main"],
+  ])("admits `--` that reaches no program option: %s %s %s", (...argv) => {
+    expect(() => admitGhInvocation(argv)).not.toThrow();
   });
 
   it("refuses a caller-chosen hostname anywhere in argv", () => {
