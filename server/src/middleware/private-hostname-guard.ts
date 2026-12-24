@@ -25,10 +25,16 @@ function extractHostname(req: Request): string | null {
   }
 }
 
+// Host headers are matched as URL.hostname, which brackets and compresses IPv6.
+function canonicalHostname(value: string): string {
+  const bare = value.replace(/^\[(.*)\]$/, "$1");
+  return isIPv6(bare) && !bare.includes("%") ? new URL(`http://[${bare}]`).hostname : value;
+}
+
 function normalizeAllowedHostnames(values: string[]): string[] {
   const unique = new Set<string>();
   for (const value of values) {
-    const trimmed = value.trim().toLowerCase();
+    const trimmed = canonicalHostname(value.trim().toLowerCase());
     if (!trimmed) continue;
     unique.add(trimmed);
   }
@@ -37,22 +43,20 @@ function normalizeAllowedHostnames(values: string[]): string[] {
 
 export function resolvePrivateHostnameAllowSet(opts: { allowedHostnames: string[]; bindHost: string }): Set<string> {
   const configuredAllow = normalizeAllowedHostnames(opts.allowedHostnames);
-  const bindHost = opts.bindHost.trim().toLowerCase();
+  const bindHost = canonicalHostname(opts.bindHost.trim().toLowerCase());
   const allowSet = new Set<string>(configuredAllow);
 
-  if (bindHost && bindHost !== "0.0.0.0" && bindHost !== "::") {
-    // Match the shape of URL.hostname: IPv6 is bracketed and compressed. A zone id cannot be parsed.
-    const ipv6 = isIPv6(bindHost) && !bindHost.includes("%");
-    allowSet.add(ipv6 ? new URL(`http://[${bindHost}]`).hostname : bindHost);
+  if (bindHost && bindHost !== "0.0.0.0" && bindHost !== "[::]") {
+    allowSet.add(bindHost);
   }
   allowSet.add("localhost");
   allowSet.add("127.0.0.1");
-  allowSet.add("::1");
+  allowSet.add("[::1]");
   // The worker tier is dialled by its Service name or pod IP, which a rebound page cannot send as Host.
   // Without these, the previous release's API and follower pods get 403 during a rolling upgrade.
   const podIp = process.env.PAPERCLIP_POD_IP?.trim().toLowerCase();
   const internalHost = process.env.PAPERCLIP_INTERNAL_HOSTNAME?.trim().toLowerCase();
-  if (podIp) allowSet.add(podIp.includes(":") ? `[${podIp}]` : podIp);
+  if (podIp) allowSet.add(canonicalHostname(podIp));
   if (internalHost) allowSet.add(internalHost);
   return allowSet;
 }

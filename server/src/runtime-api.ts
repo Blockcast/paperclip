@@ -5,7 +5,7 @@ function normalizeHost(value: string | null | undefined): string {
 }
 
 function isLoopbackHost(host: string): boolean {
-  const normalized = normalizeHost(host).toLowerCase();
+  const normalized = normalizeHost(host).toLowerCase().replace(/^\[(.*)\]$/, "$1"); // URL.hostname brackets IPv6
   return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
 }
 

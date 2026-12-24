@@ -34,6 +34,7 @@ describe("isRateLimitError", () => {
 });
 
 describe("registerWebhook", () => {
+  const onePage = { hasNextPage: false, endCursor: null };
   const url = "https://pc.example/api/plugins/paperclip-plugin-linear/webhooks/linear";
   const hook = (id: string, hookUrl: string, teamId: string) =>
     ({ id, url: hookUrl, label: "Paperclip Sync (auto)", enabled: true, allPublicTeams: false, team: { id: teamId } });
@@ -43,7 +44,7 @@ describe("registerWebhook", () => {
 
   it("creates for a new team, then deletes only this plugin's old webhook", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         hook("server-hook", "https://pc.example/api/auth/linear/webhook", "team-old"),
         hook("plugin-hook", url, "team-old"),
       ] } } },
@@ -62,7 +63,7 @@ describe("registerWebhook", () => {
 
   it.each(["private", "restricted"])("keeps an all-public webhook beside the hook of a %s team", async (visibility) => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [{ ...hook("all-public", url, "x"), allPublicTeams: true, team: null }] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [{ ...hook("all-public", url, "x"), allPublicTeams: true, team: null }] } } },
       team(visibility),
       { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
       { data: { webhookUpdate: { webhook: { id: "all-public", enabled: true } } } },
@@ -79,7 +80,7 @@ describe("registerWebhook", () => {
 
   it("still refreshes the all-public hook, and deletes nothing, when the team ID no longer resolves", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         { ...hook("all-public", url, "x"), allPublicTeams: true, team: null },
         hook("plugin-hook", url, "team-old"),
       ] } } },
@@ -98,7 +99,7 @@ describe("registerWebhook", () => {
   it("names, but never moves, an all-public hook on another URL", async () => {
     const otherUrl = url.replace("pc.example", "staging.example");
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         { ...hook("other-public", otherUrl, "x"), allPublicTeams: true, team: null },
         hook("plugin-hook", otherUrl, "team-hidden"),
       ] } } },
@@ -116,7 +117,7 @@ describe("registerWebhook", () => {
   it("keeps only one of two all-public hooks at this URL beside a private team's hook", async () => {
     const allPublic = (id: string) => ({ ...hook(id, url, "x"), allPublicTeams: true, team: null });
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
       team("private"),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
       { data: { webhookUpdate: { webhook: { id: "first", enabled: true } } } },
@@ -131,7 +132,7 @@ describe("registerWebhook", () => {
 
   it("rejects when the kept all-public hook cannot be updated, after removing stale copies", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         { ...hook("all-public", url, "x"), allPublicTeams: true, team: null },
         hook("plugin-hook", url, "team-hidden"),
         hook("stale", url, "team-old"),
@@ -147,25 +148,27 @@ describe("registerWebhook", () => {
     expect(bodies(fetch)[4].variables).toEqual({ id: "stale" });
   });
 
-  it("updates the second all-public copy when the first cannot be, and deletes neither", async () => {
+  it("updates the second all-public copy when the first cannot be, and deletes the failed one", async () => {
     const allPublic = (id: string) => ({ ...hook(id, url, "x"), allPublicTeams: true, team: null });
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
       team("private"),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
       { errors: [{ message: "boom" }] },
       { data: { webhookUpdate: { webhook: { id: "second", enabled: true } } } },
+      { data: { webhookDelete: { success: true } } },
     ]);
 
     await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden" })).rejects.toThrow(/first at .*boom/);
 
-    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(fetch).toHaveBeenCalledTimes(6);
     expect(bodies(fetch)[4].variables.id).toBe("second");
+    expect(bodies(fetch)[5].variables.id).toBe("first");
   });
 
   it("changes no hook when the team lookup fails for another reason", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("plugin-hook", url, "team-new")] } } },
       { errors: [{ message: "boom" }] },
     ]);
 
@@ -176,7 +179,7 @@ describe("registerWebhook", () => {
 
   it("updates a webhook that already covers the team", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("plugin-hook", url, "team-new")] } } },
       team(),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
     ]);
@@ -190,7 +193,7 @@ describe("registerWebhook", () => {
 
   it("keeps this plugin's hook over a shared-label one, and drops old-team copies despite a failed delete", async () => {
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         hook("server-hook", "https://pc.example/api/auth/linear/webhook", "team-new"),
         hook("stale-1", url, "team-old"),
         hook("plugin-hook", url, "team-new"),
@@ -214,7 +217,7 @@ describe("registerWebhook", () => {
     const operator = (id: string, teamId: string | null) =>
       ({ ...hook(id, url, teamId ?? ""), label: "ops", allPublicTeams: !teamId, team: teamId ? { id: teamId } : null });
     const fetch = mockFetch([
-      { data: { webhooks: { nodes: [
+      { data: { webhooks: { pageInfo: onePage, nodes: [
         operator("ops-all", null),
         operator("ops-other-team", "team-old"),
         hook("plugin-hook", url, "team-new"),
@@ -228,9 +231,51 @@ describe("registerWebhook", () => {
     expect(bodies(fetch)[2].variables.id).toBe("plugin-hook");
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+
+  it("reuses a webhook listed on a later page", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } } },
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("plugin-hook", url, "team-new")] } } },
+      team(),
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+    ]);
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
+
+    expect(bodies(fetch)[1].variables).toEqual({ after: "c1" });
+    expect(bodies(fetch)[3].variables.id).toBe("plugin-hook");
+  });
+
+  it("creates rather than take over an unrelated /api/plugins/ webhook", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [
+        { ...hook("other", "https://other.example/api/plugins/x/webhooks/y", "team-new"), label: "other" },
+      ] } } },
+      team(),
+      { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).resolves.toMatchObject({ id: "new-hook" });
+  });
 });
 
 describe("getTeams", () => {
+  it("sees a team created through createTeam despite the cache", async () => {
+    const list = (ids: string[]) => ({
+      data: { teams: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: ids.map((id) => ({ id, name: id, key: id })) } },
+    });
+    const fetch = mockFetch([
+      list(["team-1"]),
+      { data: { teamCreate: { success: true, team: { id: "team-2", name: "team-2", key: "team-2" } } } },
+      list(["team-1", "team-2"]),
+    ]);
+
+    await getTeams(fetch, "tok-create");
+    await createTeam(fetch, "tok-create", { name: "Two", key: "TWO" });
+
+    expect((await getTeams(fetch, "tok-create")).map((t) => t.id)).toEqual(["team-1", "team-2"]);
+  });
+
   it("reads every page", async () => {
     const page = (id: string, hasNextPage: boolean) => ({
       data: { teams: { pageInfo: { hasNextPage, endCursor: id }, nodes: [{ id, name: id, key: id }] } },
