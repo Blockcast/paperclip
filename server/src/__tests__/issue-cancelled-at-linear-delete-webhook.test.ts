@@ -14,7 +14,7 @@ import {
 const support = await getEmbeddedPostgresTestSupport();
 const describeDb = support.supported ? describe : describe.skip;
 
-describeDb("POST /api/auth/linear/webhook issue removal", () => {
+describeDb("POST /api/auth/linear/webhook close times", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
   const pluginId = randomUUID();
@@ -41,21 +41,19 @@ describeDb("POST /api/auth/linear/webhook issue removal", () => {
 
   const earlier = new Date("2026-01-01T00:00:00.000Z");
 
-  it.each([
-    { before: "todo", cancelledBefore: null, keeps: false },
-    { before: "cancelled", cancelledBefore: earlier, keeps: true },
-    // Reopened from Linear: that update leaves the old cancel time behind.
-    { before: "todo", cancelledBefore: earlier, keeps: false },
-  ])("sets cancelledAt on a $before issue (keeps its own: $keeps)", async ({ before, cancelledBefore, keeps }) => {
+  async function seedLinked(values: { status: string; completedAt?: Date | null; cancelledAt?: Date | null }) {
     const id = randomUUID();
     const linearId = randomUUID();
-    await db.insert(issues).values({ id, companyId, title: "linked", status: before, cancelledAt: cancelledBefore });
+    await db.insert(issues).values({ id, companyId, title: "linked", ...values });
     await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `linear:${linearId}`, valueJson: id });
+    return { id, linearId };
+  }
+
+  async function deliver(action: "update" | "remove", data: Record<string, unknown>) {
     const app = express();
     registerBodyParsers(app);
     app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
-    const startedAt = Date.now();
-    const body = JSON.stringify({ type: "Issue", action: "remove", data: { id: linearId }, webhookTimestamp: startedAt });
+    const body = JSON.stringify({ type: "Issue", action, data, webhookTimestamp: Date.now() });
 
     const res = await request(app)
       .post("/api/auth/linear/webhook")
@@ -64,9 +62,51 @@ describeDb("POST /api/auth/linear/webhook issue removal", () => {
       .send(body);
 
     expect(res.status).toBe(200);
+  }
+
+  it.each([
+    { before: "todo", cancelledBefore: null, keeps: false },
+    { before: "cancelled", cancelledBefore: earlier, keeps: true },
+    // Reopened before reopening cleared the old cancel time.
+    { before: "todo", cancelledBefore: earlier, keeps: false },
+    { before: "done", cancelledBefore: null, keeps: false },
+  ])("sets cancelledAt on a removed $before issue (keeps its own: $keeps)", async ({ before, cancelledBefore, keeps }) => {
+    const completedAt = before === "done" ? earlier : null;
+    const { id, linearId } = await seedLinked({ status: before, completedAt, cancelledAt: cancelledBefore });
+    const startedAt = Date.now();
+
+    await deliver("remove", { id: linearId });
+
     const [issue] = await db.select().from(issues).where(eq(issues.id, id));
     expect(issue!.status).toBe("cancelled");
+    expect(issue!.completedAt).toBeNull();
     if (keeps) expect(issue!.cancelledAt).toEqual(cancelledBefore);
     else expect(issue!.cancelledAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
+  });
+
+  it.each([
+    { before: "todo", state: "canceled", after: "cancelled", keeps: false },
+    { before: "cancelled", state: "canceled", after: "cancelled", keeps: true },
+    { before: "cancelled", state: "unstarted", after: "todo", keeps: false },
+    { before: "todo", state: "completed", after: "done", keeps: false },
+    { before: "done", state: "completed", after: "done", keeps: true },
+    { before: "done", state: "started", after: "in_progress", keeps: false },
+  ])("maintains the close times when an update moves $before to $after", async ({ before, state, after, keeps }) => {
+    const { id, linearId } = await seedLinked({
+      status: before,
+      completedAt: before === "done" ? earlier : null,
+      cancelledAt: before === "cancelled" ? earlier : null,
+    });
+    const startedAt = Date.now();
+
+    await deliver("update", { id: linearId, state: { type: state } });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    expect(issue!.status).toBe(after);
+    for (const [status, at] of [["done", issue!.completedAt], ["cancelled", issue!.cancelledAt]] as const) {
+      if (after !== status) expect(at).toBeNull();
+      else if (keeps) expect(at).toEqual(earlier);
+      else expect(at!.getTime()).toBeGreaterThanOrEqual(startedAt);
+    }
   });
 });

@@ -2558,9 +2558,34 @@ export function pipelineService(
     return stages;
   }
 
+  // Every attempt, not only the previous one: a rerun leaves the earlier attempt's issue open.
+  function linkedToStageAttempt(
+    dbOrTx: PipelineDb,
+    input: { companyId: string; caseId: string; automationId: string; stageId: string },
+  ) {
+    return inArray(
+      pipelineCaseIssueLinks.automationAttemptId,
+      dbOrTx
+        .select({ id: pipelineAutomationExecutions.id })
+        .from(pipelineAutomationExecutions)
+        .where(and(
+          eq(pipelineAutomationExecutions.companyId, input.companyId),
+          eq(pipelineAutomationExecutions.caseId, input.caseId),
+          eq(pipelineAutomationExecutions.automationId, input.automationId),
+          eq(pipelineAutomationExecutions.stageId, input.stageId),
+        )),
+    );
+  }
+
   async function collectRetryEffects(
     dbOrTx: PipelineDb,
-    input: { companyId: string; caseId: string; previousAttemptId: string | null },
+    input: {
+      companyId: string;
+      caseId: string;
+      previousAttemptId: string | null;
+      automationId: string | null;
+      stageId: string | null;
+    },
   ) {
     const ownedWhere = input.previousAttemptId
       ? eq(pipelineCases.automationAttemptId, input.previousAttemptId)
@@ -2589,8 +2614,8 @@ export function pipelineService(
         eq(pipelineCaseIssueLinks.caseId, input.caseId),
         eq(pipelineCaseIssueLinks.role, "automation"),
         isNull(pipelineCaseIssueLinks.retiredAt),
-        input.previousAttemptId
-          ? eq(pipelineCaseIssueLinks.automationAttemptId, input.previousAttemptId)
+        input.automationId && input.stageId
+          ? linkedToStageAttempt(dbOrTx, { ...input, automationId: input.automationId, stageId: input.stageId })
           : sql`false`,
         // Count only what the retry can cancel; retireStageAutomationLink leaves the rest open.
         eq(issues.originKind, "routine_execution"),
@@ -2683,8 +2708,12 @@ export function pipelineService(
         ))
         .orderBy(
           desc(pipelineAutomationExecutions.stageGeneration),
-          desc(pipelineAutomationExecutions.generation),
+          // Attempts that left no issue or items go last, and a rerun restarts at generation 1.
+          sql`${pipelineAutomationExecutions.executionIssueId} is null and not exists (
+            select 1 from ${pipelineCases} owned where owned.automation_attempt_id = ${pipelineAutomationExecutions.id}
+          )`,
           desc(pipelineAutomationExecutions.createdAt),
+          desc(pipelineAutomationExecutions.generation),
         )
         .limit(1)
         .then((rows) => rows[0] ?? null)
@@ -2693,6 +2722,8 @@ export function pipelineService(
       companyId: input.companyId,
       caseId: input.caseId,
       previousAttemptId: previousAttempt?.id ?? null,
+      automationId: automation?.id ?? null,
+      stageId: targetStage?.id ?? null,
     });
     const blockers: PipelineRetryPlanInternal["blockers"] = [];
     if (detail.case.terminalKind || detail.case.retiredAt) {
@@ -3852,6 +3883,7 @@ export function pipelineService(
       leaseToken?: string | null;
       actor: PipelineActor;
       runningRunIdsToCancel?: Set<string>;
+      automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect>;
     },
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
@@ -3926,7 +3958,7 @@ export function pipelineService(
         terminalChildDelta: terminalDelta,
       });
       if (isTerminalKind(current.terminalKind)) {
-        await handleChildrenTerminal(tx, input.companyId, input.parentCaseId, undefined, {
+        await handleChildrenTerminal(tx, input.companyId, input.parentCaseId, input.automationLedgers, {
           runningRunIdsToCancel: input.runningRunIdsToCancel,
         });
       }
@@ -3956,7 +3988,7 @@ export function pipelineService(
       suggestionId?: string;
       reason?: string | null;
       force?: boolean;
-      automationLedgers?: Array<typeof pipelineAutomationExecutions.$inferSelect>;
+      automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect>;
       autoAdvanceVisitedStageIds?: Set<string>;
       skipChildrenTerminalGate?: boolean;
       runningRunIdsToCancel?: Set<string>;
@@ -4090,7 +4122,7 @@ export function pipelineService(
       stageGeneration: updated.stageGeneration,
       eventId: event.id,
     });
-    if (ledger) input.automationLedgers?.push(ledger);
+    if (ledger) input.automationLedgers.push(ledger);
     const wasTerminal = isTerminalKind(current.terminalKind);
     const isTerminal = isTerminalKind(updated.terminalKind);
     if (current.parentCaseId && wasTerminal !== isTerminal) {
@@ -4132,7 +4164,7 @@ export function pipelineService(
       companyId: string;
       caseRow: typeof pipelineCases.$inferSelect;
       stage: typeof pipelineStages.$inferSelect;
-      automationLedgers?: Array<typeof pipelineAutomationExecutions.$inferSelect>;
+      automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect>;
       visitedStageIds?: Set<string>;
       runningRunIdsToCancel?: Set<string>;
       holdCaseId?: string;
@@ -4174,7 +4206,7 @@ export function pipelineService(
     tx: PipelineDb,
     companyId: string,
     parentCaseId: string | null | undefined,
-    automationLedgers?: Array<typeof pipelineAutomationExecutions.$inferSelect>,
+    automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect>,
     options: {
       allowExplicitZeroChildrenPass?: boolean;
       runningRunIdsToCancel?: Set<string>;
@@ -4619,6 +4651,7 @@ export function pipelineService(
       actor?: PipelineActor;
     }) {
       const runningRunIdsToCancel = new Set<string>();
+      const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const result = await db.transaction(async (tx) => {
         await getPipelineOrThrow(tx, input.companyId, input.pipelineId);
         const stage = await getStageOrThrow(tx, input.pipelineId, input.stageId);
@@ -4683,7 +4716,7 @@ export function pipelineService(
               await handleBlockersResolved(tx, input.companyId, movedCase.id);
             }
             if (!wasTerminal && isTerminal) {
-              await handleChildrenTerminal(tx, input.companyId, previous?.parentCaseId, undefined, {
+              await handleChildrenTerminal(tx, input.companyId, previous?.parentCaseId, automationLedgers, {
                 runningRunIdsToCancel,
               });
             }
@@ -4704,6 +4737,7 @@ export function pipelineService(
         return { deleted: true };
       });
       await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
+      await executeAutomationLedgers(automationLedgers, { type: "system" });
       return result;
     },
 
@@ -5130,13 +5164,15 @@ export function pipelineService(
       }
       if (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo) {
         const runningRunIdsToCancel = new Set<string>();
+        const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
         await db.transaction(async (tx) => {
-          await handleChildrenTerminal(tx, input.companyId, detail.case.id, undefined, {
+          await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
             allowExplicitZeroChildrenPass: true,
             runningRunIdsToCancel,
           });
         });
         await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
+        await executeAutomationLedgers(automationLedgers, { type: "system" });
         parent = await getCaseOrThrow(db, input.companyId, detail.case.id);
       }
 
@@ -5161,11 +5197,13 @@ export function pipelineService(
       actor: PipelineActor;
     }) {
       const runningRunIdsToCancel = new Set<string>();
+      const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const result = await db.transaction(async (tx) => {
-        const result = await patchCaseContentInTransaction(tx, { ...input, runningRunIdsToCancel });
+        const result = await patchCaseContentInTransaction(tx, { ...input, runningRunIdsToCancel, automationLedgers });
         return result.case;
       });
       await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
+      await executeAutomationLedgers(automationLedgers, { type: "system" });
       return result;
     },
 
@@ -5329,8 +5367,8 @@ export function pipelineService(
         ))
         .orderBy(
           sql`case when ${pipelineAutomationExecutions.status} = 'failed' then 0 else 1 end`,
-          desc(pipelineAutomationExecutions.generation),
           desc(pipelineAutomationExecutions.createdAt),
+          desc(pipelineAutomationExecutions.generation),
         )
         .limit(1)
         .then((rows) => rows[0] ?? null);
@@ -5382,6 +5420,7 @@ export function pipelineService(
       actor: PipelineActor;
     }) {
       const runningRunIdsToCancel = new Set<string>();
+      const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const result = await db.transaction(async (tx) => {
         const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
         if (detail.case.version !== input.expectedVersion) {
@@ -5441,6 +5480,8 @@ export function pipelineService(
           companyId: input.companyId,
           caseId: input.caseId,
           previousAttemptId: plan.previousAttemptId,
+          automationId: plan.automationId,
+          stageId: plan.targetStageRow.id,
         });
         const retireCaseIds = [
           ...(input.cleanup.retireDirectChildren ? effects.directCaseIds : []),
@@ -5494,7 +5535,7 @@ export function pipelineService(
           // The retry re-runs this case's work, so retiring its children must not advance it.
           // Nothing re-runs the gate later: without new children the item needs an explicit move.
           // The hold ends with this retry, so a kept grandchild finishing later can still advance it.
-          await handleChildrenTerminal(tx, input.companyId, parentCaseId, undefined, {
+          await handleChildrenTerminal(tx, input.companyId, parentCaseId, automationLedgers, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,
           });
@@ -5514,20 +5555,25 @@ export function pipelineService(
           });
           cancelledIssueIds.push(...exitedIssueIds);
         }
-        // Only the previous attempt's automation link is retired, so an issue that another
-        // case, or this case's own work/origin link, still holds stays open (as on stage exit).
-        if (input.cleanup.cancelLinkedAutomationIssues && plan.previousAttemptId) {
-          const previousAttemptLinks = await tx
+        // Only this automation's links are retired, so an issue that another case, or this
+        // case's own work/origin link, still holds stays open (as on stage exit).
+        if (input.cleanup.cancelLinkedAutomationIssues) {
+          const attemptLinks = await tx
             .select({ linkId: pipelineCaseIssueLinks.id })
             .from(pipelineCaseIssueLinks)
             .where(and(
               eq(pipelineCaseIssueLinks.companyId, input.companyId),
               eq(pipelineCaseIssueLinks.caseId, input.caseId),
               eq(pipelineCaseIssueLinks.role, "automation"),
-              eq(pipelineCaseIssueLinks.automationAttemptId, plan.previousAttemptId),
+              linkedToStageAttempt(tx, {
+                companyId: input.companyId,
+                caseId: input.caseId,
+                automationId: plan.automationId,
+                stageId: plan.targetStageRow.id,
+              }),
               isNull(pipelineCaseIssueLinks.retiredAt),
             ));
-          for (const { linkId } of previousAttemptLinks) {
+          for (const { linkId } of attemptLinks) {
             const cancelledIssueId = await retireStageAutomationLink(tx, {
               companyId: input.companyId,
               linkId,
@@ -5614,6 +5660,7 @@ export function pipelineService(
       });
       await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
       const automationExecution = await executeAutomationLedger(result.ledger.id, input.actor);
+      await executeAutomationLedgers(automationLedgers, { type: "system" });
       const { targetStageRow: _targetStageRow, automationRoutineId: _automationRoutineId, ...plan } = result.plan;
       return {
         case: result.case,
@@ -5850,6 +5897,7 @@ export function pipelineService(
             leaseToken: input.leaseToken,
             actor: input.actor,
             runningRunIdsToCancel,
+            automationLedgers,
           });
           expectedVersion = updated.case.version;
           updateEvent = updated.event;

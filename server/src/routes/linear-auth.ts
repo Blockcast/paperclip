@@ -271,6 +271,18 @@ export async function syncIssueIdentityFromLinearTeam(
   });
 }
 
+// Same rule as the issues service, except an issue already in that state keeps its own close time.
+function closeTimes(
+  status: string,
+  current: { status: string; completedAt: Date | null; cancelledAt: Date | null } | undefined,
+) {
+  const keep = (at: Date | null | undefined) => (current?.status === status && at) || new Date();
+  return {
+    completedAt: status === "done" ? keep(current?.completedAt) : null,
+    cancelledAt: status === "cancelled" ? keep(current?.cancelledAt) : null,
+  };
+}
+
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
@@ -1371,9 +1383,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           if (newStatus === "in_progress" && !pIssue.startedAt) {
             patch.startedAt = new Date();
           }
-          if (newStatus === "done" && !pIssue.completedAt) {
-            patch.completedAt = new Date();
-          }
+          Object.assign(patch, closeTimes(newStatus, pIssue));
 
           // Map project
           if (li.project?.id && projectMap.has(li.project.id)) {
@@ -1780,7 +1790,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             changedFields.push(`status → ${newStatus}`);
             // Track timestamps for status transitions
             if (newStatus === "in_progress") patch.startedAt = new Date();
-            if (newStatus === "done") patch.completedAt = new Date();
           }
         }
 
@@ -1815,6 +1824,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         if (data.dueDate !== undefined) {
           patch.dueDate = data.dueDate as string | null;
           changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
+        }
+
+        if (typeof patch.status === "string") {
+          const current = (await db
+            .select({ status: issuesTable.status, completedAt: issuesTable.completedAt, cancelledAt: issuesTable.cancelledAt })
+            .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
+          Object.assign(patch, closeTimes(patch.status, current));
         }
 
         if (Object.keys(patch).length > 0) {
@@ -1925,15 +1941,19 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Handle issue deletion/archival from Linear → archive in Paperclip
       if (type === "Issue" && action === "remove" && paperclipIssueId) {
         const removed = (await db
-          .select({ companyId: issuesTable.companyId, status: issuesTable.status, cancelledAt: issuesTable.cancelledAt })
+          .select({
+            companyId: issuesTable.companyId,
+            status: issuesTable.status,
+            completedAt: issuesTable.completedAt,
+            cancelledAt: issuesTable.cancelledAt,
+          })
           .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
         const companyIdForDelete = removed?.companyId;
 
         await db.update(issuesTable)
           .set({
             status: "cancelled",
-            // An already-cancelled issue keeps its own close time.
-            cancelledAt: (removed?.status === "cancelled" && removed.cancelledAt) || new Date(),
+            ...closeTimes("cancelled", removed),
             hiddenAt: new Date(),
             updatedAt: new Date(),
           })
