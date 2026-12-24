@@ -60,6 +60,9 @@ const COMMAND_TEXT_FLAGS = new Set(["--comment", "--description", "--desc", "--h
  *  tenant-specific text fields can all reach a public GitHub endpoint. */
 const FIELD_FLAGS = new Set(["--raw-field", "--field"]);
 
+/** Values sent as written where a ref, SHA or category belongs. */
+const REF_FLAGS = new Set(["--discussion-category", "--match-head-commit", "--notes-start-tag", "--target"]);
+
 /** Long flags that consume the next argv element when no `=` is attached. */
 const LONG_VALUE_FLAGS = new Set([
   ...INLINE_TEXT_FLAGS,
@@ -86,10 +89,8 @@ const LONG_VALUE_FLAGS = new Set([
   "--base",
   "--blocked-by",
   "--blocking",
-  // `release create`/`edit`. Unlisted, the value reads as the tag and the tag as an asset path.
-  "--discussion-category",
-  "--notes-start-tag",
-  "--target",
+  // Unlisted, the value reads as an operand: a release's tag, or a `pr` command's selector.
+  ...REF_FLAGS,
   "--head",
   "--label",
   "--milestone",
@@ -681,7 +682,7 @@ export function scrubGitHubCliInvocation(
   const uploads = /^release (create|upload)$/.test(subcommand);
   const sent =
     gistNames[subcommand] ??
-    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand)
+    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand) || subcommand === "label create" // checked above
       ? []
       : // An asset is named for the file's base name, plus any `#label`.
         positionals
@@ -693,6 +694,9 @@ export function scrubGitHubCliInvocation(
     // shortcut: high-entropy-assignment is skipped, as it fires on `?sha=<long branch name>`;
     // apply it too if the detector learns to tell a ref from a secret.
     if (name) checkSent(field, name, gistNames[subcommand] ? undefined : "high-entropy-assignment");
+  }
+  for (const { name, written, value } of flags) {
+    if (REF_FLAGS.has(name)) checkSent(written, value, "high-entropy-assignment");
   }
 
   return {
