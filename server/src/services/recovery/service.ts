@@ -322,6 +322,8 @@ export type LivenessSuppressionReason = "existing_open" | "cooldown" | "unchange
  * Set to 0 to disable the bound and restore the pre-BLO-28957 unbounded skip.
  */
 export const DEFAULT_LIVENESS_ABANDONED_RECOVERY_MS = 7 * 24 * 60 * 60 * 1000;
+// BLO-65713: bounds what one unforced pass can create; later ticks drain the rest.
+export const MAX_AUTOMATIC_LIVENESS_ESCALATIONS_PER_PASS = 5;
 
 /**
  * Stable token on the comment left when a row is retired for abandonment
@@ -16118,6 +16120,11 @@ export function recoveryService(
       if (!isLivenessFindingStaleEnoughForEscalation(finding, staleAt, activityByIssueKey)) {
         // Field name preserved for back-compat with existing telemetry/dashboards.
         result.skippedOutsideLookback += 1;
+        result.skipped += 1;
+        continue;
+      }
+      // The operator's forced run is uncapped: its preview promises to create them all.
+      if (!opts?.force && result.escalationsCreated >= MAX_AUTOMATIC_LIVENESS_ESCALATIONS_PER_PASS) {
         result.skipped += 1;
         continue;
       }
