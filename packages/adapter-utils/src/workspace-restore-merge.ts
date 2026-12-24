@@ -235,11 +235,17 @@ export interface DirectoryMergeResult {
   // Paths the host had deleted that the run's change brought back, so there was nothing to copy.
   recreated: string[];
   backupDir: string;
-  // Where the run's copy was kept, when a path was skipped.
+  // Where the run's copy was kept, when a path was skipped or the merge stopped partway.
   runCopyDir?: string;
 }
 
 export const RUN_COPY_RETENTION_DAYS = 7;
+
+export function runCopyLine(runCopyDir: string | undefined): string {
+  return runCopyDir
+    ? `The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`
+    : "The run's files could not be kept on this host; recover them from the run's own workspace before it is removed";
+}
 
 // Bounds the kept copies, which could otherwise fill the disk that made a backup fail.
 async function pruneRunCopies(): Promise<void> {
@@ -279,11 +285,12 @@ export async function mergeDirectoryWithBaseline(input: {
   // Called even when the merge throws, so host files already moved aside are still reported.
   report?: (result: DirectoryMergeResult) => Promise<void>;
 }): Promise<DirectoryMergeResult> {
-  const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
   // `skipped` holds host paths not replaced because they could not be copied aside first.
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
-  await withDirectoryMergeLock(input.targetDir, async () => {
+  let applied = false;
+  // Snapshotted inside the chain so a read error keeps the run's copy, and before the lock so hashing does not hold it.
+  await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude }).then((source) => withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
@@ -361,9 +368,17 @@ export async function mergeDirectoryWithBaseline(input: {
       }
     }
 
+    applied = true;
     await input.afterApply?.();
+  })).catch(async (error: unknown) => {
+    // Once every change is on the host, the copy holds nothing the host lacks.
+    if (applied) throw error;
+    // The caller deletes sourceDir, so a merge that stops partway has to keep the run's files first.
+    result.runCopyDir = await keepRunCopy(input.sourceDir);
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\n${runCopyLine(result.runCopyDir)}`, { cause: error });
   }).finally(async () => {
-    if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
+    if (skipped.length > 0) result.runCopyDir ??= await keepRunCopy(input.sourceDir);
     await input.report?.(result);
   });
   return result;

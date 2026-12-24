@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type DirectoryMergeResult, RUN_COPY_RETENTION_DAYS } from "./workspace-restore-merge.js";
+import { type DirectoryMergeResult, runCopyLine } from "./workspace-restore-merge.js";
 
 export interface GitCommandResult {
   stdout: string;
@@ -354,11 +354,7 @@ function overwrittenHostFileLines(
     lines.push(
       `The run's versions of these paths were not restored, because the host copy could not be saved first: ${skipped.join(", ")}`,
     );
-    lines.push(
-      runCopyDir
-        ? `The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`
-        : "The run's files could not be kept on this host; recover them from the run's own workspace before it is removed",
-    );
+    lines.push(runCopyLine(runCopyDir));
   }
   if (recreated.length > 0) {
     lines.push(`The run's files brought back paths the host had deleted: ${recreated.join(", ")}`);

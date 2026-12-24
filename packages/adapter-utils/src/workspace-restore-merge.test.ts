@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -222,6 +222,93 @@ describe("workspace restore merge", () => {
       readFile(path.join(targetDir, "manual-qa", "environment-matrix", "ssh", "codex_local.md"), "utf8"),
     ).resolves.toBe("ssh codex\n");
   });
+
+  // The run changed `a.txt` and turned `x` into a file; the host has its own file under `x/`,
+  // so the merge applies `a.txt` and then asks for a backup directory.
+  async function partwayMergeFixture() {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir);
+    await mkdir(sourceDir);
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(path.join(targetDir, "x"));
+    await writeFile(path.join(targetDir, "x", "host.txt"), "from host\n", "utf8");
+    await writeFile(path.join(sourceDir, "a.txt"), "from run\n", "utf8");
+    await writeFile(path.join(sourceDir, "x"), "from run\n", "utf8");
+    return { baseline, sourceDir, targetDir };
+  }
+
+  const thrownBy = (merge: Promise<unknown>) => merge.then(() => undefined, (thrown: Error) => thrown);
+
+  const keptIn = /\nThe run's files are in (.+) until this host restarts; copy them out soon/;
+
+  it("keeps the run's copy and names it when the merge stops partway", async () => {
+    const fixture = await partwayMergeFixture();
+    const cause = new Error("backup dir failed");
+
+    const error = await thrownBy(mergeDirectoryWithBaseline({
+      ...fixture,
+      replacedBackupDir: async () => {
+        throw cause;
+      },
+    }));
+
+    expect(error?.cause).toBe(cause);
+    const kept = keptIn.exec(error?.message ?? "")?.[1];
+    expect(kept).toBeDefined();
+    cleanupDirs.push(path.dirname(kept!));
+    // What the caller does with its temp directory.
+    await rm(fixture.sourceDir, { recursive: true, force: true });
+    await expect(readFile(path.join(kept!, "x"), "utf8")).resolves.toBe("from run\n");
+  });
+
+  it("says so when the run's copy cannot be kept", async () => {
+    const fixture = await partwayMergeFixture();
+
+    const error = await thrownBy(mergeDirectoryWithBaseline({
+      ...fixture,
+      replacedBackupDir: async () => {
+        await rm(fixture.sourceDir, { recursive: true, force: true });
+        throw new Error("backup dir failed");
+      },
+    }));
+
+    expect(error?.message).toMatch(/^backup dir failed\nThe run's files could not be kept on this host/);
+  });
+
+  it("keeps no copy when every change was applied before the throw", async () => {
+    const fixture = await partwayMergeFixture();
+    const cause = new Error("index reset failed");
+
+    const error = await thrownBy(mergeDirectoryWithBaseline({
+      ...fixture,
+      afterApply: async () => {
+        throw cause;
+      },
+    }));
+
+    expect(error).toBe(cause);
+    await expect(readFile(path.join(fixture.targetDir, "a.txt"), "utf8")).resolves.toBe("from run\n");
+    await expect(readFile(path.join(fixture.sourceDir, "a.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
+  // Root and Windows can read a mode-000 file.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps the run's copy when its files cannot be read",
+    async () => {
+      const fixture = await partwayMergeFixture();
+      await chmod(path.join(fixture.sourceDir, "a.txt"), 0o000);
+
+      const error = await thrownBy(mergeDirectoryWithBaseline(fixture));
+
+      const kept = keptIn.exec(error?.message ?? "")?.[1];
+      expect(kept).toBeDefined();
+      cleanupDirs.push(path.dirname(kept!));
+      await expect(readdir(kept!)).resolves.toContain("a.txt");
+    },
+  );
 
   it("ignores non-file entries when capturing snapshots", async () => {
     if (process.platform === "win32") return;
