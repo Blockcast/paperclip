@@ -151,7 +151,7 @@ describe("POST /approvals/:id/withdraw", () => {
         },
       },
     );
-  }, 15000);
+  });
 
   it("returns 403 when a different agent tries to withdraw someone else's approval", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -164,7 +164,7 @@ describe("POST /approvals/:id/withdraw", () => {
     expect(res.body.error).toBe("Only requesting agent can withdraw this approval");
     expect(mockApprovalService.withdraw).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("lets a board actor withdraw an agent-filed approval", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -185,7 +185,7 @@ describe("POST /approvals/:id/withdraw", () => {
         agentId: null,
       },
     });
-  }, 15000);
+  });
 
   it("propagates 409 when the approval is no longer pending and leaves status untouched", async () => {
     const { conflict } = await import("../errors.js");
@@ -203,7 +203,7 @@ describe("POST /approvals/:id/withdraw", () => {
 
     expect(res.status).toBe(409);
     expect(mockLogActivity).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("writes an approval.withdrawn activity record carrying actor, approval id, and reason", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -227,7 +227,7 @@ describe("POST /approvals/:id/withdraw", () => {
       }),
     );
     expect(mockLogActivity).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("requires a non-empty reason", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -242,7 +242,7 @@ describe("POST /approvals/:id/withdraw", () => {
     expect(missing.status).toBe(400);
     expect(blank.status).toBe(400);
     expect(mockApprovalService.withdraw).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("stores the reason trimmed so the audit trail carries no stray whitespace", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -266,7 +266,7 @@ describe("POST /approvals/:id/withdraw", () => {
         },
       },
     );
-  }, 15000);
+  });
 
   it("refuses an approval outside the caller's company scope", async () => {
     mockApprovalService.getById.mockResolvedValue(
@@ -281,7 +281,7 @@ describe("POST /approvals/:id/withdraw", () => {
     // caller cannot use the status code to probe whether the id exists.
     expect(res.status).toBe(404);
     expect(mockApprovalService.withdraw).not.toHaveBeenCalled();
-  }, 15000);
+  });
 
   it("still refuses to let an agent reject an approval (board authority unchanged)", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
@@ -302,5 +302,5 @@ describe("POST /approvals/:id/withdraw", () => {
     expect(mockApprovalService.reject).not.toHaveBeenCalled();
     expect(mockApprovalService.approve).not.toHaveBeenCalled();
     expect(mockApprovalService.requestRevision).not.toHaveBeenCalled();
-  }, 15000);
+  });
 });
