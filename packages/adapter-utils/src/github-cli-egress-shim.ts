@@ -515,6 +515,8 @@ export interface GitHubCliContentRefusal {
   locations: GitHubCliContentLocation[];
   /** The `--input` body looks like JSON but does not parse, so it was not scanned. */
   unreadable?: boolean;
+  /** The variable name the value matched under, when only reading the two together fires. */
+  boundName?: string;
   /** An `--input` value holds a private-key header but not the end line, so redacting it is not enough. */
   splitKey?: boolean;
   /** Sending the `--input` body would mean rebuilding it, and a number in it would not survive. */
@@ -704,21 +706,27 @@ export function scrubGitHubCliInvocation(
   const variablePath =
     command[0] === "api" ? parsed.positionals.find((path) => VARIABLE_ENDPOINT.test(path)) : undefined;
   const storesValue = /^(secret|variable) set$/.test(command.join(" ")) || variablePath !== undefined;
-  // The name a `gh api` variable write stores under: its `name` field, else the path's.
-  const variable =
-    variablePath === undefined
-      ? undefined
-      : (flags.findLast((flag) => FIELD_FLAGS.has(flag.name) && flag.value.startsWith("name="))?.value.slice(5) ??
-        /\/variables\/([^/?#]+)/i.exec(variablePath)?.[1] ??
-        "");
+  // Every name a `gh api` variable write could store under. Which one wins depends on the flag type
+  // and `--input`, so the value is checked under each.
+  let variableNames: string[] | undefined;
+  if (variablePath !== undefined) {
+    variableNames = /\/variables\/([^/?#]+)/i.exec(variablePath)?.slice(1) ?? [];
+    for (const { name, value } of flags) {
+      if (!FIELD_FLAGS.has(name) || !value.startsWith("name=")) continue;
+      const stored = value.slice(5);
+      const fromFile = name === "--field" && stored.startsWith("@") && stored.length > 1 && stored !== "@-";
+      variableNames.push(fromFile ? io.readText(stored.slice(1)) : stored);
+    }
+  }
+  const refuse = (refusal: GitHubCliContentRefusal) => {
+    // A stored value can hold what only its name gives away, which its excerpt would not redact.
+    const locations = storesValue ? refusal.locations.map((at) => ({ ...at, excerpt: "(not shown)" })) : refusal.locations;
+    refusals.push({ ...refusal, locations });
+  };
   const record: RecordRewrite = (rewrite) => {
     for (const cls of rewrite.classes) fired.add(cls);
-    if (!storesValue) rewrites.push(rewrite);
-    // A stored value can hold what only its name gives away, which its excerpt would not redact.
-    else refusals.push({ ...rewrite, locations: rewrite.locations.map((at) => ({ ...at, excerpt: "(not shown)" })) });
-  };
-  const refuse = (refusal: GitHubCliContentRefusal) => {
-    refusals.push(refusal);
+    if (storesValue) refuse(rewrite);
+    else rewrites.push(rewrite);
   };
 
   // `gh` expands an alias itself, so the flags it adds are never checked here.
@@ -739,7 +747,7 @@ export function scrubGitHubCliInvocation(
   for (const { name, written, value, index, prefix } of flags) {
     if (selectsByName && name === "--name") continue;
     if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
-      if (isVariableSet && name === "--body") refuseNamedValue(written, null, parsed.positionals[0], value, refuse);
+      if (isVariableSet && name === "--body") refuseNamedValue(written, null, [parsed.positionals[0] ?? ""], value, refuse);
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
       out[index] = `${prefix}${scrubbed.text}`;
@@ -752,7 +760,7 @@ export function scrubGitHubCliInvocation(
     } else if (FILE_TEXT_FLAGS.has(name)) {
       // An artifact made from a body file is named after it.
       if (isArtifact) checkUploadName(baseName(value), refuse);
-      const rewritten = scrubTextFile(value, written, io, record, refuse, variable);
+      const rewritten = scrubTextFile(value, written, io, record, refuse, variableNames);
       if (rewritten !== null) out[index] = `${prefix}${rewritten}`;
     } else if (isVariableSet && name === "--env-file" && value && value !== "-") {
       // Reading a pipe would leave `gh` nothing.
@@ -764,7 +772,7 @@ export function scrubGitHubCliInvocation(
         dotenvView(text),
       ]);
     } else if (FIELD_FLAGS.has(name)) {
-      const rewritten = scrubField(value, name === "--field", io, record, refuse, variable);
+      const rewritten = scrubField(value, name === "--field", io, record, refuse, variableNames);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
     }
   }
@@ -813,16 +821,24 @@ type RecordRewrite = (rewrite: GitHubCliRewrite) => void;
 function refuseNamedValue(
   field: string,
   path: string | null,
-  variable = "",
+  names: string[],
   value: string,
   refuse: (refusal: GitHubCliContentRefusal) => void,
 ): boolean {
   if (scrubFileText(value).redacted) return false; // the unbound scan already refuses it
-  const name = variable.length > 2 ? variable : "value"; // the detector needs three characters
   const firstLine = value.replaceAll("\0", "").replace(/^[\s\x85]+/, "").split(/[\r\n]/, 1)[0];
-  const bound = scrubGitHubEgressText(`${name}=${firstLine}`);
-  if (bound.redacted) refuse({ field, path, classes: bound.classes, locations: [] });
-  return bound.redacted;
+  // With no name anywhere, still check the value.
+  for (const stored of names.length ? names : [""]) {
+    // Anything but a plain name of three or more characters, which the detector needs, binds as `value`.
+    const name = /^\s*([A-Za-z_]\w*)\s*$/.exec(stored)?.[1] ?? "";
+    const bound = scrubGitHubEgressText(`${name.length > 2 ? name : "value"}=${firstLine}`);
+    if (!bound.redacted) continue;
+    // A name can come from a file, so one that looks like a secret itself is not printed.
+    const boundName = name && !scrubFileText(`name=${name}`).redacted ? name : "(name not shown)";
+    refuse({ field, path, classes: bound.classes, locations: [], boundName });
+    return true;
+  }
+  return false;
 }
 
 /** The `name` and `value` of a variable write's JSON body; a body that is not JSON has neither. */
@@ -852,14 +868,14 @@ function scrubTextFile(
   io: GitHubCliScrubIo,
   record: RecordRewrite,
   refuse: (refusal: GitHubCliContentRefusal) => void,
-  variable?: string,
+  variableNames?: string[],
 ): string | null {
   if (path === "-") return null;
 
   const contents = io.readText(path);
-  if (variable !== undefined) {
-    const { name, value } = field === "--input" ? variableBody(contents) : { name: variable, value: contents };
-    const under = typeof name === "string" ? name : variable;
+  if (variableNames !== undefined) {
+    const { name, value } = field === "--input" ? variableBody(contents) : { name: undefined, value: contents };
+    const under = typeof name === "string" ? [name, ...variableNames] : variableNames;
     if (typeof value === "string" && refuseNamedValue(field, path, under, value, refuse)) return null;
   }
   // Reading a pipe consumes it, so a clean one still has to be replayed.
@@ -1083,7 +1099,7 @@ function scrubField(
   io: GitHubCliScrubIo,
   record: RecordRewrite,
   refuse: (refusal: GitHubCliContentRefusal) => void,
-  variable?: string,
+  variableNames?: string[],
 ): string {
   const equals = expression.indexOf("=");
   if (equals < 0) return expression;
@@ -1105,12 +1121,12 @@ function scrubField(
       // Reading a pipe consumed it, so `gh` needs a copy, unless refused content would land on disk.
       return !refused && io.isRegularFile?.(filePath) === false ? `${key}=@${io.writeTempText(contents)}` : expression;
     }
-    const rewritten = scrubTextFile(filePath, key, io, record, refuse, key === "value" ? variable : undefined);
+    const rewritten = scrubTextFile(filePath, key, io, record, refuse, key === "value" ? variableNames : undefined);
     if (rewritten !== null) return `${key}=@${rewritten}`;
     return expression;
   }
 
-  if (variable !== undefined && key === "value") refuseNamedValue(key, null, variable, value, refuse);
+  if (variableNames !== undefined && key === "value") refuseNamedValue(key, null, variableNames, value, refuse);
   const scrubbed = scrubGitHubEgressText(value);
   if (!scrubbed.redacted) return expression;
   if (isContent) {

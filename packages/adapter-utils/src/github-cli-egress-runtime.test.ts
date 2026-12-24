@@ -1340,6 +1340,7 @@ describe("gh argv spellings (BLO-64621)", () => {
   });
 
   const variables = "repos/o/r/actions/variables";
+  const digest = "9f86d081884c7d659a2feaa0c55ad015".repeat(2);
   it.each<[string, (directory: string) => string[], string?]>([
     ["--body", () => ["variable", "set", "API_TOKEN", "--body", opaque]],
     ["-b, leading newline", () => ["variable", "set", "API_TOKEN", "-b", `\n ${opaque}\nmore`]],
@@ -1349,15 +1350,41 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["value=@file", (d) => ["api", variables, "-f", "name=API_TOKEN", "-F", `value=@${body(d)}`], `${opaque}\n`],
     ["--input", (d) => ["api", variables, "--input", body(d)], JSON.stringify({ name: "API_TOKEN", value: opaque })],
     ["--input with a BOM", (d) => ["api", variables, "--input", body(d)], `\uFEFF{"value":"${opaque}"}`],
+    // Each of these names a digest somewhere, which alone would exempt the digest-shaped value.
+    [
+      "name=@file",
+      (d) => ["api", variables, "-F", `name=@${body(d)}`, "-f", `value=${digest}`],
+      "API_TOKEN\n",
+    ],
+    [
+      "--input, digest name only in the query",
+      (d) => ["api", "-X", "PATCH", `${variables}/API_TOKEN`, "-f", "name=IMAGE_SHA256", "--input", body(d)],
+      `{"value":"${digest}"}`,
+    ],
+    [
+      "-F name over a later -f name",
+      () => ["api", variables, "-F", "name=API_TOKEN", "-f", "name=IMAGE_SHA256", "-f", `value=${digest}`],
+    ],
   ])("refuses a variable value only its name gives away: %s", (_name, args, file) => {
     const result = run(args, { file });
 
-    expect(result.stderr).toContain("high-entropy-assignment");
+    expect(result.stderr).toContain("high-entropy-assignment when read as the value of the variable ");
     expect(result.stderr).not.toContain(opaque);
     expect(result.seen).toBeNull();
   });
 
+  it("names the variable a value matched under", () => {
+    const result = run(() => ["variable", "set", "COMMIT_SHA", "--body", digest]);
+
+    expect(result.stderr).toContain("as the value of the variable COMMIT_SHA");
+  });
+
   it.each<[string, (directory: string) => string[], string?]>([
+    [
+      "--input with a trailing NUL",
+      (d) => ["api", variables, "--input", body(d)],
+      `{"name":"API_TOKEN","value":"${opaque} ${syntheticCredential}"}\0`,
+    ],
     ["--body", () => ["variable", "set", "API_TOKEN", "--body", `${opaque} ${syntheticCredential}`]],
     ["value field", () => ["api", variables, "-f", "name=API_TOKEN", "-f", `value=${opaque} ${syntheticCredential}`]],
     ["--input", (d) => ["api", variables, "--input", body(d)], `{"value":"${opaque} ${syntheticCredential}"}`],
@@ -1369,14 +1396,15 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
-  const digest = "9f86d081884c7d659a2feaa0c55ad015".repeat(2);
-  it.each<[string, string[]]>([
+  it.each<[string, string[], string?]>([
     ["a digest under a digest name", ["variable", "set", "IMAGE_SHA256", "--body", digest]],
+    ["a digest created by name= field", ["api", variables, "-f", "name=IMAGE_SHA256", "-f", `value=${digest}`]],
+    ["a digest created by --input", ["api", variables, "--input", "BODY"], `{"name":"IMAGE_SHA256","value":"${digest}"}`],
     ["ordinary words", ["variable", "set", "GREETING", "--body", "hello there from the build"]],
     ["a secret, encrypted before it leaves", ["secret", "set", "API_TOKEN", "--body", opaque]],
     ["a value field outside the variable endpoints", ["api", "repos/o/r/properties", "-f", `value=${opaque}`]],
-  ])("passes %s", (_name, args) => {
-    expect(run(() => args).status).toBe(0);
+  ])("passes %s", (_name, args, file) => {
+    expect(run((d) => args.map((arg) => (arg === "BODY" ? body(d) : arg)), { file }).status).toBe(0);
   });
 
   // Secret values are encrypted before they leave gh.

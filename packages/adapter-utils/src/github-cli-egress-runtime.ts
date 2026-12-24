@@ -373,7 +373,9 @@ function describeSpan(span: GitHubCliContentRefusal | GitHubCliRewrite): string 
     ? " (spans lines; no per-line location is reported for environment-dump or private-key-block;" +
       " any lines listed are other, single-line matches)"
     : "";
-  return `\`${span.field}\`${where} matched ${span.classes.join(", ")}${unlocated}${lines}`;
+  const bound =
+    "boundName" in span && span.boundName ? ` when read as the value of the variable ${span.boundName}` : "";
+  return `\`${span.field}\`${where} matched ${span.classes.join(", ")}${bound}${unlocated}${lines}`;
 }
 
 /**
