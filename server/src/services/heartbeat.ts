@@ -779,7 +779,7 @@ const QUEUED_RUN_DISPATCH_RESUME_CAP_RETRY_DELAY_MS = 1_000;
  */
 const PIPELINE_STAGE_EXIT_ERROR_CODE = "pipeline_stage_exited";
 export const PIPELINE_STAGE_EXIT_CANCELLATION_REASON =
-  "Cancelled because the pipeline item left the automation issue's originating stage";
+  "Cancelled because the pipeline item left or retried the automation issue's originating stage";
 const LIVENESS_BOOKKEEPING_ACTIVITY_ACTIONS = [
   "environment.lease_acquired",
   "environment.lease_released",
@@ -34057,7 +34057,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         PIPELINE_STAGE_EXIT_CANCELLATION_REASON,
         {
           errorCode: "pipeline_stage_exited",
-          eventMessage: "run cancelled after pipeline stage exit",
+          eventMessage: "run cancelled after pipeline stage exit or retry",
         },
       ).catch((error) => {
         logger.warn({ err: error, runId: run.id }, "failed to reconcile pending pipeline stage-exit cancellation");

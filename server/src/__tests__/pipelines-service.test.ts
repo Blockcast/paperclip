@@ -2116,7 +2116,7 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(event!.payload).toMatchObject({ cancelledIssueIds: cancelledNow });
   });
 
-  it("keeps a coalesced automation issue alive when one owner retries its current stage", async () => {
+  it.each(["another item", "this item's work link"])("keeps an automation issue that %s still holds on a current-stage retry", async (holder) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Coalesced retry");
     const pipeline = await svc.createPipeline({
@@ -2145,10 +2145,17 @@ describeEmbeddedPostgres("pipelineService", () => {
     const sharedIssueId = entered[0]!.automationExecution.status === "succeeded"
       ? entered[0]!.automationExecution.execution.executionIssueId!
       : "";
-    const remainingAttemptId = entered[1]!.automationLedger!.id;
-    await db.update(pipelineCaseIssueLinks)
-      .set({ issueId: sharedIssueId })
-      .where(eq(pipelineCaseIssueLinks.automationAttemptId, remainingAttemptId));
+    const retriedAttemptId = entered[0]!.automationLedger!.id;
+    if (holder === "another item") {
+      await db.update(pipelineCaseIssueLinks)
+        .set({ issueId: sharedIssueId })
+        .where(eq(pipelineCaseIssueLinks.automationAttemptId, entered[1]!.automationLedger!.id));
+    } else {
+      await db.insert(pipelineCaseIssueLinks)
+        .values({ companyId: company.id, caseId: entered[0]!.case.id, issueId: sharedIssueId, role: "work" });
+    }
+    const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: entered[0]!.case.id, scope: "current_stage" });
+    expect(plan.effectCounts.linkedAutomationIssues).toBe(0);
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
@@ -2163,9 +2170,9 @@ describeEmbeddedPostgres("pipelineService", () => {
     const links = await db.select().from(pipelineCaseIssueLinks).where(eq(pipelineCaseIssueLinks.issueId, sharedIssueId));
     expect(sharedIssue!.status).toBe("todo");
     expect(retry.retired.issueIds).toEqual([]);
-    expect(links.find((link) => link.automationAttemptId === entered[0]!.automationLedger!.id))
+    expect(links.find((link) => link.automationAttemptId === retriedAttemptId))
       .toMatchObject({ retiredReason: "automation_retry", retiredByAttemptId: retry.automationLedger.id });
-    expect(links.find((link) => link.automationAttemptId === remainingAttemptId)).toMatchObject({ retiredAt: null });
+    expect(links.find((link) => link.automationAttemptId !== retriedAttemptId)).toMatchObject({ retiredAt: null });
   });
 
   it("releases the running owner and deferred wakes of an issue a current-stage retry cancels", async () => {
@@ -2221,6 +2228,9 @@ describeEmbeddedPostgres("pipelineService", () => {
       status: "deferred_issue_execution",
       payload: { issueId },
     });
+
+    const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "current_stage" });
+    expect(plan.effectCounts.linkedAutomationIssues).toBe(1);
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
