@@ -739,6 +739,55 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
   });
 
+  // A run on the previous release takes a branch claim and no worktree claim.
+  it("keeps a worktree when a run claims only the branch during the last git probe", async () => {
+    const { repo, worktreePath, id } = await seedDueWorktree("wt-during-probe");
+    const { claimBranch } = await seedRun(id, "wt-during-probe");
+    // A `git` that claims the branch on the second `status`, which is the probe before the removal.
+    const gate = path.dirname(repo);
+    const shim = path.join(gate, "git-shim");
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      shim,
+      `#!/bin/sh\ncase "$*" in *status*) echo >> "${gate}/probes"; if [ "$(wc -l < "${gate}/probes")" -eq 2 ]; then : > "${gate}/started"; while [ ! -e "${gate}/release" ]; do sleep 0.05; done; fi;; esac\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const previous = process.env.PAPERCLIP_SERVER_GIT;
+    process.env.PAPERCLIP_SERVER_GIT = shim;
+    try {
+      const pass = cleanup.reconcileExecutionWorkspaceCleanup();
+      await vi.waitFor(() => expect(fs.existsSync(path.join(gate, "started"))).toBe(true), { timeout: 10_000 });
+      await claimBranch();
+      fs.writeFileSync(path.join(gate, "release"), "");
+      expect(await pass).toMatchObject(kept);
+    } finally {
+      fs.writeFileSync(path.join(gate, "release"), "");
+      if (previous === undefined) delete process.env.PAPERCLIP_SERVER_GIT;
+      else process.env.PAPERCLIP_SERVER_GIT = previous;
+    }
+    expect(fs.existsSync(worktreePath)).toBe(true);
+  });
+
+  it("claims a branch's worktree that is registered under another path", async () => {
+    const { repo, worktreePath } = await seedDueWorktree("wt-elsewhere");
+    expect(await claimWorktreeForCollector(db, { companyId, worktreePath })).not.toBeNull();
+    const late = await seedRunningRun();
+
+    await expect(realizeExecutionWorkspace({
+      base: { baseCwd: repo, source: "project_primary", projectId, workspaceId: null, repoUrl: null, repoRef: "main" },
+      config: {
+        workspaceStrategy: {
+          type: "git_worktree",
+          branchTemplate: "wt-elsewhere",
+          worktreeParentDir: path.join(path.dirname(repo), "moved-parent"),
+        },
+      },
+      issue: null,
+      agent: { id: randomUUID(), name: "Runner", companyId },
+      claimWorktree: late.claim,
+    })).rejects.toBeInstanceOf(WorktreeClaimConflictError);
+  });
+
   it("turns away a run that arrives while git is removing the worktree", async () => {
     const { repo, worktreePath } = await seedDueWorktree("wt-removing");
     const late = await seedRunningRun();
