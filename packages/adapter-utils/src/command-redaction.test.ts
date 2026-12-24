@@ -26,4 +26,18 @@ describe("redactCommandText private keys", () => {
       `${REDACTED_COMMAND_TEXT_VALUE} and ${REDACTED_COMMAND_TEXT_VALUE}`,
     );
   });
+
+  it.each(["PRIVATE_KEY=", "--private-key ", "TOKEN=", "TOKEN=glued", "Authorization: Bearer "])(
+    "redacts a key block that follows %s (BLO-65644)",
+    (prefix) => {
+      expect(redactCommandText(`${prefix}${begin}\n${first}\n${end}`)).not.toContain(first);
+    },
+  );
+
+  it.each([
+    ["PASSWORD=Sup3rSecret99!Extra", "Extra"],
+    ['DATABASEPASSWORD="correct horse battery"', "horse"],
+  ])("still redacts %s after a cut-off key block (BLO-65644)", (assignment, leftover) => {
+    expect(redactCommandText(`${begin}\n${first}\n${assignment}`)).not.toContain(leftover);
+  });
 });

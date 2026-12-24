@@ -141,6 +141,11 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     vendor("AKIA", "IOSFODNN7EXAMPLE"),
     vendor("xox", "b-1111111111-2222222222-abcdefghijklmnop"),
     vendor("AIza", "SyAAAABBBBCCCCDDDDEEEEFFFFGGGG1111"),
+    // A name rule must not eat the `-----BEGIN` of the key block after it (BLO-65644).
+    ...["PRIVATE_KEY=", "--private-key ", "Authorization: Bearer "].map(
+      (prefix) => `${prefix}-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\n-----END ${"PRIVATE"} KEY-----`,
+    ),
+    `-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\nPASSWORD=Sup3rSecret99!Extra`,
     // Benign controls that must survive byte-identical. These are dotted, so
     // they reach the value-shape rules rather than short-circuiting the hint
     // prefilter — which is the gap the AC called out in the AC1(a) suite.

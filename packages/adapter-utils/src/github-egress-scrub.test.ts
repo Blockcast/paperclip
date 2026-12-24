@@ -195,6 +195,63 @@ describe("scrubGitHubEgressText", () => {
     }
   });
 
+  describe("detector: vendor-key edges (BLO-65644)", () => {
+    // Assembled at runtime, so no key-shaped literal sits in the source.
+    const tail = "Ab1c".repeat(10);
+    const tokens = [
+      ["gh", `p_${tail}`],
+      ["github_", `pat_${tail}`],
+      ["psk", `_${tail}`],
+      ["sk", `-${tail}`],
+      ["xox", `b-${tail}`],
+      ["glpat", `-${tail}`],
+      ["AKIA", "ABCD".repeat(4)],
+      ["AIza", tail],
+      ["dop_v1", `_${"0a1b".repeat(10)}`],
+      ["npm", `_${tail}`],
+    ].map((parts) => parts.join(""));
+
+    it.each(tokens)("redacts %s joined to a file name by `_`", (token) => {
+      const { text } = scrubGitHubEgressText(`dump_${token}_old.txt`);
+      expect(text).toContain(`dump_${redactionMarker("vendor-key")}`);
+      expect(text).not.toContain(token);
+    });
+
+    it.each([
+      ["SSL_CTX_set", "psk", "use_session_callback"],
+      ["wpa", "psk", "passphrase_file_path"],
+      ["test", "github_pat", "is_redacted_from_logs"],
+      ["test", "gho", "is_redacted_from_the_logs"],
+    ])("leaves a snake_case name alone: %s_%s_%s", (...parts) => {
+      const text = `calls ${parts.join("_")}() here`;
+      expect(scrubGitHubEgressText(text).text).toBe(text);
+    });
+
+    it.each(["add-retry-to-the-fetcher", "translation-strings-for-locale"])(
+      "leaves hyphenated words that start like a key: sk-%s",
+      (words) => {
+        const text = `ref is heads/${["sk", words].join("-")}`;
+        expect(scrubGitHubEgressText(text).text).toBe(text);
+      },
+    );
+
+    it.each([
+      ["a 16-character run", "0f3a".repeat(8)],
+      ["a UUID and no capital", ["0f3a9c1e", "4b2d", "4e8a", "9c1d", "7a6b5c4d3e2f"].join("-")],
+      ["a capital and a digit", `proj-${"Ab1-cd_".repeat(6)}`],
+      ["words and a digit", "litellm-master-key-1234"],
+    ])("still redacts an sk- key with %s", (_label, body) => {
+      expect(scrubGitHubEgressText(`key ${["sk", body].join("-")} end`).text).toBe(
+        `key ${redactionMarker("vendor-key")} end`,
+      );
+    });
+
+    it("still redacts a token that follows such words", () => {
+      const text = `${["sk", "notes-for-the"].join("-")}-${tokens[0]}`;
+      expect(scrubGitHubEgressText(text).classes).toEqual(["vendor-key"]);
+    });
+  });
+
   describe("detector: environment-dump", () => {
     it(`redacts a run of ${ENVIRONMENT_DUMP_MIN_RUN} or more NAME=VALUE lines`, () => {
       const dump = [

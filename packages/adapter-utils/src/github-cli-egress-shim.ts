@@ -205,6 +205,11 @@ const LONG_SWITCHES: Record<string, string> = {
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
 
+// These only read or delete what exists, or take the old name (`label edit`), so their operands
+// publish nothing new. A value of a flag we do not list parses as an operand too.
+const SELECTING_COMMANDS =
+  /^((pr|issue|release|repo|gist|run|workflow|ruleset|label|cache|secret|variable) (view|list|delete)|pr (checkout|diff|checks)|release (delete-asset|download)|run (download|watch)|label edit)$/;
+
 /** One value-taking flag occurrence, under its long name. */
 export interface GitHubCliFlag {
   name: string;
@@ -644,11 +649,11 @@ export function scrubGitHubCliInvocation(
     // `sk-` also starts ordinary hyphenated names, so a vendor hit on those words alone is dropped.
     // A UUID marks a key too, as in `sk-<uuid>`.
     // shortcut: an `sk-` key with no 16-character run, UUID, or mixed case with digits passes here.
-    const unworded = text.replace(/\bsk-[A-Za-z0-9_-]+/g, (match) =>
+    const unworded = text.replace(/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+/g, (match) =>
       /[A-Za-z0-9]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(match) ||
       [/[a-z]/, /[A-Z]/, /\d/].every((kind) => kind.test(match))
         ? match
-        : match.replace(/\bsk-/g, " "), // keeps any other key pattern inside the words
+        : match.replace(/(?<![A-Za-z0-9])sk-/g, " "), // keeps any other key pattern inside the words
     );
     if (!scrubGitHubEgressText(unworded).classes.includes("vendor-key")) {
       classes = classes.filter((cls) => cls !== "vendor-key");
@@ -665,13 +670,20 @@ export function scrubGitHubCliInvocation(
     "gist edit": [added && basename(added)],
     "gist rename": [positionals[2]],
   };
-  for (const name of gistNames[subcommand] ?? []) {
-    if (name) checkSent("gist file name", name);
-  }
-  if (subcommand === "api" && positionals[0]) {
-    // shortcut: high-entropy-assignment is skipped for every query parameter, as it fires on
-    // `?sha=<long branch name>`; apply it if the detector learns to tell a ref from a secret.
-    checkSent("gh api endpoint", positionals[0], "high-entropy-assignment");
+  // Every other positional is sent too: a name, a tag, an asset or a query.
+  const uploads = /^release (create|upload)$/.test(subcommand);
+  const sent =
+    gistNames[subcommand] ??
+    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand)
+      ? []
+      : // An asset is named for the file's base name, plus any `#label`.
+        positionals.map((arg, i) => (uploads && i > 0 ? arg.replace(/^[^#]*\//, "") : arg)));
+  // The subcommand is not echoed: for a one-word command its second part is an argument.
+  const field = gistNames[subcommand] ? "gist file name" : subcommand === "api" ? "gh api endpoint" : "gh argument";
+  for (const name of sent) {
+    // shortcut: high-entropy-assignment is skipped, as it fires on `?sha=<long branch name>`;
+    // apply it too if the detector learns to tell a ref from a secret.
+    if (name) checkSent(field, name, gistNames[subcommand] ? undefined : "high-entropy-assignment");
   }
 
   return {
