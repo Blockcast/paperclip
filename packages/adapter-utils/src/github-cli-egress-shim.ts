@@ -600,15 +600,20 @@ export function scrubGitHubCliInvocation(
   const { command, flags, positionals } = parsed;
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
+  const commandName = command.join(" ");
+  // A `gh api` label endpoint stores `name` / `new_name` as the label's name: refuse those too.
+  const labelEndpoint = commandName === "api" && /(^|\/)labels(\/|$)/.test(positionals[0]?.split("?")[0] ?? "");
+  const isLabelName = (key: string | null) => labelEndpoint && /^(new_)?name$/.test(key ?? "");
   const record: RecordRewrite = (rewrite) => {
     for (const cls of rewrite.classes) fired.add(cls);
-    (storesValue ? refusals : rewrites).push(rewrite);
+    // A field is named by `field`; an `--input` body key only by its locations.
+    const stored = storesValue || isLabelName(rewrite.field) || rewrite.locations.some(({ key }) => isLabelName(key));
+    (stored ? refusals : rewrites).push(rewrite);
   };
   const refuse = (refusal: GitHubCliContentRefusal) => {
     refusals.push(refusal);
   };
 
-  const commandName = command.join(" ");
   // `run download --name` selects an artifact; `label edit --name` is refused below, not rewritten.
   const keepsName = /^(run download|label edit)$/.test(commandName);
 

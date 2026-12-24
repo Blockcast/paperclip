@@ -715,6 +715,38 @@ describe("scrubGitHubCliInvocation", () => {
     expect(result.rewrites).toEqual([]);
   });
 
+  // BLO-66147: a label endpoint stores `name` / `new_name`, so a rewrite would save the marker.
+  describe("label names through gh api", () => {
+    const labels = ["api", "repos/o/r/labels"];
+    const input = [...labels, "--input", "/tmp/b.json"];
+    const body = (value: unknown) => makeIo({ "/tmp/b.json": JSON.stringify(value) });
+
+    it.each([
+      ["a create field", [...labels, "-f", `name=${redactable}`], makeIo()],
+      ["a rename field", ["api", "repos/o/r/labels/bug?x=1", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
+      ["a typed field file", [...labels, "-F", "name=@/tmp/n"], makeIo({ "/tmp/n": redactable })],
+      ["a request body name", input, body({ name: redactable, color: "ff0000" })],
+      ["a request body new_name", input, body({ new_name: redactable })],
+    ])("refuses a credential sent as %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+    });
+
+    it.each([
+      ["a label description", [...labels, "-f", `description=${redactable}`], makeIo()],
+      ["a label body description", input, body({ name: "bug", description: redactable })],
+      ["a name elsewhere", ["api", "repos/o/r/releases", "-f", `name=${redactable}`], makeIo()],
+    ])("still rewrites %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toEqual([]);
+      expect(result.rewrites).toHaveLength(1);
+    });
+  });
+
   it("does not write refused piped content to a temp copy", () => {
     const io = { ...makeIo({ "/dev/stdin": `key ${SYNTHETIC_PEM}` }), isRegularFile: () => false };
     const result = scrubGitHubCliInvocation(["api", "repos/o/r/contents/a", "-F", "content=@/dev/stdin"], io);
