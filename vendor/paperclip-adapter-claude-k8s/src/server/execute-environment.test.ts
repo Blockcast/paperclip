@@ -25,6 +25,15 @@ const mockCorePatchSecret = vi.fn();
 const mockCoreDeleteSecret = vi.fn();
 const mockReadSkillEntries = vi.hoisted(() => vi.fn());
 
+// A narrowed Job's mount targets are created under /paperclip, which may exist
+// on the machine running the tests. Not a spy, so resetAllMocks leaves it alone.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const mkdir = async (dir: string, options?: { recursive?: boolean }) =>
+    dir.startsWith("/paperclip/") ? undefined : actual.mkdir(dir, options);
+  return { ...actual, mkdir, default: { ...actual, mkdir } };
+});
+
 // Partial mock via importOriginal, same reason as the server-utils mock below:
 // a whole-module replacement silently drops every export the module gains later
 // (BLO-32734 added SELF_POD_DATA_MOUNT_PATH and broke execute.test.ts that way).
@@ -108,7 +117,13 @@ function makeCtx(overrides: Partial<AdapterExecutionContext> = {}): AdapterExecu
       adapterType: "claude_k8s",
       adapterConfig: {},
     },
-    runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+    runtime: {
+      sessionId: null,
+      sessionParams: null,
+      sessionDisplayId: null,
+      taskKey: null,
+      isolation: { isolationMode: "shared", isolationKey: "agent-shared:agent-env" },
+    },
     config: {},
     context: {},
     onLog: vi.fn().mockResolvedValue(undefined),
@@ -274,8 +289,8 @@ describe("execute: environment.config merging into V1Job manifest", () => {
 
     expect(mockBatchCreateJob).toHaveBeenCalledTimes(1);
     const callArg = mockBatchCreateJob.mock.calls[0]?.[0] as { body: { spec: { template: { spec: { containers: Array<{ volumeMounts?: Array<{ name: string; mountPath: string }> }> } } } } };
-    const dataMount = callArg.body.spec.template.spec.containers[0]?.volumeMounts?.find((vm) => vm.name === "data");
-    expect(dataMount?.mountPath).toBe("/workspace");
+    const dataRoot = callArg.body.spec.template.spec.containers[0]?.volumeMounts?.find((vm) => vm.name === "root-overlay");
+    expect(dataRoot?.mountPath).toBe("/workspace");
   });
 
   it("falls through to adapter_config defaults when no executionTarget is provided", async () => {
@@ -290,8 +305,8 @@ describe("execute: environment.config merging into V1Job manifest", () => {
     expect(callArg.body.spec.template.spec.nodeSelector).toEqual({ workload: "adapter-default" });
     const dataVol = callArg.body.spec.template.spec.volumes?.find((v) => v.name === "data");
     expect(dataVol?.persistentVolumeClaim?.claimName).toBe("paperclip-data");
-    const dataMount = callArg.body.spec.template.spec.containers[0]?.volumeMounts?.find((vm) => vm.name === "data");
-    expect(dataMount?.mountPath).toBe("/paperclip");
+    const dataRoot = callArg.body.spec.template.spec.containers[0]?.volumeMounts?.find((vm) => vm.name === "root-overlay");
+    expect(dataRoot?.mountPath).toBe("/paperclip");
   });
 
   it("falls through to adapter_config when executionTarget.kind is local", async () => {

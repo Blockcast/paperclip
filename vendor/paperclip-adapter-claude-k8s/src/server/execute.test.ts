@@ -76,6 +76,15 @@ const mockReadSkillEntries = vi.hoisted(() => vi.fn());
 // Module-level state for fs mock - kept for future use if mock is needed
 const mockFsContent = new Map<string, string>();
 
+// A narrowed Job's mount targets are created under /paperclip, which may exist
+// on the machine running the tests. Not a spy, so resetAllMocks leaves it alone.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const mkdir = async (dir: string, options?: { recursive?: boolean }) =>
+    dir.startsWith("/paperclip/") ? undefined : actual.mkdir(dir, options);
+  return { ...actual, mkdir, default: { ...actual, mkdir } };
+});
+
 // Partial mock via importOriginal, same reason as the prompt-cache and
 // server-utils mocks below: only the API accessors need replacing, and a
 // whole-module replacement silently drops every other export the module gains
@@ -636,7 +645,13 @@ function makeCtx(overrides: Partial<AdapterExecutionContext> = {}): AdapterExecu
       adapterType: "claude_k8s",
       adapterConfig: {},
     },
-    runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+    runtime: {
+      sessionId: null,
+      sessionParams: null,
+      sessionDisplayId: null,
+      taskKey: null,
+      isolation: { isolationMode: "shared", isolationKey: "agent-shared:agent-abc" },
+    },
     config: {},
     context: {},
     onLog: vi.fn().mockResolvedValue(undefined),
@@ -644,6 +659,26 @@ function makeCtx(overrides: Partial<AdapterExecutionContext> = {}): AdapterExecu
     ...overrides,
   } as unknown as AdapterExecutionContext;
 }
+
+describe("execute: isolation descriptor is required for the data volume", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockReadSkillEntries.mockResolvedValue([]);
+    mockGetSelfPodInfo.mockResolvedValue(makeSelfPodResult());
+    mockBatchListJobs.mockResolvedValue({ items: [] });
+    mockPrepareBundle.mockResolvedValue(makeBundle());
+    mockBatchCreateJob.mockResolvedValue({ metadata: { uid: "uid-1" } });
+  });
+
+  it("creates no Job when the run has no isolation descriptor", async () => {
+    const result = await execute(
+      makeCtx({ runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null } }),
+    );
+    expect(result.errorCode).toBe("k8s_isolation_required");
+    expect(result.errorMessage).toContain("whole data volume");
+    expect(mockBatchCreateJob).not.toHaveBeenCalled();
+  });
+});
 
 function makeIsolatedRuntime(isolationKey: string): AdapterExecutionContext["runtime"] {
   return {
