@@ -8906,7 +8906,7 @@ function ensureRegistry(): {
     // Zero-initialize the full bounded grid, same absent-vs-zero reasoning as
     // the dead-letter gauge above: a healthy fleet must render 0, not "No
     // data", or a stalled reconciler is indistinguishable from a clean one.
-    // 8 codes x 2 scopes = 16 constant-zero series.
+    // Bounded: (known codes + other + none) x 2 scopes of constant-zero series.
     for (
       const errorCode of [
         ...KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES,
