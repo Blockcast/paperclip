@@ -249,8 +249,8 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
     const unreadable = result.refusals.find((refusal) => refusal.unreadable);
     if (unreadable) {
       throw new GitHubCliEgressRuntimeError(
-        `refusing an --input body that looks like JSON but does not parse (${unreadable.path}): ` +
-          "GitHub may still read it, and its escaped text cannot be scanned. Fix the JSON and retry.",
+        `refusing an --input body that does not parse as JSON (${unreadable.path}): ` +
+          "GitHub may still read it, and it cannot be fully checked. Fix the JSON and retry.",
       );
     }
     const splitKey = result.refusals.find((refusal) => refusal.splitKey);
