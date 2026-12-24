@@ -3465,8 +3465,8 @@ query(
         timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) @include(if: $withReviewState) {
           nodes {
             __typename
-            ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
-            ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } } }
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
+            ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
           }
         }
         commits(last: 1) @include(if: $withReviewState) {
@@ -3483,7 +3483,7 @@ type PullRequestListNode = {
     nodes?: Array<{
       __typename?: unknown;
       createdAt?: unknown;
-      requestedReviewer?: { login?: unknown } | null;
+      requestedReviewer?: { login?: unknown; __typename?: unknown } | null;
     } | null> | null;
   } | null;
   commits?: {
@@ -3521,18 +3521,19 @@ function readGraphQlReviewState(node: PullRequestListNode): GraphQlPullRequestRe
     pendingRequestCount: typeof count === "number" ? count : null,
     requestEvents:
       Array.isArray(events?.nodes)
-        ? events.nodes.flatMap((event) =>
-            typeof event?.createdAt === "string"
-              ? [
-                  {
-                    removed: event.__typename === "ReviewRequestRemovedEvent",
-                    createdAt: event.createdAt,
-                    reviewerLogin:
-                      typeof event.requestedReviewer?.login === "string" ? event.requestedReviewer.login : null,
-                  },
-                ]
-              : [],
-          )
+        ? events.nodes.flatMap((event) => {
+            if (typeof event?.createdAt !== "string") return [];
+            const bare = event.requestedReviewer?.login;
+            const isBot = event.requestedReviewer?.__typename === "Bot";
+            return [
+              {
+                removed: event.__typename === "ReviewRequestRemovedEvent",
+                createdAt: event.createdAt,
+                // Suffixed like review authors, so a Bot's review matches its request.
+                reviewerLogin: typeof bare !== "string" ? null : isBot ? withBotLoginSuffix(bare) : bare,
+              },
+            ];
+          })
         : null,
     statusCreatedAt:
       !commit || commit.oid !== node.headRefOid ? undefined : typeof statusAt === "string" ? statusAt : null,

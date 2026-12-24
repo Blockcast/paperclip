@@ -136,7 +136,11 @@ function graphQlPullRequestsEnvelope(
                         __typename:
                           event.event === "review_request_removed" ? "ReviewRequestRemovedEvent" : "ReviewRequestedEvent",
                         createdAt: event.created_at,
-                        requestedReviewer: event.login ? { login: event.login } : null,
+                        requestedReviewer: !event.login
+                          ? null
+                          : event.login.endsWith("[bot]")
+                            ? { login: event.login.slice(0, -"[bot]".length), __typename: "Bot" }
+                            : { login: event.login, __typename: "User" },
                       })),
                     },
               commits: {
@@ -575,6 +579,41 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
         { event: "review_request_removed", created_at: "2026-08-22T00:00:00.000Z", login: "other" },
         // Its request fell outside the window: nothing to cancel.
         { event: "review_request_removed", created_at: "2026-08-24T00:00:00.000Z", login: "gone" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
+  });
+
+  it("clears a Bot reviewer's answered request, so a re-request is aged from itself", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2607)]],
+      requests: () => 1,
+      // DISMISSED: the one review state that still leaves the PR on the ageing clock.
+      reviews: () => [{ user: { login: "copilot[bot]" }, state: "DISMISSED", submitted_at: "2026-08-02T00:00:00.000Z" }],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z", login: "copilot[bot]" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z", login: "copilot[bot]" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
+  });
+
+  it("cancels every entry of a removed reviewer, not only one", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2608)]],
+      requests: () => 1,
+      reviews: () => [],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z", login: "allyblockcast" },
+        { event: "review_requested", created_at: "2026-08-02T00:00:00.000Z", login: "allyblockcast" },
+        { event: "review_request_removed", created_at: "2026-08-03T00:00:00.000Z", login: "allyblockcast" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z" },
       ],
     });
 
