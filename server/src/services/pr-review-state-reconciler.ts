@@ -34,6 +34,7 @@ import {
   type GraphQlPullRequestPage,
   type GraphQlPullRequestReviewState,
 } from "./github-app-auth.js";
+import { isAllyReviewIdentity } from "./pr-review-request-ageing.js";
 import { loadConfig } from "../config.js";
 import {
   emptyGateRedriveResult,
@@ -286,31 +287,33 @@ export async function fetchPullRequestReviews(input: {
  * Time of the oldest still-standing review request, or `null` (the caller then
  * ages from PR creation).
  *
- * Oldest, not newest: stacking a second request must not reset the age. Each
- * removal is paired positionally against the oldest standing request, because
- * the requestee is unreadable for teams. On a full history that errs towards a
- * newer time, which delays the escalation rather than inventing one.
+ * Oldest, not newest: stacking a second request must not reset the age. A
+ * removal cancels the oldest standing request with the same login. Team requests
+ * carry no login, so team removals pair with them positionally.
  *
  * A submitted review answers its author's request without emitting a removal
- * event, so it clears that request here. Team requests carry no login and stay.
+ * event, so it clears that request here. Ally reviews do not: they must not move
+ * this clock (see `pr-review-request-ageing.ts`).
  *
  * `events` is only the newest window on a long history. A removal whose request
- * fell outside it either finds nothing standing and is dropped, or consumes a
- * standing in-window request, which can date the age later or, if none is left,
- * back to PR creation.
+ * fell outside it finds no match and is dropped.
  */
 function oldestStandingRequestAt(
   events: GraphQlPullRequestReviewState["requestEvents"],
   reviews: Array<{ authorLogin: string | null; submittedAt: string }> | null,
 ): string | null {
   if (events === null) return null;
-  const answers = (reviews ?? []).map((review) => ({ createdAt: review.submittedAt, answeredBy: review.authorLogin }));
+  const answers = (reviews ?? [])
+    .filter((review) => !isAllyReviewIdentity(review.authorLogin))
+    .map((review) => ({ createdAt: review.submittedAt, answeredBy: review.authorLogin }));
   let standing: Array<{ createdAt: string; reviewerLogin: string | null }> = [];
   for (const step of [...events, ...answers].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
     if ("answeredBy" in step) {
       standing = standing.filter((request) => request.reviewerLogin === null || request.reviewerLogin !== step.answeredBy);
-    } else if (step.removed) standing.shift();
-    else standing.push(step);
+    } else if (step.removed) {
+      const cancelled = standing.findIndex((request) => request.reviewerLogin === step.reviewerLogin);
+      if (cancelled >= 0) standing.splice(cancelled, 1);
+    } else standing.push(step);
   }
   return standing[0]?.createdAt ?? null;
 }
