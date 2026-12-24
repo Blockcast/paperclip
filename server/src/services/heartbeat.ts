@@ -252,6 +252,7 @@ import {
   acquireBranchRunClaim,
   BranchClaimConflictError,
   computeBranchClaimKey,
+  releaseBranchRunClaim,
   releaseBranchRunClaimForKey,
 } from "./branch-run-claims.js";
 import {
@@ -938,6 +939,7 @@ const K8S_ISOLATION_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipK8sIsolationRetryAttem
 const K8S_ISOLATION_RETRY_BASE_DELAY_MS = 15_000;
 const K8S_ISOLATION_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipBranchClaimRetryAttempt";
+const WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipWorktreeClaimRetryAttempt";
 // BLO-55110: a run that was claimed (and so announced agent.run.started) and
 // then deferred back to `queued` carries its own id here, so its re-claims do
 // not announce started again. The value is this run's id, not `true`, so a copy
@@ -9560,6 +9562,7 @@ const RUN_SCOPED_SNAPSHOT_MARKER_KEYS = [
   K8S_ISOLATION_WAIT_KEY_CONTEXT_KEY,
   BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
   BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY,
+  WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
   RUN_STARTED_ANNOUNCED_CONTEXT_KEY,
 ] as const;
 
@@ -38744,12 +38747,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
     const now = new Date();
     const context = parseObject(latestRun.contextSnapshot);
-    const retryAttempt = Math.max(
-      1,
-      Math.floor(asNumber(context[BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY], 0)) + 1,
-    );
+    // A worktree claim is not branch contention, so it backs off on its own counter.
+    const worktreePath = conflict instanceof WorktreeClaimConflictError ? conflict.worktreePath : null;
+    const attemptKey = worktreePath
+      ? WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY
+      : BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY;
+    const retryAttempt = Math.max(1, Math.floor(asNumber(context[attemptKey], 0)) + 1);
     const retryAt = new Date(now.getTime() + computeK8sIsolationRetryDelayMs(retryAttempt));
-    context[BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY] = retryAttempt;
+    context[attemptKey] = retryAttempt;
     context[BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY] = retryAt.toISOString();
     context[RUN_STARTED_ANNOUNCED_CONTEXT_KEY] = run.id;
 
@@ -38783,6 +38788,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .then((rows) => rows[0] ?? null);
     if (!deferredRun) return null;
 
+    // A later worktree claim can refuse after the branch claim, and a queued run must not hold the branch.
+    if (worktreePath) {
+      await releaseBranchRunClaim(db, { runId: run.id, reason: "worktree_claim_deferred" });
+    }
     await setWakeupStatus(deferredRun.wakeupRequestId, "queued", {
       claimedAt: null,
       finishedAt: null,
@@ -38792,11 +38801,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       eventType: "lifecycle",
       stream: "system",
       level: "info",
-      message: conflict instanceof WorktreeClaimConflictError
-        ? "Deferred run because the collector is removing its worktree"
+      message: worktreePath
+        ? `Deferred run: ${conflict.message}`
         : "Deferred run because another active run already claims this branch",
       payload: {
-        branchKey: conflict.branchKey,
+        ...(worktreePath ? { worktreePath } : { branchKey: conflict.branchKey }),
         holderRunId: conflict.holderRunId,
         holderIssueId: conflict.holderIssueId,
         retryAttempt,
@@ -38823,19 +38832,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // reason as the isolation twin -- the UPDATE is guarded on `status =
     // running`, so a run finalized underneath this path returns null above
     // without ever being re-queued, and counting that would overstate the cost.
-    // A collector removal is not branch contention.
-    if (!(conflict instanceof WorktreeClaimConflictError)) recordBranchClaimConflictDeferral({ retryAttempt });
+    if (!worktreePath) recordBranchClaimConflictDeferral({ retryAttempt });
     logger.info(
       {
         runId: deferredRun.id,
         agentId: deferredRun.agentId,
-        branchKey: conflict.branchKey,
+        ...(worktreePath ? { worktreePath } : { branchKey: conflict.branchKey }),
         holderRunId: conflict.holderRunId,
         holderIssueId: conflict.holderIssueId,
         retryAttempt,
         retryAt: retryAt.toISOString(),
       },
-      "deferred run behind active branch claim",
+      worktreePath ? "deferred run behind a worktree claim" : "deferred run behind active branch claim",
     );
     return deferredRun;
   }

@@ -1,52 +1,63 @@
-import { and, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
-import { heartbeatRuns, worktreeClaims } from "@paperclipai/db";
+import { externalRuntimeReservations, heartbeatRuns, worktreeClaims } from "@paperclipai/db";
 import { BranchClaimConflictError } from "./branch-run-claims.js";
-import { resolvePathForWorktreeComparison } from "./workspace-runtime.js";
+import { resolveWorktreeClaimPath } from "./workspace-runtime.js";
 
 /** Longer than the list and removal timeouts together, so only a crashed collector lets it lapse. */
 export const WORKTREE_COLLECTOR_LEASE_MS = 30 * 60 * 1000;
 
-/** A run met the collector's claim. A subclass, so the run is deferred like any claim conflict. */
+/** A run that cannot claim its worktree yet. A subclass, so it is deferred like any claim conflict. */
 export class WorktreeClaimConflictError extends BranchClaimConflictError {
-  constructor(runId: string, worktreePath: string) {
+  constructor(runId: string, readonly worktreePath: string, reason = "the collector is removing it") {
     super(runId, worktreePath, null, null);
-    this.message = `Run ${runId} cannot use worktree "${worktreePath}" while the collector is removing it`;
+    this.message = `Run ${runId} cannot use worktree "${worktreePath}" yet: ${reason}`;
     this.name = "WorktreeClaimConflictError";
   }
 }
 
-/** Serializes check-then-insert per real path. */
-async function withPathLock<T>(
-  db: Db,
-  companyId: string,
-  worktreePath: string,
-  fn: (tx: DbTransaction, realPath: string) => Promise<T>,
-): Promise<T> {
-  const realPath = await resolvePathForWorktreeComparison(worktreePath);
+/** One lock per company: a claim also covers what is under its path, so two different paths can conflict. */
+async function withClaimLock<T>(db: Db, companyId: string, fn: (tx: DbTransaction) => Promise<T>): Promise<T> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`worktree_claim:${companyId}:${realPath}`}))`);
-    return fn(tx, realPath);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`worktree_claim:${companyId}`}))`);
+    return fn(tx);
   });
 }
 
-const onPath = (companyId: string, realPath: string) =>
-  and(eq(worktreeClaims.companyId, companyId), eq(worktreeClaims.worktreePath, realPath));
+/** The claim is on `root` or inside it. */
+const claimWithin = (root: string) => sql`starts_with(${worktreeClaims.worktreePath} || '/', ${`${root}/`})`;
+/** The claim is on `dir` or a parent of it. */
+const claimCovers = (dir: string) => sql`starts_with(${`${dir}/`}, ${worktreeClaims.worktreePath} || '/')`;
+
+/** A run that ended can still have a live K8s Job: an unreleased reservation says so (BLO-21602). */
+const noLiveRuntime = (db: Db | DbTransaction) => notExists(
+  db.select({ id: externalRuntimeReservations.id })
+    .from(externalRuntimeReservations)
+    .where(and(
+      eq(externalRuntimeReservations.runId, worktreeClaims.heartbeatRunId),
+      isNull(externalRuntimeReservations.releasedAt),
+    )),
+);
 
 /** A run takes this before it touches a directory. Runs do not exclude each other. */
 export async function claimWorktreeForRun(
   db: Db,
   input: { companyId: string; runId: string; worktreePath: string },
 ): Promise<void> {
-  await withPathLock(db, input.companyId, input.worktreePath, async (tx, realPath) => {
+  const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch(() => {
+    throw new WorktreeClaimConflictError(input.runId, input.worktreePath, "its real path cannot be read");
+  });
+  await withClaimLock(db, input.companyId, async (tx) => {
     const [collector] = await tx
       .select({ id: worktreeClaims.id })
       .from(worktreeClaims)
       .where(and(
-        onPath(input.companyId, realPath),
+        eq(worktreeClaims.companyId, input.companyId),
+        claimCovers(realPath),
         isNull(worktreeClaims.heartbeatRunId),
         gt(worktreeClaims.expiresAt, new Date()),
-      ));
+      ))
+      .limit(1);
     if (collector) throw new WorktreeClaimConflictError(input.runId, realPath);
     await tx.insert(worktreeClaims).values({
       companyId: input.companyId,
@@ -56,27 +67,29 @@ export async function claimWorktreeForRun(
   });
 }
 
-/** Returns the claim id, or null while a running run (or another collector) holds the path. */
+/** Returns the claim id, or null when the worktree has to be kept: in use, or its real path cannot be read. */
 export async function claimWorktreeForCollector(
   db: Db,
   input: { companyId: string; worktreePath: string },
 ): Promise<string | null> {
-  return withPathLock(db, input.companyId, input.worktreePath, async (tx, realPath) => {
+  const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch(() => null);
+  if (realPath === null) return null;
+  return withClaimLock(db, input.companyId, async (tx) => {
+    const onTree = and(eq(worktreeClaims.companyId, input.companyId), claimWithin(realPath));
     await tx.delete(worktreeClaims).where(and(
-      onPath(input.companyId, realPath),
+      onTree,
       or(
         and(isNull(worktreeClaims.heartbeatRunId), lte(worktreeClaims.expiresAt, new Date())),
-        inArray(
-          worktreeClaims.heartbeatRunId,
-          tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(ne(heartbeatRuns.status, "running")),
+        and(
+          inArray(
+            worktreeClaims.heartbeatRunId,
+            tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(ne(heartbeatRuns.status, "running")),
+          ),
+          noLiveRuntime(tx),
         ),
       ),
     ));
-    const [held] = await tx
-      .select({ id: worktreeClaims.id })
-      .from(worktreeClaims)
-      .where(onPath(input.companyId, realPath))
-      .limit(1);
+    const [held] = await tx.select({ id: worktreeClaims.id }).from(worktreeClaims).where(onTree).limit(1);
     if (held) return null;
     const [claim] = await tx
       .insert(worktreeClaims)
@@ -94,6 +107,7 @@ export async function releaseWorktreeClaim(db: Db, claimId: string): Promise<voi
   await db.delete(worktreeClaims).where(eq(worktreeClaims.id, claimId));
 }
 
+/** Keeps the claims while the run's K8s Job may be alive; the collector drops them after that. */
 export async function releaseWorktreeClaimsForRun(db: Db, runId: string): Promise<void> {
-  await db.delete(worktreeClaims).where(eq(worktreeClaims.heartbeatRunId, runId));
+  await db.delete(worktreeClaims).where(and(eq(worktreeClaims.heartbeatRunId, runId), noLiveRuntime(db)));
 }
