@@ -7,7 +7,7 @@
 import type { PluginContext, Issue } from "@paperclipai/plugin-sdk";
 
 type IssueStatus = Issue["status"];
-import { STATE_KEYS } from "./constants.js";
+import { DEFAULT_CONFIG, STATE_KEYS } from "./constants.js";
 import * as linear from "./linear.js";
 import {
   absolutizePaperclipMarkdownLinks,
@@ -134,6 +134,11 @@ export async function getLinkByLinear(
   return link;
 }
 
+async function configuredSyncDirection(ctx: PluginContext): Promise<IssueLink["syncDirection"]> {
+  const config = await ctx.config.get();
+  return (config.syncDirection as IssueLink["syncDirection"]) || DEFAULT_CONFIG.syncDirection;
+}
+
 export async function createLink(
   ctx: PluginContext,
   params: {
@@ -143,7 +148,7 @@ export async function createLink(
     linearIdentifier: string;
     linearUrl: string;
     linearStateType: string;
-    syncDirection: IssueLink["syncDirection"];
+    syncDirection?: IssueLink["syncDirection"];
     replaceExisting?: boolean;
   },
 ): Promise<IssueLink> {
@@ -153,7 +158,7 @@ export async function createLink(
     linearIssueId: params.linearIssueId,
     linearIdentifier: params.linearIdentifier,
     linearUrl: params.linearUrl,
-    syncDirection: params.syncDirection,
+    syncDirection: params.syncDirection ?? (await configuredSyncDirection(ctx)),
     lastSyncAt: new Date().toISOString(),
     lastLinearStateType: params.linearStateType,
     lastLinearStateName: null,
@@ -769,7 +774,7 @@ export async function createProjectLink(
     linearProjectId: string;
     linearProjectName: string;
     linearState: string;
-    syncDirection: ProjectLink["syncDirection"];
+    syncDirection?: ProjectLink["syncDirection"];
   },
 ): Promise<ProjectLink> {
   const link: ProjectLink = {
@@ -777,7 +782,7 @@ export async function createProjectLink(
     paperclipCompanyId: params.paperclipCompanyId,
     linearProjectId: params.linearProjectId,
     linearProjectName: params.linearProjectName,
-    syncDirection: params.syncDirection,
+    syncDirection: params.syncDirection ?? (await configuredSyncDirection(ctx)),
     lastSyncAt: new Date().toISOString(),
     lastLinearState: params.linearState,
     lastLinearDescription: null,

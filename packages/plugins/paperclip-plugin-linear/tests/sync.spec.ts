@@ -797,6 +797,21 @@ describe("syncToLinear", () => {
   });
 
 
+  it("defaults a new project link to the configured Sync Direction, and lets an explicit one win", async () => {
+    const harness = createTestHarness({ manifest, config: { syncDirection: "linear-to-paperclip" } });
+    const params = {
+      paperclipProjectId: "pc-proj-3",
+      paperclipCompanyId: "comp-1",
+      linearProjectId: "lin-proj-3",
+      linearProjectName: "Imported",
+      linearState: "started",
+    };
+    expect((await createProjectLink(harness.ctx, params)).syncDirection).toBe("linear-to-paperclip");
+    expect(
+      (await createProjectLink(harness.ctx, { ...params, syncDirection: "bidirectional" })).syncDirection,
+    ).toBe("bidirectional");
+  });
+
   it("clears the Linear project when Paperclip projectId is removed", async () => {
     const harness = createTestHarness({ manifest });
     const updateIssue = vi.spyOn(linearApi, "updateIssue").mockResolvedValue(makeLinearIssue());

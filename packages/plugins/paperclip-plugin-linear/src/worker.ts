@@ -804,7 +804,6 @@ async function createPluginLinkForExistingPaperclipIssue(
     linearIdentifier: linearIssue.identifier,
     linearUrl: linearIssue.url,
     linearStateType: linearIssue.state.type,
-    syncDirection: "bidirectional",
   });
 }
 
@@ -1797,7 +1796,6 @@ const plugin = definePlugin({
         linearIdentifier: linearIssue.identifier,
         linearUrl: linearIssue.url,
         linearStateType: linearIssue.state.type,
-        syncDirection: "bidirectional",
       });
 
       // Back-link write — shared helper so the polling-import path here and
@@ -2849,7 +2847,6 @@ const plugin = definePlugin({
           linearProjectId: created.id,
           linearProjectName: created.name,
           linearState,
-          syncDirection: "bidirectional",
         });
 
         await writePaperclipProjectBackLink(ctx, token, link, {
@@ -3523,7 +3520,6 @@ async function handleWebhookEvent(
           linearIdentifier: identifier ?? linearIssueId,
           linearUrl: url,
           linearStateType: stateType,
-          syncDirection: "bidirectional",
         });
 
         await ctx.activity.log({
@@ -3848,7 +3844,6 @@ async function handleWebhookEvent(
           linearProjectId,
           linearProjectName: name,
           linearState: state,
-          syncDirection: "bidirectional",
         });
         if (adoptedProject) {
           await sync.syncProjectFromLinear(ctx, link, {
@@ -4208,7 +4203,6 @@ async function runImport(ctx: PluginContext): Promise<{
             linearProjectId: lp.id,
             linearProjectName: lp.name,
             linearState: lp.state?.toLowerCase() ?? "planned",
-            syncDirection: "bidirectional",
           });
           await writePaperclipProjectBackLink(
             ctx,
@@ -4248,7 +4242,6 @@ async function runImport(ctx: PluginContext): Promise<{
           linearProjectId: created.id,
           linearProjectName: created.name,
           linearState,
-          syncDirection: "bidirectional",
         });
         await writePaperclipProjectBackLink(ctx, token, link, ep);
         ctx.logger.info(`Pushed Paperclip project to Linear: ${ep.name}`);
@@ -4437,7 +4430,6 @@ async function runImport(ctx: PluginContext): Promise<{
           linearIdentifier: linearIssue.identifier,
           linearUrl: linearIssue.url,
           linearStateType: linearIssue.state.type,
-          syncDirection: "bidirectional",
         });
 
         imported++;
@@ -5517,7 +5509,6 @@ async function runProjectSync(
           linearProjectId: lp.id,
           linearProjectName: lp.name,
           linearState: lp.state ?? "planned",
-          syncDirection: "bidirectional",
         });
         await writePaperclipProjectBackLink(
           ctx,
@@ -5573,7 +5564,6 @@ async function runProjectSync(
         linearProjectId: lp.id,
         linearProjectName: lp.name,
         linearState: lp.state ?? "planned",
-        syncDirection: "bidirectional",
       });
       await writePaperclipProjectBackLink(ctx, token, link, {
         id: createdProj.id,
