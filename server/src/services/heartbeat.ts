@@ -9566,6 +9566,7 @@ const RUN_SCOPED_SNAPSHOT_MARKER_KEYS = [
   BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
   BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY,
   WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
+  WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY,
   RUN_STARTED_ANNOUNCED_CONTEXT_KEY,
 ] as const;
 
@@ -26588,7 +26589,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         : null;
     const shouldQuarantineWorkspaceForRetry =
       workspaceValidationRetryPayload !== null &&
-      Object.keys(workspaceValidationRetryPayload).length > 0;
+      Object.keys(workspaceValidationRetryPayload).length > 0 &&
+      // An unreadable path says nothing against the workspace itself.
+      workspaceValidationRetryPayload.reason !== "worktree_path_unreadable";
     const carriedRetryContextSnapshot = carryRetryContextSnapshot(contextSnapshot);
     // Resume markers are scoped to the run that resolved them, and this mint may
     // not re-resolve one — only the rate-limit family does, above. Drop an
@@ -40233,6 +40236,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           claimWorktree,
         }),
       });
+    // Every worktree claim of this dispatch held, so earlier failed reads no longer count. Not reset per
+    // claim: a readable first path would restart the count for an unreadable second one every time.
+    if (context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY] !== undefined) {
+      delete context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY];
+      await db
+        .update(heartbeatRuns)
+        .set({
+          contextSnapshot: sql`${heartbeatRuns.contextSnapshot} - ${WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY}::text`,
+        })
+        .where(eq(heartbeatRuns.id, run.id));
+    }
     const resolvedProjectId = executionWorkspace.projectId ?? issueRef?.projectId ?? executionProjectId ?? null;
     const resolvedProjectWorkspaceId = issueRef?.projectWorkspaceId ?? resolvedWorkspace.workspaceId ?? null;
     let persistedExecutionWorkspace: ExecutionWorkspace | null = null;

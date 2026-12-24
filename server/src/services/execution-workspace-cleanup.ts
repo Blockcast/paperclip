@@ -593,7 +593,7 @@ export function executionWorkspaceCleanupService(db: Db) {
               detail: removalProof?.detail ?? null,
               warnings: cleanup.warnings,
             },
-            "reconcileExecutionWorkspaceCleanup: retained worktree still present after cleanup",
+            "reconcileExecutionWorkspaceCleanup: worktree removal not proven, keeping the workspace",
           );
           continue;
         }
