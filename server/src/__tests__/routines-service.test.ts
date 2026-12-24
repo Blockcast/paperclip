@@ -4439,6 +4439,40 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(await svc.tickScheduledTriggers(nextTick)).toEqual({ triggered: 0 });
   });
 
+  it("ignores another routine's scheduler rows (BLO-65929)", async () => {
+    const { companyId, agentId, projectId, routine, svc } = await seedFixture();
+    const gated = { activityGatePolicy: "require_external_activity" };
+    const other = await svc.create(
+      companyId,
+      { projectId, title: "other gated routine", assigneeAgentId: agentId },
+      {},
+    );
+    await db.update(routines).set(gated).where(eq(routines.id, other.id));
+    const { trigger } = await svc.createTrigger(other.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    const tickOther = async (tick: Date) => {
+      await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
+      return svc.tickScheduledTriggers(tick);
+    };
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: new Date(Date.now() - 60_000) });
+
+    // One dispatched tick and one quiet tick: the scheduler logs both kinds of row.
+    expect(await tickOther(new Date())).toEqual({ triggered: 1 });
+    await db.update(issues).set({ status: "done" }).where(eq(issues.companyId, companyId));
+    expect(await tickOther(new Date(Date.now() + 1_000))).toEqual({ triggered: 0 });
+    const logged = await db.select({ action: activityLog.action }).from(activityLog);
+    expect(logged.map((row) => row.action)).toEqual(
+      expect.arrayContaining(["routine.run_triggered", "routine.run_skipped"]),
+    );
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, ...gated }, new Date(Date.now() + 2_000)),
+    ).resolves.toMatchObject({ fire: false, matchedActivity: null });
+  });
+
   it("keeps activity logged after a tick's evaluation when that dispatch fails", async () => {
     const { companyId, routine, svc } = await seedFixture();
     await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
