@@ -731,6 +731,9 @@ importers:
       esbuild:
         specifier: '>=0.28.1 <0.29'
         version: 0.28.1
+      jsdom:
+        specifier: ^28.1.0
+        version: 28.1.0(@noble/hashes@2.4.0)
       react:
         specifier: ^19.2.7
         version: 19.2.7
