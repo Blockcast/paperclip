@@ -15,6 +15,7 @@ import { eq, and, inArray, lt } from "drizzle-orm";
 import type { SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logActivity, secretService } from "../services/index.js";
+import { logger } from "../middleware/logger.js";
 import { setCompanyIssueIdentity } from "../services/company-issue-identity.js";
 import {
   linearTeamResolutionError,
@@ -74,10 +75,14 @@ export async function findLinearTunnelTarget(
   readToken: (companyId: string) => Promise<string | null>,
 ) {
   for (const companyId of companyIds) {
-    const linearToken = await readToken(companyId);
-    if (!linearToken) continue;
     const teamId = await queryLinearPluginSetting(db, companyId, "teamId");
     if (!teamId) continue;
+    // One company's unresolvable token must not end the search for the rest.
+    const linearToken = await readToken(companyId).catch((err) => {
+      logger.warn({ err, companyId }, "[linear-tunnel] could not resolve this company's Linear token");
+      return null;
+    });
+    if (!linearToken) continue;
     const webhookSecret = (await queryLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
     return { linearToken, teamId, webhookSecret };
   }
@@ -133,22 +138,6 @@ export interface LinearAuthConfig {
   triggerPluginJob?: (jobKey: "initial-import" | "periodic-sync") => Promise<
     { runId: string; jobId: string } | null
   >;
-  /**
-   * Called when a Linear comment is bridged into a paperclip issue. Should
-   * enqueue an agent wakeup on the issue's assignee so the assignee
-   * actually picks up the comment instead of letting it sit silently
-   * in the issue thread until the next heartbeat-timer tick (or, in the
-   * BLO-3182 pattern, never). Optional only because the legacy test
-   * setup constructs LinearAuthConfig without paperclip server context;
-   * production wiring in app.ts always supplies it.
-   */
-  wakeIssueAssigneeOnComment?: (input: {
-    companyId: string;
-    issueId: string;
-    commentId: string;
-    linearCommentBody: string;
-    linearCommentAuthor: string | null;
-  }) => Promise<void>;
 }
 
 /**
@@ -1629,6 +1618,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
   // POST /api/auth/linear/webhook — inbound webhook from Linear
   // No session auth: the Linear-Signature HMAC is the authentication.
+  // Issue events only. Comment, Project and IssueLabel are the plugin webhook's (BLO-65679).
   router.post("/webhook", async (req, res) => {
     const signedCompanyIds = await companiesSigningLinearWebhook(
       db,
@@ -1640,7 +1630,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       res.status(401).json({ error: "Invalid Linear webhook signature" });
       return;
     }
-    const signedCompanies = signedCompanyIds.map((id) => ({ id }));
 
     const payload = req.body as Record<string, unknown>;
     // The timestamp is inside the signed body, so a captured delivery expires.
@@ -1930,168 +1919,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         }
       }
 
-      // Handle comments (create and update)
-      if (type === "Comment" && (action === "create" || action === "update")) {
-        const commentBody = data.body as string;
-        const userName = (data.user as Record<string, unknown>)?.name as string;
-
-        if (commentBody && !commentBody.includes("[synced from Paperclip]")) {
-          const { issueComments } = await import("@paperclipai/db");
-
-          if (companyId) {
-            const insertedComments = await db.insert(issueComments).values({
-              issueId: paperclipIssueId,
-              companyId,
-              body: `**${userName || "Linear user"}** (from Linear):\n\n${commentBody}`,
-            }).returning({ id: issueComments.id });
-            const insertedCommentId = insertedComments[0]?.id ?? null;
-
-            const commentDetails = {
-              source: "linear",
-              author: userName || "Linear user",
-              bodySnippet: commentBody.slice(0, 120),
-            };
-
-            await logActivity(db, {
-              companyId,
-              actorType: "user",
-              actorId: "linear-webhook",
-              action: "issue.comment_added",
-              entityType: "issue",
-              entityId: paperclipIssueId,
-              details: commentDetails,
-            });
-
-            const { publishLiveEvent } = await import("../services/live-events.js");
-            publishLiveEvent({
-              companyId,
-              type: "activity.logged",
-              payload: {
-                entityType: "issue",
-                entityId: paperclipIssueId,
-                action: "issue.comment_added",
-                actorType: "user",
-                actorId: "linear-webhook",
-                details: commentDetails,
-              },
-            });
-
-            // 2026-05-06 BLO-3182 RCA: previously, Linear comments were
-            // bridged into paperclip's comment table but no wake was
-            // fired -- the operator had to hope the agent's next 5-min
-            // heartbeat-timer tick (a) noticed the new comment in its
-            // inbox-fetch and (b) didn't classify the wake as a
-            // "no change" exit. In the BLO-3182 case neither held.
-            // Drive an explicit wake on the assignee with
-            // wakeReason=linear_comment + the comment id so the run
-            // context carries the trigger, matching what
-            // /api/issues/:id/comments does for paperclip-native
-            // comments.
-            if (config.wakeIssueAssigneeOnComment && insertedCommentId && action === "create") {
-              try {
-                await config.wakeIssueAssigneeOnComment({
-                  companyId,
-                  issueId: paperclipIssueId,
-                  commentId: insertedCommentId,
-                  linearCommentBody: commentBody,
-                  linearCommentAuthor: userName ?? null,
-                });
-              } catch (err) {
-                console.error(
-                  `[linear-webhook] wakeIssueAssigneeOnComment failed for ${issueIdentifier}:`,
-                  err instanceof Error ? err.message : String(err),
-                );
-              }
-            }
-
-            console.log(`[linear-webhook] comment bridged to ${issueIdentifier}`);
-          }
-        }
-      }
-      // Handle project updates (Linear → Paperclip)
-      if (type === "Project" && (action === "update" || action === "create")) {
-        const projectName = data.name as string;
-        const projectDesc = data.description as string | null;
-        const projectState = (data.state as Record<string, unknown>)?.name as string | undefined;
-        const targetDate = data.targetDate as string | null | undefined;
-
-        if (projectName) {
-          const linearStatusMap: Record<string, string> = {
-            "Planned": "planned", "Backlog": "backlog",
-            "In Progress": "in_progress", "Started": "in_progress",
-            "Completed": "completed", "Done": "completed",
-            "Canceled": "cancelled", "Cancelled": "cancelled",
-            "Paused": "backlog",
-          };
-          const status = projectState ? (linearStatusMap[projectState] ?? "backlog") : undefined;
-
-          for (const c of signedCompanies) {
-            const [existing] = await db.select().from(projects)
-              .where(and(eq(projects.companyId, c.id), eq(projects.name, projectName)))
-              .limit(1);
-
-            if (existing) {
-              const patch: Record<string, unknown> = { updatedAt: new Date() };
-              if (projectDesc !== undefined) patch.description = projectDesc;
-              if (status) patch.status = status;
-              if (targetDate !== undefined) patch.targetDate = targetDate;
-              await db.update(projects).set(patch).where(eq(projects.id, existing.id));
-
-              await logActivity(db, {
-                companyId: c.id,
-                actorType: "user",
-                actorId: "linear-webhook",
-                action: "project.updated",
-                entityType: "project",
-                entityId: existing.id,
-                details: { source: "linear", name: projectName },
-              });
-              console.log(`[linear-webhook] updated project: ${projectName}`);
-            } else {
-              const [created] = await db.insert(projects).values({
-                companyId: c.id,
-                name: projectName,
-                description: projectDesc,
-                status: status ?? "backlog",
-                targetDate: targetDate ?? null,
-              }).returning();
-
-              if (created) {
-                await logActivity(db, {
-                  companyId: c.id,
-                  actorType: "user",
-                  actorId: "linear-webhook",
-                  action: "project.created",
-                  entityType: "project",
-                  entityId: created.id,
-                  details: { source: "linear", name: projectName },
-                });
-              }
-              console.log(`[linear-webhook] created project: ${projectName}`);
-            }
-          }
-        }
-      }
-
-      // Handle label changes (Linear → Paperclip)
-      if (type === "IssueLabel" && (action === "create" || action === "update")) {
-        const labelName = data.name as string;
-        const labelColor = data.color as string ?? "#6366f1";
-        if (labelName) {
-          for (const c of signedCompanies) {
-            const [existing] = await db.select().from(labels)
-              .where(and(eq(labels.companyId, c.id), eq(labels.name, labelName)))
-              .limit(1);
-            if (existing) {
-              await db.update(labels).set({ color: labelColor, updatedAt: new Date() }).where(eq(labels.id, existing.id));
-            } else {
-              await db.insert(labels).values({ companyId: c.id, name: labelName, color: labelColor }).onConflictDoNothing();
-              console.log(`[linear-webhook] created label: ${labelName}`);
-            }
-          }
-        }
-      }
-
       // Handle issue deletion/archival from Linear → archive in Paperclip
       if (type === "Issue" && action === "remove" && paperclipIssueId) {
         const removed = (await db
@@ -2121,52 +1948,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           });
         }
         console.log(`[linear-webhook] archived issue (deleted in Linear): ${paperclipIssueId}`);
-      }
-
-      // Handle project deletion from Linear → archive in Paperclip
-      if (type === "Project" && action === "remove") {
-        const projectName = data.name as string | undefined;
-        if (projectName) {
-          for (const c of signedCompanies) {
-            const [existing] = await db.select().from(projects)
-              .where(and(eq(projects.companyId, c.id), eq(projects.name, projectName)))
-              .limit(1);
-            if (existing) {
-              await db.update(projects)
-                .set({ status: "cancelled", updatedAt: new Date() })
-                .where(eq(projects.id, existing.id));
-
-              await logActivity(db, {
-                companyId: c.id,
-                actorType: "user",
-                actorId: "linear-webhook",
-                action: "project.updated",
-                entityType: "project",
-                entityId: existing.id,
-                details: { source: "linear", status: "cancelled", reason: "deleted in Linear" },
-              });
-              console.log(`[linear-webhook] archived project (deleted in Linear): ${projectName}`);
-            }
-          }
-        }
-      }
-
-      // Handle label deletion from Linear → remove in Paperclip
-      if (type === "IssueLabel" && action === "remove") {
-        const labelName = data.name as string | undefined;
-        if (labelName) {
-          for (const c of signedCompanies) {
-            const [existing] = await db.select().from(labels)
-              .where(and(eq(labels.companyId, c.id), eq(labels.name, labelName)))
-              .limit(1);
-            if (existing) {
-              // Remove label associations then the label itself
-              await db.delete(issueLabels).where(eq(issueLabels.labelId, existing.id));
-              await db.delete(labels).where(eq(labels.id, existing.id));
-              console.log(`[linear-webhook] deleted label: ${labelName}`);
-            }
-          }
-        }
       }
 
       // Recorded only after processing succeeds, so a delivery cut off by a crash or timeout can be retried.
