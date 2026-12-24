@@ -4,12 +4,14 @@ import {
   createIssue,
   createIssueLabel,
   ensureProjectLink,
+  getTeams,
   isRateLimitError,
   listIssueLabels,
   listIssuesByIds,
   listOpenIssues,
   listProjectLabels,
   markDuplicate,
+  registerWebhook,
 } from "../src/linear.js";
 
 // gql() (linear.ts:222) calls fetch(LINEAR_API, {..., body: JSON.stringify({query, variables})}),
@@ -27,6 +29,58 @@ describe("isRateLimitError", () => {
     expect(isRateLimitError(new Error("Linear API error: 400 {\"extensions\":{\"code\":\"RATELIMITED\"}}"))).toBe(true);
     expect(isRateLimitError(new Error("Linear GraphQL error: Rate limit exceeded"))).toBe(true);
     expect(isRateLimitError(new Error("Linear API error: 500 boom"))).toBe(false);
+  });
+});
+
+describe("registerWebhook", () => {
+  const url = "https://pc.example/api/plugins/paperclip-plugin-linear/webhooks/linear";
+  const hook = (id: string, hookUrl: string, teamId: string) =>
+    ({ id, url: hookUrl, label: "Paperclip Sync (auto)", enabled: true, allPublicTeams: false, team: { id: teamId } });
+  const bodies = (fetch: typeof globalThis.fetch) =>
+    vi.mocked(fetch).mock.calls.map((c) => JSON.parse(c[1]!.body as string));
+
+  it("creates for a new team, then deletes only this plugin's old webhook", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        hook("server-hook", "https://pc.example/api/auth/linear/webhook", "team-old"),
+        hook("plugin-hook", url, "team-old"),
+      ] } } },
+      { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
+      { data: { webhookDelete: { success: true } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).resolves.toMatchObject({ id: "new-hook" });
+
+    const calls = bodies(fetch);
+    expect(calls).toHaveLength(3);
+    expect(calls[1].variables.input.teamId).toBe("team-new");
+    expect(calls[2].variables).toEqual({ id: "plugin-hook" });
+  });
+
+  it("updates a webhook that already covers the team", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+    ]);
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
+
+    expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("getTeams", () => {
+  it("reads every page", async () => {
+    const page = (id: string, hasNextPage: boolean) => ({
+      data: { teams: { pageInfo: { hasNextPage, endCursor: id }, nodes: [{ id, name: id, key: id }] } },
+    });
+    const fetch = mockFetch([page("team-1", true), page("team-2", false)]);
+
+    const teams = await getTeams(fetch, "tok-pages");
+
+    expect(teams.map((t) => t.id)).toEqual(["team-1", "team-2"]);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]!.body as string).variables).toEqual({ after: "team-1" });
   });
 });
 

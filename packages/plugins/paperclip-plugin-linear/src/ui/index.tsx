@@ -316,6 +316,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
   const [newTeamKey, setNewTeamKey] = useState("");
   const [selectedTeamId, setSelectedTeamId] = useState("");
   const [teamPickerBusy, setTeamPickerBusy] = useState(false);
+  const [connectWarning, setConnectWarning] = useState<string | null>(null);
 
   const isConnected = !!(conn.data as any)?.connected;
 
@@ -325,6 +326,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
 
   async function handleConnect() {
     setActionError(null);
+    setConnectWarning(null);
     try {
       // The redirect_uri must match what Linear has registered for this OAuth
       // app. Prefer the host's configured public URL; only fall back to
@@ -386,11 +388,12 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
             code: data.code,
             state: data.state,
             redirectUri,
-          })) as { connected?: boolean; error?: string };
+          })) as { connected?: boolean; error?: string; warning?: string };
           if (cbResult?.error) {
             setActionError(cbResult.error);
             return;
           }
+          setConnectWarning(cbResult?.warning ?? null);
           await conn.refresh();
           setJustConnected(true);
           setTeamPickerMode("create");
@@ -544,6 +547,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
 
   function openTeamPicker(mode: "create" | "existing") {
     setActionError(null);
+    setConnectWarning(null);
     setTeamPickerMode(mode);
     setTeamPickerOpen(true);
     if (mode === "existing" && teams.length === 0) {
@@ -796,6 +800,11 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               Each Paperclip company maps to one Linear team. Creating a new team
               keeps issues for this company isolated from your other work.
             </div>
+            {connectWarning && (
+              <div role="alert" style={{ fontSize: "12px", color: "var(--destructive, #dc2626)" }}>
+                {connectWarning}
+              </div>
+            )}
 
             <div style={rowStyle}>
               <button

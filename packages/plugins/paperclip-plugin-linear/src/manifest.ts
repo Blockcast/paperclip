@@ -104,7 +104,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "string",
         title: "Default Team ID",
         description:
-          "Default Linear team ID. Auto-detected during OAuth connect.",
+          "Linear team ID. A set value wins on every reconnect over the team picked below, so change it here too when you switch teams. Leave empty to use the first team Linear returns.",
         default: DEFAULT_CONFIG.teamId,
       },
       defaultProjectId: {

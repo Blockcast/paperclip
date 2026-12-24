@@ -330,7 +330,7 @@ describe("paperclip-plugin-linear", () => {
         companyId: "comp-1",
         redirectUri,
       });
-      return harness.performAction<{ connected: boolean; teamId?: string }>(ACTION_KEYS.oauthCallback, {
+      return harness.performAction<{ connected: boolean; teamId?: string; warning?: string }>(ACTION_KEYS.oauthCallback, {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri,
@@ -341,6 +341,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await connectWithTeamId("team-2");
 
       expect(result.teamId).toBe("team-2");
+      expect(result.warning).toBeUndefined();
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBe("team-2");
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey })).toBe("OPS");
     });
@@ -350,6 +351,7 @@ describe("paperclip-plugin-linear", () => {
 
       expect(result.connected).toBe(true);
       expect(result.teamId).toBeUndefined();
+      expect(result.warning).toContain("team-missing");
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBeUndefined();
     });
 
