@@ -725,7 +725,7 @@ test("the Vitest-environment detector is not vacuous", () => {
   // regexes are load-bearing and neither is exercised by the assertion when
   // the repo is clean -- a passing sweep is equally consistent with "every
   // package declares its environment" and "the docblock regex matches
-  // nothing". These two packages are the repo's only jsdom consumers, so
+  // nothing". These packages are the repo's only jsdom consumers, so
   // naming them pins the docblock branch against a silent rename.
   const requests = environmentRequestsByPackage();
   const jsdomConsumers = [...requests]
@@ -735,8 +735,8 @@ test("the Vitest-environment detector is not vacuous", () => {
 
   assert.deepEqual(
     jsdomConsumers,
-    ["packages/plugins/plugin-llm-wiki", "ui"],
-    `expected the sweep to find the two packages whose tests request jsdom; if a package ` +
+    ["packages/plugins/paperclip-plugin-linear", "packages/plugins/plugin-llm-wiki", "ui"],
+    `expected the sweep to find the packages whose tests request jsdom; if a package ` +
       `legitimately gained or lost jsdom specs, update this control -- do not delete it`,
   );
 });
