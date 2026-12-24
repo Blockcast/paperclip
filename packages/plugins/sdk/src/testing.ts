@@ -1888,7 +1888,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           adoptedFromRunId: null,
         };
       },
-      async requestWakeup(issueId, companyId) {
+      async requestWakeup(issueId, companyId, options) {
         requireCapability(manifest, capabilitySet, "issues.wakeup");
         const record = issues.get(issueId);
         if (!isInCompany(record, companyId)) throw new Error(`Issue not found: ${issueId}`);
@@ -1898,6 +1898,9 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         }
         const unresolved = issueRelationSummary(issueId).blockedBy.filter((blocker) => blocker.status !== "done");
         if (unresolved.length > 0) throw new Error("Issue is blocked by unresolved blockers");
+        if (options?.commentId && !(issueComments.get(issueId) ?? []).some((c) => c.id === options.commentId)) {
+          throw new Error("Comment not found on issue");
+        }
         return { queued: true, runId: randomUUID() };
       },
       async requestWakeups(issueIds, companyId) {

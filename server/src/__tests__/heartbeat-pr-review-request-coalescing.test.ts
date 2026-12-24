@@ -274,4 +274,13 @@ describe("Linear comment wake during an in-flight run (BLO-65785)", () => {
       wakeCommentIds: ["human", "mirror"],
     });
   });
+
+  it.each(["issue_assigned", "execution_review_requested"])("does not replace a queued %s wake's reason", (wakeReason) => {
+    const merged = mergeCoalescedContextSnapshot(
+      { wakeReason, source: "assignment" },
+      { wakeReason: "linear_comment", source: "linear.comment", wakeCommentId: "mirror" },
+    );
+
+    expect(merged).toMatchObject({ wakeReason, source: "assignment", wakeCommentIds: ["mirror"] });
+  });
 });

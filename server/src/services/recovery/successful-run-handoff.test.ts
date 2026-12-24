@@ -368,6 +368,12 @@ describe("successful run handoff decision", () => {
     });
   });
 
+  it("leaves the next action with a Linear comment wake (BLO-65785)", () => {
+    const decision = decide({ run: { ...run, contextSnapshot: { issueId: "issue-1", wakeReason: "linear_comment" } } as never });
+
+    expect(decision).toMatchObject({ kind: "skip", reason: "comment-driven wake already owns the next action" });
+  });
+
   it("does not loop from a corrective handoff run", () => {
     expect(decide({
       run: {
