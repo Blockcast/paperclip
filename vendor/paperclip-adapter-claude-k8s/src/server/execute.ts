@@ -4077,31 +4077,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
         await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
-        if (promptSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (envSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: envSecret.name, namespace: envSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (mcpConfigSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: mcpConfigSecret.name, namespace: mcpConfigSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (sharedDocsSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: sharedDocsSecret.name, namespace: sharedDocsSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (promptBundleSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: promptBundleSecret.name, namespace: promptBundleSecret.namespace });
-          } catch { /* best-effort */ }
-        }
+        await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret, promptBundleSecret);
         return {
           exitCode: null,
           signal: null,

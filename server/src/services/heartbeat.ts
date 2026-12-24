@@ -41705,7 +41705,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // a reattach whose Job may still be live, which only the check after this block can tell.
       const reattachRefusal = () =>
         adapterResult?.errorCode &&
-        K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) &&
+        // BLO-66402: a non-409 Job-create error too. Not in the set, which is also the retry gate.
+        (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
+          adapterResult.errorCode === "k8s_job_create_failed") &&
         externalRuntimeReservation?.state === "launched" &&
         externalRuntimeReservation.jobName &&
         externalRuntimeReservation.jobUid

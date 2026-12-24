@@ -1731,6 +1731,22 @@ describe("execute: job creation", () => {
     expect(mockBatchCreateJob).toHaveBeenCalled();
   });
 
+  it("keeps the run Secrets when the Job create fails with a non-409 error on a reattach", async () => {
+    mockCoreCreateSecret.mockResolvedValue({});
+    mockCorePatchSecret.mockResolvedValue({});
+    mockBatchCreateJob.mockRejectedValue(new Error("request timed out"));
+
+    const result = await execute({
+      ...largePromptCtx(),
+      externalRuntime: { reservationId: "reservation-1", slotId: 0, jobName: "live-job", jobUid: "live-uid" },
+    } as AdapterExecutionContext);
+
+    expect(result.errorCode).toBe("k8s_job_create_failed");
+    expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+    expect(ownerRefPatchCalls().map(([arg]) => (arg.body[0] as { value: { uid: string }[] }).value[0].uid))
+      .toEqual(["live-uid"]);
+  });
+
   it("states the JSON Patch Content-Type explicitly on every ownerReference attach", async () => {
     // Ally review suggestion on #1873. Adoption sets its Content-Type
     // explicitly; these three attaches used to inherit the client's default.
