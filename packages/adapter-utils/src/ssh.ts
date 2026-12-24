@@ -11,6 +11,7 @@ import {
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
   hostDroppedBaseCommit,
+  keepUnintegratedRunCommits,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
   reportOverwrittenHostFiles,
@@ -2193,8 +2194,9 @@ export async function restoreWorkspaceFromSshExecution(input: {
       ? `refs/paperclip/ssh-sync/imported/${randomUUID()}`
       : null;
     let historyError: unknown;
+    let importedHead: string | null = null;
     try {
-      const importedHead = input.restoreGitHistory
+      importedHead = input.restoreGitHistory
         ? await exportGitWorkspaceFromSsh({
           spec: input.spec,
           remoteDir,
@@ -2250,7 +2252,12 @@ export async function restoreWorkspaceFromSshExecution(input: {
       );
       if (failure) throw failure;
     } catch (error) {
-      throw withHistoryError(error, historyError);
+      throw await keepUnintegratedRunCommits({
+        localDir: input.localDir,
+        importedHead,
+        baseCommit: input.baseHeadCommit,
+        error: withHistoryError(error, historyError),
+      });
     } finally {
       if (importedRef) {
         await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {

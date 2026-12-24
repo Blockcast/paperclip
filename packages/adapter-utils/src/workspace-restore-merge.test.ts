@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -222,6 +222,32 @@ describe("workspace restore merge", () => {
       readFile(path.join(targetDir, "manual-qa", "environment-matrix", "ssh", "codex_local.md"), "utf8"),
     ).resolves.toBe("ssh codex\n");
   });
+
+  // root can list anything, so the unlistable case cannot be staged for it.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails instead of deleting host files under a directory of the run's that cannot be listed",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-unlistable-"));
+      cleanupDirs.push(rootDir);
+      const targetDir = path.join(rootDir, "target");
+      const sourceDir = path.join(rootDir, "source");
+      await mkdir(path.join(targetDir, "d"), { recursive: true });
+      await writeFile(path.join(targetDir, "d", "host.txt"), "base\n", "utf8");
+      const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+      await cp(targetDir, sourceDir, { recursive: true });
+      await chmod(path.join(sourceDir, "d"), 0o000);
+
+      try {
+        await expect(mergeDirectoryWithBaseline({ baseline, sourceDir, targetDir })).rejects.toThrow("EACCES");
+        await expect(readFile(path.join(targetDir, "d", "host.txt"), "utf8")).resolves.toBe("base\n");
+        // A host directory that cannot be listed is still tolerated.
+        const host = await captureDirectorySnapshot(sourceDir, { exclude: [], allowUnreadable: true });
+        expect([...host.entries.keys()]).toEqual(["d"]);
+      } finally {
+        await chmod(path.join(sourceDir, "d"), 0o755).catch(() => undefined);
+      }
+    },
+  );
 
   it("ignores non-file entries when capturing snapshots", async () => {
     if (process.platform === "win32") return;

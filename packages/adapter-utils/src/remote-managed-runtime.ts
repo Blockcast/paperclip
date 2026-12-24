@@ -99,6 +99,7 @@ export async function prepareRemoteManagedRuntime(input: {
     : [".paperclip", ".paperclip-runtime", "*/.paperclip", "*/.paperclip-runtime"];
   const baselineSnapshot = await captureDirectorySnapshot(input.workspaceLocalDir, {
     exclude: restoreExclude,
+    allowUnreadable: true,
   });
 
   const assetDirs: Record<string, string> = {};

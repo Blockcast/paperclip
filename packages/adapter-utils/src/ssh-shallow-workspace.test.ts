@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { prepareWorkspaceForSshExecution, restoreWorkspaceFromSshExecution } from "./ssh.js";
+import { captureDirectorySnapshot } from "./workspace-restore-merge.js";
 
 // A fake `ssh` that runs the remote command locally; no sshd needed.
 describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow repo (BLO-64388)", () => {
@@ -61,5 +62,52 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     // `source` has full history, so git still bundles it and only our read fails.
     await mkdir(path.join(source, ".git", "shallow"));
     await expect(prepareWorkspaceForSshExecution({ spec, localDir: source })).rejects.toThrow(/EISDIR/);
+  });
+
+  it("keeps the run's commits when the restore fails before integrating them (BLO-66015)", async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "ssh-kept-commits-"));
+    const local = path.join(root, "local");
+    const remote = path.join(root, "remote");
+    await mkdir(local);
+    git(local, "init", "-b", "main");
+    git(local, "commit", "--allow-empty", "-m", "base");
+    const baseHeadCommit = git(local, "rev-parse", "HEAD");
+
+    // Fails the workspace download, which comes after the history import.
+    await writeFile(
+      path.join(root, "ssh"),
+      '#!/bin/sh\nfor last; do :; done\ncase "$last" in *"-cf - ."*) [ -e "$0.down" ] && exit 1 ;; esac\nexec sh -c "$last"\n',
+    );
+    await chmod(path.join(root, "ssh"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const spec = {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd: remote,
+      remoteWorkspacePath: remote,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+
+    await prepareWorkspaceForSshExecution({ spec, localDir: local });
+    const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [".git"] });
+    git(remote, "commit", "--allow-empty", "-m", "from remote");
+    const runHead = git(remote, "rev-parse", "HEAD");
+    const keptRef = `refs/paperclip/git-sync/conflict/${runHead}`;
+    await writeFile(path.join(root, "ssh.down"), "");
+
+    await expect(
+      restoreWorkspaceFromSshExecution({
+        spec,
+        localDir: local,
+        baselineSnapshot,
+        restoreGitHistory: true,
+        baseHeadCommit,
+      }),
+    ).rejects.toThrow(`The run's commits are kept at ${keptRef}.`);
+    expect(git(local, "rev-parse", keptRef)).toBe(runHead);
+    expect(git(local, "rev-parse", "HEAD")).toBe(baseHeadCommit);
   });
 });

@@ -28,11 +28,16 @@ async function hashFile(filePath: string): Promise<string> {
 async function walkDirectory(
   root: string,
   exclude: readonly string[],
+  allowUnreadable: boolean,
   relative = "",
   out: Map<string, SnapshotEntry> = new Map(),
 ): Promise<Map<string, SnapshotEntry>> {
   const current = relative ? path.join(root, relative) : root;
-  const entries = await fs.readdir(current, { withFileTypes: true }).catch(() => []);
+  const entries = await fs.readdir(current, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    // Read as empty, an unlistable directory in the run's files looks deleted by the run.
+    if (error.code === "ENOENT" || (allowUnreadable && (error.code === "EACCES" || error.code === "EPERM"))) return [];
+    throw error;
+  });
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
   for (const entry of entries) {
@@ -47,7 +52,7 @@ async function walkDirectory(
 
     if (stats.isDirectory()) {
       out.set(nextRelative, { kind: "dir" });
-      await walkDirectory(root, exclude, nextRelative, out);
+      await walkDirectory(root, exclude, allowUnreadable, nextRelative, out);
       continue;
     }
 
@@ -219,12 +224,13 @@ async function copySnapshotEntry(sourceDir: string, targetDir: string, relative:
 
 export async function captureDirectorySnapshot(
   rootDir: string,
-  options: { exclude?: string[] } = {},
+  // `allowUnreadable` is for host directories only, where a missing entry can only mean fewer deletions.
+  options: { exclude?: string[]; allowUnreadable?: boolean } = {},
 ): Promise<DirectorySnapshot> {
   const exclude = [...new Set(options.exclude ?? [])];
   return {
     exclude,
-    entries: await walkDirectory(rootDir, exclude),
+    entries: await walkDirectory(rootDir, exclude, options.allowUnreadable ?? false),
   };
 }
 
@@ -285,7 +291,10 @@ export async function mergeDirectoryWithBaseline(input: {
   const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
-    const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
+    const current = await captureDirectorySnapshot(input.targetDir, {
+      exclude: input.baseline.exclude,
+      allowUnreadable: true,
+    });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))
       .sort(([left], [right]) => right.length - left.length);
