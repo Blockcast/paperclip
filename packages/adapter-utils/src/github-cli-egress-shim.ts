@@ -809,7 +809,7 @@ function splitRequestBody(body: string): {
     for (const literal of uncommented.match(JSON_STRING_OR_COMMENT) ?? []) scrubProse(null, JSON.parse(literal));
   }
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
-  if (splitKey) return "split-key";
+  if (splitKey && contentFired.size === 0) return "split-key";
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
   // Beside file bytes a key can name the file (a gist's `files`), so renaming it writes another one.
@@ -865,7 +865,8 @@ function scrubField(
   const filePath = typed && value.startsWith("@") && value.length > 1 ? value.slice(1) : null;
 
   // A key split over `lines[]` fields would have only its header redacted.
-  if (hasSplitPrivateKey(filePath === null ? value : io.readText(filePath))) {
+  // Content fields are never redacted, so their own refusal below covers a header.
+  if (!isContent && hasSplitPrivateKey(filePath === null ? value : io.readText(filePath))) {
     refuse({ field: key, path: filePath, classes: [], locations: [], splitKey: true });
     return expression;
   }

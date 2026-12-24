@@ -127,7 +127,7 @@ const PEM_BLOCK_UNTERMINATED_RE = new RegExp(`${PRIVATE_KEY_HEADER_RE.source}[\\
 /**
  * True when a private-key header has no end line after it in the same text.
  * The rest of the key may be in another field, so redacting this one is not
- * enough: every door that scrubs values one at a time refuses on this.
+ * enough: `gh api` fields, `--input` bodies and MCP frames refuse on this.
  */
 export function hasSplitPrivateKey(text: string): boolean {
   const parts = text.split(PRIVATE_KEY_HEADER_RE);
