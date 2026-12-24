@@ -5439,6 +5439,135 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
     }, 120_000);
 
+    async function superprojectPinning(submodules: Record<string, { repo: string; pin: string }>) {
+      const repoRoot = await createTempRepo("main");
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        Object.entries(submodules)
+          .map(([name, { repo }]) => `[submodule "${name}"]\n\tpath = ${name}\n\turl = ${repo}\n`)
+          .join(""),
+        "utf8",
+      );
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      for (const [name, { pin }] of Object.entries(submodules)) {
+        await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${pin},${name}`]);
+      }
+      await runGit(repoRoot, ["commit", "-m", "Pin submodules"]);
+      await fs.mkdir(path.join(repoRoot, ".git/modules/vendor"), { recursive: true });
+      return repoRoot;
+    }
+
+    async function zlibFixture() {
+      const repo = await createTempRepo("main");
+      await fs.writeFile(path.join(repo, "zlib.txt"), "zlib fixture\n", "utf8");
+      await runGit(repo, ["add", "zlib.txt"]);
+      await runGit(repo, ["commit", "-m", "Add zlib"]);
+      return { repo, pin: await readGit(repo, ["rev-parse", "HEAD"]) };
+    }
+
+    async function realizeSubmodules(repoRoot: string) {
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        return await realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-restore",
+            workspaceId: "workspace-submodule-restore",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-restore", identifier: "PAP-SUBMODULE-RESTORE", title: "Restore submodules" },
+          agent: { id: "agent-submodule-restore", name: "Codex Coder", companyId: "company-submodule-restore" },
+        });
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+    }
+
+    it("restores under a hand-cloned parent and keeps a staged deletion", async () => {
+      const zlib = await zlibFixture();
+      const codec = await createTempRepo("main");
+      await fs.writeFile(path.join(codec, ".gitmodules"), `[submodule "zz"]\n\tpath = zz\n\turl = ${zlib.repo}\n`, "utf8");
+      await runGit(codec, ["add", ".gitmodules"]);
+      await runGit(codec, ["update-index", "--add", "--cacheinfo", `160000,${zlib.pin},zz`]);
+      await runGit(codec, ["commit", "-m", "Pin zz"]);
+      const repoRoot = await superprojectPinning({
+        "vendor/alpha": zlib,
+        "vendor/codec": { repo: codec, pin: await readGit(codec, ["rev-parse", "HEAD"]) },
+      });
+
+      // Cloned by hand, so `.git` is a directory; its nested submodule was never checked out.
+      await runGit(repoRoot, ["clone", "-q", codec, "vendor/codec"]);
+      const codecDir = path.join(repoRoot, "vendor/codec");
+      await fs.mkdir(path.join(codecDir, ".git/modules"), { recursive: true });
+      await runGit(codecDir, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/zz", zlib.repo, "zz"]);
+      // Checked out but inactive, with everything staged for deletion.
+      await runGit(repoRoot, ["clone", "-q", "--separate-git-dir=.git/modules/vendor/alpha", zlib.repo, "vendor/alpha"]);
+      await runGit(path.join(repoRoot, "vendor/alpha"), ["rm", "-r", "-q", "."]);
+
+      await realizeSubmodules(repoRoot);
+
+      await expect(fs.readFile(path.join(codecDir, "zz/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
+      await expect(fs.readdir(path.join(repoRoot, "vendor/alpha"))).resolves.toEqual([".git"]);
+    }, 120_000);
+
+    it("still updates when a checkout fails before the update, then checks out", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+
+      const realGit = resolveServerGitInvocation([]).command;
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-checkout-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"submodule update"*) touch "$0.updated" ;;`,
+          `  *"checkout -f"*)`,
+          `    if [ ! -e "$0.updated" ]; then echo "fatal: not yet" >&2; exit 128; fi`,
+          "    ;;",
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+      await realizeSubmodules(repoRoot);
+
+      await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
+    }, 120_000);
+
+    it("never checks out through a .git file whose worktree is elsewhere", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+      const elsewhere = await makeTempDir("paperclip-submodule-elsewhere-");
+      await fs.writeFile(path.join(elsewhere, "zlib.txt"), "keep\n", "utf8");
+      await runGit(repoRoot, ["config", "--file", ".git/modules/vendor/zlib/config", "core.worktree", elsewhere]);
+
+      // `submodule update` may rewrite core.worktree, so the run itself can succeed.
+      await realizeSubmodules(repoRoot).catch(() => {});
+
+      await expect(fs.readFile(path.join(elsewhere, "zlib.txt"), "utf8")).resolves.toBe("keep\n");
+    }, 120_000);
+
+    it("fails on a never-checked-out clone whose gitdir is outside modules/", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      const gitDir = path.join(await makeTempDir("paperclip-submodule-gitdir-"), "zlib.git");
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", `--separate-git-dir=${gitDir}`, zlib.repo, "vendor/zlib"]);
+
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("pointing outside its checkout");
+    }, 120_000);
+
     it("leaves the superproject alone when a submodule has a broken .git directory", async () => {
       const repoRoot = await createTempRepo("main");
       await fs.writeFile(path.join(repoRoot, ".gitmodules"), `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${repoRoot}\n`, "utf8");
