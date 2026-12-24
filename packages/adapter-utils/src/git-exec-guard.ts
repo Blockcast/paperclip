@@ -245,6 +245,8 @@ export async function guardGitArgs(
   const verb = args[globals.length] ?? "";
   // Runs nothing a repository names, and its callers need the values as they are.
   if (verb === "config") return [...args];
+  // It has no way to leave the hooks out.
+  if (verb === "bisect") throw new GitExecGuardError("git: bisect always runs the repository's hooks, so the server does not use it");
   const place = { cwd: cwd ?? "", globals, deadline: Date.now() + timeoutMs };
   const settings = cwd && verb ? await settingsFor(place, verb, args.slice(globals.length + 1)) : [];
   return [

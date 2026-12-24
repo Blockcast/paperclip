@@ -561,6 +561,16 @@ describe("the rest of a command", () => {
     expect(await guardGitArgs(["config", "--get", "core.hooksPath"], repo)).toEqual(["config", "--get", "core.hooksPath"]);
   });
 
+  it("refuses bisect, which always runs hooks", async () => {
+    writeFileSync(path.join(repo, ".git/hooks/reference-transaction"), `#!/bin/sh\n${program("hook")}\n`, { mode: 0o755 });
+    git(repo, "bisect", "start");
+    git(repo, "bisect", "bad");
+    ran("hook");
+    git(repo, "-c", "core.hooksPath=/dev/null", "bisect", "reset", "HEAD");
+    expect(ran("hook")).toBe(true);
+    await expect(guardGitArgs(["bisect", "reset", "HEAD"], repo)).rejects.toThrow(/bisect/);
+  });
+
   it("reads the repository that -C or --git-dir names", async () => {
     git(repo, "config", "filter.x.clean", "cat");
     expect(await guardGitArgs(["-C", repo, "status"], root)).toContain("filter.x.clean=");
