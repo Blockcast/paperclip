@@ -61,6 +61,9 @@ export const MAX_PR_PAGES = 4;
 // sweep's AC4 above it in review-gate-sweep.yml.
 export const ATTESTATION_LAG_GRACE_SECONDS = 600;
 export const ATTESTATION_LAG_ALARM_SECONDS = 3600;
+// Check runs and workflow runs older than 7 days mostly read as empty here (measured
+// 2026-12-24), so past that an empty read cannot tell "never published" from "published, then dropped".
+export const CHECK_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 export const MAX_ATTESTATION_LAG_REPORTED = 20;
 // GraphQL `author { login }` returns a Bot node's login WITHOUT the `[bot]`
 // suffix REST uses, so both spellings are accepted. The bare `allyblockcast`
@@ -381,7 +384,8 @@ const newestEpoch = (nodes, pick) =>
 // a head. A missing lock -- no run yet, or a suite page that did not carry it --
 // leaves the head reported, because a detector whose whole purpose is to catch
 // a LOST signal must not go quiet on absent evidence. `lock` rides on the
-// finding so that state is legible rather than silent.
+// finding so that state is legible rather than silent. Check retention is the one
+// exception to that: see `expired` below.
 //
 // Reads the same two check NAMES selectBackstopCandidates does, so "positive
 // signal" is drawn from the same plane in the detector and in the thing it
@@ -483,11 +487,14 @@ export function attestationLagFindings(
       // at this head -- reported rather than dropped, so absent evidence reads
       // as absent rather than as "released".
       lock,
+      // Nothing left to read: report it, never alarm on it. The cost: a strand
+      // nobody fixed within the window goes quiet.
+      expired: attestations.length === 0 && lock === null && strandedMs >= CHECK_RETENTION_SECONDS * 1000,
       // `do-not-merge` is a deliberate hold: report the head, never alarm on it.
       held: (pr.labels?.nodes ?? []).some((label) => label?.name === "do-not-merge"),
     });
   }
-  return findings.sort((a, b) => b.strandedSeconds - a.strandedSeconds || a.number - b.number);
+  return findings.sort((a, b) => a.expired - b.expired || b.strandedSeconds - a.strandedSeconds || a.number - b.number);
 }
 
 export const ATTESTATION_LAG_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
@@ -735,6 +742,14 @@ async function attestationLag() {
     );
   }
   for (const f of findings.slice(0, MAX_ATTESTATION_LAG_REPORTED)) {
+    if (f.expired) {
+      console.log(
+        `::notice title=ally attestation lag::PR #${f.number} head ${f.head.slice(0, 9)}: Ally reviewed at ` +
+          `${f.reviewedAt}, past GitHub's check retention, so whether a verdict was published can no longer be read. ` +
+          `Not alarming. If its heavy lanes never ran, push a new head for a fresh review.`,
+      );
+      continue;
+    }
     const published = f.publishedAt === null
       ? "never published (0 publications)"
       : `newest of ${f.publications} publication(s) is ${f.publishedAt} (${f.conclusion}), ${f.lagSeconds}s BEFORE the review`;
@@ -759,13 +774,15 @@ async function attestationLag() {
   }
   const worst = findings[0];
   const past = findings.filter((f) => f.strandedSeconds >= alarm);
-  const over = past.filter((f) => !f.held);
+  const over = past.filter((f) => !f.held && !f.expired);
   const held = past.filter((f) => f.held).map((f) => `#${f.number}`);
+  const expired = past.filter((f) => f.expired && !f.held).map((f) => `#${f.number}`);
   await summary(
     `Ally attestation-lag: ${nodes.length} open PR(s) read; **${findings.length}** head(s) carry an Ally review ` +
       `with no attestation behind it. Worst: #${worst.number} at ${worst.head.slice(0, 9)}, stranded ` +
-      `${worst.strandedSeconds}s. ${over.length} alarming (at or past ${alarm}s and not held).` +
-      (held.length > 0 ? ` Past it but held by \`do-not-merge\`, so not alarming: ${held.join(", ")}.` : ""),
+      `${worst.strandedSeconds}s. ${over.length} alarming (at or past ${alarm}s, not held or expired).` +
+      (held.length > 0 ? ` Past it but held by \`do-not-merge\`, so not alarming: ${held.join(", ")}.` : "") +
+      (expired.length > 0 ? ` Older than check retention, so not alarming: ${expired.join(", ")}.` : ""),
   );
   // AC4, the same escalation review-gate-sweep.yml's sweep job uses: a stranded
   // head must become visible without a human reading timestamps by hand, and a
