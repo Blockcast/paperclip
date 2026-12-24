@@ -38699,7 +38699,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // reason as the isolation twin -- the UPDATE is guarded on `status =
     // running`, so a run finalized underneath this path returns null above
     // without ever being re-queued, and counting that would overstate the cost.
-    recordBranchClaimConflictDeferral({ retryAttempt });
+    // A collector removal is not branch contention.
+    if (!(conflict instanceof WorktreeClaimConflictError)) recordBranchClaimConflictDeferral({ retryAttempt });
     logger.info(
       {
         runId: deferredRun.id,

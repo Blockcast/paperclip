@@ -6636,6 +6636,8 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
    * run-attributable work arrives here as `trigger="collector"`.
    */
   cleanupReason?: ExecutionWorkspaceCleanupReason;
+  /** Asked before the last git probe, so no run can arrive during it; `false` keeps the worktree. */
+  claimForRemoval?: () => Promise<boolean>;
   /** Asked right before the removal, after the slow checks; `false` keeps the worktree. */
   isStillIdle?: () => Promise<boolean>;
   /**
@@ -6743,8 +6745,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         // The collector's own probe ran before the registry list above, which can
         // take minutes, and a run can take the worktree up again in that time. So
         // probe again here, and refuse any unpushed commit as that probe does.
-        // Asked first: the collector claims the worktree here, so no run can arrive during the probe.
-        const idle = !authorization.authorized || !input.isStillIdle || (await input.isStillIdle());
+        const claimed = !authorization.authorized || !input.claimForRemoval || (await input.claimForRemoval());
         const safety = authorization.authorized && (trigger === "operator" || trigger === "collector")
           ? await inspectWorktreeReclaimSafety(workspacePath, { trigger, cleanupReason })
           : null;
@@ -6763,7 +6764,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           warnings.push(
             `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${safety?.detail}).`,
           );
-        } else if (!idle) {
+        } else if (!claimed || (authorization.authorized && input.isStillIdle && !(await input.isStillIdle()))) {
           warnings.push(`Refusing to remove git worktree "${workspacePath}": its workspace is no longer idle.`);
         } else if (authorization.authorized) {
           // Monotonic, for the reason given at `inspectWorktreeReclaimSafety`.
