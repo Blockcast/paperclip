@@ -976,10 +976,18 @@ const plugin = definePlugin({
           LINEAR_OAUTH.actor,
         );
 
-        // Detect first team
+        // A configured teamId wins over Linear's unordered team list; a miss binds nothing.
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
-        const team = teams[0];
-        if (team) {
+        const configuredTeamId = (config.teamId as string | undefined)?.trim();
+        const team = configuredTeamId ? teams.find((t) => t.id === configuredTeamId) : teams[0];
+        if (!team) {
+          // getTeamId prefers state over config, so an earlier binding must not survive.
+          await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
+          await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey });
+          if (configuredTeamId) {
+            ctx.logger.warn(`Linear did not return the configured team ${configuredTeamId}; no team bound`);
+          }
+        } else {
           await ctx.state.set(
             { scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId },
             team.id,
