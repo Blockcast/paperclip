@@ -1488,8 +1488,10 @@ export function routineService(
   }
 
   async function evaluateActivityGate(routine: typeof routines.$inferSelect, now: Date) {
+    // `createdAt` (dispatch), not `triggeredAt`: the first run after a resume carries the pre-pause
+    // cron slot, which would reopen the window over activity already counted (BLO-65871).
     const lastDispatchedRun = await db
-      .select({ triggeredAt: routineRuns.triggeredAt })
+      .select({ createdAt: routineRuns.createdAt })
       .from(routineRuns)
       .where(
         and(
@@ -1498,7 +1500,7 @@ export function routineService(
           sql`${routineRuns.status} not in ('skipped', 'coalesced')`,
         ),
       )
-      .orderBy(desc(routineRuns.triggeredAt), desc(routineRuns.id))
+      .orderBy(desc(routineRuns.createdAt), desc(routineRuns.id))
       .limit(1)
       .then((rows) => rows[0] ?? null);
 
@@ -1562,7 +1564,7 @@ export function routineService(
       .where(
         and(
           eq(activityLog.companyId, routine.companyId),
-          gt(activityLog.createdAt, lastDispatchedRun.triggeredAt),
+          gt(activityLog.createdAt, lastDispatchedRun.createdAt),
           lte(activityLog.createdAt, now),
           sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
           sql`not (
@@ -1592,7 +1594,7 @@ export function routineService(
 
     return {
       fire: matchedActivity !== null,
-      windowStart: lastDispatchedRun.triggeredAt,
+      windowStart: lastDispatchedRun.createdAt,
       matchedActivity,
     };
   }

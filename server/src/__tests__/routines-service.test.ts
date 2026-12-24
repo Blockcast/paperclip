@@ -254,6 +254,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
         source: input.source ?? "schedule",
         status: "completed",
         triggeredAt: input.triggeredAt,
+        createdAt: input.triggeredAt,
         completedAt: input.triggeredAt,
       })
       .returning()
@@ -4372,7 +4373,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       triggerPayload: {
         activityGate: {
           verdict: "quiet",
-          windowStart: firstRun!.triggeredAt.toISOString(),
+          windowStart: firstRun!.createdAt.toISOString(),
           matchedActivityId: null,
         },
       },
@@ -4394,9 +4395,47 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
 
     await expect(svc.evaluateActivityGate(gatedRoutine, resumedTick)).resolves.toMatchObject({
       fire: true,
-      windowStart: firstRun!.triggeredAt,
+      windowStart: firstRun!.createdAt,
     });
     expect(await svc.tickScheduledTriggers(resumedTick)).toEqual({ triggered: 1 });
+  });
+
+  it("does not count pause-time activity again after a resume (BLO-65871)", async () => {
+    const { companyId, routine, svc } = await seedFixture();
+    await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
+    const { trigger } = await svc.createTrigger(routine.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    const now = new Date();
+    const ago = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    // A manual run made during the pause sorts above the stale slot by `triggeredAt`.
+    await db.insert(routineRuns).values({
+      companyId,
+      routineId: routine.id,
+      source: "manual",
+      status: "completed",
+      triggeredAt: ago(2),
+      createdAt: ago(2),
+    });
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: "user-1",
+      action: "issue.comment_added",
+      entityType: "company",
+      entityId: companyId,
+      createdAt: ago(1),
+    });
+    // Resume: the overdue slot is still the pre-pause one.
+    await db.update(routineTriggers).set({ nextRunAt: ago(17) }).where(eq(routineTriggers.id, trigger.id));
+    expect(await svc.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
+    await db.update(issues).set({ status: "done", completedAt: now }).where(eq(issues.companyId, companyId));
+
+    const nextTick = new Date(now.getTime() + 60_000);
+    await db.update(routineTriggers).set({ nextRunAt: now }).where(eq(routineTriggers.id, trigger.id));
+    expect(await svc.tickScheduledTriggers(nextTick)).toEqual({ triggered: 0 });
   });
 
   it("bypasses the activity gate for webhook dispatches", async () => {
