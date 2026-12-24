@@ -501,16 +501,26 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(9 * HOUR_S));
   });
 
-  /** One revision per status change, numbered in order, as `routines.update` appends them. */
-  async function insertRevisions(companyId: string, routineId: string, history: Array<[string, number]>) {
-    for (const [index, [status, agoS]] of history.entries()) {
+  /**
+   * One revision per change, numbered in order, as `routines.update` and `updateTrigger` append them.
+   * The third element is each schedule trigger's `enabled` flag.
+   */
+  async function insertRevisions(
+    companyId: string,
+    routineId: string,
+    history: Array<[string, number, boolean[]?]>,
+  ) {
+    for (const [index, [status, agoS, enabled = [true]]] of history.entries()) {
       await db.insert(routineRevisions).values({
         companyId,
         routineId,
         revisionNumber: index + 1,
         title: "Watchdog",
-        snapshot: { version: 1, routine: { status }, triggers: [] } as unknown as
-          typeof routineRevisions.$inferInsert.snapshot,
+        snapshot: {
+          version: 1,
+          routine: { status },
+          triggers: enabled.map((value) => ({ kind: "schedule", enabled: value })),
+        } as unknown as typeof routineRevisions.$inferInsert.snapshot,
         createdAt: new Date(NOW.getTime() - agoS * 1000),
       });
     }
@@ -555,10 +565,36 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(25 * 60));
   });
 
+  it("does not let either age span a period with the schedule trigger disabled (BLO-66073)", async () => {
+    const companyId = await insertCompany();
+    const day = 24 * HOUR_S;
+    const routineId = await insertRoutine({ companyId, createdAt: new Date(NOW.getTime() - 40 * day * 1000) });
+    await insertRevisions(companyId, routineId, [
+      ["active", 40 * day],
+      ["active", 17 * day, [false]],
+      ["active", 30 * 60],
+    ]);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      completedAt: new Date(NOW.getTime() - 18 * day * 1000),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(30 * 60));
+    expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(30 * 60));
+  });
+
   it("keeps the full completion age for a routine that was edited but never paused", async () => {
     const companyId = await insertCompany();
     const routineId = await insertRoutine({ companyId });
-    await insertRevisions(companyId, routineId, [["active", 40 * HOUR_S], ["active", 60]]);
+    // Disabling one of two schedule triggers is not a stop: the other still fires.
+    await insertRevisions(companyId, routineId, [
+      ["active", 40 * HOUR_S, [true, true]],
+      ["active", 60, [false, true]],
+    ]);
     await insertRun({
       companyId,
       routineId,

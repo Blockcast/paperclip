@@ -74,14 +74,18 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       triggerKind: routineTriggers.kind,
       cronExpression: routineTriggers.cronExpression,
       timezone: routineTriggers.timezone,
-      // The first revision after the newest non-active one, or null if the
-      // routine has never been paused, drafted or archived (BLO-65870).
+      // The first revision after the newest one that could not fire on a
+      // schedule (not active, BLO-65870, or no enabled schedule trigger,
+      // BLO-66073), or null if there is none.
       resumedAt: sql<Date | string | null>`(
         select min(resumed.created_at) from ${routineRevisions} resumed
         where resumed.routine_id = ${routines.id} and resumed.revision_number > (
           select max(stopped.revision_number) from ${routineRevisions} stopped
           where stopped.routine_id = ${routines.id}
-            and stopped.snapshot #>> '{routine,status}' <> 'active'
+            and (
+              stopped.snapshot #>> '{routine,status}' <> 'active'
+              or not stopped.snapshot -> 'triggers' @> '[{"kind":"schedule","enabled":true}]'
+            )
         )
       )`,
       lastCompletedAt: sql<Date | string | null>`(
@@ -170,7 +174,7 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
       }
     >();
     for (const row of scheduledRoutines) {
-      // A resume restarts both clocks: neither age may span a pause.
+      // A resume restarts both clocks: neither age may span a pause or a disabled schedule.
       const resumedMs = row.resumedAt === null ? 0 : new Date(row.resumedAt).getTime();
       const ageSecondsSince = (value: Date | string) =>
         Math.max(0, (now.getTime() - Math.max(new Date(value).getTime(), resumedMs)) / 1000);
