@@ -163,6 +163,7 @@ const ACTIVITY_GATE_IGNORED_ACTIONS = [
   "issue.inbox_archived",
   "issue.inbox_unarchived",
 ];
+const ACTIVITY_GATE_EVALUATED_AT_KEY = "__paperclipActivityGateEvaluatedAt";
 async function resolveCompanyDefaultResponsibleUserId(db: Db, companyId: string) {
   const company = await db
     .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
@@ -1488,10 +1489,14 @@ export function routineService(
   }
 
   async function evaluateActivityGate(routine: typeof routines.$inferSelect, now: Date) {
-    // `createdAt` (dispatch), not `triggeredAt`: the first run after a resume carries the pre-pause
-    // cron slot, which would reopen the window over activity already counted (BLO-65871).
+    // Not `triggeredAt`: the first run after a resume carries the pre-pause cron slot, which would
+    // reopen the window over activity already counted (BLO-65871).
     const lastDispatchedRun = await db
-      .select({ createdAt: routineRuns.createdAt })
+      .select({
+        createdAt: routineRuns.createdAt,
+        source: routineRuns.source,
+        triggerPayload: routineRuns.triggerPayload,
+      })
       .from(routineRuns)
       .where(
         and(
@@ -1507,6 +1512,13 @@ export function routineService(
     if (!lastDispatchedRun) {
       return { fire: true, windowStart: null, matchedActivity: null };
     }
+
+    // The previous evaluation instant, so nothing logged before the run row was inserted is skipped.
+    // Schedule runs only: other sources persist caller-supplied payloads.
+    const evaluatedAt = lastDispatchedRun.source === "schedule"
+      ? (lastDispatchedRun.triggerPayload as Record<string, unknown> | null)?.[ACTIVITY_GATE_EVALUATED_AT_KEY]
+      : undefined;
+    const windowStart = typeof evaluatedAt === "string" ? new Date(evaluatedAt) : lastDispatchedRun.createdAt;
 
     const projectScopeCondition = routine.activityGateScope === "project"
       ? routine.projectId
@@ -1564,7 +1576,7 @@ export function routineService(
       .where(
         and(
           eq(activityLog.companyId, routine.companyId),
-          gt(activityLog.createdAt, lastDispatchedRun.createdAt),
+          gt(activityLog.createdAt, windowStart),
           lte(activityLog.createdAt, now),
           sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
           sql`not (
@@ -1594,7 +1606,7 @@ export function routineService(
 
     return {
       fire: matchedActivity !== null,
-      windowStart: lastDispatchedRun.createdAt,
+      windowStart,
       matchedActivity,
     };
   }
@@ -2571,6 +2583,7 @@ export function routineService(
     descriptionAppendix?: string | null;
     triggeredAtOverride?: Date | null;
     nextRunAtOverride?: Date | null;
+    activityGateEvaluatedAt?: Date | null;
     actor?: Actor;
   }) {
     const projectId = input.projectId ?? input.routine.projectId ?? null;
@@ -2630,6 +2643,9 @@ export function routineService(
       ? {
         ...(triggerPayload ?? {}),
         __paperclipRoutineWindowClosesAt: nextRunAt.toISOString(),
+        ...(input.activityGateEvaluatedAt
+          ? { [ACTIVITY_GATE_EVALUATED_AT_KEY]: input.activityGateEvaluatedAt.toISOString() }
+          : {}),
       }
       : triggerPayload;
     const managedRoutineBinding = await getManagedRoutineBinding(input.routine);
@@ -4202,6 +4218,7 @@ export function routineService(
             source: "schedule",
             triggeredAtOverride: runTriggeredAtOverrides[i] ?? row.trigger.nextRunAt,
             nextRunAtOverride: runNextRunAtOverrides[i] ?? claimedNextRunAt,
+            activityGateEvaluatedAt: activityGate ? now : null,
           });
           triggered += 1;
         }
