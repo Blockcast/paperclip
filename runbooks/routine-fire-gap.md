@@ -143,8 +143,8 @@ select status, count(*), max(triggered_at) as last_triggered, max(completed_at) 
 
 ### 3. A large age on a young routine means it never worked
 
-A routine that has **never** completed a fire ages from `routines.created_at`
-rather than going absent. That is deliberate: an absent series and "nothing is
+A routine that has **never** completed a fire ages from `routines.created_at`,
+or from its latest recorded resume, rather than going absent. That is deliberate: an absent series and "nothing is
 wrong" render identically on a dashboard, and a routine that was broken from
 the day it was created is exactly the case worth catching. So a 40h age on a
 routine created 40h ago is not "it stopped" — it is "it has never once

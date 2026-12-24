@@ -925,7 +925,7 @@ spec:
           # intended behaviour, not a gap: neither has a cadence to be late
           # against. Conversely an active scheduled routine ALWAYS has both
           # series, including one that has never completed a fire (it ages
-          # from routines.created_at), so an absent series can only ever mean
+          # from routines.created_at or its latest resume), so an absent series can only ever mean
           # "not scheduled" and never "not measured".
           #
           # Freshness-gated per replica, then pre-aggregated on BOTH sides,
