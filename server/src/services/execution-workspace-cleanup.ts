@@ -367,12 +367,13 @@ export function executionWorkspaceCleanupService(db: Db) {
      * run is on. Bounded by the lease, because the claim of a cancelled run stays
      * unreleased until another run wants it.
      *
-     * Two kinds of run reuse a worktree without that early claim: a run that creates
-     * a new row claims only after the worktree is ready, and a run with no issue
-     * never claims. `usedByAnotherRow` sees both once their row is written.
+     * Not every run takes that early claim: one that creates a new row claims only
+     * after the worktree is ready, and one with no issue never claims.
+     * `usedByAnotherRow` sees both once their row is written.
      *
-     * shortcut: two runs are not seen, one that has the worktree but not yet its new
-     * row, and one that arrives while `git worktree remove` is already running.
+     * shortcut: three runs are not seen: one that has the worktree but not yet its new
+     * row, one that only resumes a saved session in that directory (it has no worktree
+     * row), and one that arrives while `git worktree remove` is already running.
      * Closing that needs a claim the collector can take (a schema change,
      * `branch_run_claims` requires a run): a row lock cannot span a removal, which
      * may take minutes against a 30s statement timeout.
