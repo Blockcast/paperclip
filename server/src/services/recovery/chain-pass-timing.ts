@@ -45,10 +45,8 @@
  * Both properties mirror `service.ts`'s `stranded assigned issue sweep phase
  * timing`, for the same two reasons:
  *
- *   - `finally`, because a pass that THROWS is the one most worth diagnosing,
- *     and the chain's error boundary is a single `.catch` at the very end —
- *     so a throw in pass 3 would otherwise discard pass 3's wall clock
- *     entirely and silently skip passes 4-8.
+ *   - `finally`, because a pass that THROWS is the one most worth diagnosing
+ *     and its wall clock would otherwise be discarded.
  *   - unconditional, because a FAST pass is exactly the observation the slow
  *     ones have to be compared against. Gating on "something happened" leaves
  *     only the expensive passes in the log and makes the comparison
@@ -58,8 +56,9 @@
  * REPLACES the error unwinding through it, so a diagnostic failure would mask
  * the fault it exists to explain. Logging the failure instead would re-throw
  * from the same place, so swallowing is the only branch that delivers the
- * guarantee. This module is diagnostic only: it is on no decision path, and
- * `time()` is transparent to both the resolved value and the thrown error.
+ * guarantee. `time()` is diagnostic only, transparent to both the resolved
+ * value and the thrown error. `pass()` is NOT only logging: `shouldSkip` and
+ * `onPassError` decide whether passes run (BLO-65713).
  */
 import { randomUUID } from "node:crypto";
 

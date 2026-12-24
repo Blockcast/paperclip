@@ -1254,6 +1254,17 @@ describeEmbeddedPostgres("heartbeat issue graph liveness escalation", () => {
     expect(escalations.map((row) => row.companyId)).toEqual([uncovered.companyId]);
   }, 120_000);
 
+  it("caps escalations per automatic pass and leaves the forced run uncapped (BLO-65713)", async () => {
+    await enableAutoRecovery();
+    for (let i = 0; i < 6; i += 1) await seedBlockedChain();
+
+    expect((await heartbeatSvc.reconcileIssueGraphLiveness()).escalationsCreated).toBe(5);
+    expect((await heartbeatSvc.reconcileIssueGraphLiveness()).escalationsCreated).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) await seedBlockedChain();
+    expect((await heartbeatSvc.reconcileIssueGraphLiveness({ force: true })).escalationsCreated).toBe(6);
+  });
+
   it("treats open recovery issues as active waiting paths for non-assigned-backlog states", async () => {
     await enableAutoRecovery();
     const { companyId, managerId, blockedIssueId, blockerIssueId } = await seedBlockedChain();
