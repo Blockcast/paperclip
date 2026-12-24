@@ -4371,7 +4371,9 @@ async function checkOutEmptySubmodules(input: {
       const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
       // A checkout that cannot write its files still writes the index, so an index proves nothing.
       const indexed = await fs.stat(index).then(() => true, () => false);
-      if (!indexed || !(await git(["diff", "--cached", "--name-only", "--no-renames"]))) {
+      // `--ignore-submodules=none`: config or `.gitmodules` can otherwise hide a staged pointer.
+      const staged = ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none"];
+      if (!indexed || !(await git(staged))) {
         // A `.git` file can point anywhere, so the checkout must land here, from a gitdir under `modules/`.
         const [top, gitDir] = (await git(["rev-parse", "--show-toplevel", "--absolute-git-dir"])).split("\n");
         const modules = path.resolve(input.cwd, await git(["rev-parse", "--git-path", "modules"], input.cwd));
