@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parse as parseEnvContents } from "dotenv";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   activityLog,
   agents,
@@ -6602,12 +6602,29 @@ describe("realizeExecutionWorkspace", () => {
     await expect(fs.stat(control.workspace.cwd)).rejects.toThrow();
   }, 30_000);
 
-  it("keeps the recorded branch when the removal of its worktree is refused", async () => {
+  it.each([
+    ["the removal of its worktree is refused", false],
+    ["its worktree cannot be read in time", true],
+  ])("keeps the recorded branch when %s", async (_name, unreadable) => {
     const repoRoot = await createTempRepo();
     const worktreePath = path.join(repoRoot, ".paperclip", "worktrees", "recorded");
     await runGit(repoRoot, ["worktree", "add", "-b", "recorded", worktreePath]);
     // On another branch git no longer protects `recorded`, and it is fully merged.
     await runGit(worktreePath, ["checkout", "-b", "switched"]);
+
+    const realStat = fs.stat.bind(fs);
+    let answer = () => {};
+    const stat = vi.spyOn(fs, "stat").mockImplementation(((target: any, ...rest: any[]) => {
+      if (!unreadable || target !== worktreePath) return (realStat as any)(target, ...rest);
+      setImmediate(() => vi.advanceTimersByTime(30_000));
+      return new Promise((_, reject) => { answer = () => reject(new Error("answered late")); });
+    }) as typeof fs.stat);
+    if (unreadable) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      answer();
+      stat.mockRestore();
+      vi.useRealTimers();
+    });
 
     const cleanup = await cleanupExecutionWorkspaceArtifacts({
       trigger: "collector",
@@ -6627,7 +6644,7 @@ describe("realizeExecutionWorkspace", () => {
       projectWorkspace: { cwd: repoRoot, cleanupCommand: null },
     });
 
-    expect(cleanup).toMatchObject({ cleaned: false, warnings: [expect.stringContaining("Refusing to")] });
+    expect(cleanup).toMatchObject({ cleaned: false, warnings: [expect.stringContaining(unreadable ? "Could not stat" : "Refusing to")] });
     expect(await readGit(repoRoot, ["branch", "--list", "recorded"])).toContain("recorded");
   });
 

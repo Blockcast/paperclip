@@ -8,6 +8,7 @@ import {
   type ExecutionWorkspaceCleanupReason,
   type ExecutionWorkspaceCollectorStopReason,
 } from "./metrics.js";
+import { computeBranchClaimKey } from "./branch-run-claims.js";
 import {
   cleanupExecutionWorkspaceArtifacts,
   inspectWorktreeReclaimSafety,
@@ -359,7 +360,9 @@ export function executionWorkspaceCleanupService(db: Db) {
 
     /**
      * Also no live branch claim: a run takes that claim before it touches the
-     * worktree, and clears the stamp only afterwards. Bounded by the lease, because
+     * worktree, and clears the stamp only afterwards. Looked up by branch, not by
+     * row: two rows can share one worktree, and the ownership check accepts a lock
+     * on this row's branch whichever row the run is on. Bounded by the lease, because
      * the claim of a cancelled run stays unreleased until another run wants it.
      *
      * shortcut: a run that claims while `git worktree remove` is already running is
@@ -367,13 +370,17 @@ export function executionWorkspaceCleanupService(db: Db) {
      * `branch_run_claims` requires a run): a row lock cannot span a removal, which
      * may take minutes against a 30s statement timeout.
      */
-    const stillIdle = (id: string) => and(
-      stillEligible(id),
+    const stillIdle = (candidate: (typeof candidates)[number]) => and(
+      stillEligible(candidate.id),
       notExists(db
         .select({ id: branchRunClaims.id })
         .from(branchRunClaims)
         .where(and(
-          eq(branchRunClaims.executionWorkspaceId, id),
+          eq(branchRunClaims.companyId, candidate.companyId),
+          eq(branchRunClaims.branchKey, computeBranchClaimKey({
+            repoUrl: candidate.repoUrl,
+            branchName: candidate.branchName ?? "",
+          })),
           isNull(branchRunClaims.releasedAt),
           gt(branchRunClaims.expiresAt, new Date()),
         ))),
@@ -514,7 +521,7 @@ export function executionWorkspaceCleanupService(db: Db) {
             const rows = await db
               .select({ id: executionWorkspaces.id })
               .from(executionWorkspaces)
-              .where(stillIdle(candidate.id));
+              .where(stillIdle(candidate));
             return rows.length > 0;
           },
           workspace: {
@@ -576,7 +583,7 @@ export function executionWorkspaceCleanupService(db: Db) {
             cleanupReason: "collected",
             updatedAt: now,
           })
-          .where(stillIdle(candidate.id))
+          .where(stillIdle(candidate))
           .returning({ id: executionWorkspaces.id });
         if (archived.length === 0) {
           skipped += 1;

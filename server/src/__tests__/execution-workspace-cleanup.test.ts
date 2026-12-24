@@ -625,6 +625,21 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     expect(issue?.executionWorkspaceId).toBe(id);
   });
 
+  it("keeps a worktree that a run uses through another workspace row", async () => {
+    // A run that realizes a new row on the same branch reuses the same worktree,
+    // and the older row keeps its own stamp.
+    const { repo } = createRepoWithRemote();
+    const branchName = "wt-two-rows";
+    const worktreePath = path.join(path.dirname(repo), branchName);
+    await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: hourAgo(), lastUsedAt: hourAgo() });
+    const inUse = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: null, lastUsedAt: new Date() });
+    await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: inUse });
+    await (await seedRun(inUse, branchName)).claimBranch();
+
+    expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 0, skipped: 1, failed: 0 });
+    expect(fs.existsSync(worktreePath)).toBe(true);
+  });
+
   it("still collects a worktree whose branch claim was never released but has expired", async () => {
     // What a cancelled run leaves behind until another run wants the branch.
     const { repo } = createRepoWithRemote();
