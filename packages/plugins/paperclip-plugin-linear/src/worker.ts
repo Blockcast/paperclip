@@ -1054,6 +1054,10 @@ const plugin = definePlugin({
           teamKey: team?.key,
           teamName: team?.name,
           highestNumber,
+          warning:
+            !team && configuredTeamId
+              ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID.`
+              : undefined,
         };
       } catch (err) {
         ctx.logger.error("OAuth callback failed", { error: String(err) });

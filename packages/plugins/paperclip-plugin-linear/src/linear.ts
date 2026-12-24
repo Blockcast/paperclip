@@ -136,15 +136,27 @@ export async function registerWebhook(
 
   // Check for existing webhook
   const existing = await gql<{
-    webhooks: { nodes: Array<{ id: string; url: string; label: string; enabled: boolean }> };
+    webhooks: {
+      nodes: Array<{
+        id: string;
+        url: string;
+        label: string;
+        enabled: boolean;
+        allPublicTeams: boolean;
+        team: { id: string } | null;
+      }>;
+    };
   }>(fetch, token, `
     query ExistingWebhooks {
-      webhooks { nodes { id url label enabled } }
+      webhooks { nodes { id url label enabled allPublicTeams team { id } } }
     }
   `);
 
+  // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
   const match = existing.webhooks.nodes.find(
-    (w) => w.label === label || w.url.includes("/api/plugins/"),
+    (w) =>
+      (w.allPublicTeams || w.team?.id === params.teamId) &&
+      (w.label === label || w.url.includes("/api/plugins/")),
   );
 
   if (match) {
@@ -186,6 +198,10 @@ export async function registerWebhook(
       ...(params.secret?.trim() ? { secret: params.secret.trim() } : {}),
     },
   });
+  // Old team's copy goes only after the create succeeds. Exact URL only: server/src/linear-tunnel.ts shares the label.
+  for (const w of existing.webhooks.nodes) {
+    if (w.url === params.url) await deleteWebhook(fetch, token, w.id);
+  }
   return created.webhookCreate.webhook;
 }
 
@@ -997,15 +1013,22 @@ export async function getTeams(
   token: string,
 ): Promise<LinearTeam[]> {
   return cachedStaticRead(`teams:${tokenFingerprint(token)}`, async () => {
-    const data = await gql<{
-      teams: { nodes: LinearTeam[] };
-    }>(fetch, token, `
-      query GetTeams {
-        teams { nodes { id name key } }
-      }
-    `);
+    const teams: LinearTeam[] = [];
+    let after: string | null = null;
+    do {
+      const data: { teams: LinearLabelsPage<LinearTeam> } = await gql(fetch, token, `
+        query GetTeams($after: String) {
+          teams(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id name key }
+          }
+        }
+      `, { after });
+      teams.push(...data.teams.nodes);
+      after = data.teams.pageInfo.hasNextPage ? data.teams.pageInfo.endCursor : null;
+    } while (after);
 
-    return data.teams.nodes;
+    return teams;
   });
 }
 
