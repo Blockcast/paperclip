@@ -617,4 +617,48 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     const finalizeOps = await listFinalizeOperations(db, run!.id);
     expect(finalizeOps.map((op) => op.status)).toEqual(["failed"]);
   }, 90_000);
+
+  it("warns the runs after a failed restore until one of them succeeds", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { agentId, issueId } = await seedRunTarget(db, repoRoot);
+    const warnings: string[][] = [];
+    const adapterParams: unknown[] = [];
+    const heartbeat = createHeartbeat();
+
+    // restore fails -> next run throws -> next run fails -> next run succeeds -> quiet again
+    for (const step of ["restore-fails", "throws", "fails", "succeeds", "succeeds"]) {
+      adapterExecute.mockImplementationOnce(async (input) => {
+        const wake = input.context.paperclipWake as { executionWorkspace?: { warnings?: string[] } };
+        warnings.push(wake.executionWorkspace?.warnings ?? []);
+        adapterParams.push(input.runtime.sessionParams);
+        await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+        if (step === "restore-fails") await input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+        if (step === "throws") throw new Error("adapter crashed");
+        return {
+          exitCode: step === "fails" ? 1 : 0,
+          signal: null,
+          timedOut: false,
+          errorMessage: step === "fails" ? "adapter failed" : null,
+          sessionId: "session-1",
+          resultJson: step === "succeeds" ? { subtype: "success" } : null,
+          provider: "test",
+          model: "test-model",
+        };
+      });
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issueId));
+      const run = await wakeIssue(heartbeat, agentId, issueId);
+      await waitForRunToFinish(heartbeat, run!.id, 30_000);
+      // The task session is written after the run turns terminal.
+      await vi.waitFor(async () => {
+        const [taskSession] = await db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, agentId));
+        expect(taskSession?.lastRunId).toBe(run!.id);
+      }, { timeout: 15_000 });
+      await waitForHeartbeatIdle(db);
+    }
+
+    const warned = warnings.map((list) => list.some((warning) => warning.includes("could not copy its workspace")));
+    expect(warned).toEqual([false, true, true, true, false]);
+    expect(JSON.stringify(adapterParams)).not.toContain("__paperclipWorkspaceRestoreFailed");
+  }, 120_000);
 });

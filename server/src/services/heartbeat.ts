@@ -9589,7 +9589,10 @@ const SESSION_CONFIG_FINGERPRINT_KEY = "__paperclipConfigFingerprint";
 const SESSION_CONFIG_FINGERPRINT_VERSION_KEY = "__paperclipConfigFingerprintVersion";
 const SESSION_CONFIG_CATEGORIES_KEY = "__paperclipConfigCategories";
 const SESSION_CONFIG_CATEGORY_FINGERPRINTS_KEY = "__paperclipConfigCategoryFingerprints";
+// Set while the task session's conversation may describe edits the workspace never got back.
+const SESSION_WORKSPACE_RESTORE_FAILED_KEY = "__paperclipWorkspaceRestoreFailed";
 const PAPERCLIP_SESSION_METADATA_KEYS = new Set([
+  SESSION_WORKSPACE_RESTORE_FAILED_KEY,
   SESSION_CONFIGURED_MODEL_KEY,
   SESSION_CONFIG_FINGERPRINT_KEY,
   SESSION_CONFIG_FINGERPRINT_VERSION_KEY,
@@ -10575,9 +10578,11 @@ function attachPaperclipSessionMetadataToSessionParams(
   sessionParams: Record<string, unknown> | null | undefined,
   configuredModel: string | null,
   configMetadata?: EffectiveRunSessionConfigMetadata | null,
+  workspaceRestoreFailed = false,
 ) {
-  if (!configuredModel && !configMetadata) return sessionParams ?? null;
+  if (!configuredModel && !configMetadata && !workspaceRestoreFailed) return sessionParams ?? null;
   const next = { ...(sessionParams ?? {}) };
+  if (workspaceRestoreFailed) next[SESSION_WORKSPACE_RESTORE_FAILED_KEY] = true;
   if (configuredModel) next[SESSION_CONFIGURED_MODEL_KEY] = configuredModel;
   if (configMetadata) {
     next[SESSION_CONFIG_FINGERPRINT_KEY] = configMetadata.fingerprint;
@@ -38974,6 +38979,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const taskSession = taskKey
       ? await getTaskSession(agent.companyId, agent.id, agent.adapterType, taskKey)
       : null;
+    // Carried until a run succeeds, so a run that dies before reading the warning does not drop it.
+    const priorRestoreFailed =
+      parseObject(taskSession?.sessionParamsJson)[SESSION_WORKSPACE_RESTORE_FAILED_KEY] === true;
+    let workspaceRestoreError: string | null = null;
     const taskSessionDecodedParams = normalizeSessionParams(
       sessionCodec.deserialize(taskSession?.sessionParamsJson ?? null),
     );
@@ -40511,6 +40520,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       isolation: k8sRunIsolation,
     });
     const runtimeWorkspaceWarnings = [
+      // First, so the wake payload's warning cap cannot drop it.
+      ...(priorRestoreFailed
+        ? [
+            "An earlier run on this task could not copy its workspace changes back. Files it edited or created may be missing or only partly applied here, even if the conversation says they were made. Check the files before relying on them.",
+          ]
+        : []),
       ...resolvedWorkspace.warnings,
       ...executionWorkspace.warnings,
       ...(sharedCheckoutWarning ? [sharedCheckoutWarning] : []),
@@ -41558,7 +41573,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
       let adapterResult: Awaited<ReturnType<typeof adapter.execute>>;
-      let workspaceRestoreError: string | null = null;
       try {
         const adapterContext = { ...context };
         // Re-attach the document bodies for the adapter only. `context` carries
@@ -42889,6 +42903,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 scopeSessionParamsToIsolation(nextSessionState.params, k8sRunIsolation),
                 configuredModel,
                 sessionConfigMetadata,
+                workspaceRestoreError !== null || (priorRestoreFailed && outcome !== "succeeded"),
               ),
               sessionDisplayId: nextSessionState.displayId,
               lastRunId: finalizedRun.id,
@@ -43083,6 +43098,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               runtimeSessionParams,
               configuredModel,
               sessionConfigMetadata,
+              priorRestoreFailed || workspaceRestoreError !== null,
             ),
             sessionDisplayId: previousSessionDisplayId,
             lastRunId: livenessRun.id,
