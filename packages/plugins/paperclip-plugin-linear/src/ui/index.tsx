@@ -1,4 +1,4 @@
-import { useState, useEffect, type CSSProperties, type FormEvent } from "react";
+import { useState, useEffect, useRef, type CSSProperties, type FormEvent } from "react";
 import {
   useHostContext,
   usePluginAction,
@@ -147,9 +147,12 @@ function useSettingsConfig(companyId: string | null) {
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [hasStoredSecret, setHasStoredSecret] = useState(false);
+  // What the server last returned, without the unsaved edits on screen.
+  const storedRef = useRef<Record<string, unknown>>({ ...DEFAULT_CONFIG });
 
   function applyStored(stored: Record<string, unknown> | undefined) {
-    setConfigJson({ ...DEFAULT_CONFIG, ...(stored ?? {}) });
+    storedRef.current = { ...DEFAULT_CONFIG, ...(stored ?? {}) };
+    setConfigJson(storedRef.current);
     setHasStoredSecret(stored?.linearWebhookSigningSecret === SECRET_MASK);
   }
 
@@ -180,7 +183,7 @@ function useSettingsConfig(companyId: string | null) {
     return () => { cancelled = true; };
   }, [companyId]);
 
-  async function save(next: Record<string, unknown>) {
+  async function save(next: Record<string, unknown>, apply = applyStored) {
     // Never write over a stored config this page has not read.
     if (!companyId || !loaded) {
       const message = "Linear settings have not loaded. Reload the page before saving.";
@@ -197,7 +200,7 @@ function useSettingsConfig(companyId: string | null) {
       });
       if (!res.ok) throw new Error(await res.text());
       const saved = (await res.json()) as { configJson?: Record<string, unknown> } | null;
-      applyStored(saved?.configJson ?? next);
+      apply(saved?.configJson ?? next);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -207,7 +210,16 @@ function useSettingsConfig(companyId: string | null) {
     }
   }
 
-  return { configJson, setConfigJson, loading, saving, error, save, hasStoredSecret };
+  // Removing the secret must not also save the other fields' unsaved edits.
+  function removeSecret() {
+    return save({ ...storedRef.current, linearWebhookSigningSecret: "" }, (saved) => {
+      storedRef.current = { ...DEFAULT_CONFIG, ...saved };
+      setConfigJson((c) => ({ ...c, linearWebhookSigningSecret: "" }));
+      setHasStoredSecret(false);
+    });
+  }
+
+  return { configJson, setConfigJson, loading, saving, error, save, removeSecret, hasStoredSecret };
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +276,7 @@ export function LinearSettingsPage(props: PluginSettingsPageProps) {
 }
 
 function LinearSettingsForm({ context }: PluginSettingsPageProps) {
-  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save, hasStoredSecret } = useSettingsConfig(context.companyId);
+  const { configJson, setConfigJson, loading: configLoading, saving, error: configError, save, removeSecret, hasStoredSecret } = useSettingsConfig(context.companyId);
   const conn = useConnectionStatus();
   const oauthStart = usePluginAction(ACTION_KEYS.oauthStart);
   const oauthCallback = usePluginAction(ACTION_KEYS.oauthCallback);
@@ -615,7 +627,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
   async function handleRemoveSecret() {
     if (!window.confirm("Remove the stored signing secret? The plugin webhook route will then accept unsigned deliveries, and the server webhook route will refuse every delivery.")) return;
     try {
-      await save({ ...configJson, linearWebhookSigningSecret: "" });
+      await removeSecret();
     } catch {}
   }
 
