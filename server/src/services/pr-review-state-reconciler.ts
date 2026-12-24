@@ -296,7 +296,8 @@ export async function fetchPullRequestReviews(input: {
  * this clock (see `pr-review-request-ageing.ts`).
  *
  * `events` is only the newest window on a long history. A removal whose request
- * fell outside it finds no match and is dropped.
+ * fell outside it is dropped if it has a login. Without one (team or Bot) it can
+ * cancel a different loginless request.
  */
 function oldestStandingRequestAt(
   events: GraphQlPullRequestReviewState["requestEvents"],
