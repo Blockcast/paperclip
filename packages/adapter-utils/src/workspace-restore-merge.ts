@@ -28,15 +28,19 @@ async function hashFile(filePath: string): Promise<string> {
 async function walkDirectory(
   root: string,
   exclude: readonly string[],
-  allowUnreadable: boolean,
+  stagedCopy: boolean,
   relative = "",
   out: Map<string, SnapshotEntry> = new Map(),
 ): Promise<Map<string, SnapshotEntry>> {
   const current = relative ? path.join(root, relative) : root;
-  const entries = await fs.readdir(current, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    // Read as empty, an unlistable directory in the run's files looks deleted by the run.
-    if (error.code === "ENOENT" || (allowUnreadable && (error.code === "EACCES" || error.code === "EPERM"))) return [];
-    throw error;
+  const list = () => fs.readdir(current, { withFileTypes: true });
+  const entries = await list().catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+    if (!stagedCopy) return [];
+    // Read as empty, the run's directory would look deleted. Its modes are never copied to the host.
+    await fs.chmod(current, 0o700);
+    return await list();
   });
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
@@ -52,7 +56,7 @@ async function walkDirectory(
 
     if (stats.isDirectory()) {
       out.set(nextRelative, { kind: "dir" });
-      await walkDirectory(root, exclude, allowUnreadable, nextRelative, out);
+      await walkDirectory(root, exclude, stagedCopy, nextRelative, out);
       continue;
     }
 
@@ -224,13 +228,14 @@ async function copySnapshotEntry(sourceDir: string, targetDir: string, relative:
 
 export async function captureDirectorySnapshot(
   rootDir: string,
-  // `allowUnreadable` is for host directories only, where a missing entry can only mean fewer deletions.
-  options: { exclude?: string[]; allowUnreadable?: boolean } = {},
+  // An unlistable host directory reads as empty: nothing under it is deleted, but it can still be
+  // overwritten without a backup. `stagedCopy` is our copy of the run's files, which is made listable.
+  options: { exclude?: string[]; stagedCopy?: boolean } = {},
 ): Promise<DirectorySnapshot> {
   const exclude = [...new Set(options.exclude ?? [])];
   return {
     exclude,
-    entries: await walkDirectory(rootDir, exclude, options.allowUnreadable ?? false),
+    entries: await walkDirectory(rootDir, exclude, options.stagedCopy ?? false),
   };
 }
 
@@ -285,16 +290,16 @@ export async function mergeDirectoryWithBaseline(input: {
   // Called even when the merge throws, so host files already moved aside are still reported.
   report?: (result: DirectoryMergeResult) => Promise<void>;
 }): Promise<DirectoryMergeResult> {
-  const source = await captureDirectorySnapshot(input.sourceDir, { exclude: input.baseline.exclude });
+  const source = await captureDirectorySnapshot(input.sourceDir, {
+    exclude: input.baseline.exclude,
+    stagedCopy: true,
+  });
   // `skipped` holds host paths not replaced because they could not be copied aside first.
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
     const backupDir = await input.beforeApply?.();
-    const current = await captureDirectorySnapshot(input.targetDir, {
-      exclude: input.baseline.exclude,
-      allowUnreadable: true,
-    });
+    const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))
       .sort(([left], [right]) => right.length - left.length);
