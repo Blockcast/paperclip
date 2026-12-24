@@ -4336,9 +4336,25 @@ async function repointSubmoduleGitDirs(cwd: string, paths: string[], env: NodeJS
   }
 }
 
+async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  if (!(await fs.stat(path.join(cwd, ".gitmodules")).then(() => true, () => false))) return [];
+  const git = (args: string[]) => runGit(args, cwd, { env, timeoutMs: 60_000 });
+  // `--list`, not `--get-regexp`, which exits 1 on a file that declares no paths.
+  const declared = (await git(["config", "-f", ".gitmodules", "--list"]))
+    .split("\n")
+    .map((line) => /^submodule\..+\.path=(.+)$/.exec(line)?.[1] ?? "")
+    .filter((candidate) => candidate && !path.isAbsolute(candidate) && !candidate.split(/[\\/]/).includes(".."));
+  if (declared.length === 0) return [];
+  // Keep only real gitlinks: `.gitmodules` is repository content and may name anything.
+  return (await git(["ls-files", "--stage", "-z", "--", ...declared]))
+    .split("\0")
+    .filter((entry) => entry.startsWith("160000 "))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+}
+
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
-// next time when HEAD already is the pin. Only a directory holding nothing but `.git` is restored,
-// so there is no work to overwrite (BLO-65659).
+// next time when HEAD already is the pin. Only a clone that was never checked out (nothing but a
+// `.git` file, no index) is restored, so there is no work to overwrite (BLO-65659).
 async function checkOutEmptySubmodules(input: {
   cwd: string;
   paths: string[];
@@ -4347,35 +4363,34 @@ async function checkOutEmptySubmodules(input: {
 }) {
   for (const submodulePath of input.paths) {
     const cwd = path.join(input.cwd, submodulePath);
+    const git = (args: string[], at = cwd) => runGit(args, at, { env: input.env, timeoutMs: 60_000 });
     const names = await fs.readdir(cwd).catch((): string[] => []);
     // Only a `.git` file: with a broken `.git` directory git walks up and would reset the superproject.
     const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
-    if (!gitFile) continue;
-    if (names.length === 1) {
-      await recordGitOperation(input.recorder, {
-        phase: "worktree_prepare",
-        args: ["checkout", "-f"],
-        cwd,
-        env: input.env,
-        timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-        metadata: { cwd, action: "check_out_empty_submodule" },
-        failureLabel: `git checkout of empty submodule ${submodulePath}`,
-      });
+    if (gitFile && names.length === 1) {
+      const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
+      if (!(await fs.stat(index).then(() => true, () => false))) {
+        // A `.git` file can point anywhere, so the checkout must land here, from a gitdir under `modules/`.
+        const [top, gitDir] = (await git(["rev-parse", "--show-toplevel", "--absolute-git-dir"])).split("\n");
+        const modules = path.resolve(input.cwd, await git(["rev-parse", "--git-path", "modules"], input.cwd));
+        if (
+          top !== (await fs.realpath(cwd)) ||
+          !(await fs.realpath(gitDir!)).startsWith((await fs.realpath(modules)) + path.sep)
+        ) {
+          throw new Error(`Submodule ${submodulePath} has a .git file pointing outside its checkout`);
+        }
+        await recordGitOperation(input.recorder, {
+          phase: "worktree_prepare",
+          args: ["checkout", "-f"],
+          cwd,
+          env: input.env,
+          timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+          metadata: { cwd, action: "check_out_empty_submodule" },
+          failureLabel: `git checkout of empty submodule ${submodulePath}`,
+        });
+      }
     }
-    const git = (args: string[]) => runGit(args, cwd, { env: input.env, timeoutMs: 60_000 });
-    if (!(await fs.stat(path.join(cwd, ".gitmodules")).then(() => true, () => false))) continue;
-    // `--list`, not `--get-regexp`, which exits 1 on a file that declares no paths.
-    const declared = (await git(["config", "-f", ".gitmodules", "--list"]))
-      .split("\n")
-      .map((line) => /^submodule\..+\.path=(.+)$/.exec(line)?.[1] ?? "")
-      .filter((candidate) => candidate && !path.isAbsolute(candidate) && !candidate.split(/[\\/]/).includes(".."));
-    if (declared.length === 0) continue;
-    // Keep only real gitlinks: `.gitmodules` is repository content and may name anything.
-    const nested = (await git(["ls-files", "--stage", "-z", "--", ...declared]))
-      .split("\0")
-      .filter((entry) => entry.startsWith("160000 "))
-      .map((entry) => entry.slice(entry.indexOf("\t") + 1));
-    await checkOutEmptySubmodules({ ...input, cwd, paths: nested });
+    await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
   }
 }
 
@@ -4483,8 +4498,13 @@ async function ensureGitSubmodulesReady(input: {
       });
       await repointSubmoduleGitDirs(input.cwd, missingPaths, env);
       try {
-        // Before the update: it only recurses below a parent that has its files.
-        await checkOutEmptySubmodules({ cwd: input.cwd, paths: missingPaths, env, recorder: input.recorder });
+        const restore = () =>
+          checkOutEmptySubmodules({ cwd: input.cwd, paths: missingPaths, env, recorder: input.recorder });
+        // Before the update: it only recurses below a parent that has its files. A failure here must
+        // not stop the update, which may be what moves a stale parent past it.
+        await restore().catch((error) => {
+          if (error instanceof GitCommandTimeoutError) throw error;
+        });
         await recordGitOperation(input.recorder, {
           phase: "worktree_prepare",
           args: [
@@ -4515,6 +4535,7 @@ async function ensureGitSubmodulesReady(input: {
           successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
           failureLabel: "git submodule update",
         });
+        await restore();
         break;
       } catch (error) {
         if (attempt === 5 || error instanceof GitCommandTimeoutError) throw error;
