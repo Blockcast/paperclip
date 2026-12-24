@@ -4346,6 +4346,49 @@ async function repointSubmoduleGitDirs(cwd: string, paths: string[], env: NodeJS
   }
 }
 
+// A failed update leaves submodules it cloned but never reached with no files, and git skips them
+// next time when HEAD already is the pin. Only a directory holding nothing but `.git` is restored,
+// so there is no work to overwrite (BLO-65659).
+async function checkOutEmptySubmodules(input: {
+  cwd: string;
+  paths: string[];
+  env: NodeJS.ProcessEnv;
+  recorder?: WorkspaceOperationRecorder | null;
+}) {
+  for (const submodulePath of input.paths) {
+    const cwd = path.join(input.cwd, submodulePath);
+    const names = await fs.readdir(cwd).catch((): string[] => []);
+    // Only a `.git` file: with a broken `.git` directory git walks up and would reset the superproject.
+    const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
+    if (!gitFile) continue;
+    if (names.length === 1) {
+      await recordGitOperation(input.recorder, {
+        phase: "worktree_prepare",
+        args: ["checkout", "-f"],
+        cwd,
+        env: input.env,
+        timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+        metadata: { cwd, action: "check_out_empty_submodule" },
+        failureLabel: `git checkout of empty submodule ${submodulePath}`,
+      });
+    }
+    const git = (args: string[]) => runGit(args, cwd, { env: input.env, timeoutMs: 60_000 });
+    if (!(await fs.stat(path.join(cwd, ".gitmodules")).then(() => true, () => false))) continue;
+    // `--list`, not `--get-regexp`, which exits 1 on a file that declares no paths.
+    const declared = (await git(["config", "-f", ".gitmodules", "--list"]))
+      .split("\n")
+      .map((line) => /^submodule\..+\.path=(.+)$/.exec(line)?.[1] ?? "")
+      .filter((candidate) => candidate && !path.isAbsolute(candidate) && !candidate.split(/[\\/]/).includes(".."));
+    if (declared.length === 0) continue;
+    // Keep only real gitlinks: `.gitmodules` is repository content and may name anything.
+    const nested = (await git(["ls-files", "--stage", "-z", "--", ...declared]))
+      .split("\0")
+      .filter((entry) => entry.startsWith("160000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+    await checkOutEmptySubmodules({ ...input, cwd, paths: nested });
+  }
+}
+
 async function ensureGitSubmodulesReady(input: {
   cwd: string;
   recorder?: WorkspaceOperationRecorder | null;
@@ -4431,10 +4474,6 @@ async function ensureGitSubmodulesReady(input: {
       },
       failureLabel: "git submodule init",
     });
-    // A failed update leaves submodules it cloned but never reached with no files, and git skips
-    // them next time when HEAD already is the pin. Force only those that had no checkout to lose.
-    const freshPaths = missingPaths.filter((candidate) => !existsSync(path.join(input.cwd, candidate, ".git")));
-    const otherPaths = missingPaths.filter((candidate) => !freshPaths.includes(candidate));
     // `sync` cannot see below a parent that is not checked out. A failed `--recursive` update
     // leaves the parents it reached checked out, so go again while the failure moves (BLO-65659).
     let previousFailure = "";
@@ -4453,51 +4492,48 @@ async function ensureGitSubmodulesReady(input: {
         failureLabel: "git submodule sync",
       });
       await repointSubmoduleGitDirs(input.cwd, missingPaths, env);
-      const updates =
-        attempt === 1
-          ? [{ paths: missingPaths, force: [] }]
-          : [{ paths: freshPaths, force: ["--force"] }, { paths: otherPaths, force: [] }];
       try {
-        for (const { paths, force } of updates) {
-          if (paths.length === 0) continue;
-          await recordGitOperation(input.recorder, {
-            phase: "worktree_prepare",
-            args: [
-              "-c",
-              "protocol.version=2",
-              "submodule",
-              "update",
-              "--init",
-              "--recursive",
-              ...force,
-              "--recommend-shallow",
-              "--depth",
-              "1",
-              "--filter=blob:none",
-              "--jobs",
-              "4",
-              "--",
-              ...paths,
-            ],
-            cwd: input.cwd,
-            env,
-            timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-            metadata: {
-              ...metadata,
-              action: "repair_uninitialized_submodules",
-              depth: 1,
-              filter: "blob:none",
-            },
-            successMessage: `Initialized git submodules for ${paths.join(", ")}\n`,
-            failureLabel: "git submodule update",
-          });
-        }
+        // Before the update: it only recurses below a parent that has its files.
+        await checkOutEmptySubmodules({ cwd: input.cwd, paths: missingPaths, env, recorder: input.recorder });
+        await recordGitOperation(input.recorder, {
+          phase: "worktree_prepare",
+          args: [
+            "-c",
+            "protocol.version=2",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--recommend-shallow",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "--jobs",
+            "4",
+            "--",
+            ...missingPaths,
+          ],
+          cwd: input.cwd,
+          env,
+          timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+          metadata: {
+            ...metadata,
+            action: "repair_uninitialized_submodules",
+            depth: 1,
+            filter: "blob:none",
+          },
+          successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
+          failureLabel: "git submodule update",
+        });
         break;
       } catch (error) {
         if (attempt === 5 || error instanceof GitCommandTimeoutError) throw error;
-        // Progress lines differ between a first and a later try, so compare only the faults.
+        // Progress lines, curl's elapsed time and `--jobs` ordering vary between identical faults.
         const message = error instanceof Error ? error.message : String(error);
-        const failure = message.match(/(?:fatal|error): .*/g)?.join("\n") ?? message;
+        const failure = (message.match(/(?:fatal|error): .*/g) ?? [message])
+          .map((line) => line.replace(/after \d+ (ms|milliseconds)/g, "after N $1"))
+          .sort()
+          .join("\n");
         if (failure === previousFailure) throw error;
         previousFailure = failure;
       }
