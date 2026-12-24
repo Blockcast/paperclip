@@ -187,22 +187,36 @@ describe("gh admission", () => {
     expect(() => admitGhInvocation(["api", "repos/o/r/pulls"])).not.toThrow();
   });
 
-  // BLO-65565: these commands pass what follows `--` to another program.
+  // BLO-65680: `gh` gets no git, and `repo create` / `repo fork` would write to GitHub before failing.
   it.each([
-    ["repo", "clone", "o/r", "d", "--", "--template=/workspace/tpl"],
-    ["repo", "clone", "o/r", "--", "-c", "core.hooksPath=/workspace/hooks"],
-    ["repo", "fork", "o/r", "--clone", "--", "--template=/workspace/tpl"],
-    ["gist", "clone", "abc", "--", "--template=/workspace/tpl"],
+    "repo clone o/r",
+    "repo clone o/r d -- --depth 1",
+    "-R o/r repo clone o/r -- -q",
+    "gist clone abc",
+    "repo create o/r --public --clone",
+    "repo new o/r --public -c",
+    "repo create o/r --private -yc",
+    "repo create o/r --clone=true",
+    "repo fork o/r --clone",
+    "repo fork --remote",
+    "repo fork o/r --clone -- --depth 1",
+  ])("refuses a command that needs a checkout: gh %s", (line) => {
+    expectRefusal(() => admitGhInvocation(line.split(" ")), /runs no git under gh/);
+  });
+
+  it.each([
+    "repo create o/r --public -d copy",
+    "repo fork o/r",
+    "repo view o/r",
+  ])("admits a command that needs no checkout: gh %s", (line) => {
+    expect(() => admitGhInvocation(line.split(" "))).not.toThrow();
+  });
+
+  // BLO-65565: what follows `--` can reach another program.
+  it.each([
     ["codespace", "ssh", "--", "-o", "ProxyCommand=true"],
-    ["-R", "o/r", "repo", "clone", "o/r", "--", "-q"],
-    // Near misses of the clone exception: abbreviation, option-like value, no value, a second option.
-    ["repo", "clone", "o/r", "--", "--dep", "1"],
-    ["repo", "clone", "o/r", "--", "--branch", "--template=/workspace/tpl"],
-    ["repo", "clone", "o/r", "--", "--depth"],
-    ["repo", "clone", "o/r", "--", "--depth="],
-    ["repo", "clone", "o/r", "--", "--depth", "1", "-c", "core.hooksPath=/workspace/hooks"],
-    ["repo", "fork", "o/r", "--clone", "--", "--depth", "1"],
-    ["gist", "clone", "search", "--", "--depth", "1"],
+    ["repo", "fork", "o/r", "--", "--template=/workspace/tpl"],
+    ["pr", "view", "1", "--", "search"],
   ])("refuses git or ssh options after `--`: %s %s %s", (...argv) => {
     expectRefusal(() => admitGhInvocation(argv), /containing `--`/);
   });
@@ -210,8 +224,6 @@ describe("gh admission", () => {
   it.each([
     ["search", "issues", "--", "-label:bug"],
     ["search", "prs", "--repo", "o/r", "--", "-author:x"],
-    ["repo", "clone", "o/r", "d", "--", "--depth", "1"],
-    ["repo", "clone", "o/r", "--", "--filter=blob:none", "--branch", "main"],
   ])("admits `--` that reaches no program option: %s %s %s", (...argv) => {
     expect(() => admitGhInvocation(argv)).not.toThrow();
   });
