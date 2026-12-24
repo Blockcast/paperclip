@@ -619,6 +619,53 @@ describe("scrubGitHubCliInvocation", () => {
     expect(scrubGitHubCliInvocation(["label", "create", "needs-review"], makeIo()).refusals).toEqual([]);
   });
 
+  // BLO-65798: GitHub decodes base64 whatever the field is called.
+  describe("base64 under other names", () => {
+    const encoded = Buffer.from(`notes\n${redactable}\n`, "utf8").toString("base64");
+    const literal = `mutation { x(input: { path: "a b!" contents: "${encoded}" }) }`;
+    const api = ["api", "graphql"];
+    const input = [...api, "--input", "/tmp/b.json"];
+    const body = (value: unknown) => makeIo({ "/tmp/b.json": JSON.stringify(value) });
+
+    it.each([
+      ["a variable", [...api, "-f", `blob=${encoded}`], makeIo()],
+      ["a wrapped variable", [...api, "-f", `blob=${encoded.replace(/.{20}/g, "$&\n")}`], makeIo()],
+      ["a variable file", [...api, "-F", "blob=@/tmp/c"], makeIo({ "/tmp/c": encoded })],
+      ["a literal in query", [...api, "-f", `query=${literal}`], makeIo()],
+      ["a request body variable", input, body({ query: "q", variables: { blob: encoded } })],
+      ["a request body list", input, body({ variables: { blobs: [encoded] } })],
+      ["a literal in a request body query", input, body({ query: literal })],
+    ])("refuses a credential sent as %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.argv).toEqual(argv);
+      expect(io.written).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+    });
+
+    it("passes clean base64, and leaves a body file undecoded", () => {
+      const clean = Buffer.from("export const x = 1;\n", "utf8").toString("base64");
+      const argv = [...api, "-f", `blob=${clean}`, "-f", `query={ x(a: "${clean}") }`];
+
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+      const prose = scrubGitHubCliInvocation(["pr", "comment", "1", "-F", "/tmp/r.md"], makeIo({ "/tmp/r.md": encoded }));
+      expect(prose.refusals).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["label", "edit", "bug", "--name", redactable],
+    ["label", "edit", "bug", "-n", redactable],
+    ["label", "edit", "bug", `--name=${redactable}`],
+  ])("refuses, not rewrites, %s %s %s %s", (...argv) => {
+    const result = scrubGitHubCliInvocation(argv, makeIo());
+
+    expect(result.refusals.map((refusal) => refusal.field)).toEqual(["label name"]);
+    expect(result.argv).toEqual(argv);
+    expect(result.rewrites).toEqual([]);
+  });
+
   it("does not write refused piped content to a temp copy", () => {
     const io = { ...makeIo({ "/dev/stdin": `key ${SYNTHETIC_PEM}` }), isRegularFile: () => false };
     const result = scrubGitHubCliInvocation(["api", "repos/o/r/contents/a", "-F", "content=@/dev/stdin"], io);
