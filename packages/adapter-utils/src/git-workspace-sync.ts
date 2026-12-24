@@ -359,7 +359,7 @@ function overwrittenHostFileLines(
     // A wiped remote makes this every file in the workspace.
     const more = kept.length > 20 ? ` and ${kept.length - 20} more` : "";
     lines.push(
-      `The run's history could not be exported, so these files missing from its copy were not deleted on the host: ${kept.slice(0, 20).join(", ")}${more}`,
+      `The run's history could not be restored, so these files missing from its copy were not deleted on the host: ${kept.slice(0, 20).join(", ")}${more}`,
     );
   }
   if (skipped.length > 0) {
