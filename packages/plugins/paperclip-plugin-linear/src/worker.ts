@@ -5137,6 +5137,7 @@ async function runLinearMirrorReconcile(
   skippedOtherTeam: number;
   missingPaperclip: number;
   missingLinear: number;
+  skippedDirection: number;
   rateLimited: boolean;
   complete: boolean;
   nextOffset: number;
@@ -5153,6 +5154,7 @@ async function runLinearMirrorReconcile(
       skippedOtherTeam: 0,
       missingPaperclip: 0,
       missingLinear: 0,
+      skippedDirection: 0,
       rateLimited: false,
       complete: true,
       nextOffset: 0,
@@ -5169,6 +5171,7 @@ async function runLinearMirrorReconcile(
       skippedOtherTeam: 0,
       missingPaperclip: 0,
       missingLinear: 0,
+      skippedDirection: 0,
       rateLimited: false,
       complete: true,
       nextOffset: 0,
@@ -5188,6 +5191,7 @@ async function runLinearMirrorReconcile(
       skippedOtherTeam: 0,
       missingPaperclip: 0,
       missingLinear: 0,
+      skippedDirection: 0,
       rateLimited: false,
       complete: true,
       nextOffset: 0,
@@ -5224,6 +5228,7 @@ async function runLinearMirrorReconcile(
   let skippedOtherTeam = 0;
   let missingPaperclip = 0;
   let missingLinear = 0;
+  let skippedDirection = 0;
   let rateLimited = false;
   let workflowStates: Array<{ id: string; name: string; type: string }> | undefined;
 
@@ -5242,6 +5247,7 @@ async function runLinearMirrorReconcile(
           skippedOtherTeam: 0,
           missingPaperclip: 0,
           missingLinear: 0,
+          skippedDirection: 0,
           rateLimited: true,
           complete: false,
           nextOffset: offset,
@@ -5330,6 +5336,13 @@ async function runLinearMirrorReconcile(
           continue;
         }
 
+        // syncToLinear writes nothing for these, so they are not "reconciled".
+        if (link.syncDirection === "linear-to-paperclip") {
+          skippedDirection++;
+          lastProcessedPageIndex = pageIndex;
+          continue;
+        }
+
         const changes: sync.SyncChanges = {};
         if (syncStatuses) changes.status = paperclipIssue.status;
         if (syncProjects) changes.projectId = paperclipIssue.projectId ?? null;
@@ -5390,9 +5403,10 @@ async function runLinearMirrorReconcile(
   const missingSuffix = missingPaperclip > 0 || missingLinear > 0
     ? `, ${missingPaperclip} missing Paperclip, ${missingLinear} missing Linear`
     : "";
+  const directionSuffix = skippedDirection > 0 ? `, ${skippedDirection} skipped (one-way link)` : "";
   const rateLimitSuffix = rateLimited ? ", rate limited" : "";
   ctx.logger.info(
-    `Linear mirror reconcile ${complete ? "complete" : "paused"}: ${reconciled} reconciled from ${scanned} linked issues, ${errors} errors${skipSuffix}${skipTeamSuffix}${missingSuffix}${rateLimitSuffix}`,
+    `Linear mirror reconcile ${complete ? "complete" : "paused"}: ${reconciled} reconciled from ${scanned} linked issues, ${errors} errors${skipSuffix}${skipTeamSuffix}${missingSuffix}${directionSuffix}${rateLimitSuffix}`,
   );
 
   return {
@@ -5403,6 +5417,7 @@ async function runLinearMirrorReconcile(
     skippedOtherTeam,
     missingPaperclip,
     missingLinear,
+    skippedDirection,
     rateLimited,
     complete,
     nextOffset: offset,
