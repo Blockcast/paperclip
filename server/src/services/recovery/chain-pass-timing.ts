@@ -109,6 +109,11 @@ export interface RecoveryChainTimerOptions {
    * the rest of a ~135 s chain.
    */
   shouldSkip?: () => boolean;
+  /**
+   * BLO-65713. When set, a throwing `pass()` link is reported here and the
+   * chain continues; otherwise it rejects and every later pass is skipped.
+   */
+  onPassError?: (err: unknown, pass: string) => void;
 }
 
 export function createRecoveryChainTimer(opts: RecoveryChainTimerOptions): RecoveryChainTimer {
@@ -169,7 +174,12 @@ export function createRecoveryChainTimer(opts: RecoveryChainTimerOptions): Recov
           passesSkipped += 1;
           return Promise.resolve(undefined as T);
         }
-        return time(passIndex, pass, run);
+        const onPassError = opts.onPassError;
+        if (!onPassError) return time(passIndex, pass, run);
+        return time(passIndex, pass, run).catch((err) => {
+          onPassError(err, pass);
+          return undefined as T;
+        });
       };
     },
     settle(chainDurationMs: number): void {

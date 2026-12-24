@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -14,6 +14,7 @@ import {
   executionWorkspaces,
   heartbeatRuns,
   issueComments,
+  issueRecoveryActions,
   issueRelations,
   issueTreeHolds,
   issues,
@@ -1223,6 +1224,35 @@ describeEmbeddedPostgres("heartbeat issue graph liveness escalation", () => {
       .where(and(eq(issues.companyId, companyId), eq(issues.originKind, "harness_liveness_escalation")));
     expect(escalations.map((row) => row.originId?.split(":")[3])).toEqual(["blocked_by_cancelled_issue"]);
   });
+
+  it("runs with more visible issues than one query can bind, keeping recovery actions as waiting paths (BLO-65713)", async () => {
+    await enableAutoRecovery();
+    const covered = await seedBlockedChain();
+    const uncovered = await seedBlockedChain();
+    await db.insert(issueRecoveryActions).values({
+      companyId: covered.companyId,
+      sourceIssueId: covered.blockerIssueId,
+      kind: "stranded_assigned_issue",
+      cause: "test",
+      fingerprint: "blo-65713",
+      nextAction: "wait",
+    });
+    // Past the wire protocol's 65534 bind parameters.
+    await db.execute(sql`
+      insert into issues (id, company_id, title, status, priority)
+      select gen_random_uuid(), ${covered.companyId}, 'filler', 'done', 'medium'
+      from generate_series(1, 65535)
+    `);
+
+    const result = await heartbeatSvc.reconcileIssueGraphLiveness();
+
+    expect(result.findings).toBe(1);
+    const escalations = await db
+      .select({ companyId: issues.companyId })
+      .from(issues)
+      .where(eq(issues.originKind, "harness_liveness_escalation"));
+    expect(escalations.map((row) => row.companyId)).toEqual([uncovered.companyId]);
+  }, 120_000);
 
   it("treats open recovery issues as active waiting paths for non-assigned-backlog states", async () => {
     await enableAutoRecovery();

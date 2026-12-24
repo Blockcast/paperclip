@@ -11998,24 +11998,6 @@ export function recoveryService(
     const openPullRequestFreshSinceIso =
       new Date(Date.now() - openPullRequestAttendanceGraceMs).toISOString();
 
-    // PEN-3314: this scan feeds exactly one consumer -- `rows.map((row) => row.id)` below,
-    // which narrows the `issueRecoveryActions` lookup. It used to project sixteen columns,
-    // including the `executionPolicy` and `executionState` JSONB blobs, for every visible
-    // issue; fifteen of them were parsed, allocated and then dropped unread on every pass.
-    // The pass is long-lived (measured 372s settled, 1162s in flight on 2026-10-09), so
-    // those blobs were retained for its whole duration. Select only the column that is read.
-    const issueRowsPromise = Promise.resolve(db
-      .select({
-        id: issues.id,
-      })
-      .from(issues)
-      .where(
-        and(
-          visibleIssueCondition(),
-          notInArray(issues.originKind, [RECOVERY_ORIGIN_KINDS.issueGraphLivenessEscalation]),
-        ),
-      ));
-
     const [
       issueRows,
       relationRows,
@@ -12177,24 +12159,23 @@ export function recoveryService(
             notInArray(issues.status, ["done", "cancelled"]),
           ),
         ),
-      issueRowsPromise.then((rows) => {
-        const issueIdsUnderAnalysis = rows.map((row) => row.id);
-        return issueIdsUnderAnalysis.length === 0
-          ? []
-          : db
-            .select({
-              companyId: issueRecoveryActions.companyId,
-              issueId: issueRecoveryActions.sourceIssueId,
-              status: issueRecoveryActions.status,
-            })
-            .from(issueRecoveryActions)
-            .where(
-              and(
-                inArray(issueRecoveryActions.status, ["active", "escalated"]),
-                inArray(issueRecoveryActions.sourceIssueId, issueIdsUnderAnalysis),
-              ),
-            );
-      }),
+      // Joined rather than passed as an id list: one bind parameter per visible issue
+      // overflowed the wire protocol's 65534 and failed the whole pass (BLO-65713).
+      db
+        .select({
+          companyId: issueRecoveryActions.companyId,
+          issueId: issueRecoveryActions.sourceIssueId,
+          status: issueRecoveryActions.status,
+        })
+        .from(issueRecoveryActions)
+        .innerJoin(issues, eq(issues.id, issueRecoveryActions.sourceIssueId))
+        .where(
+          and(
+            inArray(issueRecoveryActions.status, ["active", "escalated"]),
+            visibleIssueCondition(),
+            notInArray(issues.originKind, [RECOVERY_ORIGIN_KINDS.issueGraphLivenessEscalation]),
+          ),
+        ),
       // PEN-3198: open, webhook-written PRs still inside the attendance grace. Filtered in
       // SQL rather than in the classifier so the whole predicate stays in one place
       // (`openPullRequestWakePathConditions`) and the classifier stays pure — it receives
