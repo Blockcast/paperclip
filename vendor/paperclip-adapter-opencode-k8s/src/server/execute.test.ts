@@ -69,6 +69,14 @@ vi.mock("./k8s-client.js", () => ({
   createPvc: vi.fn().mockResolvedValue({}),
 }));
 
+// execute.data-mounts.test.ts covers these with the real manifest builder.
+vi.mock("./data-mounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./data-mounts.js")>()),
+  assertVisiblePath: vi.fn(),
+  prepareDataDirs: vi.fn().mockResolvedValue(undefined),
+  readVisibleFile: vi.fn().mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" })),
+}));
+
 vi.mock("./job-manifest.js", async () => {
   const { createHash } = await import("node:crypto");
   return {
@@ -2199,15 +2207,15 @@ describe("execute — large-prompt Secret path", () => {
     } as unknown as ReturnType<typeof buildJobManifest>);
   }
 
-  it("calls buildJobManifest twice and passes promptSecretName on second call", async () => {
+  it("rebuilds the manifest with promptSecretName", async () => {
     mockLargePrompt();
 
     const ctx = makeCtx();
     await execute(ctx);
 
-    expect(vi.mocked(buildJobManifest)).toHaveBeenCalledTimes(2);
-    const secondCall = vi.mocked(buildJobManifest).mock.calls[1][0];
-    expect(secondCall.promptSecretName).toBe(`${JOB_NAME}-prompt`);
+    expect(vi.mocked(buildJobManifest)).toHaveBeenCalledTimes(3);
+    const lastCall = vi.mocked(buildJobManifest).mock.calls[2][0];
+    expect(lastCall.promptSecretName).toBe(`${JOB_NAME}-prompt`);
   });
 
   it("fits a prompt over 1 MiB into a Secret before creating the Job", async () => {
@@ -2251,7 +2259,7 @@ describe("execute — large-prompt Secret path", () => {
     await execute({ ...makeCtx(), stageRuntimePrompt } as AdapterExecutionContext);
 
     expect(stageRuntimePrompt).toHaveBeenCalledExactlyOnceWith(LARGE_PROMPT);
-    expect(vi.mocked(buildJobManifest).mock.calls[1][0]).toMatchObject({
+    expect(vi.mocked(buildJobManifest).mock.calls[2][0]).toMatchObject({
       runtimePromptPath: "/api/heartbeat-runs/run-test-123/runtime-prompt",
     });
     expect(coreApi.createNamespacedSecret).not.toHaveBeenCalled();
@@ -2308,7 +2316,7 @@ describe("execute — large-prompt Secret path", () => {
     await execute(makeCtx());
 
     expect(batchApi.createNamespacedJob).toHaveBeenCalledOnce();
-    expect(vi.mocked(buildJobManifest).mock.calls[1][0]).toMatchObject({ promptSecretGzip: true });
+    expect(vi.mocked(buildJobManifest).mock.calls[2][0]).toMatchObject({ promptSecretGzip: true });
     const { body } = coreApi.createNamespacedSecret.mock.calls[0][0];
     expect(body.stringData).toBeUndefined();
     expect(gunzipSync(Buffer.from(body.data["prompt.gz"], "base64")).toString("utf8")).toBe(prompt);
@@ -2407,7 +2415,7 @@ describe("execute — large-prompt Secret path", () => {
     const ctx = makeCtx();
     await execute(ctx);
 
-    expect(vi.mocked(buildJobManifest)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(buildJobManifest)).toHaveBeenCalledTimes(2);
     expect(coreApi.createNamespacedSecret).not.toHaveBeenCalled();
   });
 });
@@ -2795,7 +2803,7 @@ describe("execute — config edge paths", () => {
   });
 
   it("logs a warning but continues when instructionsFilePath cannot be read", async () => {
-    const ctx = makeCtx({ instructionsFilePath: "/does/not/exist/AGENTS.md" });
+    const ctx = makeCtx({ instructionsFilePath: "/paperclip/instances/default/companies/co-1/agents/agent-id-test/instructions/AGENTS.md" });
     const result = await execute(ctx);
     expect(result.errorCode).toBeUndefined();
     const logCalls = vi.mocked(ctx.onLog).mock.calls;

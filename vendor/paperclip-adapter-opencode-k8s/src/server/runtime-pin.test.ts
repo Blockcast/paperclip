@@ -40,7 +40,7 @@ import { BAKED_HOOKS_DIR, hooksDirForDataMount } from "./github-git-hooks-path.j
 // Deriving beats an allowlist entry: an allowlist is a permanent hole in a
 // security control, this closes the finding for good, and it is the remedy the
 // guard's own refusal message names.
-const RUNTIME_LIB_SUBPATH = ".local/lib/paperclip-k8s-runtimes/opencode";
+const RUNTIME_LIB_SUBPATH = ".local/lib/paperclip-k8s-runtimes/companies/co1/opencode";
 const poroot = (mountPath: string) => `__poroot='${mountPath}/${RUNTIME_LIB_SUBPATH}'`;
 
 describe("resolveOpencodeVersion", () => {
@@ -70,13 +70,13 @@ describe("resolveOpencodeVersion", () => {
 
 describe("opencodeRuntimeDir", () => {
   it("lives under the data mount's shared runtimes root", () => {
-    expect(opencodeRuntimeDir("/paperclip", "1.18.35")).toBe("/paperclip/.local/lib/paperclip-k8s-runtimes/opencode/1.18.35");
-    expect(opencodeRuntimeDir("/data/", "1.18.35")).toBe("/data/.local/lib/paperclip-k8s-runtimes/opencode/1.18.35");
+    expect(opencodeRuntimeDir("/paperclip", "co1", "1.18.35")).toBe("/paperclip/.local/lib/paperclip-k8s-runtimes/companies/co1/opencode/1.18.35");
+    expect(opencodeRuntimeDir("/data/", "co1", "1.18.35")).toBe("/data/.local/lib/paperclip-k8s-runtimes/companies/co1/opencode/1.18.35");
   });
 });
 
 describe("buildOpencodeRuntimeShell", () => {
-  const shell = buildOpencodeRuntimeShell({ version: "1.18.35", dataMountPath: "/paperclip" });
+  const shell = buildOpencodeRuntimeShell({ version: "1.18.35", dataMountPath: "/paperclip", companyId: "co1" });
 
   it("installs the exact pinned package into a versioned prefix on the data PVC", () => {
     expect(shell).toContain("__pover='1.18.35'");
@@ -114,12 +114,12 @@ describe("buildOpencodeRuntimeShell", () => {
   });
 
   it("refuses an unvalidated version", () => {
-    expect(() => buildOpencodeRuntimeShell({ version: "latest", dataMountPath: "/paperclip" })).toThrow(/invalid opencode version/);
+    expect(() => buildOpencodeRuntimeShell({ version: "latest", dataMountPath: "/paperclip", companyId: "co1" })).toThrow(/invalid opencode version/);
   });
 
   it("quotes a data mount path with a single quote safely", () => {
-    const quoted = buildOpencodeRuntimeShell({ version: "1.18.35", dataMountPath: "/mnt/it's" });
-    expect(quoted).toContain("__poroot='/mnt/it'\\''s/.local/lib/paperclip-k8s-runtimes/opencode'");
+    const quoted = buildOpencodeRuntimeShell({ version: "1.18.35", dataMountPath: "/mnt/it's", companyId: "co1" });
+    expect(quoted).toContain("__poroot='/mnt/it'\\''s/.local/lib/paperclip-k8s-runtimes/companies/co1/opencode'");
   });
 });
 
@@ -150,7 +150,7 @@ describe("buildOpencodeRuntimeShell PATH precedence (PEN-3925)", () => {
     mkdirSync(runtimeBin, { recursive: true });
     writeFileSync(path.join(runtimeBin, "opencode"), '#!/bin/sh\necho "managed (OpenCode)"\n', { mode: 0o755 });
     writeFileSync(path.join(dir, ".complete"), "");
-    const shell = buildOpencodeRuntimeShell({ version: VERSION, dataMountPath: data });
+    const shell = buildOpencodeRuntimeShell({ version: VERSION, dataMountPath: data, companyId: "co1" });
     const res = spawnSync("/bin/sh", ["-c", `${shell}; printf '%s\n' "$PATH"; command -v opencode`], {
       encoding: "utf8",
       timeout: 20_000,

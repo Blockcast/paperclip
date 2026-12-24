@@ -51,7 +51,7 @@ const itWithBashBin = BASH_BIN ? it : it.skip;
 // Deriving beats an allowlist entry: an allowlist is a permanent hole in a
 // security control, this closes the finding for good, and it is the remedy the
 // guard's own refusal message names.
-const RUNTIME_LIB_SUBPATH = ".local/lib/paperclip-k8s-runtimes/opencode";
+const RUNTIME_LIB_SUBPATH = ".local/lib/paperclip-k8s-runtimes/companies/co123/opencode";
 const poroot = (mountPath: string) => `__poroot='${mountPath}/${RUNTIME_LIB_SUBPATH}'`;
 
 
@@ -394,7 +394,7 @@ describe("buildJobManifest", () => {
     expect(command).toContain("failed to prepare isolated workspace");
     expect(command).not.toContain("paperclip-runs/run123456/workspace' 2>/dev/null || true");
     expect(command).not.toContain("/paperclip/legacy-workspace");
-    expect(result.podLogPath).toBe("/paperclip/instances/default/data/run-logs/co123/agent-abc/run123456.pod.ndjson");
+    expect(result.podLogPath).toBe("/paperclip/instances/default/data/run-logs/co123/agent-abc/isolated/opencode/run123456.pod.ndjson");
     expect(result.job.spec?.template?.spec?.volumes?.find((volume) => volume.name === "opencode-db")?.emptyDir).toEqual({});
   });
 
@@ -753,14 +753,14 @@ describe("buildJobManifest", () => {
       ...mockCtx,
       context: {
         ...mockCtx.context,
-        paperclipWorkspace: { cwd: "/paperclip/workspaces/workspace-1" },
+        paperclipWorkspace: { cwd: "/paperclip/instances/default/projects/co123/p1/repo" },
       },
     }, {
       isolationMode: "workspace",
       isolationKey: "workspace:workspace-1",
-      workspaceRoot: "/paperclip/workspaces/workspace-1",
-      homeRoot: "/paperclip/k8s-isolation/workspace-1/home",
-      sessionRoot: "/paperclip/k8s-isolation/workspace-1/session",
+      workspaceRoot: "/paperclip/instances/default/projects/co123/p1/repo",
+      homeRoot: "/paperclip/instances/default/data/k8s-isolation/workspaces/workspace-1/home",
+      sessionRoot: "/paperclip/instances/default/data/k8s-isolation/workspaces/workspace-1/session",
       cacheRoot: "/runtime-cache/paperclip-workspaces/workspace-1/cache",
       tmpRoot: "/runtime-cache/paperclip-workspaces/workspace-1/tmp",
       storage: runtimeStorage("persistent"),
@@ -775,10 +775,10 @@ describe("buildJobManifest", () => {
     const container = result.job.spec?.template?.spec?.containers?.[0];
     const env = container?.env ?? [];
     const value = (name: string) => env.find((entry) => entry.name === name)?.value;
-    expect(container?.workingDir).toBe("/paperclip/workspaces/workspace-1");
-    expect(value("XDG_CONFIG_HOME")).toBe("/paperclip/k8s-isolation/workspace-1/session/xdg/config");
-    expect(value("XDG_DATA_HOME")).toBe("/paperclip/k8s-isolation/workspace-1/session/xdg/data");
-    expect(value("XDG_STATE_HOME")).toBe("/paperclip/k8s-isolation/workspace-1/session/xdg/state");
+    expect(container?.workingDir).toBe("/paperclip/instances/default/projects/co123/p1/repo");
+    expect(value("XDG_CONFIG_HOME")).toBe("/paperclip/instances/default/data/k8s-isolation/workspaces/workspace-1/session/xdg/config");
+    expect(value("XDG_DATA_HOME")).toBe("/paperclip/instances/default/data/k8s-isolation/workspaces/workspace-1/session/xdg/data");
+    expect(value("XDG_STATE_HOME")).toBe("/paperclip/instances/default/data/k8s-isolation/workspaces/workspace-1/session/xdg/state");
     expect(value("XDG_CACHE_HOME")).toBe("/runtime-cache/paperclip-workspaces/workspace-1/cache/xdg");
     expect(value("TMPDIR")).toBe("/runtime-cache/paperclip-workspaces/workspace-1/tmp");
     expect(value("TMP")).toBe("/runtime-cache/paperclip-workspaces/workspace-1/tmp");
@@ -1603,7 +1603,7 @@ describe("buildJobManifest — volume wiring branches", () => {
     const volumes = result.job.spec?.template.spec?.volumes ?? [];
     expect(volumes.find((v) => v.name === "data")?.persistentVolumeClaim?.claimName).toBe("paperclip-data");
     const mounts = result.job.spec?.template.spec?.containers[0]?.volumeMounts ?? [];
-    expect(mounts.find((m) => m.name === "data")?.mountPath).toBe("/paperclip");
+    expect(mounts.find((m) => m.name === "data-root")?.mountPath).toBe("/paperclip");
     const securityContext = result.job.spec?.template.spec?.securityContext;
     expect(securityContext?.fsGroup).toBeUndefined();
     expect(securityContext?.fsGroupChangePolicy).toBeUndefined();
@@ -1867,8 +1867,8 @@ describe("buildJobManifest — environment.config wiring (Phase E.2)", () => {
     });
 
     const mounts = result.job.spec?.template?.spec?.containers?.[0]?.volumeMounts ?? [];
-    const dataMount = mounts.find((m) => m.name === "data");
-    expect(dataMount?.mountPath).toBe("/workspace");
+    const dataRoot = mounts.find((m) => m.name === "data-root");
+    expect(dataRoot?.mountPath).toBe("/workspace");
   });
 
   it("defaults workspace mountPath to /paperclip when workspaceMountPath is unset", () => {
@@ -1879,8 +1879,8 @@ describe("buildJobManifest — environment.config wiring (Phase E.2)", () => {
     const result = buildJobManifest({ ctx: mockCtx, selfPod: selfPodWithPvc });
 
     const mounts = result.job.spec?.template?.spec?.containers?.[0]?.volumeMounts ?? [];
-    const dataMount = mounts.find((m) => m.name === "data");
-    expect(dataMount?.mountPath).toBe("/paperclip");
+    const dataRoot = mounts.find((m) => m.name === "data-root");
+    expect(dataRoot?.mountPath).toBe("/paperclip");
   });
 
   describe("ccrotate preflight --accounts pool", () => {

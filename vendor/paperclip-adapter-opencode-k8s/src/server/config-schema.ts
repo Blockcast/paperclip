@@ -123,7 +123,7 @@ export function getConfigSchema(): AdapterConfigSchema {
         label: "OpenCode Version",
         type: "text",
         default: DEFAULT_OPENCODE_VERSION,
-        hint: `Exact opencode-ai version the Job installs once onto the shared data PVC and runs instead of the image's bundled binary (default ${DEFAULT_OPENCODE_VERSION}). Set to "image" to run the binary bundled in the container image. Changing it resets each agent's persistent opencode.db once (schema guard).`,
+        hint: `Exact opencode-ai version the Job installs once per company onto the data PVC and runs instead of the image's bundled binary (default ${DEFAULT_OPENCODE_VERSION}). Set to "image" to run the binary bundled in the container image. Changing it resets each agent's persistent opencode.db once (schema guard).`,
         group: "Kubernetes",
       },
       {
@@ -222,7 +222,7 @@ export function getConfigSchema(): AdapterConfigSchema {
         label: "Enable Docker (DinD sidecar)",
         type: "toggle",
         default: false,
-        hint: "Add a docker:dind sidecar that exposes /var/run/docker.sock to the agent. Required for `docker build` and `kind create cluster`. Pod becomes privileged.",
+        hint: "Add a docker:dind sidecar that exposes /var/run/docker.sock to the agent. Required for `docker build` and `kind create cluster`. Pod becomes privileged, so the server must set PAPERCLIP_OPENCODE_K8S_ALLOW_DOCKER=true.",
         group: "Docker",
       },
       {

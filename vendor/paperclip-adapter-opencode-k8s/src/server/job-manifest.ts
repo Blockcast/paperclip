@@ -17,6 +17,16 @@ import {
   renderPaperclipWakePrompt,
 } from "@paperclipai/adapter-utils/server-utils";
 import type { SelfPodInfo } from "./k8s-client.js";
+import {
+  dataInstanceId,
+  dataRoots,
+  podLogDir,
+  resolveDataMounts,
+  resolveExternalBundle,
+  SERVER_DATA_ROOT,
+  type DataMount,
+  type ExternalBundle,
+} from "./data-mounts.js";
 import { buildEnvGuardPluginCleanupShell, buildEnvGuardPluginSetupShell } from "./env-guard-plugin.js";
 import {
   buildSharedDocOverlayShell,
@@ -183,6 +193,10 @@ const RUNTIME_CACHE_MOUNT_PATH = "/runtime-cache";
 const GITHUB_WRAPPER_FALLBACK_PATH =
   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const RUNTIME_CACHE_SIZE_LIMIT = "20Gi";
+const DATA_VOLUME_NAME = "data";
+/** Pod-local directory at the data root. The run's own trees are mounted inside it. */
+const DATA_ROOT_VOLUME_NAME = "data-root";
+const DATA_ROOT_SIZE_LIMIT = "20Gi";
 const AGENT_CACHE_ENV_LEAVES: Record<string, string> = {
   XDG_CACHE_HOME: "xdg",
   GOCACHE: "go-build",
@@ -193,10 +207,9 @@ const AGENT_CACHE_ENV_LEAVES: Record<string, string> = {
   PLAYWRIGHT_BROWSERS_PATH: "ms-playwright",
   // Rust build output (BLO-15567): an agent clone with no redirect grew a
   // 34.81 GB `.cargo-target` on the shared paperclip-data PVC. Only the target
-  // dir moves. CARGO_HOME and RUSTUP_HOME stay where agents installed them
-  // (/paperclip/.cargo, /paperclip/.rustup): the image ships no Rust, so
-  // pointing them at an empty per-job dir would leave the rustup proxies with
-  // no toolchain.
+  // dir moves. CARGO_HOME and RUSTUP_HOME follow HOME, where an agent installs
+  // them: pointing them at an empty per-job dir would leave the rustup proxies
+  // with no toolchain on an image that ships no Rust.
   CARGO_TARGET_DIR: "cargo-target",
 };
 
@@ -364,12 +377,12 @@ function isIsolatedRunMode(mode: RunIsolationMode): mode is Exclude<RunIsolation
 function assertSafePathComponent(field: string, value: string): void {
   // Allow alphanumeric, hyphens, and colons (UUIDs like "550e8400-e29b-41d4-a716-446655440000")
   if (!/^[a-zA-Z0-9-:]+$/.test(value)) {
-    throw new Error(`Invalid ${field} for log path: ${value}`);
+    throw new Error(`Invalid ${field}: ${value}`);
   }
 }
 
 export function buildPodLogPath(companyId: string, agentId: string, runId: string): string {
-  return `/paperclip/instances/default/data/run-logs/${companyId}/${agentId}/${runId}.pod.ndjson`;
+  return `${SERVER_DATA_ROOT}/${podLogDir(dataInstanceId(), companyId, agentId)}/${runId}.pod.ndjson`;
 }
 
 function buildIsolatedPodLogPath(isolation: RunIsolationDescriptor, runId: string): string | null {
@@ -491,6 +504,10 @@ export interface JobBuildInput {
    * target's environment config. Defaults to `/paperclip` when unset.
    */
   workspaceMountPath?: string;
+  /** The Job's claim is the volume the server itself mounts. Defaults to comparing claim names. */
+  serverHoldsDataVolume?: boolean;
+  /** The located external instructions bundle. Defaults to the path in the config. */
+  externalBundle?: ExternalBundle | null;
   isolation?: RunIsolationDescriptor;
 }
 
@@ -511,6 +528,8 @@ export interface JobBuildResult {
   mcpConfigSecret: McpConfigSecret | null;
   /** Shared-doc bodies staged as a Secret volume; same lifecycle as the others. */
   sharedDocsSecret: SharedDocsSecret | null;
+  /** The parts of the data volume this run may see. Mounted when there is a claim. */
+  dataMounts: DataMount[];
 }
 
 export interface EnvSecret {
@@ -643,6 +662,7 @@ function buildEnvVars(
   config: Record<string, unknown>,
   isolation: RunIsolationDescriptor,
   envSecretName: string,
+  sharedHome: string,
 ): { envVars: k8s.V1EnvVar[]; sensitiveEnvData: Record<string, string> } {
   const { runId, agent, context } = ctx;
   const envConfig = parseObject(config.env);
@@ -766,7 +786,7 @@ function buildEnvVars(
 
   // OpenCode-specific: prevent project config pollution, always set after user overrides
   merged.OPENCODE_DISABLE_PROJECT_CONFIG = "true";
-  merged.HOME = isolation.homeRoot ?? "/paperclip";
+  merged.HOME = isolation.homeRoot ?? sharedHome;
   // Run-scoped so concurrent stateless Jobs never share a writable temp
   // directory (BLO-16219). Falls back to the flat runtime-cache mount for
   // shared mode, preserving its prior (unscoped) temp behavior.
@@ -1369,6 +1389,13 @@ export function resolveServiceAccountName(config: Record<string, unknown>): stri
   return rendered;
 }
 
+/**
+ * `enableDocker` can be set through agent and issue config, but it hands the run
+ * a privileged Docker daemon, which no mount list can contain. So it is the
+ * deployment's choice, not the agent's.
+ */
+export const ALLOW_DOCKER_ENV = "PAPERCLIP_OPENCODE_K8S_ALLOW_DOCKER";
+
 export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const { ctx, selfPod } = input;
   const { runId, agent, runtime, config: rawConfig, context, onLog } = ctx;
@@ -1376,7 +1403,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const config = parseObject(rawConfig);
   const isolation = input.isolation ?? readRunIsolationDescriptor(ctx, config);
 
-  // Validate path components for log file safety
+  // These become path components, labels and names.
   const companyId = agent.companyId;
   const agentId = agent.id;
   assertSafePathComponent("companyId", companyId);
@@ -1389,6 +1416,12 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // Throws on anything but an exact version or "image" — the value is shell-interpolated.
   const opencodeVersion = resolveOpencodeVersion(config.opencodeVersion);
   const enableDocker = asBoolean(config.enableDocker, false);
+  if (enableDocker && process.env[ALLOW_DOCKER_ENV] !== "true") {
+    throw new Error(
+      `opencode_k8s: refusing enableDocker. Its privileged sidecar can reach the node, and through it data the pod does not mount. ` +
+        `An operator can allow it by setting ${ALLOW_DOCKER_ENV}=true on the Paperclip server.`,
+    );
+  }
   const dockerImage = asString(config.dockerImage, "docker:28-dind");
   const dockerCpuLimit = asString(config.dockerCpuLimit, "4");
   const dockerMemoryLimit = asString(config.dockerMemoryLimit, "8Gi");
@@ -1418,9 +1451,39 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // root and prevent uid 1000 from creating its sibling HOME/session roots.
   // Start from the existing source checkout; workspaceSetup prepares and enters
   // the independent clone after the container has started as uid 1000.
-  const workingDir = isolation.mode === "run"
-    ? workspaceCwd || configuredCwd || "/paperclip"
-    : isolation.workspaceRoot || workspaceCwd || configuredCwd || "/paperclip";
+  const runCwd = isolation.mode === "run"
+    ? workspaceCwd || configuredCwd
+    : isolation.workspaceRoot || workspaceCwd || configuredCwd;
+  const workingDir = runCwd || "/paperclip";
+  // The run works in its own clone and only reads the source checkout.
+  const clonesWorkspace = isolation.mode === "run" && Boolean(workspaceCwd) && workspaceCwd !== isolation.workspaceRoot;
+
+  // Phase E.2: workspace PVC/mount can be overridden by env config.
+  // workspaceVolumeClaim wins over selfPod.pvcClaimName when set.
+  // workspaceMountPath defaults to /paperclip when unset.
+  const workspaceClaim = input.workspaceVolumeClaim ?? selfPod.pvcClaimName;
+  const serverHoldsDataVolume = input.serverHoldsDataVolume ?? workspaceClaim === selfPod.pvcClaimName;
+  const workspaceMountPath = input.workspaceMountPath ?? SERVER_DATA_ROOT;
+  const ownTrees = {
+    companyId,
+    agentId,
+    instanceId: dataInstanceId(),
+    mountRoot: workspaceMountPath,
+    managedRuntime: Boolean(opencodeVersion),
+    bundle: input.externalBundle !== undefined || !workspaceClaim
+      ? input.externalBundle
+      : resolveExternalBundle({
+          config,
+          agentConfig: agent.adapterConfig,
+          companyId,
+          agentId,
+          instanceId: dataInstanceId(),
+          mountRoot: workspaceMountPath,
+        }),
+  };
+  const dataPlan = workspaceClaim
+    ? resolveDataMounts({ ...ownTrees, isolation, cwd: runCwd, cwdReadOnly: clonesWorkspace })
+    : null;
 
   // Job naming: slug + 6-char hash for collision resistance; strip trailing hyphens
   const agentSlug = sanitizeForK8sName(agent.id);
@@ -1533,7 +1596,17 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // Build env vars. Sensitive literal values are returned separately so the
   // executor can create the Secret before creating the Job.
   const envSecretName = `${jobName}-env`;
-  const builtEnv = buildEnvVars(ctx, selfPod, config, isolation, envSecretName);
+  const builtEnv = buildEnvVars(
+    ctx,
+    selfPod,
+    config,
+    isolation,
+    envSecretName,
+    // Not the data root: that is pod-local, so a HOME there would not outlive the run.
+    dataPlan
+      ? path.posix.join(workspaceMountPath, "instances", dataInstanceId(), "workspaces", agentId)
+      : SERVER_DATA_ROOT,
+  );
   const envVars = builtEnv.envVars;
   let runtimePromptUrl: string | undefined;
   if (input.runtimePromptPath) {
@@ -1694,17 +1767,26 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     });
   }
 
-  // Phase E.2: workspace PVC/mount can be overridden by env config.
-  // workspaceVolumeClaim wins over selfPod.pvcClaimName when set.
-  // workspaceMountPath defaults to /paperclip when unset.
-  const workspaceClaim = input.workspaceVolumeClaim ?? selfPod.pvcClaimName;
-  const workspaceMountPath = input.workspaceMountPath ?? "/paperclip";
-  if (workspaceClaim) {
-    volumes.push({
-      name: "data",
-      persistentVolumeClaim: { claimName: workspaceClaim },
-    });
-    volumeMounts.push({ name: "data", mountPath: workspaceMountPath });
+  // These mounts are what separates companies. Only the run's own trees are
+  // mounted, for reading as well as writing: see data-mounts.ts. Under a custom
+  // mount path they also appear at /paperclip, because git worktree pointers and
+  // saved sessions hold server-side paths.
+  if (dataPlan) {
+    volumes.push(
+      { name: DATA_VOLUME_NAME, persistentVolumeClaim: { claimName: workspaceClaim! } },
+      { name: DATA_ROOT_VOLUME_NAME, emptyDir: { sizeLimit: DATA_ROOT_SIZE_LIMIT } },
+    );
+    for (const root of dataRoots(workspaceMountPath)) {
+      volumeMounts.push({ name: DATA_ROOT_VOLUME_NAME, mountPath: root });
+      for (const mount of dataPlan.mounts) {
+        volumeMounts.push({
+          name: DATA_VOLUME_NAME,
+          mountPath: path.posix.join(root, mount.podPath),
+          subPath: mount.subPath,
+          ...(mount.readOnly ? { readOnly: true } : {}),
+        });
+      }
+    }
   }
 
   // OpenCode DB volume: dedicated PVC (string claim name), ephemeral emptyDir
@@ -1718,7 +1800,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     volumeMounts.push({ name: "opencode-db", mountPath: "/opencode-db" });
   } else if (input.agentDbWorkspaceSubPath !== undefined) {
     // Reuse the workspace `data` volume; mount at /opencode-db on the given
-    // subPath. No new volume entry needed — kubelet creates the subdir lazily.
+    // subPath. No new volume entry needed.
     if (!workspaceClaim) {
       throw new Error(
         "agentDbWorkspaceSubPath requires a workspace data volume (workspaceVolumeClaim or selfPod.pvcClaimName must be set)",
@@ -1750,6 +1832,53 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
       readOnly: true,
     });
   }
+
+  // The runtime creates a missing workingDir as root, and cannot on a read-only
+  // mount. Start from the mount itself unless the checkout is known to exist.
+  const startDir =
+    dataPlan?.cwdMountPath && (clonesWorkspace || !serverHoldsDataVolume) ? dataPlan.cwdMountPath : workingDir;
+  const enterWorkspace = startDir !== workingDir && !clonesWorkspace
+    ? `{ mkdir -p ${shellQuote(workingDir)} && cd ${shellQuote(workingDir)}; } || { echo "[paperclip] failed to enter the workspace" >&2; exit 1; }; `
+    : "";
+
+  // The kubelet creates a missing subPath as root, which uid 1000 could not
+  // write. This container mounts the same subPaths, never the volume root, and
+  // hands over the root-owned ones. It runs a fixed script in a fixed image.
+  const ownedSubPaths = dataPlan
+    ? [
+        ...dataPlan.mounts.map((mount) => mount.subPath),
+        ...(input.agentDbWorkspaceSubPath !== undefined ? [input.agentDbWorkspaceSubPath] : []),
+      ]
+    : [];
+  const ownDataDirs: k8s.V1Container[] = ownedSubPaths.length > 0
+    ? [{
+        name: "own-data-dirs",
+        image: "busybox:1.36",
+        imagePullPolicy: "IfNotPresent",
+        command: [
+          "sh",
+          "-c",
+          `for dir in ${ownedSubPaths.map((_, index) => `/data/${index}`).join(" ")}; do ` +
+            `[ "$(stat -c %u "$dir")" != 0 ] || chown 1000:1000 "$dir" || exit 1; done`,
+        ],
+        volumeMounts: ownedSubPaths.map((subPath, index) => ({
+          name: DATA_VOLUME_NAME,
+          mountPath: `/data/${index}`,
+          subPath,
+        })),
+        securityContext: {
+          capabilities: { drop: ["ALL"], add: ["CHOWN"] },
+          readOnlyRootFilesystem: true,
+          runAsNonRoot: false,
+          runAsUser: 0,
+          allowPrivilegeEscalation: false,
+        },
+        resources: {
+          requests: { cpu: "10m", memory: "16Mi" },
+          limits: { cpu: "100m", memory: "64Mi" },
+        },
+      }]
+    : [];
 
   const securityContext: k8s.V1SecurityContext = {
     capabilities: { drop: ["ALL"] },
@@ -1876,7 +2005,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const sharedDocsBridge =
     asString(config.instructionsBundleMode, "").trim() === "external" &&
     asString(config.instructionsRootPath, "").trim()
-      ? `( [ -e docs ] || { __pcd="$(dirname "$(dirname "\${AGENT_HOME:-/nonexistent}")")/docs"; [ -d "$__pcd" ] && ln -sfn "$__pcd" docs; } ) 2>/dev/null || true; `
+      ? `( [ -e docs ] || { __pcd="$(dirname "$(dirname "\${AGENT_HOME:-/nonexistent}")")/docs"; [ -n "$(ls -A "$__pcd" 2>/dev/null)" ] && ln -sfn "$__pcd" docs; } ) 2>/dev/null || true; `
       : "";
   const isolatedRuntimePrep = isIsolatedRunMode(isolation.mode)
     ? `mkdir -p ${[isolation.homeRoot, isolation.sessionRoot, isolation.cacheRoot, isolation.tmpRoot, isolation.workspaceRoot, path.posix.dirname(podLogPath)]
@@ -1884,7 +2013,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
         .map(shellQuote)
         .join(" ")} || { echo "[paperclip] failed to prepare isolated runtime roots" >&2; exit 1; }; `
     : "";
-  const workspaceSetup = isolation.mode === "run" && workspaceCwd && workspaceCwd !== isolation.workspaceRoot
+  const workspaceSetup = clonesWorkspace
     ? `{ ${[
         `if git -C ${shellQuote(workspaceCwd)} rev-parse --verify HEAD >/dev/null 2>&1; then`,
         `${[
@@ -1994,7 +2123,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // binary through PATH. Empty when opencodeVersion is "image", which keeps
   // the command byte-identical to the pre-pin pipeline.
   const opencodeRuntime = opencodeVersion
-    ? `${buildOpencodeRuntimeShell({ version: opencodeVersion, dataMountPath: workspaceMountPath })}; `
+    ? `${buildOpencodeRuntimeShell({ version: opencodeVersion, dataMountPath: workspaceMountPath, companyId })}; `
     : "";
   // PEN-4446: state, in this pod's own log, whether this image carries the
   // root-owned GitHub egress wrappers and whether they win resolution. Placed
@@ -2012,7 +2141,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // so a verdict after it would describe a pod that had already reached GitHub.
   // Advisory — the push path already fails closed; this buys time-to-diagnosis.
   const prePushHookPreflight = buildPrePushHookPreflightShell({ dataMountPath: workspaceMountPath });
-  const baseMainCommand = `set -o pipefail; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${opencodeRuntime}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${credentialSetup}${envGuardPluginSetup}${configSetup}${dbResetGuard}${buildModelFallbackShell(model)}${compactPrefix}mkdir -p $(dirname ${shellQuote(podLogPath)}) && : > ${shellQuote(podLogPath)} && cat /tmp/prompt/prompt.txt | ${launcherCommand} ${opencodeArgsEscaped} | tee -a ${shellQuote(podLogPath)}`;
+  const baseMainCommand = `set -o pipefail; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${opencodeRuntime}${enterWorkspace}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${credentialSetup}${envGuardPluginSetup}${configSetup}${dbResetGuard}${buildModelFallbackShell(model)}${compactPrefix}mkdir -p $(dirname ${shellQuote(podLogPath)}) && : > ${shellQuote(podLogPath)} && cat /tmp/prompt/prompt.txt | ${launcherCommand} ${opencodeArgsEscaped} | tee -a ${shellQuote(podLogPath)}`;
   // Redirect Chrome's BrowserMetrics spool off the shared CephFS HOME to the
   // main container's per-pod runtime-cache emptyDir. The
   // agent-browser designer tool launches system Chrome with the default
@@ -2074,6 +2203,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
           ...(Object.keys(nodeSelector).length > 0 ? { nodeSelector: nodeSelector as Record<string, string> } : {}),
           ...(tolerations.length > 0 ? { tolerations: tolerations as k8s.V1Toleration[] } : {}),
           initContainers: [
+            // First: every later container writes to these directories.
+            ...ownDataDirs,
             (() => {
               // Build the init container command + env. Always writes prompt.txt;
               // when an MCP fleet was assembled (baseline or per-agent override),
@@ -2139,7 +2270,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
               name: "opencode",
               image,
               imagePullPolicy: asString(config.imagePullPolicy, "IfNotPresent"),
-              workingDir,
+              workingDir: startDir,
               command: ["sh", "-c", mainCommand],
               env: envVars,
               ...(selfPod.inheritedEnvFrom.filter((source) => {
@@ -2191,6 +2322,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     envSecret,
     mcpConfigSecret,
     sharedDocsSecret,
+    dataMounts: (dataPlan ?? resolveDataMounts({ ...ownTrees, isolation: SHARED_RUN_ISOLATION })).mounts,
   };
 }
 

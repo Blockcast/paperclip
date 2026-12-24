@@ -17,6 +17,16 @@ import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRunIsolationDescriptor, sanitizeLabelValue } from "./job-manifest.js";
+import {
+  assertVisiblePath,
+  dataInstanceId,
+  locateExternalBundle,
+  prepareDataDirs,
+  readVisibleFile,
+  resolveExternalBundle,
+  SERVER_DATA_ROOT,
+  unmountedToolPaths,
+} from "./data-mounts.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
 import {
   createRunSecret,
@@ -1481,15 +1491,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // and is available to future readers, but no resolver is wired yet.
 
   // Workspace volume + mount path overrides (Phase E.2).
-  // Gated on remote/k8s targets: adapter_config-supplied workspace fields
-  // are intentionally ignored unless the heartbeat declares a k8s execution
-  // target — those settings are environment-driven, not agent-driven.
-  const workspaceVolumeClaim = isK8sRemote
-    ? (asString(config.workspaceVolumeClaim, "") || undefined)
-    : undefined;
-  const workspaceMountPath = isK8sRemote
-    ? (asString(config.workspaceMountPath, "") || undefined)
-    : undefined;
+  // Read from the environment itself, not the merged config: which volume a Job
+  // mounts is environment-driven, not agent-driven.
+  const environmentConfig = isK8sRemote ? parseObject(execTarget?.config) : {};
+  const workspaceVolumeClaim = asString(environmentConfig.workspaceVolumeClaim, "") || undefined;
+  const workspaceMountPath = asString(environmentConfig.workspaceMountPath, "") || undefined;
 
   const agentId = ctx.agent.id;
   const currentJobIdentity = (ctx as AdapterExecutionContext & {
@@ -1639,17 +1645,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       break; // no blocking jobs — proceed to job creation
     }
 
-  // Read agent instructions file
-  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
-  let instructionsContent = "";
-  if (instructionsFilePath) {
-    try {
-      instructionsContent = (await readFile(instructionsFilePath, "utf-8")).trim();
-    } catch {
-      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
-    }
-  }
-
   // Resolve and read desired skill content
   let skillsBundleContent = "";
   try {
@@ -1736,10 +1731,25 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     }
   }
 
-  const buildArgs = {
+  // A claim is the server's own volume only in the same cluster and namespace.
+  const serverHoldsDataVolume =
+    !kubeconfigPath &&
+    guardNamespace === selfPod.namespace &&
+    (workspaceVolumeClaim ?? selfPod.pvcClaimName) === selfPod.pvcClaimName;
+  const mountRoot = workspaceMountPath ?? SERVER_DATA_ROOT;
+  const configuredBundle = resolveExternalBundle({
+    config,
+    agentConfig: ctx.agent.adapterConfig,
+    companyId: ctx.agent.companyId,
+    agentId,
+    instanceId: dataInstanceId(),
+    mountRoot,
+  });
+  const baseArgs = {
     ctx,
     selfPod,
-    instructionsContent: instructionsContent || undefined,
+    serverHoldsDataVolume,
+    externalBundle: configuredBundle && (await locateExternalBundle(configuredBundle, ctx.agent.companyId)),
     skillsBundleContent: skillsBundleContent || undefined,
     ...(agentDbWorkspaceSubPath !== undefined
       ? { agentDbWorkspaceSubPath }
@@ -1752,6 +1762,42 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     ...(workspaceMountPath !== undefined ? { workspaceMountPath } : {}),
     isolation: runIsolation,
   };
+  // Config and context choose these paths, so the server reads on the run's
+  // behalf only what the run's own pod can see. This throws when a workspace,
+  // isolation or instructions path is not the run's own.
+  const { dataMounts } = buildJobManifest(baseArgs);
+  const missingTools = unmountedToolPaths(config, dataMounts, mountRoot);
+  if (missingTools.length > 0) {
+    await onLog(
+      "stderr",
+      `[paperclip] Warning: not in the pod, because the run gets only its own directories of the data volume: ${missingTools.join(", ")}. Use tools from the image.\n`,
+    );
+  }
+  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
+  let instructionsContent = "";
+  if (instructionsFilePath && !path.isAbsolute(instructionsFilePath)) {
+    await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable, it is not an absolute path: ${instructionsFilePath}\n`);
+  } else if (instructionsFilePath) {
+    assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
+    try {
+      instructionsContent = (await readVisibleFile(instructionsFilePath, dataMounts)).trim();
+    } catch (err) {
+      if (!(err as NodeJS.ErrnoException).code) throw err;
+      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
+    }
+  }
+  if (!serverHoldsDataVolume) {
+    await onLog(
+      "stderr",
+      "[paperclip] This Job does not mount the server's data volume, so checkouts and docs the server prepared are not on it.\n",
+    );
+  } else if (selfPod.pvcClaimName) {
+    await prepareDataDirs([
+      ...dataMounts.map((mount) => mount.subPath),
+      ...(agentDbWorkspaceSubPath !== undefined ? [agentDbWorkspaceSubPath] : []),
+    ]);
+  }
+  const buildArgs = { ...baseArgs, instructionsContent: instructionsContent || undefined };
   const firstBuild = buildJobManifest(buildArgs);
   const { jobName, namespace, prompt, opencodeArgs, promptMetrics, podLogPath } = firstBuild;
 
