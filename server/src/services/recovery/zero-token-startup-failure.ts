@@ -279,8 +279,7 @@ export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   // `k8s_job_create_failed` stays OUT: the code alone does not name a cluster
   // fault. It also covers an invalid Job spec from the agent's own config and a
   // 409 against a Job that may still be live, where re-dispatching to the same
-  // assignee repeats the failure. opencode_k8s reports most Secret failures
-  // under it too; give those their own codes before routing them.
+  // assignee repeats the failure.
   // BLO-27463: provider capacity throttling. Both codes carry errorFamily
   // `rate_limit_exhausted` (see heartbeat.ts `readHeartbeatRunErrorFamily`) — the
   // provider refused to serve, which is infra-class by exactly the BLO-20933
