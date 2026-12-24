@@ -1320,14 +1320,17 @@ describe("execute — per-run Secret lifecycle", () => {
   });
 
   it.each([
-    ["env", "k8s_env_secret_create_failed"],
-    ["mcp", "k8s_mcp_config_secret_create_failed"],
-  ])("reports a failed %s Secret create as %s without creating a Job", async (suffix, errorCode) => {
+    ["env", 403, "k8s_env_secret_create_failed"],
+    ["mcp", 500, "k8s_mcp_config_secret_create_failed"],
+    ["env", 400, "k8s_job_create_failed"],
+    ["env", 413, "k8s_job_create_failed"],
+    ["mcp", 422, "k8s_job_create_failed"],
+  ])("reports a %s Secret create rejected with HTTP %i as %s without creating a Job", async (suffix, status, errorCode) => {
     mockManifestWithSecrets();
     const batchApi = makeBatchApi();
     const coreApi = makeCoreApi();
     coreApi.createNamespacedSecret.mockImplementation(async ({ body }) => {
-      if (body.metadata?.name === `${JOB_NAME}-${suffix}`) throw new Error("etcd full");
+      if (body.metadata?.name === `${JOB_NAME}-${suffix}`) throw Object.assign(new Error("rejected"), { code: status });
       return {};
     });
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
@@ -2525,7 +2528,10 @@ describe("execute — config edge paths", () => {
 describe("execute — large-prompt Secret create failure", () => {
   const LARGE_PROMPT = "y".repeat(300 * 1024);
 
-  it("returns k8s_prompt_secret_create_failed when createNamespacedSecret throws", async () => {
+  it.each([
+    [undefined, "k8s_prompt_secret_create_failed"],
+    [422, "k8s_job_create_failed"],
+  ])("maps a prompt Secret create failing with HTTP %s to %s", async (status, errorCode) => {
     vi.mocked(buildJobManifest).mockReturnValue({
       job: MOCK_JOB as ReturnType<typeof buildJobManifest>["job"],
       jobName: JOB_NAME,
@@ -2539,13 +2545,13 @@ describe("execute — large-prompt Secret create failure", () => {
     } as unknown as ReturnType<typeof buildJobManifest>);
 
     const coreApi = makeCoreApi();
-    coreApi.createNamespacedSecret.mockRejectedValue(new Error("etcd full"));
+    coreApi.createNamespacedSecret.mockRejectedValue(Object.assign(new Error("etcd full"), { code: status }));
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
 
     const ctx = makeCtx();
     const result = await execute(ctx);
 
-    expect(result.errorCode).toBe("k8s_prompt_secret_create_failed");
+    expect(result.errorCode).toBe(errorCode);
     expect(result.errorMessage).toContain("Failed to create prompt Secret");
     expect(result.errorMessage).toContain("etcd full");
   });
