@@ -40,4 +40,11 @@ describe("redactCommandText private keys", () => {
   ])("still redacts %s after a cut-off key block (BLO-65644)", (assignment, leftover) => {
     expect(redactCommandText(`${begin}\n${first}\n${assignment}`)).not.toContain(leftover);
   });
+
+  // A regex that repeats a group per character overflows its stack at about 9M characters.
+  it.each(["token=", "--token ", "Authorization: Bearer "])("redacts a very long value after %s (BLO-65644)", (prefix) => {
+    for (const value of ["a".repeat(12_000_000), "a-".repeat(6_000_000)]) {
+      expect(redactCommandText(prefix + value)).toBe(`${prefix}***REDACTED***`);
+    }
+  });
 });

@@ -747,6 +747,10 @@ describe("scrubGitHubCliInvocation", () => {
       ["a release asset label", ["release", "create", "v1", `a.zip#notes ${token}`]],
       ["a search query", ["search", "issues", token]],
       ["a new tag on release edit", ["release", "edit", "v1", "--tag", token]],
+      ["a tag after --target", ["release", "create", "--target", "main", `${token}/v1`]],
+      ["a tag after --notes-start-tag", ["release", "create", "--notes-start-tag", "v0", `${token}/v1`]],
+      ["a tag after --discussion-category", ["release", "create", "--discussion-category", "c", `${token}/v1`]],
+      ["a second operand of pr comment", ["pr", "comment", "1", token]],
     ])("refuses %s carrying a token, without echoing it (BLO-65644)", (_label, argv) => {
       const result = scrubGitHubCliInvocation(argv, makeIo());
 
@@ -761,6 +765,9 @@ describe("scrubGitHubCliInvocation", () => {
       // These publish nothing new: they read or delete what exists, or name what is being renamed.
       ["pr", "checkout", `feature/${token}`],
       ["pr", "view", `feature/${token}`],
+      ["pr", "merge", `feature/${token}`],
+      ["pr", "comment", `feature/${token}`, "--body", "done"],
+      ["pr", "close", `feature/${token}`],
       ["label", "delete", token],
       ["release", "delete-asset", "v1", token],
       ["run", "list", "--branch", token],

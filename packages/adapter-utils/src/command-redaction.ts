@@ -4,18 +4,21 @@ const SECRET_NAME_PATTERN =
   String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)[A-Za-z0-9_-]*`;
 
 // An unquoted value stops at a private-key header, which COMMAND_PEM_PRIVATE_KEY_RE must see whole.
-const NOT_KEY_HEADER = "(?!-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)";
+// Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
+const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----";
+const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
+const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))(?:${NOT_KEY_HEADER}[^\s"'` + "`" + String.raw`])+(\2)`,
+  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|((?:${NOT_KEY_HEADER}[^\s"'` + "`" + String.raw`])+))`,
+  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
-  String.raw`(\bAuthorization\s*:\s*Bearer\s+)(?:${NOT_KEY_HEADER}[^\s"'` + "`" + String.raw`])+`,
+  String.raw`(\bAuthorization\s*:\s*Bearer\s+)${UNQUOTED_VALUE}`,
   "gi",
 );
 
