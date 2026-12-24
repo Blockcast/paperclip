@@ -1589,16 +1589,28 @@ export function routineService(
                 and source_routine.activity_gate_policy <> 'require_external_activity'
             )`,
         ),
+        // Execution work of this routine, or of any gated one (they would keep waking each other).
+        // The `routine_runs` link covers plugin-operation issues, which don't carry the routine id.
         sql`not exists (
           select 1
-          from ${heartbeatRuns} own_run
-          inner join ${issues} own_issue
-            on own_issue.company_id = ${routine.companyId}
-            and own_issue.id::text = own_run.context_snapshot ->> 'issueId'
-          where own_run.company_id = ${routine.companyId}
-            and own_run.id = ${activityLog.runId}
-            and own_issue.origin_kind = 'routine_execution'
-            and own_issue.origin_id = ${routine.id}
+          from ${heartbeatRuns} work_run
+          inner join ${issues} work_issue
+            on work_issue.company_id = ${routine.companyId}
+            and work_issue.id::text = work_run.context_snapshot ->> 'issueId'
+          inner join ${routines} work_routine
+            on work_routine.company_id = ${routine.companyId}
+            and (work_routine.id = ${routine.id} or work_routine.activity_gate_policy = 'require_external_activity')
+          where work_run.company_id = ${routine.companyId}
+            and work_run.id = ${activityLog.runId}
+            and (
+              (work_issue.origin_kind = 'routine_execution' and work_issue.origin_id = work_routine.id::text)
+              or exists (
+                select 1
+                from ${routineRuns} work_fire
+                where work_fire.linked_issue_id = work_issue.id
+                  and work_fire.routine_id = work_routine.id
+              )
+            )
         )`,
         projectScopeCondition,
       );
@@ -2120,6 +2132,29 @@ export function routineService(
     );
   }
 
+  // The activity gate reads this row, so a fire that rolled back must write it too.
+  async function logAutomatedRun(run: typeof routineRuns.$inferSelect) {
+    if (run.source !== "schedule" && run.source !== "webhook") return;
+    try {
+      await logActivity(db, {
+        companyId: run.companyId,
+        actorType: "system",
+        actorId: run.source === "schedule" ? "routine-scheduler" : "routine-webhook",
+        action: "routine.run_triggered",
+        entityType: "routine_run",
+        entityId: run.id,
+        details: {
+          routineId: run.routineId,
+          triggerId: run.triggerId,
+          source: run.source,
+          status: run.status,
+        },
+      });
+    } catch (err) {
+      logger.warn({ err, routineId: run.routineId, runId: run.id }, "failed to log automated routine run");
+    }
+  }
+
   // BLO-28952: `issueSvc.create` runs on its own connection, so the execution
   // issue commits independently of the dispatch transaction that owns the
   // `routine_runs` row pointing at it. The dispatch transaction's own catch
@@ -2170,6 +2205,7 @@ export function routineService(
       // The row survived, so that fire's outcome is already recorded on the
       // trigger; rewriting it here would clobber the successful fire's result.
       if (!reinserted) return;
+      await logAutomatedRun({ ...input.run, status: reinsert.status ?? "failed" });
       await updateRoutineTouchedState({
         routineId: input.run.routineId,
         triggerId: input.run.triggerId,
@@ -3064,27 +3100,7 @@ export function routineService(
       failureReason: run.failureReason ?? null,
     });
 
-    if (input.source === "schedule" || input.source === "webhook") {
-      const actorId = input.source === "schedule" ? "routine-scheduler" : "routine-webhook";
-      try {
-        await logActivity(db, {
-          companyId: input.routine.companyId,
-          actorType: "system",
-          actorId,
-          action: "routine.run_triggered",
-          entityType: "routine_run",
-          entityId: run.id,
-          details: {
-            routineId: input.routine.id,
-            triggerId: input.trigger?.id ?? null,
-            source: run.source,
-            status: run.status,
-          },
-        });
-      } catch (err) {
-        logger.warn({ err, routineId: input.routine.id, runId: run.id }, "failed to log automated routine run");
-      }
-    }
+    await logAutomatedRun(run);
 
     const telemetryClient = getTelemetryClient();
     if (telemetryClient) {
