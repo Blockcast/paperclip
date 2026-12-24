@@ -32,6 +32,7 @@ const manifest: PaperclipPluginManifestV1 = {
     // BLO-31634: propagate Linear comment edits onto the mirror this plugin
     // wrote. Reaches only comments carrying this installation's own key.
     "issue.comments.update",
+    "issues.wakeup",
     "goals.read",
     "milestones.read",
     "milestones.write",

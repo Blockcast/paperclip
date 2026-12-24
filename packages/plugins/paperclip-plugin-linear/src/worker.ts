@@ -3800,6 +3800,19 @@ async function handleWebhookEvent(
         return;
       }
 
+      // BLO-65785: only a new Linear comment wakes; an `update` that fell through to here is an edit.
+      if (action === "create") {
+        try {
+          await ctx.issues.requestWakeup(link.paperclipIssueId, link.paperclipCompanyId, {
+            reason: "linear_comment",
+            contextSource: "linear.comment",
+          });
+        } catch (err) {
+          // The host refuses unassigned, done, cancelled and blocked issues; the mirror stays.
+          ctx.logger.warn(`No wake for comment on ${link.linearIdentifier}: ${err}`);
+        }
+      }
+
       await ctx.activity.log({
         companyId: link.paperclipCompanyId,
         message: `issue.comment.synced_from_linear`,

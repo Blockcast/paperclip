@@ -132,6 +132,10 @@ async function upgradeBundledPlugin(
         },
         `${spec.displayName} plugin upgraded to bundle version`,
       );
+      // An added capability parks the row in `upgrade_pending` with its worker stopped, even under `force`.
+      if (result.status === "upgrade_pending") {
+        await enableBundledPlugin(ctx, spec, pluginId, result.status);
+      }
     } else {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
       logger.warn(
