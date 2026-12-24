@@ -16,11 +16,12 @@ import { logger } from "./middleware/logger.js";
 let tunnelProcess: ChildProcess | null = null;
 let tunnelUrl: string | null = null;
 let linearWebhookId: string | null = null;
+let latestRegistration = 0;
 
 const LINEAR_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 
 /** For the webhook list and update only: both are safe to repeat, a create is not. */
-async function fetchLinearWithRetry(publicUrl: string, init: RequestInit): Promise<Response> {
+async function fetchLinearWithRetry(isCurrent: () => boolean, init: RequestInit): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     let res: Response | null = null;
     let failure: unknown;
@@ -31,10 +32,10 @@ async function fetchLinearWithRetry(publicUrl: string, init: RequestInit): Promi
       failure = err;
     }
     const delayMs = LINEAR_RETRY_DELAYS_MS[attempt];
-    if (delayMs !== undefined && tunnelUrl === publicUrl) {
+    if (delayMs !== undefined && isCurrent()) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
-      // A holder that lost the lease must not repoint the shared webhook to its dead tunnel.
-      if (tunnelUrl === publicUrl) continue;
+      // A stopped tunnel or a newer registration (reconnect) must not be overwritten by this one.
+      if (isCurrent()) continue;
     }
     if (res) return res;
     throw failure;
@@ -95,7 +96,8 @@ export async function startLinearTunnel(opts: {
 
         void registerLinearWebhook(tunnelUrl, opts.linearToken, opts.teamId, opts.webhookSecret)
           .then((webhookId) => {
-            linearWebhookId = webhookId;
+            // A failed or superseded registration must not erase the ID a reconnect set.
+            if (webhookId) linearWebhookId = webhookId;
             if (webhookId) {
               logger.info({ webhookId, url: `${tunnelUrl}/api/auth/linear/webhook` }, "[linear-tunnel] Linear webhook registered");
             } else {
@@ -139,13 +141,15 @@ async function registerLinearWebhook(
 ): Promise<string | null> {
   const webhookUrl = `${publicUrl}/api/auth/linear/webhook`;
   const label = "Paperclip Sync (auto)";
+  const registration = ++latestRegistration;
+  const isCurrent = () => tunnelUrl === publicUrl && registration === latestRegistration;
   if (!secret) {
     logger.error("[linear-tunnel] linearWebhookSigningSecret is unset: every delivery to this webhook will be refused with 401");
   }
 
   // Find existing Paperclip webhook to update
   try {
-    const listRes = await fetchLinearWithRetry(publicUrl, {
+    const listRes = await fetchLinearWithRetry(isCurrent, {
       method: "POST",
       headers: { Authorization: token, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -155,7 +159,7 @@ async function registerLinearWebhook(
 
     // Create only once a list proves there is none to update: a second webhook delivers every event twice.
     const listData = (await listRes.json().catch(() => null)) as {
-      data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string; enabled: boolean }> } };
+      data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string | null; enabled: boolean }> } };
       errors?: Array<{ message: string }>;
     } | null;
     const nodes = listRes.ok ? listData?.data?.webhooks?.nodes : undefined;
@@ -164,11 +168,11 @@ async function registerLinearWebhook(
       return null;
     }
     const existing = nodes.find(
-      (w) => w.label === label || w.url.includes("/api/auth/linear/webhook"),
+      (w) => w.label === label || w.url?.includes("/api/auth/linear/webhook"),
     );
 
     if (existing) {
-      const updateRes = await fetchLinearWithRetry(publicUrl, {
+      const updateRes = await fetchLinearWithRetry(isCurrent, {
         method: "POST",
         headers: { Authorization: token, "Content-Type": "application/json" },
         body: JSON.stringify({
