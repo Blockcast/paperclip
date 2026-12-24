@@ -249,8 +249,8 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
     const unreadable = result.refusals.find((refusal) => refusal.unreadable);
     if (unreadable) {
       throw new GitHubCliEgressRuntimeError(
-        `refusing an --input body that looks like JSON but does not parse (${unreadable.path}): ` +
-          "GitHub may still read it, and its escaped text cannot be scanned. Fix the JSON and retry.",
+        `refusing an --input body that does not parse as JSON (${unreadable.path}): ` +
+          "GitHub may still read it, and it cannot be fully checked. Fix the JSON and retry.",
       );
     }
     const splitKey = result.refusals.find((refusal) => refusal.splitKey);
@@ -373,7 +373,9 @@ function describeSpan(span: GitHubCliContentRefusal | GitHubCliRewrite): string 
     ? " (spans lines; no per-line location is reported for environment-dump or private-key-block;" +
       " any lines listed are other, single-line matches)"
     : "";
-  return `\`${span.field}\`${where} matched ${span.classes.join(", ")}${unlocated}${lines}`;
+  const bound =
+    "boundName" in span && span.boundName ? ` when read as the value of the variable ${span.boundName}` : "";
+  return `\`${span.field}\`${where} matched ${span.classes.join(", ")}${bound}${unlocated}${lines}`;
 }
 
 /**
