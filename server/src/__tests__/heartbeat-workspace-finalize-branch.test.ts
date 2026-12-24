@@ -662,7 +662,14 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     expect(JSON.stringify(adapterParams)).not.toContain("__paperclipWorkspaceRestoreFailed");
   }, 120_000);
 
-  it.each(["clears its session", "is cancelled"])("still warns when the run whose restore failed %s", async (exit) => {
+  it.each([
+    { exit: "clears its session", flagWriteFails: false },
+    { exit: "is cancelled", flagWriteFails: false },
+    { exit: "succeeds", flagWriteFails: true },
+    { exit: "clears its session", flagWriteFails: true },
+    { exit: "throws", flagWriteFails: true },
+    { exit: "is cancelled", flagWriteFails: true },
+  ])("still warns when the run whose restore failed $exit (flag write fails: $flagWriteFails)", async ({ exit, flagWriteFails }) => {
     const repoRoot = await createGitRepo();
     tempRoots.push(repoRoot);
     const { agentId, issueId } = await seedRunTarget(db, repoRoot);
@@ -678,7 +685,16 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
           if (exit === "is cancelled") {
             await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, input.runId));
           }
+          const insert = db.insert.bind(db);
+          const spy = flagWriteFails
+            ? vi.spyOn(db, "insert").mockImplementation((table) => {
+              if (table !== agentTaskSessions) return insert(table);
+              spy!.mockRestore();
+              throw new Error("database unavailable");
+            })
+            : null;
           await input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+          if (exit === "throws") throw new Error("adapter crashed");
         }
         return {
           exitCode: 0,
@@ -686,6 +702,7 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
           timedOut: false,
           errorMessage: null,
           clearSession: step === "restore-fails" && exit === "clears its session",
+          sessionId: exit === "succeeds" ? "session-1" : null,
           resultJson: { subtype: "success" },
           provider: "test",
           model: "test-model",
@@ -695,10 +712,65 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
       const run = await wakeIssue(heartbeat, agentId, issueId);
       await waitForRunToFinish(heartbeat, run!.id, 30_000);
       await waitForHeartbeatIdle(db);
+      await heartbeat.drainInFlightExecutions(15_000);
+      if (step === "restore-fails") {
+        const [taskSession] = await db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, agentId));
+        // Without the fingerprint the next run reports a configuration reset that never happened.
+        expect(taskSession?.sessionParamsJson).toHaveProperty("__paperclipConfigFingerprint");
+      }
     }
 
     const warned = warnings.map((list) => list.some((warning) => warning.includes("could not copy its workspace")));
     expect(warned).toEqual([false, true]);
+  }, 120_000);
+
+  it("leaves a session alone that another run writes while this one is clearing its own", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { companyId, agentId, issueId } = await seedRunTarget(db, repoRoot);
+    const heartbeat = createHeartbeat();
+    const remove = db.delete.bind(db);
+
+    adapterExecute.mockImplementationOnce(async () => {
+      await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+      const spy = vi.spyOn(db, "delete").mockImplementation((table) => {
+        if (table !== agentTaskSessions) return remove(table);
+        spy.mockRestore();
+        return {
+          where: (condition: Parameters<ReturnType<typeof remove>["where"]>[0]) => ({
+            returning: async () => {
+              const rows = await remove(agentTaskSessions).where(condition).returning();
+              await db.insert(agentTaskSessions).values({
+                companyId,
+                agentId,
+                adapterType: "codex_local",
+                taskKey: issueId,
+                sessionDisplayId: "newer-session",
+              });
+              return rows;
+            },
+          }),
+        } as never;
+      });
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        errorMessage: null,
+        clearSession: true,
+        resultJson: { subtype: "success" },
+        provider: "test",
+        model: "test-model",
+      };
+    });
+
+    const run = await wakeIssue(heartbeat, agentId, issueId);
+    await waitForRunToFinish(heartbeat, run!.id, 30_000);
+    await waitForHeartbeatIdle(db);
+    await heartbeat.drainInFlightExecutions(15_000);
+
+    const rows = await db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, agentId));
+    expect(rows.map((row) => row.sessionDisplayId)).toEqual(["newer-session"]);
   }, 120_000);
 
   it.each([
