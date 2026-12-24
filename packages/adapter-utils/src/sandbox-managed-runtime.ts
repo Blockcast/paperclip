@@ -9,6 +9,7 @@ import {
   createImportedGitRef,
   createRemoteGitExportRef,
   deleteLocalGitRef,
+  keepUnintegratedRunCommits,
   fetchGitBundleIntoLocalRef,
   GIT_ARCHIVE_EXCLUDES,
   integrateImportedGitHead,
@@ -521,6 +522,7 @@ export async function prepareSandboxManagedRuntime(input: {
   );
   const baselineSnapshot = await captureDirectorySnapshot(input.workspaceLocalDir, {
     exclude: restoreExclude,
+    allowUnreadable: true,
   });
 
   await withTempDir("paperclip-sandbox-sync-", async (tempDir) => {
@@ -820,7 +822,12 @@ export async function prepareSandboxManagedRuntime(input: {
           );
           if (failure) throw failure;
         } catch (error) {
-          throw withHistoryError(error, historyError);
+          throw await keepUnintegratedRunCommits({
+            localDir: input.workspaceLocalDir,
+            importedHead,
+            baseCommit: gitSnapshot?.headCommit,
+            error: withHistoryError(error, historyError),
+          });
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           if (importedRef) {

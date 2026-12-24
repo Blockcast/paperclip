@@ -438,6 +438,67 @@ describe("sandbox managed runtime", () => {
     expect(missingStatusReads).toHaveLength(1);
   });
 
+  it("keeps the run's commits when the restore fails before integrating them", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-kept-commits-"));
+    cleanupDirs.push(rootDir);
+    const localWorkspaceDir = path.join(rootDir, "local");
+    const remoteWorkspaceDir = path.join(rootDir, "remote-workspace");
+    await mkdir(localWorkspaceDir, { recursive: true });
+    await git(localWorkspaceDir, ["init"]);
+    await git(localWorkspaceDir, ["config", "user.name", "Paperclip Test"]);
+    await git(localWorkspaceDir, ["config", "user.email", "test@paperclip.dev"]);
+    await writeFile(path.join(localWorkspaceDir, "kept.txt"), "base\n", "utf8");
+    await git(localWorkspaceDir, ["add", "kept.txt"]);
+    await git(localWorkspaceDir, ["commit", "-m", "base"]);
+    const baseHead = await git(localWorkspaceDir, ["rev-parse", "HEAD"]);
+
+    const client: SandboxManagedRuntimeClient = {
+      makeDir: async (remotePath) => {
+        await mkdir(remotePath, { recursive: true });
+      },
+      writeFile: async (remotePath, bytes) => {
+        await mkdir(path.dirname(remotePath), { recursive: true });
+        await writeFile(remotePath, Buffer.from(bytes));
+      },
+      readFile: async (remotePath) => {
+        // Fails after the history was imported and before anything is merged.
+        if (remotePath.endsWith("workspace-download.tar")) throw new Error("download failed");
+        return await readFile(remotePath);
+      },
+      listFiles: async () => [],
+      remove: async (remotePath) => {
+        await rm(remotePath, { recursive: true, force: true });
+      },
+      run: async (command) => {
+        await execFile("sh", ["-c", command], { maxBuffer: 32 * 1024 * 1024 });
+      },
+    };
+    const prepared = await prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: remoteWorkspaceDir,
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client,
+      workspaceLocalDir: localWorkspaceDir,
+    });
+    await git(remoteWorkspaceDir, ["config", "user.name", "Paperclip Test"]);
+    await git(remoteWorkspaceDir, ["config", "user.email", "test@paperclip.dev"]);
+    await writeFile(path.join(remoteWorkspaceDir, "kept.txt"), "from run\n", "utf8");
+    await git(remoteWorkspaceDir, ["commit", "-am", "run commit"]);
+    const runHead = await git(remoteWorkspaceDir, ["rev-parse", "HEAD"]);
+    const keptRef = `refs/paperclip/git-sync/conflict/${runHead}`;
+
+    await expect(prepared.restoreWorkspace()).rejects.toThrow(`The run's commits are kept at ${keptRef}.`);
+
+    expect(await git(localWorkspaceDir, ["rev-parse", keptRef])).toBe(runHead);
+    expect(await git(localWorkspaceDir, ["rev-parse", "HEAD"])).toBe(baseHead);
+  });
+
   it("does not fail clean restore checks when local working tree changes survive", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-preserved-local-"));
     cleanupDirs.push(rootDir);

@@ -340,6 +340,23 @@ async function keepRunCommits(localDir: string, importedHead: string, reason: st
   return new Error(kept ? `${reason}\nThe run's commits are kept at ${keptRef}.` : reason, { cause });
 }
 
+// The restore deletes its imported ref, so run commits that HEAD does not contain need another one.
+export async function keepUnintegratedRunCommits(input: {
+  localDir: string;
+  importedHead: string | null;
+  baseCommit: string | undefined;
+  error: unknown;
+}): Promise<unknown> {
+  const { localDir, importedHead, baseCommit, error } = input;
+  if (!importedHead || importedHead === baseCommit) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  // A failed merge has already kept them and said so.
+  if (message.includes(`refs/paperclip/git-sync/conflict/${importedHead}`)) return error;
+  const integrated = await runLocalGit(localDir, ["merge-base", "--is-ancestor", importedHead, "HEAD"])
+    .then(() => true, () => false);
+  return integrated ? error : await keepRunCommits(localDir, importedHead, message, error);
+}
+
 // Inside the git directory, so it is never synced to a run and outlives a removed worktree.
 export async function overwrittenHostFilesDir(localDir: string): Promise<string> {
   const { stdout } = await runLocalGit(localDir, ["rev-parse", "--git-common-dir"]);
