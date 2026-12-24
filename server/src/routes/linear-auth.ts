@@ -540,7 +540,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               (await readLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
             if (existingTunnel) {
               // Tunnel already running — best-effort webhook registration with the new token
-              void registerWebhookWithToken(existingTunnel, tokenData.access_token, teamId, webhookSecret);
+              void registerWebhookWithToken(existingTunnel, tokenData.access_token, teamId || configuredTeamId || "", webhookSecret);
             } else if (teamId) {
               // Start tunnel + webhook
               const port = process.env.PAPERCLIP_LISTEN_PORT || process.env.PORT || "3100";

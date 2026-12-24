@@ -42,6 +42,22 @@ describe("privateHostnameGuard", () => {
     expect(res.status).toBe(200);
   });
 
+  it("does not allow the IPv6 wildcard bind host as a Host header", async () => {
+    const app = createApp({ enabled: true, bindHost: "::" });
+    const res = await request(app).get("/api/health").set("Host", "[::]:3100");
+    expect(res.status).toBe(403);
+  });
+
+  it.each([
+    ["an unbracketed allow entry", { allowedHostnames: ["FD00:0:0::1"] }],
+    ["a bracketed allow entry", { allowedHostnames: ["[fd00::1]"] }],
+    ["an IPv6 bind host", { bindHost: "fd00::1" }],
+  ])("allows an IPv6 host matching %s", async (_name, opts) => {
+    const app = createApp({ enabled: true, ...opts });
+    const res = await request(app).get("/api/health").set("Host", "[fd00::1]:3100");
+    expect(res.status).toBe(200);
+  });
+
   it("allows explicitly configured hostnames", async () => {
     const app = createApp({ enabled: true, allowedHostnames: ["dotta-macbook-pro"] });
     const res = await request(app).get("/api/health").set("Host", "dotta-macbook-pro:3100");

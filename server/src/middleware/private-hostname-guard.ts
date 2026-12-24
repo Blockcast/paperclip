@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import type { Request, RequestHandler } from "express";
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -18,10 +19,16 @@ function extractHostname(req: Request): string | null {
   }
 }
 
+// Host headers are matched as URL.hostname, which brackets and compresses IPv6.
+function canonicalHostname(value: string): string {
+  const bare = value.replace(/^\[(.*)\]$/, "$1");
+  return isIPv6(bare) && !bare.includes("%") ? new URL(`http://[${bare}]`).hostname : value;
+}
+
 function normalizeAllowedHostnames(values: string[]): string[] {
   const unique = new Set<string>();
   for (const value of values) {
-    const trimmed = value.trim().toLowerCase();
+    const trimmed = canonicalHostname(value.trim().toLowerCase());
     if (!trimmed) continue;
     unique.add(trimmed);
   }
@@ -30,15 +37,15 @@ function normalizeAllowedHostnames(values: string[]): string[] {
 
 export function resolvePrivateHostnameAllowSet(opts: { allowedHostnames: string[]; bindHost: string }): Set<string> {
   const configuredAllow = normalizeAllowedHostnames(opts.allowedHostnames);
-  const bindHost = opts.bindHost.trim().toLowerCase();
+  const bindHost = canonicalHostname(opts.bindHost.trim().toLowerCase());
   const allowSet = new Set<string>(configuredAllow);
 
-  if (bindHost && bindHost !== "0.0.0.0") {
+  if (bindHost && bindHost !== "0.0.0.0" && bindHost !== "[::]") {
     allowSet.add(bindHost);
   }
   allowSet.add("localhost");
   allowSet.add("127.0.0.1");
-  allowSet.add("::1");
+  allowSet.add("[::1]");
   return allowSet;
 }
 

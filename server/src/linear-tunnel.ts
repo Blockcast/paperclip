@@ -15,7 +15,8 @@ import { logger } from "./middleware/logger.js";
 
 let tunnelProcess: ChildProcess | null = null;
 let tunnelUrl: string | null = null;
-let linearWebhookId: string | null = null;
+// Every hook registered by this process: a team switch adds one, and shutdown removes them all.
+const linearWebhookIds = new Set<string>();
 let latestRegistration = 0;
 
 const LINEAR_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
@@ -96,8 +97,7 @@ export async function startLinearTunnel(opts: {
 
         void registerLinearWebhook(tunnelUrl, opts.linearToken, opts.teamId, opts.webhookSecret)
           .then((webhookId) => {
-            // A failed or superseded registration must not erase the ID a reconnect set.
-            if (webhookId) linearWebhookId = webhookId;
+            if (webhookId) linearWebhookIds.add(webhookId);
             if (webhookId) {
               logger.info({ webhookId, url: `${tunnelUrl}/api/auth/linear/webhook` }, "[linear-tunnel] Linear webhook registered");
             } else {
@@ -133,6 +133,32 @@ export async function startLinearTunnel(opts: {
   });
 }
 
+interface ListedWebhook {
+  id: string;
+  label: string;
+  url: string | null;
+  allPublicTeams: boolean;
+  team: { id: string } | null;
+}
+
+// An allPublicTeams webhook sends nothing for a private or restricted team.
+async function allPublicCovers(token: string, teamId: string, isCurrent: () => boolean): Promise<boolean> {
+  if (!teamId) return true;
+  const res = await fetchLinearWithRetry(isCurrent, {
+    method: "POST",
+    headers: { Authorization: token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: `query($teamId: String!) { team(id: $teamId) { visibility } }`, variables: { teamId } }),
+  });
+  const body = (await res.json().catch(() => null)) as {
+    data?: { team?: { visibility?: string } };
+    errors?: Array<{ message: string }>;
+  } | null;
+  const visibility = body?.data?.team?.visibility;
+  if (visibility) return visibility === "public";
+  if (body?.errors?.some((e) => /entity not found/i.test(e.message))) return true;
+  throw new Error(`Linear team visibility lookup failed with status ${res.status}`);
+}
+
 async function registerLinearWebhook(
   publicUrl: string,
   token: string,
@@ -149,27 +175,46 @@ async function registerLinearWebhook(
 
   // Find existing Paperclip webhook to update
   try {
-    const listRes = await fetchLinearWithRetry(isCurrent, {
-      method: "POST",
-      headers: { Authorization: token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: `query { webhooks { nodes { id label url enabled } } }`,
-      }),
-    });
+    let existing: ListedWebhook | undefined;
+    let after: string | null = null;
+    do {
+      const listRes: Response = await fetchLinearWithRetry(isCurrent, {
+        method: "POST",
+        headers: { Authorization: token, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: `query($after: String) {
+            webhooks(first: 100, after: $after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { id label url allPublicTeams team { id } }
+            }
+          }`,
+          variables: { after },
+        }),
+      });
 
-    // Create only once a list proves there is none to update: a second webhook delivers every event twice.
-    const listData = (await listRes.json().catch(() => null)) as {
-      data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string | null; enabled: boolean }> } };
-      errors?: Array<{ message: string }>;
-    } | null;
-    const nodes = listRes.ok ? listData?.data?.webhooks?.nodes : undefined;
-    if (!nodes) {
-      warnLinearRefusal("[linear-tunnel] webhook list failed", listRes.status, listData?.errors);
-      return null;
-    }
-    const existing = nodes.find(
-      (w) => w.label === label || w.url?.includes("/api/auth/linear/webhook"),
-    );
+      // Create only once a list proves there is none to update: a second webhook delivers every event twice.
+      const listData = (await listRes.json().catch(() => null)) as {
+        data?: {
+          webhooks?: {
+            pageInfo?: { hasNextPage: boolean; endCursor: string | null };
+            nodes?: ListedWebhook[];
+          };
+        };
+        errors?: Array<{ message: string }>;
+      } | null;
+      const nodes = listRes.ok ? listData?.data?.webhooks?.nodes : undefined;
+      if (!nodes) {
+        warnLinearRefusal("[linear-tunnel] webhook list failed", listRes.status, listData?.errors);
+        return null;
+      }
+      // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
+      const ours = nodes.filter((w) => w.label === label || w.url?.includes("/api/auth/linear/webhook"));
+      existing = ours.find((w) => w.team?.id === teamId);
+      const allPublic = existing ? undefined : ours.find((w) => w.allPublicTeams);
+      if (allPublic && (await allPublicCovers(token, teamId, isCurrent))) existing = allPublic;
+      const page = listData?.data?.webhooks?.pageInfo;
+      after = !existing && page?.hasNextPage ? page.endCursor : null;
+    } while (after);
 
     if (existing) {
       const updateRes = await fetchLinearWithRetry(isCurrent, {
@@ -242,24 +287,26 @@ async function registerLinearWebhook(
  * Stop the tunnel and delete the Linear webhook.
  */
 export async function stopLinearTunnel(linearToken?: string): Promise<void> {
-  // Delete the webhook (clean up)
-  if (linearWebhookId && linearToken) {
-    try {
-      await fetch("https://api.linear.app/graphql", {
-        method: "POST",
-        headers: { Authorization: linearToken, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: `mutation($id: String!) {
+  // Delete the webhooks (clean up)
+  if (linearToken) {
+    for (const id of linearWebhookIds) {
+      try {
+        await fetch("https://api.linear.app/graphql", {
+          method: "POST",
+          headers: { Authorization: linearToken, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: `mutation($id: String!) {
             webhookDelete(id: $id) { success }
           }`,
-          variables: { id: linearWebhookId },
-        }),
-      });
-      logger.info("[linear-tunnel] Linear webhook deleted");
-    } catch {
-      // Best effort
+            variables: { id },
+          }),
+        });
+        logger.info({ id }, "[linear-tunnel] Linear webhook deleted");
+      } catch {
+        // Best effort
+      }
     }
-    linearWebhookId = null;
+    linearWebhookIds.clear();
   }
 
   if (tunnelProcess) {
@@ -285,7 +332,7 @@ export async function registerWebhookWithToken(
 ): Promise<void> {
   const id = await registerLinearWebhook(publicUrl, token, teamId, webhookSecret);
   if (id) {
-    linearWebhookId = id;
+    linearWebhookIds.add(id);
     logger.info({ webhookId: id, url: `${publicUrl}/api/auth/linear/webhook` }, "[linear-tunnel] webhook registered after reconnect");
   }
 }
