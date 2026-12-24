@@ -341,15 +341,15 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     await expect(svc.evaluateActivityGate(routine, new Date())).resolves.toEqual({
       fire: true,
       windowStart: null,
-      windowEnd: expect.any(Date),
       matchedActivity: null,
+      evaluation: { at: expect.any(String), settling: 0 },
     });
   });
 
   it("excludes activity from heartbeat runs executing the routine's own issue", async () => {
     const { agentId, companyId, projectId, routine, svc } = await seedFixture();
     const windowStart = new Date(Date.now() - 60_000);
-    const now = new Date(Date.now() + 60_000); // past the settle lag
+    const now = new Date();
     await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
     const issueId = randomUUID();
     const runId = randomUUID();
@@ -390,7 +390,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("fires for another agent running a child of the routine issue", async () => {
     const { agentId, companyId, projectId, routine, svc } = await seedFixture();
     const windowStart = new Date(Date.now() - 60_000);
-    const now = new Date(Date.now() + 60_000); // past the settle lag
+    const now = new Date();
     await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
     const otherAgentId = randomUUID();
     await db.insert(agents).values({
@@ -454,7 +454,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("fires for a human comment and ignores pure-read activity", async () => {
     const { companyId, projectId, routine, svc } = await seedFixture();
     const windowStart = new Date(Date.now() - 60_000);
-    const now = new Date(Date.now() + 60_000); // past the settle lag
+    const now = new Date();
     await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
     const issueId = randomUUID();
     await db.insert(issues).values({ id: issueId, companyId, projectId, title: "Board task" });
@@ -514,7 +514,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     const otherProjectId = randomUUID();
     await db.insert(projects).values({ id: otherProjectId, companyId, name: "Other", status: "in_progress" });
     const windowStart = new Date(Date.now() - 60_000);
-    const now = new Date(Date.now() + 60_000); // past the settle lag
+    const now = new Date();
     await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
     const [otherIssue, ownIssue] = [randomUUID(), randomUUID()];
     await db.insert(issues).values([
@@ -4374,7 +4374,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       triggerPayload: {
         activityGate: {
           verdict: "quiet",
-          windowStart: new Date(firstTick.getTime() - 60_000).toISOString(),
+          windowStart: firstTick.toISOString(),
           matchedActivityId: null,
         },
       },
@@ -4396,7 +4396,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
 
     await expect(svc.evaluateActivityGate(gatedRoutine, resumedTick)).resolves.toMatchObject({
       fire: true,
-      windowStart: new Date(firstTick.getTime() - 60_000),
+      windowStart: firstTick,
     });
     expect(await svc.tickScheduledTriggers(resumedTick)).toEqual({ triggered: 1 });
   });
@@ -4465,7 +4465,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
 
     await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({
       fire: true,
-      windowStart: new Date(tick.getTime() - 60_000),
+      windowStart: tick,
       matchedActivity: { id: activity!.id },
     });
   });
@@ -4483,7 +4483,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
     expect(await svc.tickScheduledTriggers(tick)).toEqual({ triggered: 1 });
     // Stamped before the tick's `now`, visible only after its query.
-    const [activity] = await db.insert(activityLog).values({
+    await db.insert(activityLog).values({
       companyId,
       actorType: "user",
       actorId: "user-1",
@@ -4491,17 +4491,42 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       entityType: "company",
       entityId: companyId,
       createdAt: new Date(tick.getTime() - 1_000),
-    }).returning();
-
-    await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({
-      fire: true,
-      matchedActivity: { id: activity!.id },
     });
+
+    await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({ fire: true });
     await db.update(issues).set({ status: "done", completedAt: tick }).where(eq(issues.companyId, companyId));
     const nextTick = new Date(tick.getTime() + 5 * 60_000);
     await db.update(routineTriggers).set({ nextRunAt: nextTick }).where(eq(routineTriggers.id, trigger.id));
     expect(await svc.tickScheduledTriggers(nextTick)).toEqual({ triggered: 1 });
     await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({ fire: false });
+  });
+
+  it("counts activity from the minute before a tick on that tick, once", async () => {
+    const { companyId, routine, svc } = await seedFixture();
+    await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
+    const { trigger } = await svc.createTrigger(routine.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    const tick = new Date(Date.now() - 60 * 60_000);
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: new Date(tick.getTime() - 10 * 60_000) });
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: "user-1",
+      action: "issue.comment_added",
+      entityType: "company",
+      entityId: companyId,
+      createdAt: new Date(tick.getTime() - 1_000),
+    });
+    await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
+    expect(await svc.tickScheduledTriggers(tick)).toEqual({ triggered: 1 });
+    await db.update(issues).set({ status: "done", completedAt: tick }).where(eq(issues.companyId, companyId));
+
+    const nextTick = new Date(tick.getTime() + 30_000);
+    await db.update(routineTriggers).set({ nextRunAt: nextTick }).where(eq(routineTriggers.id, trigger.id));
+    expect(await svc.tickScheduledTriggers(nextTick)).toEqual({ triggered: 0 });
   });
 
   it("ignores an evaluation instant supplied in a webhook payload", async () => {
@@ -4514,7 +4539,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       status: "completed",
       triggeredAt: createdAt,
       createdAt,
-      triggerPayload: { __paperclipActivityGateEvaluatedAt: "2999-01-01T00:00:00.000Z" },
+      triggerPayload: { __paperclipActivityGateEvaluation: { at: "2999-01-01T00:00:00.000Z", settling: 0 } },
     });
 
     await expect(
