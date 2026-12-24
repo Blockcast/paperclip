@@ -3236,6 +3236,20 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     ).toBe(false);
   });
 
+  it.each([
+    "k8s_prompt_secret_create_failed",
+    "k8s_env_secret_create_failed",
+    "k8s_mcp_config_secret_create_failed",
+    "k8s_shared_docs_secret_create_failed",
+    "k8s_prompt_bundle_secret_create_failed",
+  ])("retries %s for issue-backed and pr_review runs only (BLO-66094)", (errorCode) => {
+    const admits = (contextSnapshot: Record<string, unknown>) =>
+      shouldScheduleAutomaticRunRetry({ errorCode, resultJson: {}, contextSnapshot });
+    expect(admits({ issueId: randomUUID(), wakeReason: "issue_assigned" })).toBe(true);
+    expect(admits({ reviewKind: "pr_review" })).toBe(true);
+    expect(admits({ wakeReason: "heartbeat_timer" })).toBe(false);
+  });
+
   // BLO-17938 guardrail pin: widening the guard-unreachable arm must not reach
   // the job_failed family, whose retry still requires proof nothing began.
   it("leaves the job_failed adapterInvocationStarted guardrail intact", () => {

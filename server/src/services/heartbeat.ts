@@ -2338,10 +2338,20 @@ export function shouldScheduleAutomaticRunRetry(
   // is the expected cause. Enrolled at the sibling's OTHER site too
   // (ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES); see the comment there for why
   // mirroring, rather than re-deriving a class, is the rule applied.
+  //
+  // BLO-66094: the five per-run Secret-create codes are also returned before the
+  // Job is created. Some causes are deterministic (size, quota, invalid data);
+  // those spend the bounded attempts without a model call. `k8s_job_create_failed`
+  // stays out: a timed-out create can still have landed a Job.
   if (
     run.errorCode === "k8s_concurrent_run_blocked" ||
     run.errorCode === "k8s_concurrency_guard_unreachable" ||
-    run.errorCode === "k8s_agent_workspace_pvc_failed"
+    run.errorCode === "k8s_agent_workspace_pvc_failed" ||
+    run.errorCode === "k8s_prompt_secret_create_failed" ||
+    run.errorCode === "k8s_env_secret_create_failed" ||
+    run.errorCode === "k8s_mcp_config_secret_create_failed" ||
+    run.errorCode === "k8s_shared_docs_secret_create_failed" ||
+    run.errorCode === "k8s_prompt_bundle_secret_create_failed"
   ) {
     return isIssueRun || isPrReviewRetryContext(contextSnapshot);
   }
