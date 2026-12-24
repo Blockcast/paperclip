@@ -2204,7 +2204,8 @@ export async function restoreWorkspaceFromSshExecution(input: {
           onProgress: input.onProgress,
         }).catch(async (error: unknown) => {
           // A remote that lost its repository may have lost files too, which would read as deletions.
-          await runSshCommand(input.spec, `test -e ${shellQuote(path.posix.join(remoteDir, ".git"))}`)
+          // `.git` can outlive the repository (emptied, no HEAD), so ask git to open it.
+          await runSshCommand(input.spec, `git --git-dir=${shellQuote(path.posix.join(remoteDir, ".git"))} rev-parse --git-dir`)
             .catch(() => { throw error; });
           // The remote may be gone after this, so bring the files back before reporting it.
           historyError = error;
