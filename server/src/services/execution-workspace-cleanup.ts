@@ -534,12 +534,14 @@ export function executionWorkspaceCleanupService(db: Db) {
           trigger: "collector",
           cleanupReason: candidateCleanupReason,
           timedOutRegistries,
-          isStillIdle: async () => {
+          claimForRemoval: async () => {
             worktreeClaimId = await claimWorktreeForCollector(db, {
               companyId: candidate.companyId,
               worktreePath: worktreePath ?? "",
             });
-            if (!worktreeClaimId) return false;
+            return worktreeClaimId !== null;
+          },
+          isStillIdle: async () => {
             const rows = await db
               .select({ id: executionWorkspaces.id })
               .from(executionWorkspaces)
