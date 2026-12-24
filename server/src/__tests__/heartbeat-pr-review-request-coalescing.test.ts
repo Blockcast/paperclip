@@ -248,3 +248,16 @@ describeEmbeddedPostgres("PR review request coalescing into a queued run", () =>
     expect(wakeups.find((wakeup) => wakeup.status === "coalesced")?.runId).toBe(existingRunId);
   });
 });
+
+describe("Linear comment wake during an in-flight run (BLO-65785)", () => {
+  it("queues a follow-up instead of merging into the running run", () => {
+    expect(
+      shouldQueueFollowupInsteadOfAbsorbingIntoRunningRun({
+        hasRunningSameScopeRun: true,
+        hasQueuedSameScopeRun: false,
+        contextSnapshot: { wakeReason: "linear_comment" },
+        wakeCommentId: null,
+      }),
+    ).toBe(true);
+  });
+});

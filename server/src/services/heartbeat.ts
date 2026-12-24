@@ -2822,6 +2822,8 @@ const RUNNING_ISSUE_WAKE_REASONS_REQUIRING_FOLLOWUP = new Set([
   "approval_rejected",
   "approval_revision_requested",
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+  // The Linear plugin's wake carries no comment id, and a running run has already read the thread.
+  "linear_comment",
 ]);
 const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
   "issue_assigned",

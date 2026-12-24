@@ -3353,6 +3353,56 @@ describe("paperclip-plugin-linear", () => {
     });
   });
 
+  describe("BLO-65785: a bridged Linear comment wakes the assignee", () => {
+    async function linkedIssue(assigneeAgentId?: string) {
+      const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Linked", assigneeAgentId });
+      syncModule.getLinkByLinear.mockResolvedValue({
+        paperclipIssueId: issue.id,
+        paperclipCompanyId: "comp-1",
+        linearIssueId: "lin-iss-1",
+        linearIdentifier: "LUC-100",
+        linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+        syncDirection: "bidirectional",
+      });
+      return issue;
+    }
+
+    function deliver(action: "create" | "update", id: string) {
+      return plugin.definition.onWebhook!({
+        endpointKey: "linear-events",
+        parsedBody: { type: "Comment", action, data: { id, body: "Hello", issue: { id: "lin-iss-1" } } },
+        headers: {},
+        rawBody: "",
+        requestId: `wake-${action}-${id}`,
+      });
+    }
+
+    it("wakes once for create, not for a redelivery or an edit", async () => {
+      const issue = await linkedIssue("agent-1");
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
+
+      await deliver("create", "c-1");
+      await deliver("create", "c-1");
+      await deliver("update", "c-1");
+      // An edit with no mirror falls through to `createComment` and must stay silent.
+      await deliver("update", "c-never-mirrored");
+
+      expect(wake.mock.calls).toEqual([
+        [issue.id, "comp-1", { reason: "linear_comment", contextSource: "linear.comment" }],
+      ]);
+      await expect(wake.mock.results[0]!.value).resolves.toMatchObject({ queued: true });
+    });
+
+    it("still records the sync when the host refuses the wake", async () => {
+      await linkedIssue();
+
+      await deliver("create", "c-2");
+
+      expect(harness.activity.some((a) => a.message === "issue.comment.synced_from_linear")).toBe(true);
+      expect(harness.logs.some((l) => l.message.includes("No wake for comment on LUC-100"))).toBe(true);
+    });
+  });
+
   // -----------------------------------------------------------------------
   // BLO-2973: Comment webhook idempotency (no double-post on retry)
   // -----------------------------------------------------------------------
