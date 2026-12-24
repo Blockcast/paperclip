@@ -387,6 +387,57 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     });
   });
 
+  it.each([
+    ["always", "routine_execution", true],
+    ["require_external_activity", "routine_execution", false],
+    ["require_external_activity", "plugin:test:operation", false],
+  ])("counts another routine's execution work only when it is not gated: %s %s (BLO-66246)", async (policy, originKind, fire) => {
+    const { agentId, companyId, projectId, routine, svc } = await seedFixture();
+    const other = await svc.create(
+      companyId,
+      { projectId, title: "other routine", assigneeAgentId: agentId },
+      {},
+    );
+    await db.update(routines).set({ activityGatePolicy: policy }).where(eq(routines.id, other.id));
+    const windowStart = new Date(Date.now() - 60_000);
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
+    const issueId = randomUUID();
+    const runId = randomUUID();
+    // Plugin-operation issues do not carry the routine id; only the fire links them.
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      projectId,
+      title: "Other routine execution",
+      originKind,
+      originId: originKind === "routine_execution" ? other.id : "template",
+    });
+    const fired = await insertDispatchedRun({ companyId, routineId: other.id, triggeredAt: windowStart });
+    await db.update(routineRuns).set({ linkedIssueId: issueId }).where(eq(routineRuns.id, fired.id));
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "completed",
+      contextSnapshot: { issueId },
+    });
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "agent",
+      actorId: agentId,
+      agentId,
+      runId,
+      action: "issue.comment_added",
+      entityType: "issue",
+      entityId: issueId,
+      createdAt: new Date(windowStart.getTime() + 1_000),
+    });
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGatePolicy: "require_external_activity" }, new Date()),
+    ).resolves.toMatchObject({ fire });
+  });
+
   it("fires for another agent running a child of the routine issue", async () => {
     const { agentId, companyId, projectId, routine, svc } = await seedFixture();
     const windowStart = new Date(Date.now() - 60_000);
@@ -4516,6 +4567,42 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       details: { routineId: other.id, reason: "routine_execution_fire_superseded" },
     });
     await expect(evaluate()).resolves.toMatchObject({ fire });
+  });
+
+  it("lets a rolled-back scheduled dispatch open another routine's gate (BLO-66246)", async () => {
+    const { companyId, agentId, projectId, routine, svc } = await seedFixture({
+      wakeup: async () => {
+        await db.execute(sql`
+          select pg_terminate_backend(pid)
+          from pg_stat_activity
+          where datname = current_database()
+            and pid <> pg_backend_pid()
+            and state = 'idle in transaction'
+        `);
+        return null;
+      },
+    });
+    const other = await svc.create(
+      companyId,
+      { projectId, title: "other routine", assigneeAgentId: agentId },
+      {},
+    );
+    const { trigger } = await svc.createTrigger(other.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: new Date(Date.now() - 60_000) });
+
+    const tick = new Date();
+    await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
+    await svc.tickScheduledTriggers(tick).catch(() => {});
+
+    const [run] = await db.select().from(routineRuns).where(eq(routineRuns.routineId, other.id));
+    expect(run?.status).toBe("failed");
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGatePolicy: "require_external_activity" }, new Date(Date.now() + 2_000)),
+    ).resolves.toMatchObject({ fire: true, matchedActivity: { action: "routine.run_triggered" } });
   });
 
   it("keeps activity logged after a tick's evaluation when that dispatch fails", async () => {
