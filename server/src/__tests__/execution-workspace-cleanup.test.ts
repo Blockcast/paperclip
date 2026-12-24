@@ -625,19 +625,40 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     expect(issue?.executionWorkspaceId).toBe(id);
   });
 
-  it("keeps a worktree that a run uses through another workspace row", async () => {
-    // A run that realizes a new row on the same branch reuses the same worktree,
-    // and the older row keeps its own stamp.
+  // A run that realizes a new row on the same branch reuses the same worktree,
+  // and the older row keeps its own stamp.
+  it.each([
+    ["has claimed the branch but not yet cleared that row's stamp", "claim"],
+    ["has written that row but holds no claim", "row"],
+  ] as const)("keeps a worktree when a run on another workspace row %s", async (_name, seenBy) => {
     const { repo } = createRepoWithRemote();
     const branchName = "wt-two-rows";
     const worktreePath = path.join(path.dirname(repo), branchName);
     await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: hourAgo(), lastUsedAt: hourAgo() });
-    const inUse = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: null, lastUsedAt: new Date() });
+    const cleanupEligibleAt = seenBy === "claim" ? new Date(Date.now() + 60 * 60 * 1000) : null;
+    const inUse = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt, lastUsedAt: new Date() });
     await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: inUse });
-    await (await seedRun(inUse, branchName)).claimBranch();
+    if (seenBy === "claim") await (await seedRun(inUse, branchName)).claimBranch();
 
     expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 0, skipped: 1, failed: 0 });
     expect(fs.existsSync(worktreePath)).toBe(true);
+  });
+
+  it("still collects a worktree whose other workspace rows are idle or archived", async () => {
+    const { repo } = createRepoWithRemote();
+    const branchName = "wt-idle-rows";
+    const worktreePath = path.join(path.dirname(repo), branchName);
+    const row = { worktreePath, branchName, lastUsedAt: hourAgo() };
+    const id = await insertWorkspace({ ...row, cleanupEligibleAt: hourAgo() });
+    await insertWorkspace({ ...row, cleanupEligibleAt: hourAgo() });
+    await insertWorkspace({ ...row, worktreePath: `${worktreePath}-other`, cleanupEligibleAt: null });
+    // A collected row has no stamp either, and never gets one again.
+    const archived = await insertWorkspace({ ...row, cleanupEligibleAt: null });
+    await db.update(executionWorkspaces).set({ status: "archived" }).where(eq(executionWorkspaces.id, archived));
+    await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: id });
+
+    expect(await cleanup.reconcileExecutionWorkspaceCleanup()).toMatchObject({ collected: 2, skipped: 0, failed: 0 });
+    expect(fs.existsSync(worktreePath)).toBe(false);
   });
 
   it("still collects a worktree whose branch claim was never released but has expired", async () => {

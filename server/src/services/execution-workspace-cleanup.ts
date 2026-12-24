@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Db } from "@paperclipai/db";
 import { branchRunClaims, companies, executionWorkspaces, issues, projectWorkspaces } from "@paperclipai/db";
 import { and, asc, eq, gt, isNull, lte, ne, notExists, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { logger } from "../middleware/logger.js";
 import {
   recordExecutionWorkspaceCollectorPass,
@@ -359,14 +360,20 @@ export function executionWorkspaceCleanupService(db: Db) {
     );
 
     /**
-     * Also no live branch claim: a run takes that claim before it touches the
-     * worktree, and clears the stamp only afterwards. Looked up by branch, not by
-     * row: two rows can share one worktree, and the ownership check accepts a lock
-     * on this row's branch whichever row the run is on. Bounded by the lease, because
-     * the claim of a cancelled run stays unreleased until another run wants it.
+     * Also no live branch claim: a run that takes up an existing row for an issue
+     * claims the branch before it touches the worktree, and clears the stamp only
+     * afterwards. Looked up by branch, not by row: two rows can share one worktree,
+     * and the ownership check accepts a lock on this row's branch whichever row the
+     * run is on. Bounded by the lease, because the claim of a cancelled run stays
+     * unreleased until another run wants it.
      *
-     * shortcut: a run that claims while `git worktree remove` is already running is
-     * not seen. Closing that needs a claim the collector can take (a schema change,
+     * Two kinds of run reuse a worktree without that early claim: a run that creates
+     * a new row claims only after the worktree is ready, and a run with no issue
+     * never claims. `usedByAnotherRow` sees both once their row is written.
+     *
+     * shortcut: two runs are not seen, one that has the worktree but not yet its new
+     * row, and one that arrives while `git worktree remove` is already running.
+     * Closing that needs a claim the collector can take (a schema change,
      * `branch_run_claims` requires a run): a row lock cannot span a removal, which
      * may take minutes against a 30s statement timeout.
      */
@@ -385,6 +392,23 @@ export function executionWorkspaceCleanupService(db: Db) {
           gt(branchRunClaims.expiresAt, new Date()),
         ))),
     );
+
+    /**
+     * Another row in use on the same worktree. In use means no stamp (this row has
+     * one): a run end and the backfill both set it, so two idle rows cannot keep each
+     * other forever. Asked only before the removal: once the worktree is gone, this
+     * row is done.
+     */
+    const otherRow = alias(executionWorkspaces, "other_row");
+    const usedByAnotherRow = (candidate: (typeof candidates)[number]) => db
+      .select({ id: otherRow.id })
+      .from(otherRow)
+      .where(and(
+        eq(otherRow.companyId, candidate.companyId),
+        eq(otherRow.providerRef, candidate.providerRef ?? candidate.cwd ?? ""),
+        ne(otherRow.status, "archived"),
+        isNull(otherRow.cleanupEligibleAt),
+      ));
 
     /**
      * Push the stamp out by one grace window rather than clearing it: a tree
@@ -521,7 +545,7 @@ export function executionWorkspaceCleanupService(db: Db) {
             const rows = await db
               .select({ id: executionWorkspaces.id })
               .from(executionWorkspaces)
-              .where(stillIdle(candidate));
+              .where(and(stillIdle(candidate), notExists(usedByAnotherRow(candidate))));
             return rows.length > 0;
           },
           workspace: {
