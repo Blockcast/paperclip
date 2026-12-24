@@ -739,12 +739,53 @@ describe("scrubGitHubCliInvocation", () => {
       expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
     });
 
-    // Assembled, as a literal trips the push guard. These words match the `sk-` vendor pattern.
-    const words = ["sk", "translation-strings-for-locale"].join("-");
+    it.each([
+      ["a label name", ["label", "create", token]],
+      ["a new repo name", ["repo", "rename", token]],
+      ["a release tag", ["release", "create", `v1-${token}`]],
+      ["a release asset", ["release", "upload", "v1", `dist/build_${token}.zip`]],
+      ["a release asset label", ["release", "create", "v1", `a.zip#notes ${token}`]],
+      ["a search query", ["search", "issues", token]],
+      ["a new tag on release edit", ["release", "edit", "v1", "--tag", token]],
+    ])("refuses %s carrying a token, without echoing it (BLO-65644)", (_label, argv) => {
+      const result = scrubGitHubCliInvocation(argv, makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(token);
+    });
+
+    it.each([
+      // Neither the directory of an asset nor the operands of a pass-through command are names.
+      ["release", "upload", "v1", `${token}/build.zip`],
+      ["repo", "clone", `o/${token}`],
+      // These publish nothing new: they read or delete what exists, or name what is being renamed.
+      ["pr", "checkout", `feature/${token}`],
+      ["pr", "view", `feature/${token}`],
+      ["label", "delete", token],
+      ["release", "delete-asset", "v1", token],
+      ["run", "list", "--branch", token],
+      ["release", "download", "--dir", token],
+      ["label", "edit", token, "--name", "new"],
+    ])("allows %s %s %s", (...argv) => {
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+    });
+
+    it("does not rewrite a field value made of words that start like a key (BLO-65644)", () => {
+      const argv = ["api", "repos/o/r/git/refs", "-f", `ref=refs/heads/${["sk", "add-retry-to-the-fetcher"].join("-")}`];
+      const result = scrubGitHubCliInvocation(argv, makeIo());
+
+      expect(result.argv).toEqual(argv);
+      expect(result.redacted).toBe(false);
+    });
+
+    // Assembled, as a literal trips the push guard. The digit makes these words match the shared
+    // `sk-` pattern, which the name check then discounts.
+    const words = ["sk", "translation-strings-for-locale-v2"].join("-");
 
     it.each([
       ["api", `repos/o/r/git/ref/heads/fix-${words}`],
       ["api", `repos/o/r/contents/docs/${words}.md`],
+      ["api", `repos/o/r/contents/docs/my_${words}.md`],
       ["gist", "rename", "abc", "old.md", `${words}.md`],
     ])("allows hyphenated words that start like a key: %s %s", (...argv) => {
       expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);

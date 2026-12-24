@@ -174,4 +174,20 @@ describe("Google Sheets MCP tools", () => {
     expect(responseText(response)).not.toContain("PRIVATE KEY");
     expect(responseText(response)).toContain("[REDACTED]");
   });
+
+  it("redacts a second key block that shares its dashes with the first (BLO-65644)", async () => {
+    // Assembled, so no key-shaped literal sits in the source.
+    const label = ["PRIVATE", "KEY-----"].join(" ");
+    const first = "A1".repeat(32);
+    const second = "Q2".repeat(32);
+    const client = makeClient();
+    vi.mocked(client.readValues).mockRejectedValueOnce(
+      new Error(`-----BEGIN ${label}\n${first}\n-----END ${label}BEGIN ${label}\n${second}\n-----END ${label}`),
+    );
+
+    const response = await getTool("read_values", client).execute({ spreadsheetId: "sheet-1", range: "Sheet1!A1:B2" });
+
+    expect(responseText(response)).not.toContain(first);
+    expect(responseText(response)).not.toContain(second);
+  });
 });

@@ -94,7 +94,11 @@ function redact(value: string, secretRedactions: string[]): string {
   for (const secret of secretRedactions) {
     if (secret.length >= 8) output = output.split(secret).join("[REDACTED]");
   }
-  return output.replace(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]");
+  // The lookbehind catches a BEGIN whose dashes the previous block's END already consumed.
+  return output.replace(
+    /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/g,
+    "[REDACTED_PRIVATE_KEY]",
+  );
 }
 
 function formatErrorResponse(error: unknown, secretRedactions: string[]): ToolResult {

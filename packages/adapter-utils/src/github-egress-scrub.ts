@@ -145,19 +145,32 @@ const JWT_CANDIDATE_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
+//
+// `sk-` also starts ordinary hyphenated words, so a tail of only lowercase letters and `-` passes.
+// shortcut: an `sk-` key made of only those passes, such as a hand-chosen one.
+const SK_KEY = String.raw`sk-(?![a-z-]+(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
+
+// After a `_`, these can also be an ordinary snake_case name (`set_psk_use_session_callback`),
+// so there the tail must look like a token: a digit, or 16 characters without a `_`.
+const snakeSafe = (prefix: string, tail: string) =>
+  `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
+
+// The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
 const VENDOR_KEY_RE = new RegExp(
-  [
-    String.raw`\bgh[pousr]_[A-Za-z0-9_]{20,}\b`, // GitHub PAT / OAuth / server / refresh
-    String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}\b`, // GitHub fine-grained PAT
-    String.raw`\bpsk_[A-Za-z0-9_-]{16,}\b`, // Paperclip service key
-    String.raw`\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}\b`, // OpenAI / Anthropic
-    String.raw`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`, // Slack
-    String.raw`\bglpat-[A-Za-z0-9_-]{16,}\b`, // GitLab
-    String.raw`\bAKIA[0-9A-Z]{16}\b`, // AWS access key id
-    String.raw`\bAIza[0-9A-Za-z_-]{30,}\b`, // Google API key
-    String.raw`\bdop_v1_[a-f0-9]{32,}\b`, // DigitalOcean
-    String.raw`\bnpm_[A-Za-z0-9]{30,}\b`, // npm
-  ].join("|"),
+  "(?<![A-Za-z0-9])(?:" +
+    [
+      snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
+      snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT
+      snakeSafe("psk_", "[A-Za-z0-9_-]{16,}"), // Paperclip service key
+      SK_KEY, // OpenAI / Anthropic
+      String.raw`xox[baprs]-[A-Za-z0-9-]{10,}`, // Slack
+      String.raw`glpat-[A-Za-z0-9_-]{16,}`, // GitLab
+      String.raw`AKIA[0-9A-Z]{16}`, // AWS access key id
+      String.raw`AIza[0-9A-Za-z_-]{30,}`, // Google API key
+      String.raw`dop_v1_[a-f0-9]{32,}`, // DigitalOcean
+      String.raw`npm_[A-Za-z0-9]{30,}`, // npm
+    ].join("|") +
+    ")(?![A-Za-z0-9])",
   "g",
 );
 
