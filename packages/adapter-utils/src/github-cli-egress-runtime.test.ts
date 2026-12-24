@@ -1277,8 +1277,10 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
-  it("passes a URL on its own line in a multi-line env value", () => {
-    const file = 'NOTES="see\nhttps://github.com/Blockcast/paperclip/pull/3983\n"';
+  it.each([
+    'NOTES="see\nhttps://github.com/Blockcast/paperclip/pull/3983\n"',
+    "A=1\nhttps://github.com/Blockcast/paperclip/pull/3983",
+  ])("passes a URL on its own line in an env file: %j", (file) => {
     const result = run((d) => ["variable", "set", "-f", body(d)], { file });
 
     expect(result.status).toBe(0);
@@ -1299,6 +1301,75 @@ describe("gh argv spellings (BLO-64621)", () => {
 
     expect(result.stderr).toContain("environment-dump");
     expect(result.seen).toBeNull();
+  });
+
+  // `gh` starts the next statement right after a closing quote, and ends a line at a lone CR.
+  it.each([
+    `A="x" API_TOKEN: ${opaque}`,
+    `A='x'export API_TOKEN : ${opaque}`,
+    `A="l1\nl2" API_TOKEN : ${opaque}`,
+    `A=1\rAPI_TOKEN : ${opaque}`,
+    `API_TOKEN\r: ${opaque}`,
+    `API_TOKEN :\r${opaque}`,
+    `CFG="db:\n  API_TOKEN : ${opaque}\n"`,
+    `A=\u3000"x\nZ="y" API_TOKEN: ${opaque}\nB="`,
+  ])("refuses a credential in a later dotenv statement: %j", (file) => {
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("high-entropy-assignment");
+    expect(result.stderr).not.toContain(opaque);
+    expect(result.seen).toBeNull();
+  });
+
+  it("reports the file's line number for a later dotenv statement", () => {
+    const file = `A="x" B="y"\nC="z" API_TOKEN: ${opaque}`;
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("\n    2: ");
+  });
+
+  it.each([" ", "", "\r"])("refuses a run of dotenv assignments separated by %j", (separator) => {
+    const file = [1, 2, 3, 4, 5].map((n) => `AA${n}="${n}"`).join(separator);
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("environment-dump");
+    expect(result.seen).toBeNull();
+  });
+
+  it.each(["#".repeat(40), "# ".repeat(40_000), " ".repeat(80_000), '"'.repeat(80_000), "\u2028".repeat(80_000)])(
+    "scans a hostile env file in linear time (case %#)",
+    (tail) => {
+      const started = Date.now();
+      run((d) => ["variable", "set", "-f", body(d)], { file: `A=1\n${tail}` });
+
+      expect(Date.now() - started).toBeLessThan(15_000);
+    },
+  );
+
+  // A variable is stored as sent, so a rewrite would save the marker.
+  it.each<[string, (directory: string) => string[], string?]>([
+    ["-f value", () => ["api", "repos/o/r/actions/variables", "-f", "name=X", "-f", `value=${syntheticCredential}`]],
+    ["agents", () => ["api", "orgs/o/agents/variables", "-f", `value=${syntheticCredential}`]],
+    ["update, --raw-field=", () => ["api", "-X", "PATCH", "orgs/o/actions/variables/X", `--raw-field=value=${syntheticCredential}`]],
+    ["full URL, @file", (d) => ["api", "https://api.github.com/repos/o/r/actions/variables", "-F", `value=@${body(d)}`], syntheticCredential],
+    [
+      "environment, --input",
+      (d) => ["api", "/repos/o/r/environments/prod/variables", "--input", body(d)],
+      JSON.stringify({ name: "X", value: syntheticCredential }),
+    ],
+  ])("refuses a credential in a variable written through gh api: %s", (_name, args, file) => {
+    const result = run(args, { file });
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it("passes a clean variable written through gh api", () => {
+    const result = run(() => ["api", "repos/o/r/actions/variables", "-f", "name=X", "-f", "value=two"]);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("value=two");
   });
 
   // `gh` takes each of these `--help`s as a value or a name, so it still reads stdin.
