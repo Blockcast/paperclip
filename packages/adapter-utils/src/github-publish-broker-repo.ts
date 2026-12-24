@@ -31,6 +31,8 @@ const GIT = "/usr/bin/git";
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 // shortcut: a checkout with more loose ref entries than this is refused; raise it if a real one is.
 const MAX_REF_ENTRIES = 100_000;
+// The broker's own directory also holds what the push added, so its walk gets more room.
+const MAX_OWN_REF_ENTRIES = 10 * MAX_REF_ENTRIES;
 // Git reads an id or a branch name from a loose ref; the rest of a longer file is never needed.
 const MAX_LOOSE_REF_BYTES = 4096;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -57,9 +59,10 @@ function readContained(file: string, root: string, maxBytes = MAX_FILE_BYTES): s
     // Asked of the open file, not the path, so swapping a link after this changes nothing.
     const opened = readlinkSync(`/proc/self/fd/${fd}`);
     const stat = fstatSync(fd);
-    if (!isUnderRoot(opened, root) || !stat.isFile() || stat.size > maxBytes) {
+    if (!isUnderRoot(opened, root) || !stat.isFile()) {
       throw refuseCheckout("one of its git files is not an ordinary file inside the shared workspace");
     }
+    if (stat.size > maxBytes) throw refuseCheckout("one of its git files is too large");
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
@@ -121,8 +124,8 @@ function readRefs(dir: string, root: string, maxEntries = MAX_REF_ENTRIES): Map<
     // Counted before any is walked, so the listings the parent calls hold stay under the cap too.
     if ((entries += listed.length) > maxEntries) throw refuseCheckout("it has too many refs to read");
     for (const entry of listed) {
-      // A file name may hold a newline, which would add lines to the broker's packed-refs.
-      if (/\s/.test(entry.name)) continue;
+      // git ignores dot and `.lock` names here. Whitespace: a newline would add lines to the broker's packed-refs.
+      if (entry.name.startsWith(".") || entry.name.endsWith(".lock") || /\s/.test(entry.name)) continue;
       const child = `${name}/${entry.name}`;
       // git follows a linked directory too. A loop of links ends at ELOOP and refuses.
       if (entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(path.join(dir, child)))) walk(child);
@@ -353,8 +356,7 @@ export function createBrokerGitDir(options: {
       gitDir,
       cleanup,
       changes() {
-        // Uncapped: this is the broker's own directory, and the push is already done.
-        const after = readRefs(gitDir, gitDir, Infinity);
+        const after = readRefs(gitDir, gitDir, MAX_OWN_REF_ENTRIES);
         const names = new Set([...refs.keys(), ...after.keys()]);
         const changedRefs = [...names]
           .filter((name) => name.startsWith("refs/remotes/") && refs.get(name) !== after.get(name))
