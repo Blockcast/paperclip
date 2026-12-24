@@ -173,15 +173,18 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     status: string;
     completedAt: Date | null;
     triggeredAt?: Date;
+    createdAt?: Date;
     linkedIssueId?: string | null;
   }) {
+    const triggeredAt = opts.triggeredAt ?? opts.completedAt ?? NOW;
     await db.insert(routineRuns).values({
       id: randomUUID(),
       companyId: opts.companyId,
       routineId: opts.routineId,
       source: "schedule",
       status: opts.status,
-      triggeredAt: opts.triggeredAt ?? opts.completedAt ?? NOW,
+      triggeredAt,
+      createdAt: opts.createdAt ?? triggeredAt,
       completedAt: opts.completedAt,
       linkedIssueId: opts.linkedIssueId ?? null,
     });
@@ -263,6 +266,36 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     const interval = Number(await gaugeValue(ROUTINE_FIRE_INTERVAL_METRIC, routineId));
     expect(done).toBeLessThanOrEqual(2 * interval);          // the old rule: green
     expect(Math.max(done, firing)).toBeGreaterThan(2 * interval); // the new rule: firing
+  });
+
+  it("ages a resumed routine from when its overdue slot was dispatched, not from the slot (BLO-48715)", async () => {
+    // Paused for 17 days, resumed 3h ago: the scheduler dispatches the one
+    // overdue slot and stamps `triggeredAt` with the pre-pause cron time.
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    const issueId = await insertExecutionIssue(companyId);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      triggeredAt: new Date(NOW.getTime() - 17 * 24 * HOUR_S * 1000),
+      createdAt: new Date(NOW.getTime() - 3 * HOUR_S * 1000),
+      completedAt: new Date(NOW.getTime() - 2 * HOUR_S * 1000),
+      linkedIssueId: issueId,
+    });
+    // A manual run made during the pause sorts above that slot by `triggeredAt`.
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      triggeredAt: new Date(NOW.getTime() - 16 * 24 * HOUR_S * 1000),
+      completedAt: new Date(NOW.getTime() - 16 * 24 * HOUR_S * 1000),
+      linkedIssueId: await insertExecutionIssue(companyId),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(3 * HOUR_S));
   });
 
   it("does NOT count a `skipped` fire as a firing, even though it carries a linked issue", async () => {

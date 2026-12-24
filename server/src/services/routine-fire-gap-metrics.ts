@@ -25,9 +25,14 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
  *
  * PEN-4647 adds a SECOND correlated probe for the age of the most recent
  * FIRING, which is a different question with a different answer whenever a
- * wedged execution row is eating fires. `triggered_at`, not `completed_at`:
- * that is the instant the fire began, and nothing a late completion does can
- * move it.
+ * wedged execution row is eating fires. Not `completed_at`, which a late
+ * completion moves. It reads `created_at` (when the run was dispatched), not
+ * `triggered_at`: a scheduled run's `triggered_at` is its cron slot, so the
+ * first fire after a resume carries the pre-pause slot and read as a gap the
+ * length of the pause (BLO-48715). The max is over the 10 newest rows by
+ * `triggered_at`, so migration 0266's index still serves the probe and a
+ * manual run made during the pause, which sorts above that stale slot, does
+ * not hide it.
  *
  * ⚠ Its predicate is the load-bearing part, and the obvious shorter version is
  * WRONG. `skip_if_active` and `coalesce_if_active` both finalize their run with
@@ -47,10 +52,10 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
  * of 0254 -- which cannot serve this probe, since it holds only
  * `status = 'completed'` rows.
  *
- * A correlated `max()` per routine, not a `group by` over the whole table:
+ * A correlated probe per routine, not a `group by` over the whole table:
  * with the partial index `routine_runs_routine_completed_idx` (migration 0254,
  * its own PR so this branch's migration journal cannot collide with master's)
- * each probe is a one-row backward index scan, so a refresh costs
+ * each probe is a bounded backward index scan, so a refresh costs
  * O(scheduled routines) rather than a scan of every completed fire ever
  * recorded -- a set that only grows, four times a minute on every replica
  * (Ally on #2352). That migration's test EXPLAINs this probe by hand. The
@@ -71,11 +76,15 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
         where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
       )`,
       lastDispatchedAt: sql<Date | string | null>`(
-        select max(${routineRuns.triggeredAt}) from ${routineRuns}
-        where ${routineRuns.routineId} = ${routines.id}
-          and ${routineRuns.linkedIssueId} is not null
-          and ${routineRuns.status} <> 'skipped'
-          and ${routineRuns.status} <> 'coalesced'
+        select max(newest.created_at) from (
+          select ${routineRuns.createdAt} from ${routineRuns}
+          where ${routineRuns.routineId} = ${routines.id}
+            and ${routineRuns.linkedIssueId} is not null
+            and ${routineRuns.status} <> 'skipped'
+            and ${routineRuns.status} <> 'coalesced'
+          order by ${routineRuns.triggeredAt} desc
+          limit 10
+        ) newest
       )`,
     })
     .from(routines)

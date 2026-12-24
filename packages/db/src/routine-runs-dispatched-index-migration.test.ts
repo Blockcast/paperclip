@@ -6,10 +6,12 @@
  * same property for 0254's `max(completed_at)` probe. Both probes run for
  * every active scheduled routine, on every collector tick, on every replica:
  *
- *   select max(triggered_at) from routine_runs
- *    where routine_id = <id>
- *      and linked_issue_id is not null
- *      and status <> 'skipped' and status <> 'coalesced'
+ *   select max(created_at) from (
+ *     select created_at from routine_runs
+ *      where routine_id = <id>
+ *        and linked_issue_id is not null
+ *        and status <> 'skipped' and status <> 'coalesced'
+ *      order by triggered_at desc limit 10) newest
  *
  * 0254's index cannot serve this one -- it holds only `status = 'completed'`
  * rows, a strict subset -- so without 0266 this probe reads every run the
@@ -45,13 +47,17 @@ const cleanups: Array<() => Promise<void>> = [];
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
-/** The probe, verbatim apart from the routine id. */
+/** The probe, apart from the routine id and aggregating `triggered_at` so the answer identifies the rows read. */
 const PROBE = `
-  SELECT max(triggered_at) FROM routine_runs
-   WHERE routine_id = '${ROUTINE_ID}'
-     AND linked_issue_id IS NOT NULL
-     AND status <> 'skipped'
-     AND status <> 'coalesced'
+  SELECT max(triggered_at) FROM (
+    SELECT triggered_at, created_at FROM routine_runs
+     WHERE routine_id = '${ROUTINE_ID}'
+       AND linked_issue_id IS NOT NULL
+       AND status <> 'skipped'
+       AND status <> 'coalesced'
+     ORDER BY triggered_at DESC
+     LIMIT 10
+  ) newest
 `;
 
 afterEach(async () => {
@@ -76,7 +82,7 @@ describeEmbeddedPostgres("routine_runs dispatched partial index (migration 0266)
     expect(indexes[0]?.indexdef).toContain("<> 'coalesced'::text");
   }, 120_000);
 
-  it("answers the gauge's per-routine max(triggered_at) probe from the index, not a table scan", async () => {
+  it("answers the gauge's per-routine newest-dispatch probe from the index, not a table scan", async () => {
     const database = await startEmbeddedPostgresTestDatabase("paperclip-routine-runs-dispatched-plan-");
     cleanups.push(database.cleanup);
     const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
