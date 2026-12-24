@@ -316,7 +316,7 @@ describe("paperclip-plugin-linear", () => {
       })).toBe("app");
     });
 
-    async function connectWithTeamId(teamId: string) {
+    async function connectWithTeamId(teamId: string, storedTeamId = "team-old") {
       const { getTeams } = await import("../src/linear.js");
       vi.mocked(getTeams).mockResolvedValueOnce([
         { id: "team-1", key: "LUC", name: "Lucitra" },
@@ -324,7 +324,7 @@ describe("paperclip-plugin-linear", () => {
       ]);
       harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456", teamId });
       // A binding left by an earlier connect.
-      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, "team-old");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, storedTeamId);
       const redirectUri = "http://localhost:3000/callback";
       const start = await harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, {
         companyId: "comp-1",
@@ -344,6 +344,12 @@ describe("paperclip-plugin-linear", () => {
       expect(result.warning).toBeUndefined();
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBe("team-2");
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey })).toBe("OPS");
+    });
+
+    it("keeps the stored team on reconnect when none is configured", async () => {
+      const result = await connectWithTeamId("", "team-2");
+
+      expect(result.teamId).toBe("team-2");
     });
 
     it("binds no team when the configured one is not listed", async () => {

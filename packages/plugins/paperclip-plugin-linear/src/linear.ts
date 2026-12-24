@@ -129,6 +129,7 @@ export async function registerWebhook(
     label?: string;
     secret?: string;
     resourceTypes?: string[];
+    warn?: (message: string) => void;
   },
 ): Promise<{ id: string; enabled: boolean }> {
   const label = params.label ?? "Paperclip Sync (auto)";
@@ -153,11 +154,12 @@ export async function registerWebhook(
   `);
 
   // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
-  const match = existing.webhooks.nodes.find(
-    (w) =>
-      (w.allPublicTeams || w.team?.id === params.teamId) &&
-      (w.label === label || w.url.includes("/api/plugins/")),
-  );
+  const covering = existing.webhooks.nodes.filter((w) => w.allPublicTeams || w.team?.id === params.teamId);
+  // Exact URL first: server/src/linear-tunnel.ts shares the label.
+  const match =
+    covering.find((w) => w.url === params.url) ??
+    covering.find((w) => w.label === label || w.url.includes("/api/plugins/"));
+  let webhook: { id: string; enabled: boolean };
 
   if (match) {
     // Update existing
@@ -176,33 +178,37 @@ export async function registerWebhook(
         }
       }
     `, { id: match.id, input });
-    return updated.webhookUpdate.webhook;
+    webhook = updated.webhookUpdate.webhook;
+  } else {
+    const created = await gql<{
+      webhookCreate: { webhook: { id: string; enabled: boolean } };
+    }>(fetch, token, `
+      mutation CreateWebhook($input: WebhookCreateInput!) {
+        webhookCreate(input: $input) {
+          webhook { id enabled }
+        }
+      }
+    `, {
+      input: {
+        url: params.url,
+        label,
+        teamId: params.teamId,
+        resourceTypes,
+        enabled: true,
+        ...(params.secret?.trim() ? { secret: params.secret.trim() } : {}),
+      },
+    });
+    webhook = created.webhookCreate.webhook;
   }
 
-  // Create new
-  const created = await gql<{
-    webhookCreate: { webhook: { id: string; enabled: boolean } };
-  }>(fetch, token, `
-    mutation CreateWebhook($input: WebhookCreateInput!) {
-      webhookCreate(input: $input) {
-        webhook { id enabled }
-      }
-    }
-  `, {
-    input: {
-      url: params.url,
-      label,
-      teamId: params.teamId,
-      resourceTypes,
-      enabled: true,
-      ...(params.secret?.trim() ? { secret: params.secret.trim() } : {}),
-    },
-  });
-  // Old team's copy goes only after the create succeeds. Exact URL only: server/src/linear-tunnel.ts shares the label.
+  // Other copies of this URL go only once the kept one is in place; a failed delete is retried next time.
   for (const w of existing.webhooks.nodes) {
-    if (w.url === params.url) await deleteWebhook(fetch, token, w.id);
+    if (w.url !== params.url || w.id === webhook.id) continue;
+    await deleteWebhook(fetch, token, w.id).catch((err) =>
+      params.warn?.(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
+    );
   }
-  return created.webhookCreate.webhook;
+  return webhook;
 }
 
 /** Delete a webhook from Linear */
