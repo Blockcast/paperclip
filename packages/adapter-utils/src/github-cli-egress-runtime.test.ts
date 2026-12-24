@@ -1314,6 +1314,71 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toContain("A=1");
   });
 
+  it("shows no env-file excerpt, which another view could have flagged more of", () => {
+    const file = `A="${syntheticCredential}" API_TOKEN : ${opaque}`;
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("\n    1: (not shown)");
+    expect(result.stderr).not.toContain(opaque);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, number]>([
+    [`API_TOKEN=" ${opaque}"`, 1],
+    [`API_TOKEN="\n${opaque}"`, 2],
+    [`API_TOKEN='\n\n  ${opaque}'\nB=1`, 3],
+    [`API_TOKEN="\\n\\r${opaque}"`, 1],
+    [`B="x" API_TOKEN=\u3000${opaque}`, 1],
+    [`API_TOKEN="\\ ${opaque}"`, 1],
+    [`API_TOKEN="\\\n${opaque}"`, 2],
+  ])("refuses a dotenv value that opens with blank space: %j", (file, line) => {
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("high-entropy-assignment");
+    expect(result.stderr).toContain(`\n    ${line}: `);
+    expect(result.seen).toBeNull();
+  });
+
+  const variables = "repos/o/r/actions/variables";
+  it.each<[string, (directory: string) => string[], string?]>([
+    ["--body", () => ["variable", "set", "API_TOKEN", "--body", opaque]],
+    ["-b, leading newline", () => ["variable", "set", "API_TOKEN", "-b", `\n ${opaque}\nmore`]],
+    ["short name", () => ["variable", "set", "PW", `--body=${opaque}`]],
+    ["name= field", () => ["api", variables, "-f", "name=API_TOKEN", "-f", `value=${opaque}`]],
+    ["name in the path", () => ["api", "-X", "PATCH", `${variables}/API_TOKEN`, "-F", `value=${opaque}`]],
+    ["value=@file", (d) => ["api", variables, "-f", "name=API_TOKEN", "-F", `value=@${body(d)}`], `${opaque}\n`],
+    ["--input", (d) => ["api", variables, "--input", body(d)], JSON.stringify({ name: "API_TOKEN", value: opaque })],
+    ["--input with a BOM", (d) => ["api", variables, "--input", body(d)], `\uFEFF{"value":"${opaque}"}`],
+  ])("refuses a variable value only its name gives away: %s", (_name, args, file) => {
+    const result = run(args, { file });
+
+    expect(result.stderr).toContain("high-entropy-assignment");
+    expect(result.stderr).not.toContain(opaque);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, (directory: string) => string[], string?]>([
+    ["--body", () => ["variable", "set", "API_TOKEN", "--body", `${opaque} ${syntheticCredential}`]],
+    ["value field", () => ["api", variables, "-f", "name=API_TOKEN", "-f", `value=${opaque} ${syntheticCredential}`]],
+    ["--input", (d) => ["api", variables, "--input", body(d)], `{"value":"${opaque} ${syntheticCredential}"}`],
+  ])("shows no excerpt of a refused stored value: %s", (_name, args, file) => {
+    const result = run(args, { file });
+
+    expect(result.stderr).toContain("(not shown)");
+    expect(result.stderr).not.toContain(opaque);
+    expect(result.seen).toBeNull();
+  });
+
+  const digest = "9f86d081884c7d659a2feaa0c55ad015".repeat(2);
+  it.each<[string, string[]]>([
+    ["a digest under a digest name", ["variable", "set", "IMAGE_SHA256", "--body", digest]],
+    ["ordinary words", ["variable", "set", "GREETING", "--body", "hello there from the build"]],
+    ["a secret, encrypted before it leaves", ["secret", "set", "API_TOKEN", "--body", opaque]],
+    ["a value field outside the variable endpoints", ["api", "repos/o/r/properties", "-f", `value=${opaque}`]],
+  ])("passes %s", (_name, args) => {
+    expect(run(() => args).status).toBe(0);
+  });
+
   // Secret values are encrypted before they leave gh.
   it.each<[string, (directory: string) => string[]]>([
     ["-f", (d) => ["secret", "set", "-f", body(d)]],
