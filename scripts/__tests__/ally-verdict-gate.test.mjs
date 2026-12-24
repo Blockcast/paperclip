@@ -1315,6 +1315,23 @@ test("attestationLagFindings: a stranded head whose hold has been RELEASED is no
   assert.equal(live[0].lock, "FAILURE");
 });
 
+test("attestationLagFindings: only an empty read past check retention is expired", () => {
+  const finding = (ageSeconds, over = {}) => {
+    const submittedAt = new Date(LAG_NOW - ageSeconds * 1000).toISOString();
+    return findLag([{ head: lagHead.stranded, reviews: [allyReview(lagHead.stranded, submittedAt)], ...over }])[0];
+  };
+  const week = 7 * 24 * 3600;
+  assert.equal(finding(week - 1).expired, false);
+  assert.equal(finding(week).expired, true);
+  // Anything still readable is evidence, so the head keeps alarming.
+  assert.equal(finding(week, { runs: [attRun(1, "NEUTRAL", "2026-10-01T00:00:00Z")] }).expired, false);
+  assert.equal(finding(week, { locks: [{ databaseId: 1, conclusion: "FAILURE" }] }).expired, false);
+  // Expired heads are the oldest, but must not crowd live strands out of the report.
+  const aged = (number, ageSeconds) =>
+    ({ number, head: lagHead.stranded, reviews: [allyReview(lagHead.stranded, new Date(LAG_NOW - ageSeconds * 1000).toISOString())] });
+  assert.deepEqual(findLag([aged(1, week), aged(2, 7200)]).map((f) => f.number), [2, 1]);
+});
+
 // Ally review of d39c46d0, Suggestion 2: pr.yml exempts a self-authored PR from
 // the hold unless ALLY_GATED_CI_HOLD_SELF_AUTHORED=true, and the detector used
 // to report such a head as "held" when it was not. Reading the lock covers it
@@ -1377,7 +1394,8 @@ test("attestation-lag mode: a `do-not-merge` head is reported but does not fail 
       "attestation-lag",
       [["POST", /^\/graphql$/, () => [200, { data: { repository: lagNode([{
         head: lagHead.stranded,
-        reviews: [allyReview(lagHead.stranded, "2026-11-04T10:41:24Z")],
+        // The script reads the real clock, so this must stay inside check retention.
+        reviews: [allyReview(lagHead.stranded, new Date(Date.now() - 2 * 3600_000).toISOString())],
         labels: { nodes: labels.map((name) => ({ name })) },
       }]) } }]]],
       {},
@@ -1393,6 +1411,21 @@ test("attestation-lag mode: a `do-not-merge` head is reported but does not fail 
   assert.match(unheld.stdout, /::error title=ally attestation lag::1 head/);
   assert.doesNotMatch(unheld.stdout, /held by `do-not-merge`/);
   assert.match(ATTESTATION_LAG_QUERY, /labels\(first: 100\) \{ nodes \{ name \} \}/);
+});
+
+test("attestation-lag mode: a head older than check retention is reported but does not fail the run", async () => {
+  const result = await scriptAgainst(
+    "attestation-lag",
+    [["POST", /^\/graphql$/, () => [200, { data: { repository: lagNode([{
+      head: lagHead.stranded,
+      reviews: [allyReview(lagHead.stranded, new Date(Date.now() - 8 * 24 * 3600_000).toISOString())],
+    }]) } }]]],
+    {},
+  );
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /::notice title=ally attestation lag::PR #3307.*past GitHub's check retention/);
+  assert.match(result.stdout, /Older than check retention, so not alarming: #3307/);
+  assert.doesNotMatch(result.stdout, /never published/);
 });
 
 test("the attestation-lag warning names a remedy the PR's own author can take", () => {
