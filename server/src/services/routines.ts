@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -1598,6 +1598,15 @@ export function routineService(
       );
     const settlingBefore = (at: Date) => countedBetween(new Date(at.getTime() - ACTIVITY_GATE_SETTLE_MS), at);
 
+    // An evaluation saved in any other shape still dates the window; it has no ids to compare.
+    const lateCommit = previous && Array.isArray(previous.settling)
+      ? and(
+        settlingBefore(new Date(previous.at)),
+        // One array parameter: a parameter per id would hit Postgres's 65,535 limit.
+        sql`not (${activityLog.id} = any(${sql.param(previous.settling)}::uuid[]))`,
+      )
+      : undefined;
+
     const matchedActivity = windowStart
       ? await db
         .select({
@@ -1606,11 +1615,12 @@ export function routineService(
           createdAt: activityLog.createdAt,
         })
         .from(activityLog)
-        .where(or(
-          countedBetween(windowStart, now),
-          previous
-            ? and(settlingBefore(new Date(previous.at)), notInArray(activityLog.id, previous.settling))
-            : undefined,
+        .where(and(
+          // Lower bound outside the `or`, so an ordered index scan stops before old history.
+          gt(activityLog.createdAt, lateCommit
+            ? new Date(Math.min(windowStart.getTime(), Date.parse(previous!.at) - ACTIVITY_GATE_SETTLE_MS))
+            : windowStart),
+          or(countedBetween(windowStart, now), lateCommit),
         ))
         .orderBy(asc(activityLog.createdAt), asc(activityLog.id))
         .limit(1)
