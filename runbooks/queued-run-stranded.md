@@ -1336,8 +1336,9 @@ if (run.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(run.errorCode)) {
 
 The set holds `k8s_concurrent_run_blocked`, `k8s_concurrency_guard_unreachable`,
 `k8s_agent_workspace_pvc_failed` and the five `k8s_*_secret_create_failed`
-codes (BLO-66094). On a restart reattach whose own Job is still live, none of
-them finalizes the run; it stays `running` for a later reattach.
+codes (BLO-66094). On a restart reattach whose own Job is still live, or cannot
+be read, none of them finalizes the run; it stays `running` and is reattached
+again after a backoff (1 minute, doubling to 10).
 
 ⇒ **the tail splits, and only one half is by design.**
 

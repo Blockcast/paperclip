@@ -1836,6 +1836,22 @@ describe("execute: job creation", () => {
     expect(mockBatchCreateJob).toHaveBeenCalled();
   });
 
+  it.each([
+    ["deletes", "a first launch", undefined, 1],
+    ["keeps", "a reattach", { reservationId: "r", slotId: 0, jobName: "live-job", jobUid: "live-uid" }, 0],
+  ])("%s the prompt Secret when the env Secret fails on %s", async (_verb, _case, externalRuntime, deletes) => {
+    mockCoreCreateSecret.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("etcd timeout"));
+
+    const result = await execute({
+      ...envSecretCtx(),
+      context: largePromptCtx().context,
+      externalRuntime,
+    } as unknown as AdapterExecutionContext);
+
+    expect(result.errorCode).toBe("k8s_env_secret_create_failed");
+    expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(deletes);
+  });
+
   // ── BLO-27155: a worker restart must reattach, not recreate ──────────────
   //
   // `resumeRunningExternalRuntimeRuns()` re-executes an in-flight run from its

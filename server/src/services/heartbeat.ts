@@ -2247,7 +2247,7 @@ export function readServerJobFailedProviderCapacityNotBefore(
 }
 
 // Refusals a k8s adapter returns before it creates or adopts a Job. Bounded-retried,
-// unless this run's own Job is still live (restart reattach): then the run stays
+// unless this run's own Job is live or unreadable (restart reattach): then the run stays
 // running, so no successor can reap that Job and redo its work.
 const K8S_PRE_JOB_REFUSAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "k8s_concurrent_run_blocked",
@@ -16451,6 +16451,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   });
   const workspaceOperationsSvc = workspaceOperationService(db);
   const reattachingExternalRuns = new Set<string>();
+  // BLO-66094: backoff for reattaches the adapter refused while the run's Job may still be
+  // live, so a persistent refusal cannot add a lease, events and API calls on every tick.
+  const refusedReattaches = new Map<string, { count: number; notBefore: number }>();
   // Tracks the promises spawned by `void executeRun(...)` calls in the
   // dispatcher (startNextQueuedRunForAgent) so tests can await
   // fire-and-forget chains before TRUNCATE-based cleanup. Without this
@@ -31774,12 +31777,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .from(heartbeatRuns)
       .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
       .where(eq(heartbeatRuns.status, "running"));
+    const runningIds = new Set(rows.map(({ run }) => run.id));
+    for (const id of refusedReattaches.keys()) {
+      if (!runningIds.has(id)) refusedReattaches.delete(id);
+    }
     let resumed = 0;
     for (const { run, adapterType } of rows) {
       if (
         !hasExternalLifecycle(adapterType)
         || activeRunExecutions.has(run.id)
         || reattachingExternalRuns.has(run.id)
+        || (refusedReattaches.get(run.id)?.notBefore ?? 0) > Date.now()
       ) continue;
       const reservation = await getActiveExternalRuntimeReservation(db, run.id);
       if (reservation?.state !== "launched" || !reservation.jobName || !reservation.jobUid) continue;
@@ -42110,8 +42118,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // accepting the adapter's refusal as authoritative: a confirmed-alive Job
       // means this invocation lost a benign race against itself and must be
       // abandoned without any run/reservation/lease mutation, never finalized
-      // as blocked. An unconfirmed (null) or non-active read is NOT treated as
-      // alive, so a genuine block still finalizes exactly as before.
+      // as blocked. A failed (null) read is treated like a live one: finalizing
+      // would let the terminal-run sweep delete a Job that may be running. A
+      // missing, terminal or different-UID Job still finalizes.
       // BLO-66094: a reattach can hit any other pre-Job refusal too, because the
       // adapter's guard, claim and Secret calls all run before its adopt step.
       if (
@@ -42122,8 +42131,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         externalRuntimeReservation.jobUid
       ) {
         const ownJobStatus = await readAgentJobRunStatusByName(externalRuntimeReservation.jobName);
-        if (ownJobStatus?.phase === "active" && ownJobStatus.uid === externalRuntimeReservation.jobUid) {
-          if (adapterResult.errorCode === "k8s_concurrent_run_blocked") {
+        if (
+          !ownJobStatus ||
+          (ownJobStatus.phase === "active" && ownJobStatus.uid === externalRuntimeReservation.jobUid)
+        ) {
+          if (ownJobStatus && adapterResult.errorCode === "k8s_concurrent_run_blocked") {
             logK8sGuardDecision({
               decision: "blocked",
               reason: "live_job_for_active_run",
@@ -42141,11 +42153,33 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             });
           } else {
             logger.warn(
-              { runId: run.id, agentId: agent.id, errorCode: adapterResult.errorCode },
-              "k8s adapter refused before adopting this run's live Job; leaving the run running for a later reattach",
+              {
+                runId: run.id,
+                agentId: agent.id,
+                errorCode: adapterResult.errorCode,
+                jobRead: ownJobStatus ? "active" : "failed",
+              },
+              "k8s adapter refused before adopting this run's Job; leaving the run running for a later reattach",
             );
           }
           abandonedForLiveOwnJob = true;
+          const refusals = (refusedReattaches.get(run.id)?.count ?? 0) + 1;
+          refusedReattaches.set(run.id, {
+            count: refusals,
+            notBefore: Date.now() + Math.min(60_000 * 2 ** (refusals - 1), 10 * 60_000),
+          });
+          // The refusal's own log lines are not progress: left stamped, each retry would
+          // reset the silence reaper on a wedged Job. Matching our own stamp leaves a
+          // newer write from the original invocation alone.
+          if (lastOutputFlushAt) {
+            await db
+              .update(heartbeatRuns)
+              .set({ lastOutputAt: run.lastOutputAt, lastUsefulActionAt: run.lastUsefulActionAt })
+              .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.lastOutputAt, lastOutputFlushAt)))
+              .catch((error) => {
+                logger.warn({ error, runId: run.id }, "failed to restore run progress after a refused reattach");
+              });
+          }
           return;
         }
       }
@@ -43475,6 +43509,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // Skip both so only the invocation that actually owns the terminal
           // outcome performs this cleanup.
           if (!abandonedForLiveOwnJob) {
+            refusedReattaches.delete(run.id);
             // BLO-33820: keep this non-throwing. The `activeRunExecutions.delete`
             // below is the only thing that clears the in-process ownership Set,
             // and this diff makes that Set load-bearing for the reaper in the

@@ -3876,6 +3876,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
 
+    // A persisted Job UID means this is a reattach: the live Job mounts these same Secret
+    // names, so a failed write below must not delete the ones already adopted.
+    const reattaching = Boolean(currentJobIdentity?.jobUid);
+
     // Sensitive-named env vars (BLO-17980/BLO-17973) are staged as a Secret
     // by buildJobManifest and referenced via secretKeyRef in the Job's env —
     // create it before the Job the same way as the prompt Secret above, and
@@ -3892,7 +3896,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create env Secret: ${msg}\n`);
-        if (promptSecret) {
+        if (promptSecret && !reattaching) {
           await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace }).catch(() => undefined);
         }
         return {
@@ -3921,10 +3925,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create mcp-config Secret: ${msg}\n`);
-        if (promptSecret) {
+        if (promptSecret && !reattaching) {
           await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace }).catch(() => undefined);
         }
-        if (envSecret) {
+        if (envSecret && !reattaching) {
           await coreApi.deleteNamespacedSecret({ name: envSecret.name, namespace: envSecret.namespace }).catch(() => undefined);
         }
         return {
@@ -3964,7 +3968,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create shared-docs Secret: ${msg}\n`);
         for (const staged of [promptSecret, envSecret, mcpConfigSecret]) {
-          if (!staged) continue;
+          if (!staged || reattaching) continue;
           await coreApi.deleteNamespacedSecret({ name: staged.name, namespace: staged.namespace }).catch(() => undefined);
         }
         return {
@@ -4010,7 +4014,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create prompt-bundle Secret: ${msg}\n`);
         for (const staged of [promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret]) {
-          if (!staged) continue;
+          if (!staged || reattaching) continue;
           await coreApi.deleteNamespacedSecret({ name: staged.name, namespace: staged.namespace }).catch(() => undefined);
         }
         return {
