@@ -60,13 +60,13 @@ afterEach(async () => {
 });
 
 /** Run a brokered `git`. `allowFile` lets the success case publish to a local bare repository. */
-async function brokered(argv: string[], { cwd = checkout, allowFile = false } = {}) {
+async function brokered(argv: string[], { cwd = checkout, allowFile = false, tool = "" } = {}) {
   const wrapperDir = path.join(workdir, "bin");
   mkdirSync(wrapperDir, { recursive: true });
   const protocols = allowFile ? "GIT_ALLOW_PROTOCOL=https:file " : "";
   // Records the config the broker's git ran with, which is gone once the push returns.
   const seen = `/usr/bin/git config --list > '${path.join(workdir, "seen-config")}'\n`;
-  writeFileSync(path.join(wrapperDir, "git"), `#!/bin/sh\n${seen}${protocols}exec /usr/bin/git "$@"\n`);
+  writeFileSync(path.join(wrapperDir, "git"), `#!/bin/sh\n${tool || `${seen}${protocols}exec /usr/bin/git "$@"`}\n`);
   chmodSync(path.join(wrapperDir, "git"), 0o755);
   const socketPath = path.join(workdir, "broker.sock");
   server ??= await createPublishBrokerServer({
@@ -422,6 +422,29 @@ describe("a brokered push does not take instructions from the checkout", () => {
     const result = await brokered(["push", "origin", "main"]);
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("too many refs");
+  }, 60_000);
+
+  it("refuses a loose ref too long to be one", async () => {
+    writeFileSync(path.join(checkout, ".git", "refs", "heads", "long"), `${tip(checkout)} ${"x".repeat(5000)}\n`);
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("not an ordinary file");
+  });
+
+  // A stand-in push that leaves more in the broker's own git directory than the checkout may hold.
+  it("records a push whose own directory passes the ref cap", async () => {
+    const tool = `for d in 0 1 2 3 4 5; do mkdir "$GIT_DIR/fan-$d"; done
+for d in 0 1 2 3 4; do for l in 0 1 2 3 4 5 6 7 8 9; do ln -s "$GIT_DIR/fan-$((d + 1))" "$GIT_DIR/fan-$d/$l"; done; done
+ln -s "$GIT_DIR/fan-0" "$GIT_DIR/refs/fan"`;
+    const result = await brokered(["push", "origin", "main"], { tool });
+    expect(result).toEqual({ code: 0, output: "" });
+  }, 60_000);
+
+  it("still reports the exit code when the changed refs do not fit a frame", async () => {
+    const tool = `seq 60000 | sed "s|.*|${tip(checkout)} refs/remotes/origin/${"b".repeat(100)}-&|" > "$GIT_DIR/packed-refs"`;
+    const result = await brokered(["push", "origin", "main"], { tool });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("could not record this push");
   }, 60_000);
 
   it("refuses an endless alternates list", async () => {

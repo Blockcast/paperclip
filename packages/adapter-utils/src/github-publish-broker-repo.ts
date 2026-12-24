@@ -31,6 +31,8 @@ const GIT = "/usr/bin/git";
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 // shortcut: a checkout with more loose ref entries than this is refused; raise it if a real one is.
 const MAX_REF_ENTRIES = 100_000;
+// Git reads an id or a branch name from a loose ref; the rest of a longer file is never needed.
+const MAX_LOOSE_REF_BYTES = 4096;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // What git can use from a loose ref file: an object id, then anything after a space, or a symbolic ref.
 const LOOSE_REF = /^((?:[0-9a-f]{40}|[0-9a-f]{64})(?=\s|$)|ref:\s*refs\/\S+$)/;
@@ -42,7 +44,7 @@ const COPIED_CONFIG_KEY =
 const refuseCheckout = (why: string) => new PublishBrokerRefusal(`refusing to publish from this checkout: ${why}`);
 
 /** A checkout file's text, or null if there is none. Refuses one that is not a file under `root`. */
-function readContained(file: string, root: string): string | null {
+function readContained(file: string, root: string, maxBytes = MAX_FILE_BYTES): string | null {
   let fd: number;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -55,7 +57,7 @@ function readContained(file: string, root: string): string | null {
     // Asked of the open file, not the path, so swapping a link after this changes nothing.
     const opened = readlinkSync(`/proc/self/fd/${fd}`);
     const stat = fstatSync(fd);
-    if (!isUnderRoot(opened, root) || !stat.isFile() || stat.size > MAX_FILE_BYTES) {
+    if (!isUnderRoot(opened, root) || !stat.isFile() || stat.size > maxBytes) {
       throw refuseCheckout("one of its git files is not an ordinary file inside the shared workspace");
     }
     return readFileSync(fd, "utf8");
@@ -108,22 +110,24 @@ function isDirectory(file: string): boolean {
 }
 
 /** Every ref git would read, as an object id or a `ref: ...` line. */
-function readRefs(dir: string, root: string): Map<string, string> {
+function readRefs(dir: string, root: string, maxEntries = MAX_REF_ENTRIES): Map<string, string> {
   const refs = new Map<string, string>();
   let entries = 0;
   const walk = (name: string) => {
     const real = resolveDir(path.join(dir, name), root, "one of its ref directories");
     if (real === null) return;
-    for (const entry of list(real)) {
-      // Links can show one directory under exponentially many names, and this walk is synchronous.
-      if ((entries += 1) > MAX_REF_ENTRIES) throw refuseCheckout("it has too many refs to read");
+    const listed = list(real);
+    // Links can show one directory under exponentially many names, and this walk is synchronous.
+    // Counted before any is walked, so the listings the parent calls hold stay under the cap too.
+    if ((entries += listed.length) > maxEntries) throw refuseCheckout("it has too many refs to read");
+    for (const entry of listed) {
       // A file name may hold a newline, which would add lines to the broker's packed-refs.
       if (/\s/.test(entry.name)) continue;
       const child = `${name}/${entry.name}`;
       // git follows a linked directory too. A loop of links ends at ELOOP and refuses.
       if (entry.isDirectory() || (entry.isSymbolicLink() && isDirectory(path.join(dir, child)))) walk(child);
       else {
-        const text = readContained(path.join(dir, child), root);
+        const text = readContained(path.join(dir, child), root, MAX_LOOSE_REF_BYTES);
         // Gone since it was listed: `pack-refs` moved it. A dangling link is still there.
         if (text === null && !entry.isSymbolicLink()) continue;
         // "" hides the packed value, as a loose ref git cannot use does.
@@ -349,7 +353,8 @@ export function createBrokerGitDir(options: {
       gitDir,
       cleanup,
       changes() {
-        const after = readRefs(gitDir, gitDir);
+        // Uncapped: this is the broker's own directory, and the push is already done.
+        const after = readRefs(gitDir, gitDir, Infinity);
         const names = new Set([...refs.keys(), ...after.keys()]);
         const changedRefs = [...names]
           .filter((name) => name.startsWith("refs/remotes/") && refs.get(name) !== after.get(name))
