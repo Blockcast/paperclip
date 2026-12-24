@@ -457,15 +457,29 @@ describe("describeDuplicateDispatchDeferralMiss", () => {
 
 describe("mergeCoalescedContextSnapshot non-assignee comment wake (BLO-65422)", () => {
   const mention = { wakeReason: "issue_comment_mentioned", source: "comment.mention", wakeCommentId: "c1" };
-  const merge = (incomingReason: string, wakesNonAssignee = true) =>
+  const merge = (incomingReason: string, wakesNonAssignee = true, extra = {}) =>
     mergeCoalescedContextSnapshot(
       mention,
-      { wakeReason: incomingReason, source: "other" },
+      { wakeReason: incomingReason, source: "other", ...extra },
       { wakesNonAssignee },
     );
 
   it("keeps reason and source over a comment-less wake", () => {
     expect(merge("approval_approved")).toMatchObject(mention);
+  });
+
+  it("keeps them over a non-comment reason that carries a comment id", () => {
+    expect(merge("resume_process_lost_run", true, { wakeCommentId: "c2" })).toMatchObject({
+      wakeReason: mention.wakeReason,
+      source: mention.source,
+    });
+  });
+
+  it("lets a newer comment wake take over", () => {
+    expect(merge("issue_commented", true, { wakeCommentId: "c2" })).toMatchObject({
+      wakeReason: "issue_commented",
+      source: "other",
+    });
   });
 
   it.each([

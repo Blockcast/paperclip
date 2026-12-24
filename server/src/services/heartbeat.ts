@@ -11443,7 +11443,7 @@ export function mergeCoalescedContextSnapshot(
       if (!(key in incoming)) delete merged[key];
     }
   }
-  // BLO-65422: a comment-less wake must not take over the comment wake a
+  // BLO-65422: only another comment wake may take over the comment wake a
   // non-assignee was woken for; the claim and hold screens key on reason + source.
   // Recovery and execution-stage wakes run a non-assignee on their own reason.
   const existingWakeReason = readNonEmptyString(existing.wakeReason);
@@ -11452,7 +11452,8 @@ export function mergeCoalescedContextSnapshot(
     existingWakeReason &&
     ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingWakeReason) &&
     mergeWakeCommentIds(existing).length > 0 &&
-    mergeWakeCommentIds(incoming).length === 0 &&
+    !(mergeWakeCommentIds(incoming).length > 0 &&
+      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(incomingWakeReason ?? "")) &&
     incomingWakeReason !== "source_scoped_recovery_action" &&
     !incomingWakeReason?.startsWith("execution_")
   ) {
@@ -12056,7 +12057,6 @@ async function coalescePendingTaskScopeWake(input: {
   requestedByActorId: WakeupOptions["requestedByActorId"] | null | undefined;
   idempotencyKey: string | null | undefined;
   includeRunning?: boolean;
-  wakesNonAssignee?: boolean;
 }) {
   if (!input.taskKey) return null;
 
@@ -12118,10 +12118,18 @@ async function coalescePendingTaskScopeWake(input: {
   if (!existingRun) return null;
 
   const now = new Date();
+  // Read here so no caller can omit it.
+  const wakesNonAssignee = input.issueId
+    ? await input.tx
+        .select({ assigneeAgentId: issues.assigneeAgentId })
+        .from(issues)
+        .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
+        .then((rows) => rows.length > 0 && rows[0]!.assigneeAgentId !== input.agentId)
+    : false;
   const mergedContextSnapshot = mergeCoalescedContextSnapshot(
     existingRun.contextSnapshot,
     input.contextSnapshot,
-    { wakesNonAssignee: input.wakesNonAssignee },
+    { wakesNonAssignee },
   );
   const mergedRun = await input.tx
     .update(heartbeatRuns)
@@ -46673,7 +46681,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           contextSnapshot: enrichedContextSnapshot,
           taskKey: effectiveTaskKey,
           issueId: issue.id,
-          wakesNonAssignee: issue.assigneeAgentId !== agentId,
           requestedByActorType: opts.requestedByActorType,
           requestedByActorId: opts.requestedByActorId,
           idempotencyKey: opts.idempotencyKey,
