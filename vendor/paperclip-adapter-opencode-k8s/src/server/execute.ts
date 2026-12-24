@@ -1821,7 +1821,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create prompt Secret: ${msg}`,
-        errorCode: "k8s_job_create_failed",
+        errorCode: "k8s_prompt_secret_create_failed",
       };
     }
     if (compressedPrompt) {
@@ -1851,7 +1851,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create env Secret: ${msg}`,
-        errorCode: "k8s_job_create_failed",
+        errorCode: "k8s_env_secret_create_failed",
       };
     }
   }
@@ -1884,7 +1884,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create mcp-config Secret: ${msg}`,
-        errorCode: "k8s_job_create_failed",
+        errorCode: "k8s_mcp_config_secret_create_failed",
       };
     }
   }
