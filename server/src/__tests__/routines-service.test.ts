@@ -342,7 +342,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       fire: true,
       windowStart: null,
       matchedActivity: null,
-      evaluation: { at: expect.any(String), settling: 0 },
+      evaluation: { at: expect.any(String), settling: [] },
     });
   });
 
@@ -4470,7 +4470,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     });
   });
 
-  it("counts activity that committed after a tick's gate query, once", async () => {
+  it("counts a late commit once, even after a counted row is deleted and a manual run", async () => {
     const { companyId, routine, svc } = await seedFixture();
     await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
     const gatedRoutine = { ...routine, activityGatePolicy: "require_external_activity" };
@@ -4480,8 +4480,27 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       timezone: "UTC",
     }, {});
     const tick = new Date(Date.now() - 60 * 60_000);
+    const [counted] = await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: "user-1",
+      action: "issue.comment_added",
+      entityType: "company",
+      entityId: companyId,
+      createdAt: new Date(tick.getTime() - 2_000),
+    }).returning();
     await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
     expect(await svc.tickScheduledTriggers(tick)).toEqual({ triggered: 1 });
+    // A count would net these two changes to zero.
+    await db.delete(activityLog).where(eq(activityLog.id, counted!.id));
+    await db.insert(routineRuns).values({
+      companyId,
+      routineId: routine.id,
+      source: "manual",
+      status: "completed",
+      triggeredAt: new Date(),
+      createdAt: new Date(),
+    });
     // Stamped before the tick's `now`, visible only after its query.
     await db.insert(activityLog).values({
       companyId,
@@ -4539,7 +4558,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       status: "completed",
       triggeredAt: createdAt,
       createdAt,
-      triggerPayload: { __paperclipActivityGateEvaluation: { at: "2999-01-01T00:00:00.000Z", settling: 0 } },
+      triggerPayload: { __paperclipActivityGateEvaluation: { at: "2999-01-01T00:00:00.000Z", settling: [] } },
     });
 
     await expect(

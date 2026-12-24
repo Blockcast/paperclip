@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -165,11 +165,11 @@ const ACTIVITY_GATE_IGNORED_ACTIONS = [
 ];
 const ACTIVITY_GATE_EVALUATION_KEY = "__paperclipActivityGateEvaluation";
 // `activity_log.created_at` is stamped at transaction start, so a row this close behind `now` can
-// still be uncommitted. An evaluation saves how many it saw; a higher count later is a late commit.
-// shortcut: a count, not ids, and a transaction (or app-ahead clock skew) longer than this is still
-// missed; raise it then.
+// still be uncommitted. An evaluation saves the ids it saw; any other id there later is a late commit.
+// shortcut: a transaction (or app-ahead clock skew) longer than this is still missed (raise it), and
+// a row that newly enters scope there (e.g. an issue moved into the project) fires once extra.
 const ACTIVITY_GATE_SETTLE_MS = 60_000;
-type ActivityGateEvaluation = { at: string; settling: number };
+type ActivityGateEvaluation = { at: string; settling: string[] };
 async function resolveCompanyDefaultResponsibleUserId(db: Db, companyId: string) {
   const company = await db
     .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
@@ -1497,31 +1497,32 @@ export function routineService(
   async function evaluateActivityGate(routine: typeof routines.$inferSelect, now: Date) {
     // Not `triggeredAt`: the first run after a resume carries the pre-pause cron slot, which would
     // reopen the window over activity already counted (BLO-65871).
-    const lastDispatchedRun = await db
-      .select({
-        createdAt: routineRuns.createdAt,
-        source: routineRuns.source,
-        triggerPayload: routineRuns.triggerPayload,
-      })
-      .from(routineRuns)
-      .where(
-        and(
-          eq(routineRuns.companyId, routine.companyId),
-          eq(routineRuns.routineId, routine.id),
-          sql`${routineRuns.status} not in ('skipped', 'coalesced')`,
-        ),
-      )
-      .orderBy(desc(routineRuns.createdAt), desc(routineRuns.id))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-
+    const latestDispatchedRun = (source?: "schedule") =>
+      db
+        .select({ id: routineRuns.id, createdAt: routineRuns.createdAt, triggerPayload: routineRuns.triggerPayload })
+        .from(routineRuns)
+        .where(
+          and(
+            eq(routineRuns.companyId, routine.companyId),
+            eq(routineRuns.routineId, routine.id),
+            sql`${routineRuns.status} not in ('skipped', 'coalesced')`,
+            source ? eq(routineRuns.source, source) : undefined,
+          ),
+        )
+        .orderBy(desc(routineRuns.createdAt), desc(routineRuns.id))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+    const lastRun = await latestDispatchedRun();
+    // Schedule runs only: other sources persist caller-supplied payloads. It outlives a later manual
+    // or webhook run, so a row that commits late is still found.
+    const lastScheduledRun = await latestDispatchedRun("schedule");
+    const previous = (lastScheduledRun?.triggerPayload as Record<string, unknown> | null)?.[
+      ACTIVITY_GATE_EVALUATION_KEY
+    ] as ActivityGateEvaluation | undefined;
     // Where the previous evaluation stopped, so nothing logged before the run row was inserted is skipped.
-    // Schedule runs only: other sources persist caller-supplied payloads.
-    const previous = lastDispatchedRun?.source === "schedule"
-      ? (lastDispatchedRun.triggerPayload as Record<string, unknown> | null)?.[ACTIVITY_GATE_EVALUATION_KEY] as
-        ActivityGateEvaluation | undefined
-      : undefined;
-    const windowStart = previous ? new Date(previous.at) : lastDispatchedRun?.createdAt ?? null;
+    const windowStart = previous && lastScheduledRun!.id === lastRun!.id
+      ? new Date(previous.at)
+      : lastRun?.createdAt ?? null;
 
     const projectScopeCondition = routine.activityGateScope === "project"
       ? routine.projectId
@@ -1595,12 +1596,7 @@ export function routineService(
         )`,
         projectScopeCondition,
       );
-    const countSettling = (at: Date) =>
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(activityLog)
-        .where(countedBetween(new Date(at.getTime() - ACTIVITY_GATE_SETTLE_MS), at))
-        .then((rows) => rows[0]!.count);
+    const settlingBefore = (at: Date) => countedBetween(new Date(at.getTime() - ACTIVITY_GATE_SETTLE_MS), at);
 
     const matchedActivity = windowStart
       ? await db
@@ -1610,21 +1606,33 @@ export function routineService(
           createdAt: activityLog.createdAt,
         })
         .from(activityLog)
-        .where(countedBetween(windowStart, now))
+        .where(or(
+          countedBetween(windowStart, now),
+          previous
+            ? and(settlingBefore(new Date(previous.at)), notInArray(activityLog.id, previous.settling))
+            : undefined,
+        ))
         .orderBy(asc(activityLog.createdAt), asc(activityLog.id))
         .limit(1)
         .then((rows) => rows[0] ?? null)
       : null;
-    const fire = !windowStart
-      || matchedActivity !== null
-      || (previous !== undefined && (await countSettling(new Date(previous.at))) > previous.settling);
+    const fire = !windowStart || matchedActivity !== null;
 
     return {
       fire,
       windowStart,
       matchedActivity,
-      // Counted after the match, so a row committing between the two queries is never counted twice.
-      evaluation: fire ? { at: now.toISOString(), settling: await countSettling(now) } : null,
+      // Read after the match, so a row committing between the two queries is never counted twice.
+      evaluation: fire
+        ? {
+          at: now.toISOString(),
+          settling: await db
+            .select({ id: activityLog.id })
+            .from(activityLog)
+            .where(settlingBefore(now))
+            .then((rows) => rows.map((row) => row.id)),
+        }
+        : null,
     };
   }
 
