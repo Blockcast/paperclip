@@ -651,6 +651,52 @@ describe("startServer feedback export wiring", () => {
     }
   });
 
+  it("runs the later recovery passes on a tick whose pass 1 rejects (BLO-66008)", async () => {
+    const schedulerIntervalMs = 30000;
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      heartbeatSchedulerEnabled: true,
+      heartbeatSchedulerIntervalMs: schedulerIntervalMs,
+    }));
+    let intervalCallback: (() => void) | null = null;
+    const setIntervalSpy = vi
+      .spyOn(globalThis, "setInterval")
+      .mockImplementation(((callback: () => void, delay?: number) => {
+        if (delay === schedulerIntervalMs) intervalCallback = callback;
+        return 1 as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval);
+    const errorSpy = vi.spyOn(logger, "error");
+
+    try {
+      await startServer();
+      // Startup recovery calls these passes too, so drain it before clearing.
+      await vi.waitFor(() => {
+        expect(heartbeatServiceMock.reconcileFailedWakeDispatches).toHaveBeenCalled();
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      heartbeatServiceMock.reconcileIssueGraphLiveness.mockClear();
+      heartbeatServiceMock.reconcileFailedWakeDispatches.mockClear();
+      const failure = new Error("stranded sweep failed");
+      heartbeatServiceMock.reconcileStrandedAssignedIssues.mockRejectedValueOnce(failure);
+
+      expect(intervalCallback).not.toBeNull();
+      intervalCallback!();
+
+      await vi.waitFor(() => {
+        expect(heartbeatServiceMock.reconcileFailedWakeDispatches).toHaveBeenCalled();
+      });
+      expect(heartbeatServiceMock.reconcileIssueGraphLiveness).toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith(
+        { err: failure, pass: "reconcileStrandedAssignedIssues" },
+        "periodic heartbeat recovery pass failed",
+      );
+    } finally {
+      errorSpy.mockRestore();
+      setIntervalSpy.mockRestore();
+    }
+  });
+
   it("publishes both wake-dispatch gauges on an unsuppressed tick whose reconcile pass rejects", async () => {
     const schedulerIntervalMs = 30000;
     loadConfigMock.mockReturnValue(buildTestConfig({
@@ -783,10 +829,11 @@ describe("startServer feedback export wiring", () => {
 
   // BLO-33539 (Ally round 1): the undeliverable-monitor reconciler is a
   // producer-agnostic backstop, so it must not be a link in the long serial
-  // recovery chain — that chain has a single terminal catch, and the
-  // conditions that make an unrelated recovery pass throw are exactly the
-  // conditions that strand monitors. Same defect class as BLO-31335 above.
-  it("reconciles undeliverable monitors on a tick whose recovery chain rejects early", async () => {
+  // recovery chain — that chain is single-flighted, so a slow or stuck pass
+  // holds back every link after it, and the conditions that stall an unrelated
+  // pass are exactly the conditions that strand monitors. Same defect class as
+  // BLO-31335 above.
+  it("reconciles undeliverable monitors on a tick whose recovery chain is stuck at pass 1", async () => {
     const schedulerIntervalMs = 30000;
     loadConfigMock.mockReturnValue(buildTestConfig({
       heartbeatSchedulerEnabled: true,
@@ -799,6 +846,11 @@ describe("startServer feedback export wiring", () => {
         if (delay === schedulerIntervalMs) intervalCallback = callback;
         return 1 as unknown as ReturnType<typeof setInterval>;
       }) as typeof setInterval);
+    // Released in `finally` so the chain still drains for later tests.
+    let releaseSweep: () => void = () => {};
+    const sweepGate = new Promise<void>((resolve) => {
+      releaseSweep = resolve;
+    });
 
     try {
       await startServer();
@@ -816,40 +868,29 @@ describe("startServer feedback export wiring", () => {
       heartbeatServiceMock.reconcileFailedWakeDispatches.mockClear();
       // An UNRELATED pass, early in the chain and well ahead of where this
       // reconciler used to sit.
-      heartbeatServiceMock.reconcileStrandedAssignedIssues.mockRejectedValue(
-        new Error("stranded-assigned-issue reconciliation failed"),
-      );
+      heartbeatServiceMock.reconcileStrandedAssignedIssues.mockImplementationOnce(async () => {
+        await sweepGate;
+        throw new Error("stranded-assigned-issue reconciliation failed");
+      });
 
       expect(intervalCallback).not.toBeNull();
       intervalCallback?.();
-      // Wait on the chain's terminal catch, not on the pass under test: it is
-      // the deterministic signal that the chain has actually short-circuited,
-      // which is what makes the negative control below meaningful rather than
-      // merely early.
-      await vi.waitFor(() => {
-        expect(logger.error).toHaveBeenCalledWith(
-          expect.anything(),
-          "periodic heartbeat recovery failed",
-        );
-      });
 
       // The point of the fix.
-      expect(heartbeatServiceMock.reconcileUndeliverableIssueMonitors).toHaveBeenCalledTimes(1);
-      // Control that the chain really did die where we think: this pass sits
-      // downstream of the rejection and must NOT have run. Without it the
-      // assertion above would also pass on a build that never short-circuited.
+      await vi.waitFor(() => {
+        expect(heartbeatServiceMock.reconcileUndeliverableIssueMonitors).toHaveBeenCalledTimes(1);
+      });
+      // Control that the chain really is stuck where we think: this pass sits
+      // downstream of pass 1 and must NOT have run.
+      expect(heartbeatServiceMock.reconcileStrandedAssignedIssues).toHaveBeenCalled();
       expect(heartbeatServiceMock.reconcileFailedWakeDispatches).not.toHaveBeenCalled();
+      // Drain the chain here, or it runs on into the next test.
+      releaseSweep();
+      await vi.waitFor(() => {
+        expect(heartbeatServiceMock.reconcileFailedWakeDispatches).toHaveBeenCalled();
+      });
     } finally {
-      // `beforeEach` uses `clearAllMocks`, which keeps implementations.
-      heartbeatServiceMock.reconcileStrandedAssignedIssues.mockImplementation(async () => ({
-        assignmentDispatched: 0,
-        dispatchRequeued: 0,
-        continuationRequeued: 0,
-        successfulRunHandoffEscalated: 0,
-        escalated: 0,
-        skipped: 0,
-        issueIds: [],
-      }));
+      releaseSweep();
       setIntervalSpy.mockRestore();
     }
   });

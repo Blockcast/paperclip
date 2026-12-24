@@ -1746,12 +1746,10 @@ export async function startServer(): Promise<StartedServer> {
           // rather than collapsing into the terminal "startup heartbeat recovery
           // failed" line, which cannot say which pass died.
           //
-          // Scoped to STARTUP deliberately. The periodic chain (see the
-          // `trackHeartbeatSchedulerWork` chain further down this file) has the
-          // same serial `.then()` cascade under one terminal `.catch()`, but it
-          // re-runs every tick, so a transient fault there costs one interval.
-          // This sequence runs exactly once: a rejection here means those passes
-          // do not run again until the process restarts.
+          // The periodic chain (see the `trackHeartbeatSchedulerWork` chain
+          // further down this file) isolates its passes too (BLO-65713,
+          // BLO-66008). It matters more here: this sequence runs exactly once,
+          // so a pass skipped here does not get another startup run.
           if (heartbeatSchedulerStopped) return;
           try {
             const reconciled = await heartbeat.reconcileStrandedAssignedIssues({
@@ -2749,13 +2747,16 @@ export async function startServer(): Promise<StartedServer> {
             // 2-8, which by 2026-10-19 were 60% of a 135 s chain. The two
             // existing instruments could only be joined by timestamp proximity,
             // which fails precisely when the chain overruns its 30 s tick and
-            // overlaps the next one. Diagnostic only — see the module docblock.
+            // overlaps the next one. Not only diagnostic: `shouldSkip` and
+            // `onPassError` decide which passes run.
+            // BLO-65713: one failing pass must not starve the ones after it.
+            const onPassError = (err: unknown, pass: string) =>
+              logger.error({ err, pass }, "periodic heartbeat recovery pass failed");
             const chainTimer = createRecoveryChainTimer({
               log: (fields, message) => logger.info(fields, message),
               // BLO-49596: stop at the next pass boundary on shutdown.
               shouldSkip: () => heartbeatSchedulerStopped,
-              // BLO-65713: one failing pass must not starve the ones after it.
-              onPassError: (err, pass) => logger.error({ err, pass }, "periodic heartbeat recovery pass failed"),
+              onPassError,
             });
             trackHeartbeatSchedulerWork(chainTimer
               // Pass 1's span is the sweep call alone, so it stays directly
@@ -2778,6 +2779,8 @@ export async function startServer(): Promise<StartedServer> {
                   logger.warn({ ...reconciled }, "periodic heartbeat recovery changed assigned issue state");
                 }
               })
+              // BLO-66008: pass 1 is `time()`, not `pass()`, so it is caught here.
+              .catch((err) => onPassError(err, "reconcileStrandedAssignedIssues"))
               .then(chainTimer.pass(2, "reconcileIssueGraphLiveness", async () => {
                 const reconciled = await heartbeat.reconcileIssueGraphLiveness({
                   recoveryChainId: chainTimer.chainId,
