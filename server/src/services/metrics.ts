@@ -8989,7 +8989,7 @@ function ensureRegistry(): {
       name: ROUTINE_LAST_DONE_FIRE_AGE_METRIC,
       help:
         "Seconds since the most recent COMPLETED fire of an active, schedule-triggered routine "
-        + "(BLO-32638). A routine's receipt that it took a measurement is a `done` issue row, "
+        + "(BLO-32638), counted no further back than its last resume (BLO-65870). A routine's receipt that it took a measurement is a `done` issue row, "
         + "which nothing else on this surface can see -- so a silently-disabled routine and a "
         + "healthy quiet one are identical to Prometheus without this. Distinct from "
         + ROUTINE_DISPATCH_METRIC
@@ -9009,7 +9009,8 @@ function ensureRegistry(): {
       name: ROUTINE_LAST_FIRE_START_AGE_METRIC,
       help:
         "Seconds since the most recent fire of an active, schedule-triggered routine that "
-        + "DISPATCHED ITS OWN execution issue (PEN-4647). Sibling of "
+        + "DISPATCHED ITS OWN execution issue (PEN-4647), counted no further back than its last "
+        + "resume (BLO-65870). Sibling of "
         + ROUTINE_LAST_DONE_FIRE_AGE_METRIC
         + ", and the two answer different questions: that one ages a COMPLETION, this one ages a "
         + "FIRING. They diverge precisely in the failure mode that matters -- a wedged, "

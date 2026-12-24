@@ -34,6 +34,11 @@ paperclip_routine_last_done_fire_age_seconds{routine_id="<routine_id>"}
 | **low** | high | it **is** still dispatching and its runs **die or wedge** before reaching `done` — the original BLO-32638 condition | Read `routine_runs.failure_reason`, then the execution issue's own run history (§2, **third** row). If a row is still open it may be a legitimately long-running execution — inspect it and **close it only if it is stale**; do not close live work. Do **not** re-create the routine; the routine is fine. |
 | high | low | a **stale row just completed**. No fire has occurred. | This is the PEN-4647 case. The alert is correct to stay firing — treat it as "still not firing", not as recovery. |
 
+A resume restarts both ages (BLO-65870): neither is counted from before the
+routine's latest return to `active`, read from `routine_revisions`. So after a
+resume a routine that stays broken pages again only once 2x its cadence has
+passed.
+
 ### Why there are two gauges at all
 
 `paperclip_routine_last_done_fire_age_seconds` ages a **completion**;
