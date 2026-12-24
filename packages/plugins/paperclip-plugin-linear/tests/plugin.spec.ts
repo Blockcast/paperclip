@@ -1400,6 +1400,24 @@ describe("paperclip-plugin-linear", () => {
   });
 
   describe("import-issue: Paperclip back-link", () => {
+    it("stores the configured Sync Direction on an imported link", async () => {
+      const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
+      syncModule.createLink.mockImplementation(actual.createLink as never);
+      harness.setConfig({ teamId: "team-1", syncDirection: "linear-to-paperclip" });
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, "comp-1");
+      vi.spyOn(harness.ctx.issues, "list").mockResolvedValue([] as never);
+      vi.spyOn(harness.ctx.issues, "create").mockResolvedValue({ id: "pcp-iss-1", identifier: "LUC-1001" } as never);
+      vi.spyOn(harness.ctx.issues, "update").mockResolvedValue(undefined as never);
+      (harness.ctx.issues as any).linkLinearIssue = undefined;
+
+      await harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" });
+
+      expect(
+        harness.getState({ scopeKind: "instance", stateKey: `${STATE_KEYS.linkPrefix}pcp-iss-1` }),
+      ).toMatchObject({ linearIssueId: "lin-iss-1", syncDirection: "linear-to-paperclip" });
+    });
+
     it("fires attachmentLinkURL after creating the Paperclip mirror when paperclipBaseUrl is configured", async () => {
       // Configure base URL on this harness instance so the back-link path triggers.
       harness = createTestHarness({
