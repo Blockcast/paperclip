@@ -386,7 +386,7 @@ const FILE_NAME_KEYS = new Set(["path", "filename"]);
 
 /** BLO-65798: GitHub also decodes base64 under other names: a GraphQL variable,
  *  or a string literal inside `query`. */
-function scanEncoded(key: string | null, value: string, isQuery = key === "query") {
+function scanEncoded(key: string | null, value: string, isQuery = false) {
   // GraphQL string literals take escapes, so a query is also read as GitHub reads it. What the plain
   // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses.
   const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubGitHubEgressText(value).text) : null;
@@ -805,13 +805,13 @@ function splitRequestBody(body: string): {
   };
 
   /** Scrub one string that is not repository bytes, recording what fired. */
-  const scrubProse = (key: string | null, text: string) => {
+  const scrubProse = (key: string | null, text: string, isQuery = false) => {
     const scrubbed = scrubGitHubEgressText(text);
     const afterHeaders = text.split(PRIVATE_KEY_HEADER);
     splitKey ||= afterHeaders.length > 1 && !PRIVATE_KEY_END.test(afterHeaders.pop() ?? "");
     for (const cls of scrubbed.classes) proseFired.add(cls);
     if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
-    holdContent(scanEncoded(key, text));
+    holdContent(scanEncoded(key, text, isQuery));
     return scrubbed.text;
   };
 
@@ -838,7 +838,8 @@ function splitRequestBody(body: string): {
         holdContent(scanContent(rawKey, value));
         out.set(key, value); // byte-exact, always — refuse instead of rewriting
       } else {
-        const text = scrubProse(key, value);
+        // Only the root `query` is GraphQL text; `variables.query` is sent as written.
+        const text = scrubProse(key, value, node === parsed && rawKey === "query");
         if (text !== value && FILE_NAME_KEYS.has(rawKey)) renamed.push([rawKey, value]);
         out.set(key, text);
       }

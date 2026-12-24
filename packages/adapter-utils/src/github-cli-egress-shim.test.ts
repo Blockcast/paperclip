@@ -667,6 +667,13 @@ describe("scrubGitHubCliInvocation", () => {
       expect(prose.refusals).toEqual([]);
     });
 
+    it("leaves escapes in a variable named query as written", () => {
+      const query = [1, 2, 3, 4, 5].map((n) => `VAR_${n}=${n}`).join("\\n");
+      const result = scrubGitHubCliInvocation(input, body({ query: "q", variables: { query } }));
+
+      expect(result.refusals).toEqual([]);
+    });
+
     it("passes clean base64, and leaves a body file undecoded", () => {
       const clean = Buffer.from("export const x = 1;\n", "utf8").toString("base64");
       const argv = [...api, "-f", `blob=${clean}`, "-f", `query={ x(a: "${clean}") }`];
