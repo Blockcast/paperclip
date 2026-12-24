@@ -639,6 +639,11 @@ describe("gh api field names and nested file bytes (BLO-65153)", () => {
     expect(refusal?.locations.map((location) => location.key)).toContain("object key");
   });
 
+  it("refuses to rename a path in an --input body with no file bytes", () => {
+    const body = JSON.stringify({ path: token, body: "hi" });
+    expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": body });
+  });
+
   it.each([`tree[][path]=${token}`, `files[a][filename]=${token}`])("refuses to rewrite a file name field", (field) => {
     expectRefused([...api, "-f", field]);
   });
