@@ -269,6 +269,18 @@ export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   // BLO-65517: the server or cluster did not let the adapter record the Job's
   // identity, so the run was aborted through no action of the assignee.
   "k8s_job_identity_unacknowledged",
+  // BLO-65793: a per-run Secret could not be created, so no Job was launched.
+  // Seen live as server disk-full (ENOSPC), 2026-12-19/20.
+  "k8s_prompt_secret_create_failed",
+  "k8s_env_secret_create_failed",
+  "k8s_mcp_config_secret_create_failed",
+  "k8s_shared_docs_secret_create_failed",
+  "k8s_prompt_bundle_secret_create_failed",
+  // `k8s_job_create_failed` stays OUT: the code alone does not name a cluster
+  // fault. It also covers an invalid Job spec from the agent's own config and a
+  // 409 against a Job that may still be live, where re-dispatching to the same
+  // assignee repeats the failure. opencode_k8s reports most Secret failures
+  // under it too; give those their own codes before routing them.
   // BLO-27463: provider capacity throttling. Both codes carry errorFamily
   // `rate_limit_exhausted` (see heartbeat.ts `readHeartbeatRunErrorFamily`) — the
   // provider refused to serve, which is infra-class by exactly the BLO-20933

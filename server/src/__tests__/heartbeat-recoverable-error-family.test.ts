@@ -280,6 +280,21 @@ describe("BLO-35668: skill_materialization_pending retries wherever adapter_fail
   it("routes k8s_job_identity_unacknowledged infra-class (BLO-65517)", () => {
     expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("k8s_job_identity_unacknowledged")).toBe(true);
   });
+
+  it.each([
+    "k8s_prompt_secret_create_failed",
+    "k8s_env_secret_create_failed",
+    "k8s_mcp_config_secret_create_failed",
+    "k8s_shared_docs_secret_create_failed",
+    "k8s_prompt_bundle_secret_create_failed",
+  ])("routes %s infra-class (BLO-65793)", (code) => {
+    expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has(code)).toBe(true);
+  });
+
+  // Ambiguous by code alone; see the note in the set before changing this.
+  it("does not route the catch-all k8s_job_create_failed infra-class (BLO-65793)", () => {
+    expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("k8s_job_create_failed")).toBe(false);
+  });
 });
 
 // BLO-44931 — the non-PR sibling. The issue continuation sweep re-dispatches to
