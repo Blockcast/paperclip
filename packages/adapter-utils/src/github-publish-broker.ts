@@ -483,6 +483,9 @@ export function createPublishBrokerServer(options: PublishBrokerServerOptions): 
   });
 }
 
+const CHANGES_LOST_WARNING =
+  "paperclip-github-broker: warning: could not record this push in the checkout; its tracking refs and upstream may be stale\n";
+
 type SendExit = (
   code: number,
   outcome?: PublishBrokerOutcome,
@@ -533,7 +536,15 @@ function handleConnection(ctx: {
     // not be downstream of the log even if the guard below is ever removed.
     // The log reaching Loki after the socket closed costs nothing — the
     // partition counts lines, not their arrival order.
-    socket.end(encodeFrame(ServerFrameKind.EXIT, JSON.stringify({ code, changes })));
+    let exit: Buffer;
+    try {
+      exit = encodeFrame(ServerFrameKind.EXIT, JSON.stringify({ code, changes }));
+    } catch {
+      // A push that moved very many refs does not fit a frame. The exit code still has to arrive.
+      socket.write(encodeFrame(ServerFrameKind.STDERR, CHANGES_LOST_WARNING));
+      exit = encodeFrame(ServerFrameKind.EXIT, JSON.stringify({ code }));
+    }
+    socket.end(exit);
     try {
       ctx.log(formatBrokerOutcomeLine({ outcome, tool: request?.tool ?? null, code, detail }));
     } catch {
@@ -698,12 +709,7 @@ function startChild(
       changes = prepared.changes?.();
     } catch {
       // The push already has its outcome; only the checkout's bookkeeping is lost.
-      socket.write(
-        encodeFrame(
-          ServerFrameKind.STDERR,
-          "paperclip-github-broker: warning: could not record this push in the checkout; its tracking refs and upstream may be stale\n",
-        ),
-      );
+      socket.write(encodeFrame(ServerFrameKind.STDERR, CHANGES_LOST_WARNING));
     }
     cleanup();
     sendExit(code ?? (signal ? 128 + (signal === "SIGINT" ? 2 : 15) : 1), "exit", undefined, changes);
