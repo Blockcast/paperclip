@@ -2559,22 +2559,26 @@ export function pipelineService(
   }
 
   // Every attempt, not only the previous one: a rerun leaves the earlier attempt's issue open.
-  function linkedToStageAttempt(
+  // `sameVisitAs` narrows to the attempts made during that attempt's visit to the stage.
+  function stageAttemptIds(
     dbOrTx: PipelineDb,
     input: { companyId: string; caseId: string; automationId: string; stageId: string },
+    sameVisitAs?: string,
   ) {
-    return inArray(
-      pipelineCaseIssueLinks.automationAttemptId,
-      dbOrTx
-        .select({ id: pipelineAutomationExecutions.id })
-        .from(pipelineAutomationExecutions)
-        .where(and(
-          eq(pipelineAutomationExecutions.companyId, input.companyId),
-          eq(pipelineAutomationExecutions.caseId, input.caseId),
-          eq(pipelineAutomationExecutions.automationId, input.automationId),
-          eq(pipelineAutomationExecutions.stageId, input.stageId),
-        )),
-    );
+    return dbOrTx
+      .select({ id: pipelineAutomationExecutions.id })
+      .from(pipelineAutomationExecutions)
+      .where(and(
+        eq(pipelineAutomationExecutions.companyId, input.companyId),
+        eq(pipelineAutomationExecutions.caseId, input.caseId),
+        eq(pipelineAutomationExecutions.automationId, input.automationId),
+        eq(pipelineAutomationExecutions.stageId, input.stageId),
+        sameVisitAs
+          ? sql`${pipelineAutomationExecutions.stageGeneration} = (
+              select previous.stage_generation from ${pipelineAutomationExecutions} previous where previous.id = ${sameVisitAs}
+            )`
+          : undefined,
+      ));
   }
 
   async function collectRetryEffects(
@@ -2587,8 +2591,20 @@ export function pipelineService(
       stageId: string | null;
     },
   ) {
-    const ownedWhere = input.previousAttemptId
-      ? eq(pipelineCases.automationAttemptId, input.previousAttemptId)
+    // A rerun creates no items of its own, so take them from every attempt of the previous
+    // one's stage visit. A legacy attempt has no stage generation and counts only itself.
+    const ownedWhere = input.previousAttemptId && input.automationId && input.stageId
+      ? or(
+        eq(pipelineCases.automationAttemptId, input.previousAttemptId),
+        inArray(
+          pipelineCases.automationAttemptId,
+          stageAttemptIds(
+            dbOrTx,
+            { ...input, automationId: input.automationId, stageId: input.stageId },
+            input.previousAttemptId,
+          ),
+        ),
+      )
       : sql`false`;
     const directRows = await dbOrTx
       .select({ id: pipelineCases.id, terminalKind: pipelineCases.terminalKind })
@@ -2615,7 +2631,10 @@ export function pipelineService(
         eq(pipelineCaseIssueLinks.role, "automation"),
         isNull(pipelineCaseIssueLinks.retiredAt),
         input.automationId && input.stageId
-          ? linkedToStageAttempt(dbOrTx, { ...input, automationId: input.automationId, stageId: input.stageId })
+          ? inArray(
+            pipelineCaseIssueLinks.automationAttemptId,
+            stageAttemptIds(dbOrTx, { ...input, automationId: input.automationId, stageId: input.stageId }),
+          )
           : sql`false`,
         // Count only what the retry can cancel; retireStageAutomationLink leaves the rest open.
         eq(issues.originKind, "routine_execution"),
@@ -5565,12 +5584,15 @@ export function pipelineService(
               eq(pipelineCaseIssueLinks.companyId, input.companyId),
               eq(pipelineCaseIssueLinks.caseId, input.caseId),
               eq(pipelineCaseIssueLinks.role, "automation"),
-              linkedToStageAttempt(tx, {
-                companyId: input.companyId,
-                caseId: input.caseId,
-                automationId: plan.automationId,
-                stageId: plan.targetStageRow.id,
-              }),
+              inArray(
+                pipelineCaseIssueLinks.automationAttemptId,
+                stageAttemptIds(tx, {
+                  companyId: input.companyId,
+                  caseId: input.caseId,
+                  automationId: plan.automationId,
+                  stageId: plan.targetStageRow.id,
+                }),
+              ),
               isNull(pipelineCaseIssueLinks.retiredAt),
             ));
           for (const { linkId } of attemptLinks) {
