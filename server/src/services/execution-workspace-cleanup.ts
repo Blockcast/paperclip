@@ -371,15 +371,18 @@ export function executionWorkspaceCleanupService(db: Db) {
      * after the worktree is ready, and one with no issue never claims. A run without
      * a claim is seen only by its row, through `usedByAnotherRow`.
      *
-     * shortcut: such a run is missed if
-     * - it has the worktree but has not written its new row yet,
-     * - it only resumes a saved session in that directory, so it has no worktree row,
-     * - its row has a stamp, because another run on the same row ended, or
-     * - its row has another spelling of the path, e.g. through a symlinked parent.
-     * Any run is missed if it arrives while `git worktree remove` is already running.
-     * Closing these needs a claim on the worktree that every run and the collector can
-     * take (a schema change, `branch_run_claims` requires a run and an issue): a row
-     * lock cannot span a removal, which may take minutes against a 30s statement timeout.
+     * shortcut: a run that neither check matches is missed. Known cases:
+     * - It has the worktree but has not written its new row yet.
+     * - It only resumes a saved session in that directory, so it has no worktree row.
+     * - It has no claim, and its row got a stamp when another run on that row ended.
+     * - It has no claim, and its row spells the path another way (a symlinked parent).
+     * - Its claim is on another branch or repo URL than this row's, and its own row
+     *   still has an old stamp.
+     * - It arrives while `git worktree remove` is already running.
+     * One claim on the worktree, taken by every run and by the collector, would cover
+     * them all. That is a schema change (`branch_run_claims` requires a run and an
+     * issue): a row lock cannot span a removal, which may take minutes against a 30s
+     * statement timeout.
      */
     const stillIdle = (candidate: (typeof candidates)[number]) => and(
       stillEligible(candidate.id),
