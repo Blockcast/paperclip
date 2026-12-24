@@ -36,7 +36,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { companies, createDb, issues, routineRuns, routineTriggers, routines } from "@paperclipai/db";
+import { companies, createDb, issues, routineRevisions, routineRuns, routineTriggers, routines } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -499,6 +499,76 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     // `completed_at is not null` instead would read 60s here -- healthy --
     // over a routine whose every fire was skipped.
     expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(9 * HOUR_S));
+  });
+
+  /** One revision per status change, numbered in order, as `routines.update` appends them. */
+  async function insertRevisions(companyId: string, routineId: string, history: Array<[string, number]>) {
+    for (const [index, [status, agoS]] of history.entries()) {
+      await db.insert(routineRevisions).values({
+        companyId,
+        routineId,
+        revisionNumber: index + 1,
+        title: "Watchdog",
+        snapshot: { version: 1, routine: { status }, triggers: [] } as unknown as
+          typeof routineRevisions.$inferInsert.snapshot,
+        createdAt: new Date(NOW.getTime() - agoS * 1000),
+      });
+    }
+  }
+
+  it("does not let either age span a pause while a resumed routine's first run is open (BLO-65870)", async () => {
+    const companyId = await insertCompany();
+    const day = 24 * HOUR_S;
+    const routineId = await insertRoutine({ companyId, createdAt: new Date(NOW.getTime() - 40 * day * 1000) });
+    // Paused 17 days ago, resumed 30m ago, then edited while active.
+    await insertRevisions(companyId, routineId, [
+      ["active", 40 * day],
+      ["paused", 17 * day],
+      ["active", 30 * 60],
+      ["active", 10 * 60],
+    ]);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      completedAt: new Date(NOW.getTime() - 18 * day * 1000),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    // Nothing has fired since the resume yet, so both ages run from it.
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(30 * 60));
+    expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(30 * 60));
+
+    await insertRun({
+      companyId,
+      routineId,
+      status: "issue_created",
+      completedAt: null,
+      triggeredAt: new Date(NOW.getTime() - 25 * 60 * 1000),
+      linkedIssueId: await insertExecutionIssue(companyId),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(30 * 60));
+    expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(25 * 60));
+  });
+
+  it("keeps the full completion age for a routine that was edited but never paused", async () => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    await insertRevisions(companyId, routineId, [["active", 40 * HOUR_S], ["active", 60]]);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      completedAt: new Date(NOW.getTime() - 30 * HOUR_S * 1000),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(30 * HOUR_S));
   });
 
   it("emits no series at all for a paused routine", async () => {
