@@ -438,6 +438,37 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     ).resolves.toMatchObject({ fire });
   });
 
+  it("counts activity of a run whose context issue is an identifier, not a uuid (BLO-66246)", async () => {
+    const { agentId, companyId, routine, svc } = await seedFixture();
+    const windowStart = new Date(Date.now() - 60_000);
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
+    // An empty issues table would never evaluate the cast.
+    await db.insert(issues).values({ id: randomUUID(), companyId, title: "unrelated" });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "completed",
+      contextSnapshot: { issueId: "BLO-123" },
+    });
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "agent",
+      actorId: agentId,
+      agentId,
+      runId,
+      action: "issue.comment_added",
+      entityType: "issue",
+      entityId: randomUUID(),
+      createdAt: new Date(windowStart.getTime() + 1_000),
+    });
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGatePolicy: "require_external_activity" }, new Date()),
+    ).resolves.toMatchObject({ fire: true });
+  });
+
   it("fires for another agent running a child of the routine issue", async () => {
     const { agentId, companyId, projectId, routine, svc } = await seedFixture();
     const windowStart = new Date(Date.now() - 60_000);

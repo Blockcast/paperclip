@@ -1596,7 +1596,11 @@ export function routineService(
           from ${heartbeatRuns} work_run
           inner join ${issues} work_issue
             on work_issue.company_id = ${routine.companyId}
-            and work_issue.id::text = work_run.context_snapshot ->> 'issueId'
+            -- Primary-key lookup. The guard: a snapshot may hold an identifier, which a bare cast rejects.
+            and work_issue.id = case
+              when work_run.context_snapshot ->> 'issueId' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+              then (work_run.context_snapshot ->> 'issueId')::uuid
+            end
           inner join ${routines} work_routine
             on work_routine.company_id = ${routine.companyId}
             and (work_routine.id = ${routine.id} or work_routine.activity_gate_policy = 'require_external_activity')
@@ -1604,11 +1608,11 @@ export function routineService(
             and work_run.id = ${activityLog.runId}
             and (
               (work_issue.origin_kind = 'routine_execution' and work_issue.origin_id = work_routine.id::text)
-              or exists (
-                select 1
+              -- in, not exists: Postgres can hash the latter and read every routine run.
+              or work_routine.id in (
+                select work_fire.routine_id
                 from ${routineRuns} work_fire
                 where work_fire.linked_issue_id = work_issue.id
-                  and work_fire.routine_id = work_routine.id
               )
             )
         )`,
