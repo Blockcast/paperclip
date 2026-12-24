@@ -564,6 +564,43 @@ describeEmbeddedPostgres("pr-review-state reconciler", () => {
     expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-11T00:00:00.000Z");
   });
 
+  it("cancels the removed reviewer's request, not the oldest one", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2605)]],
+      requests: () => 1,
+      reviews: () => [{ user: { login: "other" }, state: "DISMISSED", submitted_at: "2026-08-23T00:00:00.000Z" }],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z" },
+        { event: "review_requested", created_at: "2026-08-21T00:00:00.000Z", login: "other" },
+        { event: "review_request_removed", created_at: "2026-08-22T00:00:00.000Z", login: "other" },
+        // Its request fell outside the window: nothing to cancel.
+        { event: "review_request_removed", created_at: "2026-08-24T00:00:00.000Z", login: "gone" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-20T00:00:00.000Z");
+  });
+
+  it("does not let an ally review restart the clock on the ally seat's request", async () => {
+    routeGithub({
+      openPrPages: [[openPr(2606)]],
+      requests: () => 1,
+      reviews: () => [
+        { user: { login: "allyblockcast" }, state: "COMMENTED", submitted_at: "2026-08-02T00:00:00.000Z" },
+      ],
+      timeline: () => [
+        { event: "review_requested", created_at: "2026-08-01T00:00:00.000Z", login: "allyblockcast" },
+        { event: "review_requested", created_at: "2026-08-20T00:00:00.000Z", login: "allyblockcast" },
+      ],
+    });
+
+    await reconcileRepoReviewState(db, { companyId, repoFullName: REPO, token: "t", now: NOW });
+
+    expect((await storedRows())[0]?.pendingReviewRequests[0]?.requestedAt).toBe("2026-08-01T00:00:00.000Z");
+  });
+
   it("drops the request a removal cancelled before dating the standing one", async () => {
     routeGithub({
       openPrPages: [[openPr(2601)]],

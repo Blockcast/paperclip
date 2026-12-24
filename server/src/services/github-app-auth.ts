@@ -3466,7 +3466,7 @@ query(
           nodes {
             __typename
             ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
-            ... on ReviewRequestRemovedEvent { createdAt }
+            ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ... on User { login } } }
           }
         }
         commits(last: 1) @include(if: $withReviewState) {
