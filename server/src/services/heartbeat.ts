@@ -2246,6 +2246,20 @@ export function readServerJobFailedProviderCapacityNotBefore(
   return parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
 }
 
+// Refusals a k8s adapter returns before it creates or adopts a Job. Bounded-retried,
+// unless this run's own Job is still live (restart reattach): then the run stays
+// running, so no successor can reap that Job and redo its work.
+const K8S_PRE_JOB_REFUSAL_ERROR_CODES: ReadonlySet<string> = new Set([
+  "k8s_concurrent_run_blocked",
+  "k8s_concurrency_guard_unreachable",
+  "k8s_agent_workspace_pvc_failed",
+  "k8s_prompt_secret_create_failed",
+  "k8s_env_secret_create_failed",
+  "k8s_mcp_config_secret_create_failed",
+  "k8s_shared_docs_secret_create_failed",
+  "k8s_prompt_bundle_secret_create_failed",
+]);
+
 export function shouldScheduleAutomaticRunRetry(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson" | "contextSnapshot">,
 ) {
@@ -2343,16 +2357,7 @@ export function shouldScheduleAutomaticRunRetry(
   // Job is created. Some causes are deterministic (size, quota, invalid data);
   // those spend the bounded attempts without a model call. `k8s_job_create_failed`
   // stays out: a timed-out create can still have landed a Job.
-  if (
-    run.errorCode === "k8s_concurrent_run_blocked" ||
-    run.errorCode === "k8s_concurrency_guard_unreachable" ||
-    run.errorCode === "k8s_agent_workspace_pvc_failed" ||
-    run.errorCode === "k8s_prompt_secret_create_failed" ||
-    run.errorCode === "k8s_env_secret_create_failed" ||
-    run.errorCode === "k8s_mcp_config_secret_create_failed" ||
-    run.errorCode === "k8s_shared_docs_secret_create_failed" ||
-    run.errorCode === "k8s_prompt_bundle_secret_create_failed"
-  ) {
+  if (run.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(run.errorCode)) {
     return isIssueRun || isPrReviewRetryContext(contextSnapshot);
   }
 
@@ -42005,29 +42010,39 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // abandoned without any run/reservation/lease mutation, never finalized
       // as blocked. An unconfirmed (null) or non-active read is NOT treated as
       // alive, so a genuine block still finalizes exactly as before.
+      // BLO-66094: a reattach can hit any other pre-Job refusal too, because the
+      // adapter's guard, claim and Secret calls all run before its adopt step.
       if (
-        adapterResult.errorCode === "k8s_concurrent_run_blocked" &&
+        adapterResult.errorCode &&
+        K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) &&
         externalRuntimeReservation?.state === "launched" &&
         externalRuntimeReservation.jobName &&
         externalRuntimeReservation.jobUid
       ) {
         const ownJobStatus = await readAgentJobRunStatusByName(externalRuntimeReservation.jobName);
         if (ownJobStatus?.phase === "active" && ownJobStatus.uid === externalRuntimeReservation.jobUid) {
-          logK8sGuardDecision({
-            decision: "blocked",
-            reason: "live_job_for_active_run",
-            isolation: k8sRunIsolation,
-            taskKey,
-            sessionId: runtimeForAdapter.sessionId,
-            agentId: agent.id,
-            runId: run.id,
-          });
-          recordConcurrentRunBlocked({
-            agentId: agent.id,
-            reason: "live_job_for_active_run",
-            isolationMode: k8sRunIsolation?.isolationMode ?? null,
-            knownAgentIds: await getActiveAgentIds(db, agent.companyId),
-          });
+          if (adapterResult.errorCode === "k8s_concurrent_run_blocked") {
+            logK8sGuardDecision({
+              decision: "blocked",
+              reason: "live_job_for_active_run",
+              isolation: k8sRunIsolation,
+              taskKey,
+              sessionId: runtimeForAdapter.sessionId,
+              agentId: agent.id,
+              runId: run.id,
+            });
+            recordConcurrentRunBlocked({
+              agentId: agent.id,
+              reason: "live_job_for_active_run",
+              isolationMode: k8sRunIsolation?.isolationMode ?? null,
+              knownAgentIds: await getActiveAgentIds(db, agent.companyId),
+            });
+          } else {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, errorCode: adapterResult.errorCode },
+              "k8s adapter refused before adopting this run's live Job; leaving the run running for a later reattach",
+            );
+          }
           abandonedForLiveOwnJob = true;
           return;
         }

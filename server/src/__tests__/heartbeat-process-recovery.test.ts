@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { and, asc, eq, or, inArray, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PROCESS_LOST_LIVENESS_NULL_METRIC,
   PROCESS_LOST_TOTAL_METRIC,
@@ -2224,6 +2224,57 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       errorCode: "external_gate_terminal",
     });
     expect(mockDeleteAgentJobsForRun).toHaveBeenCalledWith({ runId, agentId, name: jobName, uid: jobUid });
+  });
+
+  it.each([
+    "k8s_concurrency_guard_unreachable",
+    "k8s_agent_workspace_pvc_failed",
+    "k8s_prompt_secret_create_failed",
+    "k8s_env_secret_create_failed",
+    "k8s_mcp_config_secret_create_failed",
+    "k8s_shared_docs_secret_create_failed",
+    "k8s_prompt_bundle_secret_create_failed",
+  ])("keeps a reattached run running when %s hits while its own Job is live", async (errorCode) => {
+    const jobName = "agent-claude-live-reattach";
+    const jobUid = "live-reattach-uid";
+    const { companyId, agentId, runId } = await seedRunFixture({
+      adapterType: "claude_k8s",
+      agentStatus: "running",
+      externalRunId: jobName,
+    });
+    await seedLaunchedReservation({ companyId, agentId, runId, jobName, jobUid });
+    const job = {
+      phase: "active" as const,
+      reason: null,
+      message: null,
+      runId,
+      agentId,
+      name: jobName,
+      uid: jobUid,
+      createdAt: new Date(),
+    };
+    onTestFinished(() => {
+      mockListManagedAgentJobs.mockReset();
+      mockReadAgentJobRunStatusByName.mockReset();
+    });
+    mockListManagedAgentJobs.mockResolvedValue([job]);
+    mockReadAgentJobRunStatusByName.mockResolvedValue(job);
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode,
+      errorMessage: "transient API fault",
+    }));
+
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
+    // Only a run left `running` can be picked up again once the first attempt returns.
+    await vi.waitFor(async () => expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1), {
+      timeout: 5_000,
+    });
+
+    expect(await waitForRunToSettle(heartbeat, runId)).toMatchObject({ status: "succeeded" });
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
   });
 
   it.each(["reserved", "launching"] as const)(
