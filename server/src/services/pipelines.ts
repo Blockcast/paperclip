@@ -4106,6 +4106,7 @@ export function pipelineService(
         automationLedgers: input.automationLedgers,
         visitedStageIds: input.autoAdvanceVisitedStageIds,
         runningRunIdsToCancel: input.runningRunIdsToCancel,
+        holdCaseId: input.holdCaseId,
       });
     }
     return { case: updated, event, automationLedger: ledger };
@@ -4124,6 +4125,7 @@ export function pipelineService(
       automationLedgers?: Array<typeof pipelineAutomationExecutions.$inferSelect>;
       visitedStageIds?: Set<string>;
       runningRunIdsToCancel?: Set<string>;
+      holdCaseId?: string;
     },
   ) {
     const gate = childrenGateConfig(stageConfig(input.stage));
@@ -4149,6 +4151,7 @@ export function pipelineService(
         automationLedgers: input.automationLedgers,
         autoAdvanceVisitedStageIds: visited,
         runningRunIdsToCancel: input.runningRunIdsToCancel,
+        holdCaseId: input.holdCaseId,
       });
     } catch (error) {
       // Best-effort: an unsatisfied gate (drift, approval) on the chained

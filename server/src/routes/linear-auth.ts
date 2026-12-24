@@ -2094,7 +2094,8 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
       // Handle issue deletion/archival from Linear → archive in Paperclip
       if (type === "Issue" && action === "remove" && paperclipIssueId) {
-        const removed = (await db.select({ companyId: issuesTable.companyId, cancelledAt: issuesTable.cancelledAt })
+        const removed = (await db
+          .select({ companyId: issuesTable.companyId, status: issuesTable.status, cancelledAt: issuesTable.cancelledAt })
           .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
         const companyIdForDelete = removed?.companyId;
 
@@ -2102,7 +2103,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           .set({
             status: "cancelled",
             // An already-cancelled issue keeps its own close time.
-            cancelledAt: removed?.cancelledAt ?? new Date(),
+            cancelledAt: (removed?.status === "cancelled" && removed.cancelledAt) || new Date(),
             hiddenAt: new Date(),
             updatedAt: new Date(),
           })
