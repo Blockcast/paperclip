@@ -182,10 +182,10 @@ export async function listOpenPullRequests(input: {
         reviewStateStatusContext: loadConfig().prCommentReviewGateStatusContext.trim(),
       };
       let result: GraphQlPullRequestPage = await ghGraphQlListPullRequests(fullQuery);
-      // One bad review-state field fails the whole query. Retry once for a
-      // one-off timeout; if that fails for any reason, read the page without
-      // those fields, so the sweep still runs and its PRs are stored as unreadable.
-      if (!result.ok && result.reason === "graphql_errors") {
+      // The review-state fields can fail or time out the whole query. Retry once
+      // for a one-off; if that fails too, read the page without them, so the
+      // sweep still runs and its PRs are stored as unreadable.
+      if (!result.ok) {
         result = await ghGraphQlListPullRequests(fullQuery);
         if (!result.ok) {
           log.warn(
