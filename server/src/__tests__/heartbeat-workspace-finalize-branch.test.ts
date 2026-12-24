@@ -661,4 +661,43 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     expect(warned).toEqual([false, true, true, true, false]);
     expect(JSON.stringify(adapterParams)).not.toContain("__paperclipWorkspaceRestoreFailed");
   }, 120_000);
+
+  it.each(["clears its session", "is cancelled"])("still warns when the run whose restore failed %s", async (exit) => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { agentId, issueId } = await seedRunTarget(db, repoRoot);
+    const warnings: string[][] = [];
+    const heartbeat = createHeartbeat();
+
+    for (const step of ["restore-fails", "next"]) {
+      adapterExecute.mockImplementationOnce(async (input) => {
+        const wake = input.context.paperclipWake as { executionWorkspace?: { warnings?: string[] } };
+        warnings.push(wake.executionWorkspace?.warnings ?? []);
+        await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+        if (step === "restore-fails") {
+          if (exit === "is cancelled") {
+            await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, input.runId));
+          }
+          await input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+        }
+        return {
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          errorMessage: null,
+          clearSession: step === "restore-fails" && exit === "clears its session",
+          resultJson: { subtype: "success" },
+          provider: "test",
+          model: "test-model",
+        };
+      });
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issueId));
+      const run = await wakeIssue(heartbeat, agentId, issueId);
+      await waitForRunToFinish(heartbeat, run!.id, 30_000);
+      await waitForHeartbeatIdle(db);
+    }
+
+    const warned = warnings.map((list) => list.some((warning) => warning.includes("could not copy its workspace")));
+    expect(warned).toEqual([false, true]);
+  }, 120_000);
 });

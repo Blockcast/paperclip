@@ -10580,8 +10580,9 @@ function attachPaperclipSessionMetadataToSessionParams(
   configMetadata?: EffectiveRunSessionConfigMetadata | null,
   workspaceRestoreFailed = false,
 ) {
-  if (!configuredModel && !configMetadata && !workspaceRestoreFailed) return sessionParams ?? null;
+  if (!sessionParams && !configuredModel && !configMetadata && !workspaceRestoreFailed) return null;
   const next = { ...(sessionParams ?? {}) };
+  delete next[SESSION_WORKSPACE_RESTORE_FAILED_KEY];
   if (workspaceRestoreFailed) next[SESSION_WORKSPACE_RESTORE_FAILED_KEY] = true;
   if (configuredModel) next[SESSION_CONFIGURED_MODEL_KEY] = configuredModel;
   if (configMetadata) {
@@ -41718,6 +41719,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   await onLog("stderr", `[paperclip] Workspace restore failed: ${workspaceRestoreError}\n`).catch(
                     (logErr) => logger.warn({ err: logErr, runId: run.id }, "failed to log workspace restore failure"),
                   );
+                  // Written now because a run that was cancelled or stage-exited never writes its task session.
+                  if (!taskKey) return;
+                  await (async () => {
+                    const row = await getTaskSession(agent.companyId, agent.id, agent.adapterType, taskKey);
+                    await upsertTaskSession({
+                      companyId: agent.companyId,
+                      agentId: agent.id,
+                      adapterType: agent.adapterType,
+                      taskKey,
+                      sessionParamsJson: row
+                        ? { ...row.sessionParamsJson, [SESSION_WORKSPACE_RESTORE_FAILED_KEY]: true }
+                        : attachPaperclipSessionMetadataToSessionParams(null, configuredModel, sessionConfigMetadata, true),
+                      sessionDisplayId: row?.sessionDisplayId ?? null,
+                      lastRunId: row ? row.lastRunId : run.id,
+                      lastError: row ? row.lastError : workspaceRestoreError,
+                    });
+                  })().catch((flagErr) =>
+                    logger.warn({ err: flagErr, runId: run.id }, "failed to flag workspace restore failure"),
+                  );
                 },
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
@@ -42888,7 +42908,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // the stage that owned it exited. The next stage gets to establish its
         // own session boundary instead.
         if (taskKey && !terminalDecision.pipelineStageExited) {
-          if (adapterResult.clearSession || (!nextSessionState.params && !nextSessionState.displayId)) {
+          const restoreFailed = workspaceRestoreError !== null || (priorRestoreFailed && outcome !== "succeeded");
+          // A failed restore keeps a session-less row so the next run is still warned.
+          if (
+            !restoreFailed &&
+            (adapterResult.clearSession || (!nextSessionState.params && !nextSessionState.displayId))
+          ) {
             await clearTaskSessions(agent.companyId, agent.id, {
               taskKey,
               adapterType: agent.adapterType,
@@ -42903,7 +42928,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 scopeSessionParamsToIsolation(nextSessionState.params, k8sRunIsolation),
                 configuredModel,
                 sessionConfigMetadata,
-                workspaceRestoreError !== null || (priorRestoreFailed && outcome !== "succeeded"),
+                restoreFailed,
               ),
               sessionDisplayId: nextSessionState.displayId,
               lastRunId: finalizedRun.id,
