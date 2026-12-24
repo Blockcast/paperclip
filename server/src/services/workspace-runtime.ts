@@ -4564,24 +4564,42 @@ export function deriveRepoNameFromRepoUrlForRuntime(repoUrl: string | null | und
   }
 }
 
+/** The real path of the nearest ancestor `realpath` can read, with the rest appended. */
+async function walkToRealPath(resolved: string, climbsPast: (code: string) => boolean): Promise<string> {
+  const missingSegments: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const realPath = await fs.realpath(current);
+      return path.resolve(realPath, ...missingSegments);
+    } catch (error) {
+      if (!climbsPast((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missingSegments.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Errors that answer the same way every time, so two callers still get the same path. */
+const SETTLED_REALPATH_ERRORS = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"]);
+
+/**
+ * For a worktree claim key: throws where `resolvePathForWorktreeComparison`
+ * falls back to the lexical path, because two spellings must not get two keys.
+ */
+export async function resolveWorktreeClaimPath(value: string): Promise<string> {
+  const resolved = path.resolve(value);
+  if (isReclaimFsWedgedDir(path.dirname(resolved))) {
+    throw Object.assign(new Error(`filesystem stalled at ${path.dirname(resolved)}`), { code: "ETIMEDOUT" });
+  }
+  return withReclaimFsDeadline(walkToRealPath(resolved, (code) => SETTLED_REALPATH_ERRORS.has(code)), resolved);
+}
+
 /** Exported for the registry-walk ceiling test; the runtime injects it as `normalizePath`. */
 export async function resolvePathForWorktreeComparison(value: string): Promise<string> {
   const resolved = path.resolve(value);
-  const walk = async (): Promise<string> => {
-    const missingSegments: string[] = [];
-    let current = resolved;
-    while (true) {
-      try {
-        const realPath = await fs.realpath(current);
-        return path.resolve(realPath, ...missingSegments);
-      } catch {
-        const parent = path.dirname(current);
-        if (parent === current) return resolved;
-        missingSegments.unshift(path.basename(current));
-        current = parent;
-      }
-    }
-  };
   // One deadline for the whole walk, not one per segment. The loop's `catch`
   // reads any failure as "this segment is missing" and climbs to the parent, so
   // a per-segment bound on a wedged mount would abandon a thread per segment.
@@ -4604,7 +4622,7 @@ export async function resolvePathForWorktreeComparison(value: string): Promise<s
   // lock is the backstop for, and the collector only reaches here after
   // `inspectWorktreeReclaimSafety` has proven the tree clean and pushed.
   if (isReclaimFsWedgedDir(path.dirname(resolved))) return resolved;
-  return withReclaimFsDeadline(walk(), resolved).catch(() => resolved);
+  return withReclaimFsDeadline(walkToRealPath(resolved, () => true), resolved).catch(() => resolved);
 }
 
 async function listLinkedGitWorktreePaths(repoRoot: string): Promise<Set<string>> {
