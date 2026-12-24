@@ -35,16 +35,18 @@ paperclip_routine_last_done_fire_age_seconds{routine_id="<routine_id>"}
 | high | low | a **stale row just completed**. No fire has occurred. | This is the PEN-4647 case. The alert is correct to stay firing — treat it as "still not firing", not as recovery. |
 
 A resume restarts both ages (BLO-65870): neither is counted from before the
-routine's latest return to `active`, read from `routine_revisions`. So after a
-resume a routine that stays broken pages again only once 2x its cadence has
-passed.
+routine's latest return to `active` with an enabled schedule trigger, read from
+`routine_revisions`. That includes adding or re-enabling the only schedule
+trigger (BLO-66073). So after a resume a routine that stays broken pages again
+only once 2x its cadence has passed.
 
 These do **not** restart the ages, so a page after one of them may not be a real
 stall:
 
 - `paperclipai routines disable-all` and the worktree routine pause write no
   revision, so the resume after them is not seen.
-- Disabling and re-enabling a **trigger**.
+- Disabling and re-enabling **one of several** schedule triggers, while another
+  stays enabled.
 - Pausing and unpausing a **project**.
 
 ### Why there are two gauges at all
