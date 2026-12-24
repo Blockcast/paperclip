@@ -66,6 +66,7 @@ describe("registerWebhook", () => {
     await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
 
     expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
+    expect(bodies(fetch)[1].variables.input.label).toBe("Paperclip Sync (auto)");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -81,12 +82,31 @@ describe("registerWebhook", () => {
       { errors: [{ message: "boom" }] },
       { data: { webhookDelete: { success: true } } },
     ]);
-    const warn = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn() };
 
-    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new", warn })).resolves.toMatchObject({ id: "plugin-hook" });
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new", logger })).resolves.toMatchObject({ id: "plugin-hook" });
 
     expect(bodies(fetch).slice(1).map((b) => b.variables.id)).toEqual(["plugin-hook", "stale-1", "stale-2"]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("stale-1"));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("stale-1"));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("stale-2"));
+  });
+
+  it("leaves hooks an operator added at this URL", async () => {
+    const operator = (id: string, teamId: string | null) =>
+      ({ ...hook(id, url, teamId ?? ""), label: "ops", allPublicTeams: !teamId, team: teamId ? { id: teamId } : null });
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        operator("ops-all", null),
+        operator("ops-other-team", "team-old"),
+        hook("plugin-hook", url, "team-new"),
+      ] } } },
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+    ]);
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
+
+    expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 
