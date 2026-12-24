@@ -428,7 +428,16 @@ describe("a brokered push does not take instructions from the checkout", () => {
     writeFileSync(path.join(checkout, ".git", "refs", "heads", "long"), `${tip(checkout)} ${"x".repeat(5000)}\n`);
     const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
     expect(result.code).toBe(64);
-    expect(result.output).toContain("not an ordinary file");
+    expect(result.output).toContain("too large");
+  });
+
+  it("ignores the files under `refs/` that git ignores, whatever their size", async () => {
+    for (const name of [".DS_Store", "main.lock"]) {
+      writeFileSync(path.join(checkout, ".git", "refs", "heads", name), "x".repeat(5000));
+    }
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, "main"], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(tip(remote)).toBe(tip(checkout));
   });
 
   // A stand-in push that leaves more in the broker's own git directory than the checkout may hold.
@@ -438,6 +447,16 @@ for d in 0 1 2 3 4; do for l in 0 1 2 3 4 5 6 7 8 9; do ln -s "$GIT_DIR/fan-$((d
 ln -s "$GIT_DIR/fan-0" "$GIT_DIR/refs/fan"`;
     const result = await brokered(["push", "origin", "main"], { tool });
     expect(result).toEqual({ code: 0, output: "" });
+  }, 60_000);
+
+  it("stops recording a push whose own directory fans out without end", async () => {
+    // 1,001 links to one directory of 1,000 names git ignores: cheap to walk, and past 10^6 entries.
+    const tool = `mkdir "$GIT_DIR/leaf" "$GIT_DIR/refs/fan"
+(cd "$GIT_DIR/leaf" && seq -f .%g 1000 | xargs touch)
+for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
+    const result = await brokered(["push", "origin", "main"], { tool });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("could not record this push");
   }, 60_000);
 
   it("still reports the exit code when the changed refs do not fit a frame", async () => {
