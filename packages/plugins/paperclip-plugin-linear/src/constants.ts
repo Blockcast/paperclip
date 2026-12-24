@@ -86,6 +86,7 @@ export const STATE_KEYS = {
    * OAuth connect time so we don't have to parse every link.linearUrl. */
   workspaceUrlKey: "workspace-url-key",
   companyId: "company-id",
+  commentWakes: "linear-comment-wakes",
   serverUrl: "server-url",
   connected: "connected",
   projectLinkPrefix: "project-link:",

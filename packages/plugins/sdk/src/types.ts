@@ -1951,6 +1951,8 @@ export interface PluginIssuesClient {
       reason?: string;
       contextSource?: string;
       idempotencyKey?: string | null;
+      /** Comment on this issue that the woken run should treat as its wake comment. */
+      commentId?: string;
     } & PluginIssueMutationActor,
   ): Promise<PluginIssueWakeupResult>;
   requestWakeups(

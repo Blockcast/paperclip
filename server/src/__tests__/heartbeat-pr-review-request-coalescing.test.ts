@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import {
   heartbeatService,
+  mergeCoalescedContextSnapshot,
   shouldQueueFollowupInsteadOfAbsorbingIntoRunningRun,
 } from "../services/heartbeat.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
@@ -259,5 +260,18 @@ describe("Linear comment wake during an in-flight run (BLO-65785)", () => {
         wakeCommentId: null,
       }),
     ).toBe(true);
+  });
+
+  it("does not take over a queued human comment wake", () => {
+    const merged = mergeCoalescedContextSnapshot(
+      { wakeReason: "issue_commented", source: "issue.comment", wakeCommentId: "human" },
+      { wakeReason: "linear_comment", source: "linear.comment", wakeCommentId: "mirror" },
+    );
+
+    expect(merged).toMatchObject({
+      wakeReason: "issue_commented",
+      source: "issue.comment",
+      wakeCommentIds: ["human", "mirror"],
+    });
   });
 });

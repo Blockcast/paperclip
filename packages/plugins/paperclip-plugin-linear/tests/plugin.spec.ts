@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
@@ -3367,12 +3368,18 @@ describe("paperclip-plugin-linear", () => {
       return issue;
     }
 
+    const secret = "lin_wh_test";
+
+    beforeEach(() => harness.setConfig({ linearWebhookSigningSecret: secret }));
+
     function deliver(action: "create" | "update", id: string) {
+      const parsedBody = { type: "Comment", action, data: { id, body: "Hello", issue: { id: "lin-iss-1" } } };
+      const rawBody = JSON.stringify(parsedBody);
       return plugin.definition.onWebhook!({
         endpointKey: "linear-events",
-        parsedBody: { type: "Comment", action, data: { id, body: "Hello", issue: { id: "lin-iss-1" } } },
-        headers: {},
-        rawBody: "",
+        parsedBody,
+        headers: { "linear-signature": createHmac("sha256", secret).update(rawBody).digest("hex") },
+        rawBody,
         requestId: `wake-${action}-${id}`,
       });
     }
@@ -3387,8 +3394,9 @@ describe("paperclip-plugin-linear", () => {
       // An edit with no mirror falls through to `createComment` and must stay silent.
       await deliver("update", "c-never-mirrored");
 
+      const [mirror] = await harness.ctx.issues.listComments(issue.id, "comp-1");
       expect(wake.mock.calls).toEqual([
-        [issue.id, "comp-1", { reason: "linear_comment", contextSource: "linear.comment" }],
+        [issue.id, "comp-1", { reason: "linear_comment", contextSource: "linear.comment", commentId: mirror!.id }],
       ]);
       await expect(wake.mock.results[0]!.value).resolves.toMatchObject({ queued: true });
     });
@@ -3400,6 +3408,39 @@ describe("paperclip-plugin-linear", () => {
 
       expect(harness.activity.some((a) => a.message === "issue.comment.synced_from_linear")).toBe(true);
       expect(harness.logs.some((l) => l.message.includes("No wake for comment on LUC-100"))).toBe(true);
+    });
+
+    it("mirrors but does not wake for an unverified delivery", async () => {
+      await linkedIssue("agent-1");
+      harness.setConfig({ linearWebhookSigningSecret: "" });
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
+
+      await deliver("create", "c-3");
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(harness.logs.some((l) => l.message.includes("linearWebhookSigningSecret is not configured"))).toBe(true);
+    });
+
+    it("caps comment wakes per issue per hour", async () => {
+      await linkedIssue("agent-1");
+      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
+
+      for (let i = 0; i < 7; i++) await deliver("create", `c-cap-${i}`);
+
+      expect(wake).toHaveBeenCalledTimes(6);
+    });
+
+    it("logs a wake the host declines", async () => {
+      await linkedIssue("agent-1");
+      vi.spyOn(harness.ctx.issues, "requestWakeup").mockResolvedValue({
+        queued: false,
+        runId: null,
+        undeliveredReason: "heartbeat.disabled",
+      });
+
+      await deliver("create", "c-4");
+
+      expect(harness.logs.some((l) => l.message.includes("heartbeat.disabled"))).toBe(true);
     });
   });
 
