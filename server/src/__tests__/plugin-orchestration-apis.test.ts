@@ -16,6 +16,7 @@ import {
   executionWorkspaces,
   heartbeatRunEvents,
   heartbeatRuns,
+  issueComments,
   issueRelations,
   issues,
   pluginEventOutbox,
@@ -76,6 +77,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
     await db.delete(issueRelations);
+    await db.delete(issueComments);
     await db.delete(issues);
     await db.delete(executionWorkspaces);
     await db.delete(pluginManagedResources);
@@ -1159,6 +1161,36 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       assigneeAgentId: agentId,
       checkoutRunId: runId,
     });
+  });
+
+  it("carries an issue's own comment into the wake and refuses another issue's", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const [issueId, otherIssueId, runId, commentId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    // Another agent's run holds the issue, so the wake is deferred instead of launching an adapter.
+    const holderId = randomUUID();
+    await db.insert(agents).values({ id: holderId, companyId, name: "Holder", adapterType: "process" });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId: holderId,
+      status: "running",
+      contextSnapshot: { issueId },
+    });
+    await db.insert(issues).values([
+      { id: issueId, companyId, title: "Linked", status: "in_progress", priority: "medium", assigneeAgentId: agentId, executionRunId: runId },
+      { id: otherIssueId, companyId, title: "Other", status: "todo", priority: "medium", assigneeAgentId: agentId },
+    ]);
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId, body: "from Linear" });
+
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", createEventBusStub());
+    await expect(
+      services.issues.requestWakeup({ issueId: otherIssueId, companyId, commentId }),
+    ).rejects.toThrow("Comment not found on issue");
+    await services.issues.requestWakeup({ issueId, companyId, reason: "linear_comment", commentId });
+
+    const [request] = await db.select().from(agentWakeupRequests);
+    expect(request).toMatchObject({ status: "deferred_issue_execution", payload: { commentId } });
+    expect(JSON.stringify(request!.payload)).toContain(`"wakeCommentId":"${commentId}"`);
   });
 
   it("refuses plugin wakeups for issues with unresolved blockers", async () => {

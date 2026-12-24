@@ -2822,7 +2822,7 @@ const RUNNING_ISSUE_WAKE_REASONS_REQUIRING_FOLLOWUP = new Set([
   "approval_rejected",
   "approval_revision_requested",
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-  // The Linear plugin's wake carries no comment id, and a running run has already read the thread.
+  // A running run has already read the thread, so a new Linear comment needs its own run.
   "linear_comment",
 ]);
 const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
@@ -11445,9 +11445,10 @@ export function mergeCoalescedContextSnapshot(
   // BLO-65422: only another comment wake may take over the comment wake a
   // non-assignee was woken for; the claim and hold screens key on reason + source.
   // Recovery and execution-stage wakes run a non-assignee on their own reason.
+  // BLO-65785: a Linear comment wake never takes over either, whoever it wakes.
   const existingWakeReason = readNonEmptyString(existing.wakeReason);
   if (
-    wakesNonAssignee &&
+    (wakesNonAssignee || incomingWakeReason === "linear_comment") &&
     existingWakeReason &&
     ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS.has(existingWakeReason) &&
     mergeWakeCommentIds(existing).length > 0 &&

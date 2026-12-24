@@ -1,4 +1,4 @@
-import { conflict } from "../errors.js";
+import { conflict, notFound } from "../errors.js";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -2468,6 +2468,12 @@ export function buildHostServices(
             code: budgetBlock.kind === "paused" ? "company.inactive" : "budget.blocked",
           });
         }
+        const { commentId } = params;
+        if (commentId && (await issues.getComment(commentId))?.issueId !== issue.id) {
+          throw notFound("Comment not found on issue");
+        }
+        // Carrying the id keeps the run alive if the issue closes before it is claimed.
+        const commentContext = commentId ? { commentId, wakeCommentId: commentId } : {};
         const contextSource = params.contextSource ?? "plugin.issue.requestWakeup";
         // PEN-6121 — collect the host's own reason for a declined wake. Until
         // this sink existed a plugin saw `queued: false` and nothing else, so
@@ -2490,6 +2496,7 @@ export function buildHostServices(
             pluginId,
             pluginKey,
             contextSource,
+            ...commentContext,
           },
           idempotencyKey: params.idempotencyKey ?? null,
           requestedByActorType: "system",
@@ -2501,6 +2508,7 @@ export function buildHostServices(
             source: contextSource,
             pluginId,
             pluginKey,
+            ...commentContext,
           },
         });
         await logPluginActivity({

@@ -41,6 +41,45 @@ import {
   normalizePaperclipBaseUrl,
 } from "./markdown.js";
 
+// Caps a loop where the assignee writes to Linear itself and is woken by its own comment.
+const LINEAR_COMMENT_WAKES_PER_HOUR = 6;
+
+async function wakeForLinearComment(
+  ctx: PluginContext,
+  link: { paperclipIssueId: string; paperclipCompanyId: string; linearIdentifier: string },
+  commentId: string,
+  verified: boolean,
+): Promise<void> {
+  const skipped = `No wake for comment on ${link.linearIdentifier}`;
+  // An unsigned delivery can come from anyone, so it must not start a paid run.
+  if (!verified) {
+    ctx.logger.warn(`${skipped}: linearWebhookSigningSecret is not configured`);
+    return;
+  }
+  try {
+    const key = { scopeKind: "issue" as const, scopeId: link.paperclipIssueId, stateKey: STATE_KEYS.commentWakes };
+    const now = Date.now();
+    const recent = (((await ctx.state.get(key)) as number[] | null) ?? []).filter((at) => now - at < 3_600_000);
+    // shortcut: over-cap wakes are skipped, not delayed (the mirror stays); add a delaying job if real threads hit this.
+    if (recent.length >= LINEAR_COMMENT_WAKES_PER_HOUR) {
+      ctx.logger.warn(`${skipped}: ${LINEAR_COMMENT_WAKES_PER_HOUR} comment wakes in the last hour`);
+      return;
+    }
+    await ctx.state.set(key, [...recent, now]);
+    const result = await ctx.issues.requestWakeup(link.paperclipIssueId, link.paperclipCompanyId, {
+      reason: "linear_comment",
+      contextSource: "linear.comment",
+      commentId,
+    });
+    if (result.undeliveredReason || result.deferredForCapacity) {
+      ctx.logger.warn(`${skipped} yet: ${result.undeliveredReason ?? "deferred for provider capacity"}`);
+    }
+  } catch (err) {
+    // A host refusal (unassigned, done, cancelled, blocked) or a fault; neither is retried.
+    ctx.logger.warn(`${skipped}: ${err}`);
+  }
+}
+
 function verifyLinearSignature(secret: string, rawBody: string, headerSig: string | string[] | undefined): boolean {
   const provided = Array.isArray(headerSig) ? headerSig[0] : headerSig;
   if (!provided) return false;
@@ -3173,7 +3212,7 @@ const plugin = definePlugin({
     ctx.logger.info(`Webhook: type=${type} action=${action} id=${data.id}`);
 
     try {
-      await handleWebhookEvent(ctx, type, action, data);
+      await handleWebhookEvent(ctx, type, action, data, Boolean(signingSecret));
     } catch (err) {
       ctx.logger.error("Webhook handler error", { error: String(err) });
     }
@@ -3225,6 +3264,7 @@ async function handleWebhookEvent(
   type: string,
   action: string,
   data: Record<string, unknown>,
+  verified: boolean,
 ): Promise<void> {
   const linearIssueId = data.id as string;
 
@@ -3802,15 +3842,7 @@ async function handleWebhookEvent(
 
       // BLO-65785: only a new Linear comment wakes; an `update` that fell through to here is an edit.
       if (action === "create") {
-        try {
-          await ctx.issues.requestWakeup(link.paperclipIssueId, link.paperclipCompanyId, {
-            reason: "linear_comment",
-            contextSource: "linear.comment",
-          });
-        } catch (err) {
-          // The host refuses unassigned, done, cancelled and blocked issues; the mirror stays.
-          ctx.logger.warn(`No wake for comment on ${link.linearIdentifier}: ${err}`);
-        }
+        await wakeForLinearComment(ctx, link, created.id, verified);
       }
 
       await ctx.activity.log({
