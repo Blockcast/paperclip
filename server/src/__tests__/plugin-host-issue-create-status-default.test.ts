@@ -76,6 +76,32 @@ describeEmbeddedPostgres("plugin host issues.create status default", () => {
     expect((await create({ assigneeAgentId: agentId, status: "backlog" })).status).toBe("backlog");
   });
 
+  it("refuses commands the server runs, on create and on update, for issues and projects", async () => {
+    const workspaceRuntime = { services: [{ name: "web", command: "true" }] };
+    const issue = await create({});
+    const services = buildHostServices(db, "plugin-record-id", "paperclip-plugin-alertmanager", eventBusStub);
+    const project = await services.projects.create({ companyId, name: "p" } as any);
+    try {
+      for (const patch of [
+        { executionWorkspaceSettings: { workspaceRuntime } },
+        { executionWorkspaceSettings: { workspaceStrategy: { provisionCommand: "true" } } },
+        { assigneeAdapterOverrides: { adapterConfig: { workspaceRuntime } } },
+      ]) {
+        await expect(create(patch)).rejects.toThrow(/Plugins cannot set commands/);
+        await expect(services.issues.update({ companyId, issueId: issue.id, patch } as any)).rejects.toThrow(
+          /Plugins cannot set commands/,
+        );
+      }
+      const patch = { executionWorkspacePolicy: { enabled: true, workspaceRuntime } };
+      await expect(services.projects.update({ companyId, projectId: project.id, patch } as any)).rejects.toThrow(
+        /executionWorkspacePolicy\.workspaceRuntime/,
+      );
+      await services.issues.update({ companyId, issueId: issue.id, patch: { title: "renamed" } } as any);
+    } finally {
+      services.dispose();
+    }
+  });
+
   it("leaves an unassigned row in backlog", async () => {
     expect((await create({})).status).toBe("backlog");
   });

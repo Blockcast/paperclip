@@ -84,6 +84,10 @@ import {
 } from "./catalog-provenance.js";
 import { readBuiltInAgentMarker } from "./built-in-agent-metadata.js";
 import { agentActorUnwritableConfigKeys } from "./agent-config-key-pins.js";
+import {
+  collectAgentCommandPaths,
+  collectProjectWorkspaceCommandPaths,
+} from "../routes/workspace-command-authz.js";
 import { normalizePortablePath } from "./portable-path.js";
 import { redactAgentConfigPayload, REDACTED_EVENT_VALUE } from "../redaction.js";
 
@@ -157,6 +161,7 @@ function resolveSkillConflictStrategy(mode: ImportMode, collisionStrategy: Compa
 function collectAgentSafeImportPolicyErrors(
   manifest: CompanyPortabilityManifest,
   include: CompanyPortabilityInclude,
+  agentActor: boolean,
 ) {
   const errors: string[] = [];
   if (include.projects) {
@@ -170,6 +175,10 @@ function collectAgentSafeImportPolicyErrors(
         }
         if (workspace.cleanupCommand) {
           errors.push(`Safe import does not allow project ${project.slug} workspace ${workspace.key} cleanupCommand.`);
+        }
+        const metadataPaths = agentActor ? collectProjectWorkspaceCommandPaths({ metadata: workspace.metadata }) : [];
+        for (const path of metadataPaths) {
+          errors.push(`Agents cannot import project ${project.slug} workspace ${workspace.key} ${path}.`);
         }
       }
     }
@@ -4371,7 +4380,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       errors.push("Manifest does not include company metadata.");
     }
     if (mode === "agent_safe") {
-      errors.push(...collectAgentSafeImportPolicyErrors(manifest, include));
+      errors.push(...collectAgentSafeImportPolicyErrors(manifest, include, options?.agentActor === true));
     }
 
     const selectedSlugs = include.agents
@@ -4614,11 +4623,14 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       const overrides = (input as Partial<CompanyPortabilityImport>).adapterOverrides;
       for (const manifestAgent of selectedAgents) {
         if (agentPlans.some((plan) => plan.slug === manifestAgent.slug && plan.action === "skip")) continue;
-        const pinned = pinnedImportKeys(
-          overrides?.[manifestAgent.slug]?.adapterConfig
-            ?? (manifestAgent.adapterConfig as Record<string, unknown>),
-        );
+        const adapterConfig = overrides?.[manifestAgent.slug]?.adapterConfig
+          ?? (manifestAgent.adapterConfig as Record<string, unknown>);
+        const pinned = pinnedImportKeys(adapterConfig);
         if (pinned.length > 0) errors.push(`Agent ${manifestAgent.slug}: ${pinnedImportMessage(pinned)}`);
+        const commands = collectAgentCommandPaths({ adapterConfig, runtimeConfig: manifestAgent.runtimeConfig });
+        if (commands.length > 0) {
+          errors.push(`Agent ${manifestAgent.slug}: agents cannot import commands the server runs (${commands.join(", ")})`);
+        }
       }
     }
 

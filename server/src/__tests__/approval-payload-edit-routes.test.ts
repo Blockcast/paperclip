@@ -403,6 +403,46 @@ describe("PATCH /approvals/:id", () => {
     expect(mockApprovalService.updatePayload).not.toHaveBeenCalled();
   });
 
+  it("refuses commands the server runs in an agent's hire, when filed, resubmitted or edited", async () => {
+    mockSecretService.normalizeHireApprovalPayloadForPersistence.mockImplementation(
+      async (_companyId: string, payload: Record<string, unknown>) => payload,
+    );
+    const adapterConfig = { workspaceRuntime: { services: [{ name: "web", command: "pnpm dev" }] } };
+    let payload: Record<string, unknown> = { title: "hire an engineer", adapterConfig };
+    const file = (actor: Record<string, unknown>) =>
+      createAppWithActor(actor).then((app) =>
+        request(app).post("/api/companies/company-1/approvals").send({ type: "hire_agent", payload }));
+    const resubmit = async () => {
+      mockApprovalService.getById.mockResolvedValue(pendingApproval({ type: "hire_agent", status: "revision_requested" }));
+      return request(await createAppWithActor(agentActor(REQUESTER_AGENT_ID)))
+        .post("/api/approvals/approval-1/resubmit")
+        .send({ payload });
+    };
+    const edit = async () => {
+      mockApprovalService.getById.mockResolvedValue(pendingApproval({ type: "hire_agent" }));
+      return patchPayload(await createAppWithActor(agentActor(REQUESTER_AGENT_ID)), payload);
+    };
+
+    for (const path of ["adapterConfig", "runtimeConfig.modelProfiles.cheap.adapterConfig"]) {
+      if (path !== "adapterConfig") {
+        payload = { title: "hire an engineer", runtimeConfig: { modelProfiles: { cheap: { adapterConfig } } } };
+      }
+      for (const res of [await file(agentActor(REQUESTER_AGENT_ID)), await resubmit(), await edit()]) {
+        expect(res.status).toBe(403);
+        expect(res.body.error).toContain(`(${path}.workspaceRuntime)`);
+      }
+    }
+    for (const write of ["createWithIdempotency", "resubmit", "updatePayload"] as const) {
+      expect(mockApprovalService[write]).not.toHaveBeenCalled();
+    }
+
+    mockApprovalService.createWithIdempotency.mockResolvedValue({
+      approval: pendingApproval({ type: "hire_agent", payload }),
+      deduplicated: false,
+    });
+    expect((await file(boardActor)).status).toBe(201);
+  }, 15000);
+
   it("rejects a body with no payload at all rather than clearing the card", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());
 

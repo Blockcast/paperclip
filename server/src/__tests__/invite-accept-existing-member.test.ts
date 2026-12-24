@@ -521,4 +521,24 @@ describe("POST /invites/:token/accept", () => {
       expect(updateValues).toEqual([]);
     },
   );
+
+  it("refuses an agent that joins with commands the server runs", async () => {
+    const { db } = createDbStub();
+    const agentInvite = { ...(await db.select().from().where())[0], allowedJoinTypes: "agent", defaultsPayload: null };
+    db.select = () => ({ from: () => ({ where: () => Promise.resolve([agentInvite]) }) }) as never;
+    const join = (agentDefaultsPayload: Record<string, unknown>) =>
+      request(createAppWithActor(db as any, { type: "none", source: "none" }))
+        .post("/api/invites/pcp_invite_test/accept")
+        .send({ requestType: "agent", agentName: "A", adapterType: "claude_local", agentDefaultsPayload });
+
+    for (const [payload, path] of [
+      [{ workspaceRuntime: { services: [] } }, "adapterConfig.workspaceRuntime"],
+      [{ workspaceStrategy: { provisionCommand: "true" } }, "adapterConfig.workspaceStrategy.provisionCommand"],
+    ] as const) {
+      const res = await join(payload);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain(`(${path})`);
+    }
+    expect((await join({ model: "m" })).body.error ?? "").not.toContain("commands the server runs");
+  });
 });
