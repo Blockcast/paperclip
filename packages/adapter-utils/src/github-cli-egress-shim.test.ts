@@ -651,6 +651,8 @@ describe("scrubGitHubCliInvocation", () => {
       unicode: `\\u00${encoded.charCodeAt(0).toString(16)}${encoded.slice(1)}`,
       braced: `\\u{${encoded.charCodeAt(0).toString(16)}}${encoded.slice(1)}`,
       newline: `${encoded}\\n`,
+      // Long enough to match before the escape, so only a head is visible as sent.
+      split: `ghp_${"a1".repeat(12)}\\u0041${"b2".repeat(12)}`,
       plain: [...redactable].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""),
     };
     const escapedQuery = (name: keyof typeof escaped) => `mutation { x(input: { v: "${escaped[name]}" }) }`;

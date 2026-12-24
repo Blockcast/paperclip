@@ -394,6 +394,12 @@ function scanEncoded(key: string | null, value: string, isQuery = false) {
   // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses.
   const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubGitHubEgressText(value).text) : null;
   let found = scanBase64(key, value) ?? (read === null ? null : scanContent(key, read));
+  if (read !== null) {
+    // An escape can end a match early, so decoding first must leave nothing more to redact.
+    const decoded = unescapeLiterals(value);
+    const { text, redacted, classes } = scrubGitHubEgressText(decoded);
+    if (redacted && text !== read) found ??= { classes, locations: locateContent(key, decoded) };
+  }
   // The lookahead leaves the closing quote free to open the next match.
   for (const text of [value, read ?? ""]) {
     for (const match of text.matchAll(/"([A-Za-z0-9+/=\s]+)(?=")/g)) found ??= scanBase64(key, match[1] as string);
