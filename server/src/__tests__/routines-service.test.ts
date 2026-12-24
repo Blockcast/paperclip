@@ -4373,7 +4373,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       triggerPayload: {
         activityGate: {
           verdict: "quiet",
-          windowStart: firstRun!.createdAt.toISOString(),
+          windowStart: firstTick.toISOString(),
           matchedActivityId: null,
         },
       },
@@ -4395,7 +4395,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
 
     await expect(svc.evaluateActivityGate(gatedRoutine, resumedTick)).resolves.toMatchObject({
       fire: true,
-      windowStart: firstRun!.createdAt,
+      windowStart: firstTick,
     });
     expect(await svc.tickScheduledTriggers(resumedTick)).toEqual({ triggered: 1 });
   });
@@ -4436,6 +4436,55 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     const nextTick = new Date(now.getTime() + 60_000);
     await db.update(routineTriggers).set({ nextRunAt: now }).where(eq(routineTriggers.id, trigger.id));
     expect(await svc.tickScheduledTriggers(nextTick)).toEqual({ triggered: 0 });
+  });
+
+  it("keeps activity logged after a tick's evaluation when that dispatch fails", async () => {
+    const { companyId, routine, svc } = await seedFixture();
+    await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
+    const gatedRoutine = { ...routine, activityGatePolicy: "require_external_activity" };
+    const { trigger } = await svc.createTrigger(routine.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    // The tick's `now` is well before the run row is inserted.
+    const tick = new Date(Date.now() - 60 * 60_000);
+    await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
+    expect(await svc.tickScheduledTriggers(tick)).toEqual({ triggered: 1 });
+    await db.update(routineRuns).set({ status: "failed" }).where(eq(routineRuns.routineId, routine.id));
+    const [activity] = await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: "user-1",
+      action: "issue.comment_added",
+      entityType: "company",
+      entityId: companyId,
+      createdAt: new Date(tick.getTime() + 1_000),
+    }).returning();
+
+    await expect(svc.evaluateActivityGate(gatedRoutine, new Date())).resolves.toMatchObject({
+      fire: true,
+      windowStart: tick,
+      matchedActivity: { id: activity!.id },
+    });
+  });
+
+  it("ignores an evaluation instant supplied in a webhook payload", async () => {
+    const { companyId, routine, svc } = await seedFixture();
+    const createdAt = new Date(Date.now() - 60_000);
+    await db.insert(routineRuns).values({
+      companyId,
+      routineId: routine.id,
+      source: "webhook",
+      status: "completed",
+      triggeredAt: createdAt,
+      createdAt,
+      triggerPayload: { __paperclipActivityGateEvaluatedAt: "2999-01-01T00:00:00.000Z" },
+    });
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGatePolicy: "require_external_activity" }, new Date()),
+    ).resolves.toMatchObject({ windowStart: createdAt });
   });
 
   it("bypasses the activity gate for webhook dispatches", async () => {
