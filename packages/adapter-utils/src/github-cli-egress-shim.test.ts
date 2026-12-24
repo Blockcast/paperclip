@@ -527,6 +527,16 @@ describe("scrubGitHubCliInvocation", () => {
       expect(io.written[0]).toContain(redactionMarker("vendor-key"));
     });
 
+    it("keeps a match only the decoded value shows, with no content key (BLO-65499)", () => {
+      // The raw JSON holds `\n` escapes, so the dump is one line there.
+      const body = JSON.stringify({ body: ["A_HOST=a", "B_PORT=1", "C_USER=c", "D_MODE=d", "E_ZONE=e"].join("\n") });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(["api", "repos/o/r/issues", "--input", "/tmp/c.json"], io);
+
+      expect(io.written).toEqual([JSON.stringify({ body: redactionMarker("environment-dump") })]);
+      expect(result.refusals).toEqual([]);
+    });
+
     it("does not refuse prose that merely mentions a content key", () => {
       // Name-shaped text inside a PROSE value must not trip the content rule —
       // this is why the --input predicate parses JSON instead of grepping.
@@ -617,6 +627,67 @@ describe("scrubGitHubCliInvocation", () => {
     expect(io.written).toEqual([]);
   });
 
+  describe("names and endpoints, which cannot be rewritten", () => {
+    const token = `ghp_${"Ab1".repeat(12)}`;
+
+    it.each([
+      ["a gist rename", ["gist", "rename", "abc", "old.txt", `${token}.txt`]],
+      // `gh` sends a rename target whole, so a leading segment counts too.
+      ["a gist rename into a path", ["gist", "rename", "abc", "old.txt", `${token}/new.txt`]],
+      ["a gist upload path", ["gist", "create", `/tmp/${token}.txt`]],
+      ["a gist edit --add", ["gist", "edit", "abc", `--add=${token}.txt`, "/tmp/a.txt"]],
+      ["a gh api endpoint", ["api", "-X", "DELETE", `repos/o/r/contents/${token}.txt`]],
+    ])("refuses %s carrying a token, without echoing it", (_label, argv) => {
+      const result = scrubGitHubCliInvocation(argv, makeIo({ [`/tmp/${token}.txt`]: "hi", "/tmp/a.txt": "hi" }));
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(token);
+    });
+
+    it.each([
+      ["gist", "rename", "abc", `${token}.txt`, "new.txt"],
+      // Assembled: the literal trips the push guard's own high-entropy rule.
+      ["api", ["repos/o/r/commits?sha", "release-notes-for-the-gh-egress-Checks-2026"].join("=")],
+    ])("allows %s %s", (...argv) => {
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+    });
+
+    // Assembled, as a literal trips the push guard. These words match the `sk-` vendor pattern.
+    const words = ["sk", "translation-strings-for-locale"].join("-");
+
+    it.each([
+      ["api", `repos/o/r/git/ref/heads/fix-${words}`],
+      ["api", `repos/o/r/contents/docs/${words}.md`],
+      ["gist", "rename", "abc", "old.md", `${words}.md`],
+    ])("allows hyphenated words that start like a key: %s %s", (...argv) => {
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+    });
+
+    it.each([
+      ["hex", "0f3a".repeat(8)],
+      // No 16-character run and no uppercase.
+      ["UUID", ["0f3a9c1e", "4b2d", "4e8a", "9c1d", "7a6b5c4d3e2f"].join("-")],
+      ["prefixed UUID", ["lf", "0f3a9c1e", "4b2d", "4e8a", "9c1d", "7a6b5c4d3e2f"].join("-")],
+      ["project", `proj-${"Ab1-cd_".repeat(6)}`],
+      ["Anthropic", `ant-api03-${"Ab1-".repeat(8)}`],
+    ])("still refuses a %s `sk-` key, also beside such words", (_label, tail) => {
+      const argv = ["api", `repos/o/r/contents/${words}/sk-${tail}`];
+
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals.map((refusal) => refusal.classes)).toEqual([
+        ["vendor-key"],
+      ]);
+    });
+  });
+
+  it("still refuses another vendor key held in hyphenated words that start like a key", () => {
+    // Assembled, as above. No 16-character run, UUID or capital.
+    const argv = ["api", `repos/o/r/contents/${["sk", "docs", ["psk", "abcd-efgh-ijkl-mnop"].join("_")].join("-")}`];
+
+    expect(scrubGitHubCliInvocation(argv, makeIo()).refusals.map((refusal) => refusal.classes)).toEqual([
+      ["vendor-key"],
+    ]);
+  });
+
   it("reports every class it removed across mixed argv", () => {
     const io = makeIo({ "/tmp/r.md": `body ${SYNTHETIC_PEM}` });
     const result = scrubGitHubCliInvocation(
@@ -682,6 +753,13 @@ describe("gh api field names and nested file bytes (BLO-65153)", () => {
     expectRefused(argv, { "/tmp/body.json": body });
     const [refusal] = scrubGitHubCliInvocation(argv, makeIo({ "/tmp/body.json": body })).refusals;
     expect(refusal?.locations.map((location) => location.key)).toContain("object key");
+  });
+
+  it.each([
+    ["a gist delete", { files: { [token]: null } }],
+    ["a gist rename", { files: { [token]: { filename: "b.txt" } } }],
+  ])("refuses a secret in an --input object key with no file bytes: %s (BLO-65499)", (_name, body) => {
+    expectRefused([...api, "--input", "/tmp/body.json"], { "/tmp/body.json": JSON.stringify(body) });
   });
 
   it("refuses to rename a path in an --input body with no file bytes", () => {

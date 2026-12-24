@@ -215,6 +215,12 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
       );
     }
     const detail = result.refusals.map(describeSpan).join("; ");
+    if (result.refusals.every((refusal) => refusal.sentAsWritten)) {
+      throw new GitHubCliEgressRuntimeError(
+        `refusing to send a GitHub name or URL: ${detail}\n` +
+          "It is sent as written, so it cannot be scrubbed. Change the name or URL to remove the credential-shaped material.",
+      );
+    }
     throw new GitHubCliEgressRuntimeError(
       `refusing to rewrite GitHub repository content: ${detail}\n` +
         "Content fields and secret or variable values are never scrubbed in place — a silent rewrite would corrupt what is stored. " +

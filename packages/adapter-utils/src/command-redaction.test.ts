@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { redactCommandText, REDACTED_COMMAND_TEXT_VALUE } from "./command-redaction.js";
+
+describe("redactCommandText private keys", () => {
+  // Markers are assembled so no key-shaped literal sits in the source.
+  const label = ["PRIVATE", "KEY-----"].join(" ");
+  const begin = `-----BEGIN ${label}`;
+  const end = `-----END ${label}`;
+  const first = "A1".repeat(32);
+  const second = "Q2".repeat(32);
+
+  it.each([
+    ["all five dashes", begin.slice(5), `\n${end}`],
+    ["three of the dashes", begin.slice(3), `\n${end}`],
+    ["all five dashes, cut short", begin.slice(5), ""],
+  ])("redacts a key whose BEGIN shares %s with the END before it", (_label, nextBegin, tail) => {
+    const redacted = redactCommandText(`${begin}\n${first}\n${end}${nextBegin}\n${second}${tail}`);
+
+    expect(redacted).toBe(REDACTED_COMMAND_TEXT_VALUE.repeat(2));
+  });
+
+  it("leaves text between two separate blocks", () => {
+    const block = `${begin}\n${first}\n${end}`;
+
+    expect(redactCommandText(`${block} and ${block}`)).toBe(
+      `${REDACTED_COMMAND_TEXT_VALUE} and ${REDACTED_COMMAND_TEXT_VALUE}`,
+    );
+  });
+});
