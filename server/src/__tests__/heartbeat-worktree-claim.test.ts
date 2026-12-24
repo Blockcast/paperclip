@@ -26,6 +26,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
 import { acquireBranchRunClaim } from "../services/branch-run-claims.js";
+import { releaseExternalRuntimeReservation } from "../services/external-runtime-reservations.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import {
@@ -164,6 +165,24 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     expect(await claimWorktreeForCollector(db, { companyId, worktreePath })).not.toBeNull();
   });
 
+  it("drops an ended run's claim when its external runtime is released, and keeps a running one", async () => {
+    const { companyId, agentId, runId } = await seedRunningRun();
+    const worktreePath = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
+    await claimWorktreeForRun(db, { companyId, runId, worktreePath });
+    const reserve = () => db.insert(externalRuntimeReservations)
+      .values({ companyId, agentId, runId, slotId: 1, state: "launched" });
+
+    await reserve();
+    await releaseExternalRuntimeReservation(db, { runId, reason: "deferred" });
+    expect(await db.select().from(worktreeClaims)).toHaveLength(1);
+
+    await db.delete(externalRuntimeReservations);
+    await reserve();
+    await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, runId));
+    await releaseExternalRuntimeReservation(db, { runId, reason: "job_gone" });
+    expect(await db.select().from(worktreeClaims)).toEqual([]);
+  });
+
   it("claims nothing under a path whose real path cannot be read", async () => {
     const { companyId, runId } = await seedRunningRun();
     const worktreePath = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
@@ -283,8 +302,8 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     120_000,
   );
 
-  // The run has no project and no worktree row: only the session names the directory.
-  it("waits for the collector before it enters the session's directory", async () => {
+  /** An issue whose saved session, not a project or a worktree row, names the directory. */
+  async function seedResumedSession() {
     const [companyId, agentId, issueId, priorRunId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const sessionDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-session-dir-"));
     tempRoots.push(sessionDir);
@@ -334,16 +353,23 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       sessionDisplayId: "session-1",
       lastRunId: priorRunId,
     });
-    const claimId = await claimWorktreeForCollector(db, { companyId, worktreePath: sessionDir });
-    expect(claimId).not.toBeNull();
-
-    const run = await heartbeat.wakeup(agentId, {
+    const wake = () => heartbeat.wakeup(agentId, {
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
       payload: { issueId, resumeFromRunId: priorRunId },
       contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented" },
     });
+    return { companyId, issueId, sessionDir, wake };
+  }
+
+  // The run has no project and no worktree row: only the session names the directory.
+  it("waits for the collector before it enters the session's directory", async () => {
+    const { companyId, sessionDir, wake } = await seedResumedSession();
+    const claimId = await claimWorktreeForCollector(db, { companyId, worktreePath: sessionDir });
+    expect(claimId).not.toBeNull();
+
+    const run = await wake();
     await expectDeferred(run!.id);
     expect(adapterExecute).not.toHaveBeenCalled();
 
@@ -356,5 +382,35 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     await vi.waitFor(async () => {
       expect(await db.select().from(worktreeClaims)).toEqual([]);
     });
+  }, 120_000);
+
+  it("gives a directory that never becomes readable to recovery instead of retrying it forever", async () => {
+    const { issueId, sessionDir, wake } = await seedResumedSession();
+    const realpath = fs.realpath;
+    const stalled = vi.spyOn(fs, "realpath").mockImplementation(((target: string) =>
+      target === sessionDir
+        ? Promise.reject(Object.assign(new Error("stale"), { code: "ESTALE" }))
+        : realpath(target)) as typeof fs.realpath);
+    try {
+      const run = await wake();
+      await expectDeferred(run!.id);
+      const context = (await heartbeat.getRun(run!.id))!.contextSnapshot as Record<string, unknown>;
+      expect(context).toHaveProperty("paperclipWorktreeUnreadableAttempt", 1);
+      // One read short of the limit.
+      await db.update(heartbeatRuns)
+        .set({ contextSnapshot: { ...context, paperclipWorktreeUnreadableAttempt: 7 } })
+        .where(eq(heartbeatRuns.id, run!.id));
+      await retryDeferred(run!.id);
+
+      await vi.waitFor(async () => {
+        expect(await heartbeat.getRun(run!.id))
+          .toMatchObject({ status: "failed", errorCode: "workspace_validation_failed" });
+        const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+        expect(issue!.status).toBe("blocked");
+      }, { timeout: 10_000 });
+      expect(adapterExecute).not.toHaveBeenCalled();
+    } finally {
+      stalled.mockRestore();
+    }
   }, 120_000);
 });
