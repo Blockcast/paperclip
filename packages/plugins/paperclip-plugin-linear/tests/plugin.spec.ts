@@ -1980,7 +1980,10 @@ describe("paperclip-plugin-linear", () => {
       }));
     });
 
-    it("reconciles linked Paperclip issue status, project, and labels back to Linear", async () => {
+    it.each([
+      { syncDirection: "bidirectional", reconciled: 1, skippedDirection: 0 },
+      { syncDirection: "linear-to-paperclip", reconciled: 0, skippedDirection: 1 },
+    ])("repairs the Linear mirror of a $syncDirection link", async ({ syncDirection, reconciled, skippedDirection }) => {
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -2001,7 +2004,7 @@ describe("paperclip-plugin-linear", () => {
           linearIssueId: "lin-issue-1",
           linearIdentifier: "BLO-1",
           linearUrl: "https://linear.app/blockcast/issue/BLO-1",
-          syncDirection: "bidirectional",
+          syncDirection,
           lastSyncAt: "2020-01-01T00:00:00.000Z",
           lastLinearStateType: "unstarted",
           lastCommentSyncAt: null,
@@ -2048,12 +2051,14 @@ describe("paperclip-plugin-linear", () => {
       }>(ACTION_KEYS.reconcileLinearMirrors, { companyId: "comp-1", resetCursor: true });
 
       expect(result).toMatchObject({
-        reconciled: 1,
+        reconciled,
+        skippedDirection,
         errors: 0,
         scanned: 1,
         complete: true,
       });
-      expect(syncModule.syncToLinear).toHaveBeenCalledWith(
+      expect(syncModule.syncToLinear).toHaveBeenCalledTimes(reconciled);
+      if (reconciled) expect(syncModule.syncToLinear).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
           paperclipIssueId: "pc-issue-1",

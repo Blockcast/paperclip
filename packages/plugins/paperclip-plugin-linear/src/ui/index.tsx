@@ -99,6 +99,7 @@ type ReconcileResult = {
   skippedOtherCompany?: number;
   missingPaperclip?: number;
   missingLinear?: number;
+  skippedDirection?: number;
   rateLimited?: boolean;
   complete?: boolean;
   nextOffset?: number;
@@ -986,6 +987,9 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
                     {" "}· {reconcileResult.missingPaperclip ?? 0} missing Paperclip,{" "}
                     {reconcileResult.missingLinear ?? 0} missing Linear
                   </>
+                )}
+                {(reconcileResult.skippedDirection ?? 0) > 0 && (
+                  <> · {reconcileResult.skippedDirection} skipped (Linear → Paperclip only)</>
                 )}
                 {reconcileResult.rateLimited && <> · Linear rate limited</>}
                 {!reconcileResult.complete && reconcileResult.nextOffset != null && (
