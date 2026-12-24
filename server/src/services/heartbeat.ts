@@ -11514,7 +11514,15 @@ export function mergeCoalescedContextSnapshot(
     delete merged.wakeCommentId;
     delete merged[PAPERCLIP_WAKE_PAYLOAD_KEY];
   }
-  if (!hasInteractionContinuationWakeContext(incoming)) {
+  // BLO-66323: a comment keeps the queued human answer beside it. An accepted
+  // request_confirmation (the plan-approval shape) is superseded by the comment.
+  const commentKeepsResolution =
+    mergeWakeCommentIds(incoming).length > 0 &&
+    !(
+      readNonEmptyString(existing.interactionKind) === "request_confirmation" &&
+      readNonEmptyString(existing.interactionStatus) === "accepted"
+    );
+  if (!hasInteractionContinuationWakeContext(incoming) && !commentKeepsResolution) {
     clearInteractionContinuationWakeContext(merged);
   }
   // PEN-6407 review follow-up: `{...existing, ...incoming}` above overwrites

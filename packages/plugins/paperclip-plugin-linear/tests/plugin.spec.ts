@@ -1250,6 +1250,16 @@ describe("paperclip-plugin-linear", () => {
       expect(syncModule.bridgeCommentToLinear).toHaveBeenCalledOnce();
     });
 
+    it("bridges when the config has no syncComments key", async () => {
+      harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456" });
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      syncModule.getLink.mockResolvedValueOnce({ paperclipIssueId: "iss-1", linearIssueId: "lin-1", syncDirection: "bidirectional" });
+
+      await harness.emit("issue.comment.created", { issueId: "iss-1", body: "Hello" }, { entityId: "iss-1" });
+
+      expect(syncModule.bridgeCommentToLinear).toHaveBeenCalledOnce();
+    });
+
     it("skips when no link exists for the issue", async () => {
       await harness.emit(
         "issue.comment.created",

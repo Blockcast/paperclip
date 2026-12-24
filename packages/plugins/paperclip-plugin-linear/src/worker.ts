@@ -3147,7 +3147,7 @@ const plugin = definePlugin({
 
     ctx.events.on("issue.comment.created", async (event) => {
       const config = await ctx.config.get();
-      if (!config.syncComments) return;
+      if (config.syncComments === false) return;
 
       const payload = event.payload as Record<string, unknown> | undefined;
       const issueId = (payload?.issueId ?? event.entityId) as string | undefined;
