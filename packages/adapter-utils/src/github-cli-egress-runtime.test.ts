@@ -1224,14 +1224,20 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["field name", ["project", "field-create", "1", "--name", syntheticCredential]],
     ["field name, fused", ["project", "field-create", "1", `--name=${syntheticCredential}`]],
     ["field options", ["project", "field-create", "1", "--single-select-options", `a,${syntheticCredential}`]],
-    ["label rename", ["label", "edit", "bug", "--name", syntheticCredential]],
-    ["label rename, short", ["label", "edit", "bug", "-n", syntheticCredential]],
   ])("scrubs a new name or option: %s", (_name, args) => {
     const result = run(() => args);
 
     expect(result.status).toBe(0);
     expect(result.seen).toContain(redactionMarker("vendor-key"));
     expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each(["--name", "-n"])("refuses a label rename: %s", (flag) => {
+    const result = run(() => ["label", "edit", "bug", flag, syntheticCredential]);
+
+    expect(result.stderr).toContain("label name");
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
   });
 
   // gh's `--help` is a bool, so it does not swallow the subcommand after it.

@@ -365,18 +365,33 @@ function scanContent(
   key: string | null,
   value: string,
 ): { classes: GitHubEgressScrubClass[]; locations: GitHubCliContentLocation[] } | null {
-  let text = value;
-  let { redacted, classes } = scrubGitHubEgressText(text);
+  const { redacted, classes } = scrubGitHubEgressText(value);
+  return redacted ? { classes, locations: locateContent(key, value) } : scanBase64(key, value);
+}
+
+/** Scan what GitHub would store if `value` is base64. */
+function scanBase64(
+  key: string | null,
+  value: string,
+): { classes: GitHubEgressScrubClass[]; locations: GitHubCliContentLocation[] } | null {
   const packed = value.replace(/\s+/g, "");
-  if (!redacted && /^[A-Za-z0-9+/]+={0,2}$/.test(packed)) {
-    text = Buffer.from(packed, "base64").toString("utf8");
-    ({ redacted, classes } = scrubGitHubEgressText(text));
-  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(packed)) return null;
+  const text = Buffer.from(packed, "base64").toString("utf8");
+  const { redacted, classes } = scrubGitHubEgressText(text);
   return redacted ? { classes, locations: locateContent(key, text) } : null;
 }
 
 /** Fields that name the file beside the bytes: rewriting one writes a different file. */
 const FILE_NAME_KEYS = new Set(["path", "filename"]);
+
+/** BLO-65798: GitHub also decodes base64 under other names: a GraphQL variable,
+ *  or a string literal inside `query`. */
+function scanEncoded(key: string | null, value: string) {
+  let found = scanBase64(key, value);
+  // The lookahead leaves the closing quote free to open the next match.
+  for (const match of value.matchAll(/"([A-Za-z0-9+/=\s]+)(?=")/g)) found ??= scanBase64(key, match[1] as string);
+  return found;
+}
 
 /** Report order for scrub classes: severity-ish, stable across calls. */
 const CLASS_ORDER: readonly GitHubEgressScrubClass[] = [
@@ -551,11 +566,12 @@ export function scrubGitHubCliInvocation(
     refusals.push(refusal);
   };
 
-  // Here `--name` selects an existing artifact, so rewriting it would only break the download.
-  const selectsByName = parsed.command.join(" ") === "run download";
+  const commandName = command.join(" ");
+  // `run download --name` selects an artifact; `label edit --name` is refused below, not rewritten.
+  const keepsName = /^(run download|label edit)$/.test(commandName);
 
   for (const { name, written, value, index, prefix } of flags) {
-    if (selectsByName && name === "--name") continue;
+    if (keepsName && name === "--name") continue;
     if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
@@ -588,12 +604,16 @@ export function scrubGitHubCliInvocation(
     checkContentFile("gist file", path, io, refuse);
   }
 
-  // The name is published as written, and a rewrite would create a different label: refuse.
-  if (command.join(" ") === "label create") {
-    for (const name of parsed.positionals) {
-      const { redacted, classes } = scrubGitHubEgressText(name);
-      if (redacted) refuse({ field: "label name", path: null, classes, locations: locateContent(null, name) });
-    }
+  // The name is published as written, and a rewrite would store a different one: refuse.
+  const newLabelNames =
+    commandName === "label create"
+      ? parsed.positionals
+      : commandName === "label edit"
+        ? flags.filter((flag) => flag.name === "--name").map((flag) => flag.value)
+        : [];
+  for (const name of newLabelNames) {
+    const { redacted, classes } = scrubGitHubEgressText(name);
+    if (redacted) refuse({ field: "label name", path: null, classes, locations: locateContent(null, name) });
   }
 
   return {
@@ -625,6 +645,7 @@ function scrubTextFile(
   io: GitHubCliScrubIo,
   record: RecordRewrite,
   refuse: (refusal: GitHubCliContentRefusal) => void,
+  apiField = false,
 ): string | null {
   if (path === "-") return null;
 
@@ -663,6 +684,13 @@ function scrubTextFile(
       });
       return io.writeTempText(split.body);
     }
+  }
+
+  // An api field's file is a value like any other; GitHub never decodes body or notes files.
+  const encoded = apiField ? scanEncoded(null, contents) : null;
+  if (encoded) {
+    refuse({ field, path, ...encoded });
+    return null;
   }
 
   const scrubbed = scrubGitHubEgressText(contents);
@@ -752,6 +780,13 @@ function splitRequestBody(body: string): {
   const renamed: [key: string, value: string][] = [];
   const renamedKeys: string[] = [];
 
+  const holdContent = (found: ReturnType<typeof scanContent>) => {
+    if (!found) return;
+    sawContent = true;
+    for (const cls of found.classes) contentFired.add(cls);
+    contentLocations.push(...found.locations);
+  };
+
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
     const scrubbed = scrubGitHubEgressText(text);
@@ -759,6 +794,7 @@ function splitRequestBody(body: string): {
     splitKey ||= afterHeaders.length > 1 && !PRIVATE_KEY_END.test(afterHeaders.pop() ?? "");
     for (const cls of scrubbed.classes) proseFired.add(cls);
     if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
+    holdContent(scanEncoded(key, text));
     return scrubbed.text;
   };
 
@@ -782,9 +818,7 @@ function splitRequestBody(body: string): {
         out.set(key, walk(value));
       } else if (CONTENT_FIELD_KEYS.has(rawKey)) {
         sawContent = true;
-        const found = scanContent(rawKey, value);
-        for (const cls of found?.classes ?? []) contentFired.add(cls);
-        contentLocations.push(...(found?.locations ?? []));
+        holdContent(scanContent(rawKey, value));
         out.set(key, value); // byte-exact, always — refuse instead of rewriting
       } else {
         const text = scrubProse(key, value);
@@ -864,7 +898,7 @@ function scrubField(
       // Reading a pipe consumed it, so `gh` needs a copy, unless refused content would land on disk.
       return !refused && io.isRegularFile?.(filePath) === false ? `${key}=@${io.writeTempText(contents)}` : expression;
     }
-    const rewritten = scrubTextFile(filePath, key, io, record, refuse);
+    const rewritten = scrubTextFile(filePath, key, io, record, refuse, true);
     if (rewritten !== null) return `${key}=@${rewritten}`;
     return expression;
   }
@@ -872,6 +906,11 @@ function scrubField(
   if (isContent) {
     const found = scanContent(null, value);
     if (found) refuse({ field: key, path: null, ...found });
+    return expression;
+  }
+  const encoded = scanEncoded(null, value);
+  if (encoded) {
+    refuse({ field: key, path: null, ...encoded });
     return expression;
   }
   const scrubbed = scrubGitHubEgressText(value);
