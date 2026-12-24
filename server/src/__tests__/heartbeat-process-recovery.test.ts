@@ -2226,15 +2226,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(mockDeleteAgentJobsForRun).toHaveBeenCalledWith({ runId, agentId, name: jobName, uid: jobUid });
   });
 
-  it.each([
-    "k8s_concurrency_guard_unreachable",
-    "k8s_agent_workspace_pvc_failed",
-    "k8s_prompt_secret_create_failed",
-    "k8s_env_secret_create_failed",
-    "k8s_mcp_config_secret_create_failed",
-    "k8s_shared_docs_secret_create_failed",
-    "k8s_prompt_bundle_secret_create_failed",
-  ])("keeps a reattached run running when %s hits while its own Job is live", async (errorCode) => {
+  async function seedLiveReattach(jobRead: "active" | "failed" | "missing") {
     const jobName = "agent-claude-live-reattach";
     const jobUid = "live-reattach-uid";
     const { companyId, agentId, runId } = await seedRunFixture({
@@ -2243,6 +2235,12 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       externalRunId: jobName,
     });
     await seedLaunchedReservation({ companyId, agentId, runId, jobName, jobUid });
+    // Stale progress: a recent stamp would let the flush throttle hide a refusal's output.
+    const quiet = new Date(Date.now() - 10 * 60_000);
+    await db
+      .update(heartbeatRuns)
+      .set({ lastOutputAt: quiet, lastUsefulActionAt: quiet })
+      .where(eq(heartbeatRuns.id, runId));
     const job = {
       phase: "active" as const,
       reason: null,
@@ -2258,23 +2256,62 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       mockReadAgentJobRunStatusByName.mockReset();
     });
     mockListManagedAgentJobs.mockResolvedValue([job]);
-    mockReadAgentJobRunStatusByName.mockResolvedValue(job);
-    mockAdapterExecute.mockImplementationOnce(async () => ({
-      exitCode: null,
-      signal: null,
-      timedOut: false,
-      errorCode,
-      errorMessage: "transient API fault",
-    }));
+    mockReadAgentJobRunStatusByName.mockResolvedValue(
+      jobRead === "active" ? job : jobRead === "failed" ? null : { phase: "missing", reason: "NotFound", name: jobName },
+    );
+    return runId;
+  }
 
-    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
-    // Only a run left `running` can be picked up again once the first attempt returns.
-    await vi.waitFor(async () => expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1), {
-      timeout: 5_000,
+  function refuseOnce(errorCode: string) {
+    mockAdapterExecute.mockImplementationOnce(async (ctx) => {
+      await ctx.onLog("stderr", "[paperclip] pre-Job call failed: transient API fault\n");
+      return { exitCode: null, signal: null, timedOut: false, errorCode, errorMessage: "transient API fault" };
     });
+  }
 
-    expect(await waitForRunToSettle(heartbeat, runId)).toMatchObject({ status: "succeeded" });
-    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+  it.each([
+    ["k8s_concurrency_guard_unreachable", "active"],
+    ["k8s_agent_workspace_pvc_failed", "active"],
+    ["k8s_prompt_secret_create_failed", "active"],
+    ["k8s_env_secret_create_failed", "active"],
+    ["k8s_mcp_config_secret_create_failed", "active"],
+    ["k8s_shared_docs_secret_create_failed", "active"],
+    ["k8s_prompt_bundle_secret_create_failed", "active"],
+    ["k8s_env_secret_create_failed", "failed"],
+    ["k8s_concurrent_run_blocked", "failed"],
+  ] as const)(
+    "keeps a reattached run running, backed off and without progress, when %s hits and the Job read is %s",
+    async (errorCode, jobRead) => {
+      const runId = await seedLiveReattach(jobRead);
+      refuseOnce(errorCode);
+      const before = await heartbeat.getRun(runId);
+
+      await heartbeat.__test_executeRunForTesting(runId);
+
+      expect(await heartbeat.getRun(runId)).toMatchObject({
+        status: "running",
+        lastOutputAt: before!.lastOutputAt,
+        lastUsefulActionAt: before!.lastUsefulActionAt,
+      });
+      expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(0);
+
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      onTestFinished(() => later.mockRestore());
+      expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
+      later.mockRestore();
+
+      expect(await waitForRunToSettle(heartbeat, runId)).toMatchObject({ status: "succeeded" });
+      expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("still finalizes a refused reattach whose Job is gone", async () => {
+    const runId = await seedLiveReattach("missing");
+    refuseOnce("k8s_env_secret_create_failed");
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode: "k8s_env_secret_create_failed" });
   });
 
   it.each(["reserved", "launching"] as const)(
