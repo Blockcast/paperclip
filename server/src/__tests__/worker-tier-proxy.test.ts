@@ -14,6 +14,7 @@ import {
   type WorkerTierProxyOptions,
   WORKER_DEPENDENT_PLUGIN_ROUTES,
 } from "../routes/worker-tier-proxy.js";
+import { privateHostnameGuard } from "../middleware/private-hostname-guard.js";
 import {
   WORKER_TIER_PROXY_FAILURES_METRIC,
   __resetMetricsForTest,
@@ -332,6 +333,30 @@ describe("registerWorkerTierProxyRoutes", () => {
     // host is rewritten to the worker Service by fetch; the original
     // hostname survives as x-forwarded-host (checked first by the guard).
     expect(captured?.headers["x-forwarded-host"]).toBe("paperclip.blockcast.net");
+  });
+
+  it("passes a real worker-tier hostname guard", async () => {
+    const workerApp = express();
+    // Stand in for the worker Service name, which the guard does not allow.
+    workerApp.use((req, _res, next) => {
+      req.headers.host = "paperclip-workers:3100";
+      next();
+    });
+    workerApp.use(
+      privateHostnameGuard({ enabled: true, allowedHostnames: ["paperclip.blockcast.net"], bindHost: "0.0.0.0" }),
+    );
+    workerApp.use((_req, res) => res.status(200).json({ ok: true }));
+    const server = createServer(workerApp);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const res = await request(buildApp(`http://127.0.0.1:${(server.address() as AddressInfo).port}`))
+        .post("/api/plugins/ccrotate/enable")
+        .set("host", "paperclip.blockcast.net")
+        .send({});
+      expect(res.status).toBe(200);
+    } finally {
+      server.close();
+    }
   });
 
   it("preserves an existing x-forwarded-host instead of overwriting it", async () => {

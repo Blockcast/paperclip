@@ -5,8 +5,9 @@ import { privateHostnameGuard } from "../middleware/private-hostname-guard.js";
 
 const unknownHostname = "blocked-host.invalid";
 
-function createApp(opts: { enabled: boolean; allowedHostnames?: string[]; bindHost?: string }) {
+function createApp(opts: { enabled: boolean; allowedHostnames?: string[]; bindHost?: string; trustProxy?: string }) {
   const app = express();
+  if (opts.trustProxy) app.set("trust proxy", opts.trustProxy);
   app.use(
     privateHostnameGuard({
       enabled: opts.enabled,
@@ -42,6 +43,24 @@ describe("privateHostnameGuard", () => {
     expect(res.status).toBe(200);
   });
 
+  it("ignores X-Forwarded-Host when no trusted proxy is configured", async () => {
+    const app = createApp({ enabled: true });
+    const res = await request(app)
+      .get("/api/health")
+      .set("Host", `${unknownHostname}:3100`)
+      .set("X-Forwarded-Host", "localhost");
+    expect(res.status).toBe(403);
+  });
+
+  it("reads X-Forwarded-Host from a trusted proxy", async () => {
+    const app = createApp({ enabled: true, allowedHostnames: ["dotta-macbook-pro"], trustProxy: "loopback" });
+    const res = await request(app)
+      .get("/api/health")
+      .set("Host", "paperclip-internal:3100")
+      .set("X-Forwarded-Host", "dotta-macbook-pro");
+    expect(res.status).toBe(200);
+  });
+
   it("blocks unknown hostnames with remediation command", async () => {
     const app = createApp({ enabled: true, allowedHostnames: ["some-other-host"] });
     const res = await request(app).get("/api/health").set("Host", `${unknownHostname}:3100`);
@@ -57,7 +76,8 @@ describe("privateHostnameGuard", () => {
     });
     const req = {
       path: "/dashboard",
-      header: (name: string) => (name.toLowerCase() === "host" ? `${unknownHostname}:3100` : undefined),
+      host: `${unknownHostname}:3100`,
+      header: () => undefined,
       accepts: () => "html",
     } as any;
     const res = {

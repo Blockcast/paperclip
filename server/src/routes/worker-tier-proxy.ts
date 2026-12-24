@@ -19,10 +19,10 @@
  */
 
 import { Readable } from "node:stream";
-import type { IncomingHttpHeaders } from "node:http";
 import type { Request, RequestHandler, Response as ExpressResponse, Router } from "express";
 import { logger } from "../middleware/logger.js";
 import { urlForLog } from "../middleware/http-log-policy.js";
+import { requestHost, VALIDATED_HOST_HEADER } from "../middleware/private-hostname-guard.js";
 import { assertBoardOrgAccess } from "./authz.js";
 import {
   initWorkerTierProxyRouteSeries,
@@ -132,7 +132,8 @@ const HOP_BY_HOP_HEADERS = new Set([
   "x-paperclip-plugin-holder-forwarded",
 ]);
 
-function forwardRequestHeaders(headers: IncomingHttpHeaders): Headers {
+function forwardRequestHeaders(req: Request): Headers {
+  const { headers } = req;
   const out = new Headers();
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined) continue;
@@ -141,11 +142,16 @@ function forwardRequestHeaders(headers: IncomingHttpHeaders): Headers {
   }
   // The `host` header is stripped above so fetch addresses the worker
   // Service correctly. But the worker tier runs the private-hostname guard,
-  // which would reject the internal Service name. Pin x-forwarded-host to
-  // the exact hostname the API tier's own guard already validated for this
-  // request (it reads x-forwarded-host first, then host) so the worker
-  // guard accepts the same value — and collapses any client-supplied
-  // multi-value list to that single trusted hostname.
+  // which would reject the internal Service name, so hand it the host this
+  // tier's own guard checked.
+  const checkedHost = requestHost(req);
+  if (checkedHost) {
+    out.set(VALIDATED_HOST_HEADER, checkedHost);
+  } else {
+    out.delete(VALIDATED_HOST_HEADER);
+  }
+  // x-forwarded-host is still pinned to a single value for the worker's
+  // board-mutation origin check.
   const forwardedHost = Array.isArray(headers["x-forwarded-host"])
     ? headers["x-forwarded-host"][0]
     : headers["x-forwarded-host"];
@@ -331,7 +337,7 @@ function createWorkerProxyHandler(
       }, requestTimeoutMs);
 
     try {
-      const headers = forwardRequestHeaders(req.headers);
+      const headers = forwardRequestHeaders(req);
       for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
       // Node's runtime fetch accepts string | Uint8Array bodies, but the global
       // DOM-flavored BodyInit type (from @types/node) omits Uint8Array; cast at

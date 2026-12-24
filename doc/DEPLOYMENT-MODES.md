@@ -52,6 +52,7 @@ Paperclip now treats **bind** as a separate concern from auth:
 - login required
 - low-friction URL handling (`auto` base URL mode)
 - private-host trust policy required
+- behind a reverse proxy that rewrites `Host`, set `TRUST_PROXY` to that proxy (which must overwrite, not append, `X-Forwarded-Host`), or allow the rewritten name with `allowed-hostname`; set it only when a proxy really fronts the server
 - Better Auth request rate limiting is off by default for private mode to keep local/LAN repair loops from locking out the operator; set `PAPERCLIP_AUTH_RATE_LIMIT_ENABLED=true` to opt in
 - bind can be `loopback`, `lan`, `tailnet`, or `custom`
 
