@@ -255,12 +255,12 @@ export function prepareBrokeredInvocation(options: {
   const extraEnv: Record<string, string> = { HOME: home };
   if (options.request.tool === "gh") {
     extraEnv.GH_CONFIG_DIR = home;
-    // No hook runs under `gh`: command-scope config outranks templates and repository config.
-    // A push still scans, because its `-c core.hooksPath` outranks this.
+    // `gh` gets no git: a repository's config can name programs, and this process holds the credential.
+    // The key is invalid on purpose, so every git under `gh` stops while reading config, and prints why.
     extraEnv.GIT_CONFIG_COUNT = "1";
-    extraEnv.GIT_CONFIG_KEY_0 = "core.hooksPath";
-    extraEnv.GIT_CONFIG_VALUE_0 = "/dev/null";
-    // `gh` would otherwise run git in a checkout this uid does not own, and be refused.
+    extraEnv.GIT_CONFIG_KEY_0 = "the publish broker runs no git under gh; run git in your own container";
+    extraEnv.GIT_CONFIG_VALUE_0 = "";
+    // With no git, `gh` cannot ask which repository this is.
     if (options.request.repo) extraEnv.GH_REPO = options.request.repo;
   }
   let cleanup = removeHome;
