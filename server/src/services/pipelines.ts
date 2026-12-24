@@ -5493,6 +5493,7 @@ export function pipelineService(
           });
           // The retry re-runs this case's work, so retiring its children must not advance it.
           // Nothing re-runs the gate later: without new children the item needs an explicit move.
+          // The hold ends with this retry, so a kept grandchild finishing later can still advance it.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, undefined, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,
