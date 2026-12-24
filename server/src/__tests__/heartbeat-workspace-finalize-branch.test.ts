@@ -700,4 +700,93 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     const warned = warnings.map((list) => list.some((warning) => warning.includes("could not copy its workspace")));
     expect(warned).toEqual([false, true]);
   }, 120_000);
+
+  it.each([
+    { exit: "succeeds", earlierFailure: false },
+    { exit: "clears its session", earlierFailure: false },
+    { exit: "throws", earlierFailure: false },
+    { exit: "succeeds", earlierFailure: true },
+  ])(
+    "keeps a failure reported after a later run started, when that run $exit (earlier failure: $earlierFailure)",
+    async ({ exit, earlierFailure }) => {
+      const repoRoot = await createGitRepo();
+      tempRoots.push(repoRoot);
+      const { agentId, issueId } = await seedRunTarget(db, repoRoot);
+      const warnings: boolean[] = [];
+      const heartbeat = createHeartbeat();
+      const result = (extra: Record<string, unknown> = {}) => ({
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        errorMessage: null,
+        sessionId: "session-1",
+        resultJson: { subtype: "success" },
+        provider: "test",
+        model: "test-model",
+        ...extra,
+      });
+      const record = (input: { context: Record<string, unknown> }) => {
+        const wake = input.context.paperclipWake as { executionWorkspace?: { warnings?: string[] } };
+        warnings.push(
+          (wake.executionWorkspace?.warnings ?? []).some((warning) => warning.includes("could not copy its workspace")),
+        );
+      };
+      const wake = async () => {
+        await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issueId));
+        return wakeIssue(heartbeat, agentId, issueId);
+      };
+      const finish = async (runId: string) => {
+        await waitForRunToFinish(heartbeat, runId, 30_000);
+        await waitForHeartbeatIdle(db);
+      };
+      const done = () => db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+
+      // A first run records a session for the two overlapping runs to share.
+      adapterExecute.mockImplementationOnce(async (input) => {
+        await done();
+        if (earlierFailure) await input.onWorkspaceRestoreFailure!(new Error("earlier restore rejected"));
+        return result();
+      });
+      await finish((await wake())!.id);
+
+      let failSlowRun!: () => void;
+      const slowRunMayFail = new Promise<void>((resolve) => { failSlowRun = resolve; });
+      let slowRunReported!: () => void;
+      const slowRunHasReported = new Promise<void>((resolve) => { slowRunReported = resolve; });
+      let slowRunStarted!: () => void;
+      const slowRunIsExecuting = new Promise<void>((resolve) => { slowRunStarted = resolve; });
+
+      adapterExecute.mockImplementationOnce(async (input) => {
+        slowRunStarted();
+        await slowRunMayFail;
+        await input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+        slowRunReported();
+        return result();
+      });
+      const slowRun = await wake();
+      await slowRunIsExecuting;
+      await heartbeat.cancelRun(slowRun!.id);
+
+      adapterExecute.mockImplementationOnce(async (input) => {
+        record(input);
+        await done();
+        failSlowRun();
+        await slowRunHasReported;
+        if (exit === "throws") throw new Error("adapter crashed");
+        return result(exit === "clears its session" ? { clearSession: true, sessionId: null } : {});
+      });
+      await finish((await wake())!.id);
+
+      adapterExecute.mockImplementationOnce(async (input) => {
+        record(input);
+        await done();
+        return result();
+      });
+      await finish((await wake())!.id);
+
+      // The overlapping run could not have known; the one after it must.
+      expect(warnings).toEqual([earlierFailure, true]);
+    },
+    120_000,
+  );
 });
