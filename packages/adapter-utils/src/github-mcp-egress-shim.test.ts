@@ -359,6 +359,39 @@ describe("scrubGitHubMcpClientFrame", () => {
     });
   });
 
+  describe("NUL-bearing values", () => {
+    const body = (text: string) => frame("tools/call", { name: "add_issue_comment", arguments: { body: text } });
+    const refused = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "paperclip/refused-credential-in-text-with-nul-bytes-save-as-utf-8",
+    };
+
+    it.each([
+      ["splits a key", `${SYNTHETIC_VENDOR_KEY.slice(0, 6)}\0${SYNTHETIC_VENDOR_KEY.slice(6)}`],
+      ["sits between every character", [...SYNTHETIC_VENDOR_KEY].join("\0")],
+      ["sits before a key", `x\0${SYNTHETIC_VENDOR_KEY}`],
+    ])("refuses the call when a NUL %s", (_name, text) => {
+      const result = scrubGitHubMcpClientFrame(body(text));
+
+      expect(JSON.parse(result.line)).toEqual(refused);
+      expect(result).toMatchObject({ refused: true, classes: ["vendor-key"] });
+    });
+
+    it("never sends marker text in place of a file", () => {
+      const content = `binary\0data ${SYNTHETIC_VENDOR_KEY}`;
+      for (const args of [{ content }, { files: [{ path: "a.bin", content }] }]) {
+        const result = scrubGitHubMcpClientFrame(frame("tools/call", { name: "push_files", arguments: args }));
+        expect(JSON.parse(result.line)).toEqual(refused);
+      }
+    });
+
+    it("forwards a clean NUL-bearing value byte-exact", () => {
+      const line = body("a\0b");
+      expect(scrubGitHubMcpClientFrame(line).line).toBe(line);
+    });
+  });
+
   describe("fail closed", () => {
     it("throws rather than forwarding a frame nested past the walk limit", () => {
       let nested = '{"deep":1}';

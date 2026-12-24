@@ -44,7 +44,7 @@
 import {
   type GitHubEgressScrubClass,
   hasSplitPrivateKey,
-  scrubGitHubEgressText,
+  scrubGitHubEgressNulText,
 } from "./github-egress-scrub.js";
 
 /**
@@ -69,8 +69,16 @@ const MAX_DEPTH = 200;
 /** Sent in place of a refused frame: the server answers its id with "method not found". */
 const SPLIT_KEY_METHOD = "paperclip/refused-private-key-header-without-end-line";
 const LABEL_NAME_METHOD = "paperclip/refused-credential-shaped-label-name";
+const NUL_METHOD = "paperclip/refused-credential-in-text-with-nul-bytes-save-as-utf-8";
 
-class SplitPrivateKey extends Error {}
+class RefusedCall extends Error {
+  constructor(
+    readonly method: string,
+    readonly classes: GitHubEgressScrubClass[],
+  ) {
+    super(method);
+  }
+}
 
 /** Raised when a frame cannot be scrubbed. Callers MUST NOT forward the frame. */
 export class GitHubMcpEgressFrameError extends Error {
@@ -134,8 +142,8 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
   try {
     scrubbed = scrubMessage(parsed, fired, 0);
   } catch (error) {
-    if (!(error instanceof SplitPrivateKey)) throw error;
-    return refuseFrame(parsed, SPLIT_KEY_METHOD, ["private-key-block"]);
+    if (!(error instanceof RefusedCall)) throw error;
+    return refuseFrame(parsed, error.method, error.classes);
   }
   if (fired.size === 0) return clean;
   const classes = CLASS_ORDER.filter((cls) => fired.has(cls));
@@ -224,9 +232,11 @@ function scrubValue(
   }
 
   if (typeof value === "string") {
-    if (hasSplitPrivateKey(value)) throw new SplitPrivateKey();
-    const result = scrubGitHubEgressText(value);
+    if (hasSplitPrivateKey(value)) throw new RefusedCall(SPLIT_KEY_METHOD, ["private-key-block"]);
+    const result = scrubGitHubEgressNulText(value);
     if (!result.redacted) return value;
+    // The whole value would go, and a file tool would commit the markers as the file.
+    if (value.includes("\0")) throw new RefusedCall(NUL_METHOD, result.classes);
     for (const cls of result.classes) fired.add(cls);
     return result.text;
   }

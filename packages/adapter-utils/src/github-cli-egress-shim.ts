@@ -20,43 +20,14 @@ import {
   type GitHubEgressScrubClass,
   type GitHubEgressScrubResult,
   hasSplitPrivateKey,
-  PRIVATE_KEY_HEADER_RE,
   locateGitHubEgressMatches,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
-/** A marker with what only NULs tie to it: the rest of a secret a NUL split. */
-const NUL_TIED_TAIL = /(\[paperclip-egress-scrub redacted: [a-z-]+\])[^\s\0]*(?:\0+(?!\[paperclip)[^\s\0]+)+/g;
-
-const pemHeaders = (text: string) => text.split(PRIVATE_KEY_HEADER_RE).length - 1;
-
-/** NULs hide UTF-16 from the detectors, and deleting them joins fields they separated,
- *  so scan both ways. The second pass reads the first's output, so it keeps both redactions. */
-function scrubFileText(text: string): GitHubEgressScrubResult {
-  const asWritten = scrubGitHubEgressText(text);
-  if (!text.includes("\0")) return asWritten;
-  // Only after a real hit: a marker already in the text must not hide what follows it.
-  const kept = asWritten.redacted ? asWritten.text.replace(NUL_TIED_TAIL, "$1") : asWritten.text;
-  // A redaction can take part of a NUL-broken key header, and the key body would stay: drop it all.
-  if (pemHeaders(kept.replaceAll("\0", "")) < pemHeaders(text.replaceAll("\0", "")) - pemHeaders(text)) {
-    return {
-      text: "[paperclip-egress-scrub redacted: private-key-block]",
-      redacted: true,
-      classes: [...new Set<GitHubEgressScrubClass>([...asWritten.classes, "private-key-block"])],
-    };
-  }
-  const joined = scrubGitHubEgressText(kept.replaceAll("\0", ""));
-  const redacted = asWritten.redacted || joined.redacted;
-  return {
-    text: redacted ? joined.text : text,
-    redacted,
-    classes: [...new Set([...asWritten.classes, ...joined.classes])],
-  };
-}
-
 /** Attribute every line that fired in one content value to its JSON key. */
 function locateContent(key: string | null, value: string): GitHubCliContentLocation[] {
-  return locateGitHubEgressMatches(value, scrubFileText).map((location) => ({ ...location, key }));
+  return locateGitHubEgressMatches(value, scrubGitHubEgressNulText).map((location) => ({ ...location, key }));
 }
 
 /** Flags whose value is agent-authored text carried inline in argv. Long names
@@ -442,7 +413,7 @@ function scanContent(
   key: string | null,
   value: string,
 ): { classes: GitHubEgressScrubClass[]; locations: GitHubCliContentLocation[] } | null {
-  const { redacted, classes } = scrubFileText(value);
+  const { redacted, classes } = scrubGitHubEgressNulText(value);
   return redacted ? { classes, locations: locateContent(key, value) } : scanBase64(key, value);
 }
 
@@ -454,7 +425,7 @@ function scanBase64(
   const packed = value.replace(/\s+/g, "");
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(packed)) return null;
   const text = Buffer.from(packed, "base64").toString("utf8");
-  const { redacted, classes } = scrubFileText(text);
+  const { redacted, classes } = scrubGitHubEgressNulText(text);
   return redacted ? { classes, locations: locateContent(key, text) } : null;
 }
 
@@ -467,7 +438,7 @@ function scanEncoded(key: string | null, value: string, isQuery = false) {
   // GraphQL string literals take escapes, so a query is also read as GitHub reads it. What the plain
   // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses. A plain
   // match that runs past an escape refuses too, since the decoded scan then redacts less.
-  const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubFileText(value).text) : null;
+  const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubGitHubEgressNulText(value).text) : null;
   let found = scanBase64(key, value) ?? (read === null ? null : scanContent(key, read));
   if (read !== null) {
     // An escape can end a match early, so decoding first must leave nothing more to redact.
@@ -976,11 +947,12 @@ function scrubTextFile(
     return null;
   }
 
-  const scrubbed = scrubFileText(contents);
+  const scrubbed = scrubGitHubEgressNulText(contents);
   if (!scrubbed.redacted) return unchanged();
 
-  // A NUL stops a request body parsing, so its repository bytes cannot be told from its prose.
-  if (field === "--input" && contents.includes("\0")) {
+  // A NUL means UTF-16 or not text, so a rewrite would send a corrupted copy. It also stops a
+  // request body parsing, so its repository bytes cannot be told from its prose.
+  if (contents.includes("\0")) {
     refuse({ field, path, classes: scrubbed.classes, locations: locateContent(null, contents) });
     return null;
   }
@@ -1091,7 +1063,7 @@ function splitRequestBody(body: string): {
 
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string, isQuery = false) => {
-    const scrubbed = scrubFileText(text);
+    const scrubbed = scrubGitHubEgressNulText(text);
     splitKey ||= hasSplitPrivateKey(text);
     for (const cls of scrubbed.classes) proseFired.add(cls);
     if (scrubbed.redacted) {
@@ -1158,7 +1130,7 @@ function splitRequestBody(body: string): {
   if (sawContent || renamedFile) for (const key of renamedKeys) renamed.push(["object key", key]);
   // Checked after the walk: the content key can come after the name.
   for (const [key, value] of renamed) {
-    for (const cls of scrubFileText(value).classes) contentFired.add(cls);
+    for (const cls of scrubGitHubEgressNulText(value).classes) contentFired.add(cls);
     contentLocations.push(...locateContent(key, value));
   }
 
