@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type {
   WorkspaceDiffCaps,
@@ -64,7 +65,7 @@ function toErrorMessage(error: unknown) {
 
 async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER) {
   try {
-    return await execFileAsync("git", ["-C", cwd, ...args], {
+    return await execFileAsync("git", await guardGitArgs(["-C", cwd, ...args], cwd), {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer,
@@ -359,7 +360,7 @@ function isMaxBufferError(error: unknown) {
 
 async function readPatchOutput(cwd: string, args: string[]) {
   try {
-    return await execFileAsync("git", ["-C", cwd, ...args], {
+    return await execFileAsync("git", await guardGitArgs(["-C", cwd, ...args], cwd), {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: WORKSPACE_DIFF_CAPS.maxPatchBytes + 64 * 1024,
@@ -662,7 +663,7 @@ async function resolveVerifiedGitRef(cwd: string, refName: string) {
   const trimmed = refName.trim();
   if (!trimmed) return null;
   try {
-    await execFileAsync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`], {
+    await execFileAsync("git", await guardGitArgs(["-C", cwd, "rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`], cwd), {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 128 * 1024,
@@ -677,7 +678,7 @@ async function resolveGitUpstreamRef(cwd: string) {
   try {
     const upstream = (await execFileAsync(
       "git",
-      ["-C", cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+      await guardGitArgs(["-C", cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd),
       {
         cwd,
         timeout: GIT_TIMEOUT_MS,
@@ -719,7 +720,7 @@ async function resolveBaseRef(cwd: string, baseRef: string | null, workspace: Wo
     );
   }
   try {
-    await execFileAsync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${resolvedBaseRef}^{commit}`], {
+    await execFileAsync("git", await guardGitArgs(["-C", cwd, "rev-parse", "--verify", "--quiet", `${resolvedBaseRef}^{commit}`], cwd), {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 128 * 1024,

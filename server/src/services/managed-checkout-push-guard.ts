@@ -158,6 +158,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { readLocalGitConfigValue } from "./git-local-config-file.js";
 
 const execFile = promisify(execFileCallback);
@@ -312,7 +313,7 @@ export type ManagedCheckoutPushGuardResult = {
 export type PushGuardGitRunner = (args: string[], cwd: string) => Promise<string>;
 
 async function defaultRunGit(args: string[], cwd: string): Promise<string> {
-  const result = await execFile("git", args, { cwd, timeout: PUSH_GUARD_GIT_TIMEOUT_MS });
+  const result = await execFile("git", await guardGitArgs(args, cwd, PUSH_GUARD_GIT_TIMEOUT_MS), { cwd, timeout: PUSH_GUARD_GIT_TIMEOUT_MS });
   return result.stdout;
 }
 
