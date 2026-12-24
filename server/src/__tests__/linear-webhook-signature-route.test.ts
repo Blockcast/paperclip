@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { DrizzleQueryError, eq } from "drizzle-orm";
 import { companies, createDb, issueComments, issues, labels, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
@@ -160,6 +160,16 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     };
     expect(await findLinearTunnelTarget(db, [otherCompany, signingCompany], readToken))
       .toMatchObject({ linearToken: "token-signing" });
+  });
+
+  it("stops tunnel selection when the token lookup fails in the database", async () => {
+    await db.update(pluginConfig)
+      .set({ configJson: { teamId: "team" } })
+      .where(eq(pluginConfig.companyId, otherCompany));
+    const readToken = async () => {
+      throw new DrizzleQueryError("select 1", [], new Error("connection reset"));
+    };
+    await expect(findLinearTunnelTarget(db, [otherCompany, signingCompany], readToken)).rejects.toThrow("Failed query");
   });
 
   const existingWebhook = () =>

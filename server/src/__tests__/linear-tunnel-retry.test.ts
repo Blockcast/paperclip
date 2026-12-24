@@ -1,0 +1,77 @@
+import { EventEmitter } from "node:events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../middleware/logger.js";
+import { startLinearTunnel, stopLinearTunnel } from "../linear-tunnel.js";
+
+vi.mock("node:child_process", () => ({
+  spawn: (command: string) => {
+    const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: () => true });
+    queueMicrotask(() => {
+      if (command === "which") child.emit("exit", 0);
+      else child.stderr.emit("data", Buffer.from("https://quick-tunnel.trycloudflare.com"));
+    });
+    return child;
+  },
+}));
+
+const unavailable = () => new Response("", { status: 503 });
+const found = () =>
+  Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "" }] } } });
+
+describe("Linear tunnel webhook registration", () => {
+  const fetchMock = vi.fn();
+  const start = () => startLinearTunnel({ port: 3100, linearToken: "token", teamId: "team", webhookSecret: "s" });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(async () => {
+    await stopLinearTunnel();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("retries a failed list and update, then repoints the webhook", async () => {
+    fetchMock
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(found())
+      .mockRejectedValueOnce(new Error("socket hang up"))
+      .mockResolvedValueOnce(Response.json({ data: {} }));
+    const info = vi.spyOn(logger, "info");
+    await start();
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(info).toHaveBeenCalledWith({ id: "w1" }, "[linear-tunnel] updated existing webhook URL");
+  });
+
+  it("gives up after three retries without blaming the token's scope", async () => {
+    fetchMock.mockImplementation(async () => unavailable());
+    const warn = vi.spyOn(logger, "warn");
+    await start();
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("admin scope");
+  });
+
+  it("does not retry after the tunnel is stopped", async () => {
+    fetchMock.mockImplementation(async () => unavailable());
+    await start();
+    await vi.advanceTimersByTimeAsync(0);
+    await stopLinearTunnel();
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a permission refusal, and says how to fix it", async () => {
+    fetchMock.mockResolvedValue(Response.json({ errors: [{ message: "Invalid scope: admin required" }] }, { status: 400 }));
+    const warn = vi.spyOn(logger, "warn");
+    await start();
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain("admin scope");
+  });
+});

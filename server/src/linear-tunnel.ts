@@ -17,6 +17,36 @@ let tunnelProcess: ChildProcess | null = null;
 let tunnelUrl: string | null = null;
 let linearWebhookId: string | null = null;
 
+const LINEAR_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
+
+/** For the webhook list and update only: both are safe to repeat, a create is not. */
+async function fetchLinearWithRetry(publicUrl: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    let res: Response | null = null;
+    let failure: unknown;
+    try {
+      res = await fetch("https://api.linear.app/graphql", init);
+      if (res.status !== 429 && res.status < 500) return res;
+    } catch (err) {
+      failure = err;
+    }
+    const delayMs = LINEAR_RETRY_DELAYS_MS[attempt];
+    if (delayMs !== undefined && tunnelUrl === publicUrl) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      // A holder that lost the lease must not repoint the shared webhook to its dead tunnel.
+      if (tunnelUrl === publicUrl) continue;
+    }
+    if (res) return res;
+    throw failure;
+  }
+}
+
+function warnLinearRefusal(message: string, status: number, errors: Array<{ message: string }> | undefined) {
+  const denied = status === 401 || status === 403
+    || errors?.some((e) => /scope|permission|forbidden|unauthori[sz]ed|authenticat|admin/i.test(e.message));
+  logger.warn({ status, errors }, denied ? `${message}: re-authenticate Linear to grant admin scope` : message);
+}
+
 export async function startLinearTunnel(opts: {
   port: number;
   linearToken: string;
@@ -69,7 +99,7 @@ export async function startLinearTunnel(opts: {
             if (webhookId) {
               logger.info({ webhookId, url: `${tunnelUrl}/api/auth/linear/webhook` }, "[linear-tunnel] Linear webhook registered");
             } else {
-              logger.warn("[linear-tunnel] webhook registration failed — re-authenticate Linear to grant admin scope");
+              logger.warn("[linear-tunnel] webhook registration failed");
             }
           })
           .catch((err) => {
@@ -115,7 +145,7 @@ async function registerLinearWebhook(
 
   // Find existing Paperclip webhook to update
   try {
-    const listRes = await fetch("https://api.linear.app/graphql", {
+    const listRes = await fetchLinearWithRetry(publicUrl, {
       method: "POST",
       headers: { Authorization: token, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -124,12 +154,13 @@ async function registerLinearWebhook(
     });
 
     // Create only once a list proves there is none to update: a second webhook delivers every event twice.
-    const listData = (listRes.ok ? await listRes.json() : null) as {
+    const listData = (await listRes.json().catch(() => null)) as {
       data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string; enabled: boolean }> } };
+      errors?: Array<{ message: string }>;
     } | null;
-    const nodes = listData?.data?.webhooks?.nodes;
+    const nodes = listRes.ok ? listData?.data?.webhooks?.nodes : undefined;
     if (!nodes) {
-      logger.warn({ status: listRes.status }, "[linear-tunnel] webhook list failed");
+      warnLinearRefusal("[linear-tunnel] webhook list failed", listRes.status, listData?.errors);
       return null;
     }
     const existing = nodes.find(
@@ -137,7 +168,7 @@ async function registerLinearWebhook(
     );
 
     if (existing) {
-      const updateRes = await fetch("https://api.linear.app/graphql", {
+      const updateRes = await fetchLinearWithRetry(publicUrl, {
         method: "POST",
         headers: { Authorization: token, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -148,11 +179,11 @@ async function registerLinearWebhook(
         }),
       });
       // Linear reports mutation failures as 200 + errors.
-      const updated = (updateRes.ok ? await updateRes.json().catch(() => null) : null) as
+      const updated = (await updateRes.json().catch(() => null)) as
         | { errors?: Array<{ message: string }> }
         | null;
-      if (!updated || updated.errors?.length) {
-        logger.warn({ status: updateRes.status, errors: updated?.errors }, "[linear-tunnel] webhook update failed");
+      if (!updateRes.ok || !updated || updated.errors?.length) {
+        warnLinearRefusal("[linear-tunnel] webhook update failed", updateRes.status, updated?.errors);
         return null;
       }
       logger.info({ id: existing.id }, "[linear-tunnel] updated existing webhook URL");
@@ -185,19 +216,17 @@ async function registerLinearWebhook(
       }),
     });
 
-    if (createRes.ok) {
-      const data = (await createRes.json()) as {
-        data?: { webhookCreate?: { webhook?: { id: string } } };
-        errors?: Array<{ message: string }>;
-      };
-      if (data.errors?.length) {
-        logger.warn({ errors: data.errors }, "[linear-tunnel] webhook create failed");
-        return null;
-      }
-      const id = data.data?.webhookCreate?.webhook?.id ?? null;
-      if (id) logger.info({ id }, "[linear-tunnel] created new webhook");
-      return id;
+    const data = (await createRes.json().catch(() => null)) as {
+      data?: { webhookCreate?: { webhook?: { id: string } } };
+      errors?: Array<{ message: string }>;
+    } | null;
+    if (!createRes.ok || data?.errors?.length) {
+      warnLinearRefusal("[linear-tunnel] webhook create failed", createRes.status, data?.errors);
+      return null;
     }
+    const id = data?.data?.webhookCreate?.webhook?.id ?? null;
+    if (id) logger.info({ id }, "[linear-tunnel] created new webhook");
+    return id;
   } catch (err) {
     logger.warn({ err }, "[linear-tunnel] webhook create request failed");
   }
