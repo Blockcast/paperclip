@@ -1576,8 +1576,19 @@ export function routineService(
         gt(activityLog.createdAt, after),
         lte(activityLog.createdAt, upTo),
         sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
-        // Any routine's bookkeeping: otherwise two quiet gates keep waking each other.
-        ne(activityLog.actorId, "routine-scheduler"),
+        // Any routine's bookkeeping: otherwise two quiet gates keep waking each other. A failed or
+        // superseded fire is news, unless its routine is gated too and could answer in kind.
+        or(
+          ne(activityLog.actorId, "routine-scheduler"),
+          sql`(${activityLog.details} ->> 'status' = 'failed' or ${activityLog.action} = 'issue.cancelled')
+            and exists (
+              select 1
+              from ${routines} source_routine
+              where source_routine.company_id = ${routine.companyId}
+                and source_routine.id::text = ${activityLog.details} ->> 'routineId'
+                and source_routine.activity_gate_policy <> 'require_external_activity'
+            )`,
+        ),
         sql`not exists (
           select 1
           from ${heartbeatRuns} own_run

@@ -4473,6 +4473,51 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     ).resolves.toMatchObject({ fire: false, matchedActivity: null });
   });
 
+  it.each([
+    ["always", true],
+    ["require_external_activity", false],
+  ])("counts another routine's failed or superseded fire only when it is not gated: %s", async (policy, fire) => {
+    const { companyId, agentId, projectId, routine, svc } = await seedFixture({
+      wakeup: async () => {
+        throw new Error("queue unavailable");
+      },
+    });
+    const gated = { activityGatePolicy: "require_external_activity" };
+    const other = await svc.create(
+      companyId,
+      { projectId, title: "other routine", assigneeAgentId: agentId },
+      {},
+    );
+    await db.update(routines).set({ activityGatePolicy: policy }).where(eq(routines.id, other.id));
+    const { trigger } = await svc.createTrigger(other.id, {
+      kind: "schedule",
+      cronExpression: "* * * * *",
+      timezone: "UTC",
+    }, {});
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: new Date(Date.now() - 60_000) });
+    const evaluate = () => svc.evaluateActivityGate({ ...routine, ...gated }, new Date(Date.now() + 2_000));
+
+    const tick = new Date();
+    await db.update(routineTriggers).set({ nextRunAt: tick }).where(eq(routineTriggers.id, trigger.id));
+    await svc.tickScheduledTriggers(tick);
+    const logged = await db.select({ details: activityLog.details }).from(activityLog)
+      .where(eq(activityLog.action, "routine.run_triggered"));
+    expect(logged).toEqual([{ details: expect.objectContaining({ status: "failed" }) }]);
+    await expect(evaluate()).resolves.toMatchObject({ fire });
+
+    await db.delete(activityLog);
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "system",
+      actorId: "routine-scheduler",
+      action: "issue.cancelled",
+      entityType: "issue",
+      entityId: randomUUID(),
+      details: { routineId: other.id, reason: "routine_execution_fire_superseded" },
+    });
+    await expect(evaluate()).resolves.toMatchObject({ fire });
+  });
+
   it("keeps activity logged after a tick's evaluation when that dispatch fails", async () => {
     const { companyId, routine, svc } = await seedFixture();
     await db.update(routines).set({ activityGatePolicy: "require_external_activity" }).where(eq(routines.id, routine.id));
