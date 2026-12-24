@@ -2499,10 +2499,9 @@ export async function startServer(): Promise<StartedServer> {
 
           // BLO-22984: the only consumer of `execution_workspaces.cleanup_eligible_at`.
           // Deliberately its own tracked pass rather than a link in the recovery
-          // chain below: that chain has a single trailing `.catch`, so one
-          // unrelated reconciler rejecting would silently skip every pass after
-          // it. A collector that never runs is indistinguishable from one that
-          // runs and finds nothing — which is how the previous worktree
+          // chain below: that chain is single-flighted, so a slow or stuck pass
+          // holds back every link after it. A collector that never runs is
+          // indistinguishable from one that runs and finds nothing — which is how the previous worktree
           // reclamation was believed to work for weeks while freeing zero bytes.
           // It depends on no upstream pass; the stamps it selects on are written
           // at run end and by its own backfill.
@@ -2549,10 +2548,9 @@ export async function startServer(): Promise<StartedServer> {
           // recovery parks that have no guard of their own.
           //
           // Deliberately NOT a link in the long recovery chain below. That
-          // chain is serial with a single terminal catch, so a rejection in any
-          // earlier pass silently skips every later one — and the conditions
-          // that make an unrelated recovery pass throw are exactly the
-          // conditions that strand monitors. A backstop that only runs when
+          // chain is serial and single-flighted, so a slow or stuck pass holds
+          // back every later one — and the conditions that stall an unrelated
+          // recovery pass are exactly the conditions that strand monitors. A backstop that only runs when
           // nothing else is broken is not a backstop. It needs no ordering
           // against those passes either: the clear is a CAS on the eligibility
           // tuple, so a concurrent status or assignee change loses the race and
