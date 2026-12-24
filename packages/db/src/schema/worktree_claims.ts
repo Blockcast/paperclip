@@ -3,8 +3,8 @@ import { companies } from "./companies.js";
 import { heartbeatRuns } from "./heartbeat_runs.js";
 
 // Who is using a worktree directory, keyed on its real path. A run's claim is live
-// while the run is `running`; a claim with no run is the collector's and is live
-// until `expiresAt`.
+// while the run is `running` or has an unreleased external runtime reservation; a
+// claim with no run is the collector's and is live until `expiresAt`.
 export const worktreeClaims = pgTable(
   "worktree_claims",
   {

@@ -9,8 +9,10 @@ export const WORKTREE_COLLECTOR_LEASE_MS = 30 * 60 * 1000;
 
 /** A run that cannot claim its worktree yet. A subclass, so it is deferred like any claim conflict. */
 export class WorktreeClaimConflictError extends BranchClaimConflictError {
-  constructor(runId: string, readonly worktreePath: string, reason = "the collector is removing it") {
+  /** `unreadable`: no lease ends this one, so the caller has to stop retrying at some point. */
+  constructor(runId: string, readonly worktreePath: string, readonly unreadable = false) {
     super(runId, worktreePath, null, null);
+    const reason = unreadable ? "its real path cannot be read" : "the collector is removing it";
     this.message = `Run ${runId} cannot use worktree "${worktreePath}" yet: ${reason}`;
     this.name = "WorktreeClaimConflictError";
   }
@@ -45,7 +47,7 @@ export async function claimWorktreeForRun(
   input: { companyId: string; runId: string; worktreePath: string },
 ): Promise<void> {
   const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch(() => {
-    throw new WorktreeClaimConflictError(input.runId, input.worktreePath, "its real path cannot be read");
+    throw new WorktreeClaimConflictError(input.runId, input.worktreePath, true);
   });
   await withClaimLock(db, input.companyId, async (tx) => {
     const [collector] = await tx

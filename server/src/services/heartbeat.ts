@@ -940,6 +940,9 @@ const K8S_ISOLATION_RETRY_BASE_DELAY_MS = 15_000;
 const K8S_ISOLATION_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipBranchClaimRetryAttempt";
 const WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipWorktreeClaimRetryAttempt";
+const WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY = "paperclipWorktreeUnreadableAttempt";
+/** About 18 minutes of backoff before a directory that cannot be read goes to recovery. */
+const WORKTREE_UNREADABLE_MAX_ATTEMPTS = 8;
 // BLO-55110: a run that was claimed (and so announced agent.run.started) and
 // then deferred back to `queued` carries its own id here, so its re-claims do
 // not announce started again. The value is this run's id, not `true`, so a copy
@@ -38748,10 +38751,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const now = new Date();
     const context = parseObject(latestRun.contextSnapshot);
     // A worktree claim is not branch contention, so it backs off on its own counter.
-    const worktreePath = conflict instanceof WorktreeClaimConflictError ? conflict.worktreePath : null;
-    const attemptKey = worktreePath
-      ? WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY
-      : BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY;
+    // An unreadable path has a limit, so it does not share one with collector waits.
+    const worktreeConflict = conflict instanceof WorktreeClaimConflictError ? conflict : null;
+    const worktreePath = worktreeConflict?.worktreePath ?? null;
+    const attemptKey = !worktreeConflict
+      ? BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY
+      : worktreeConflict.unreadable
+        ? WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY
+        : WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY;
     const retryAttempt = Math.max(1, Math.floor(asNumber(context[attemptKey], 0)) + 1);
     const retryAt = new Date(now.getTime() + computeK8sIsolationRetryDelayMs(retryAttempt));
     context[attemptKey] = retryAttempt;
@@ -39953,7 +39960,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         ),
       );
     const claimWorktree = (worktreePath: string) =>
-      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath });
+      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath }).catch((error) => {
+        const failedReads = asNumber(context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY], 0) + 1;
+        const giveUp = error instanceof WorktreeClaimConflictError && error.unreadable
+          && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;
+        if (!giveUp) throw error;
+        throw new WorkspaceValidationFailure(
+          `Cannot read the real path of worktree "${worktreePath}" after ${failedReads} attempts. ` +
+            "Check the filesystem under it.",
+          { workspaceValidation: { reason: "worktree_path_unreadable", worktreePath, failedReads } },
+        );
+      });
     // A resumed session can work in a worktree that no row of this run names.
     // Claimed before the directory is looked at.
     const resumedSessionCwd = readNonEmptyString(previousSessionParams?.cwd);
@@ -43661,7 +43678,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               }
             }
             // After the stamp, so the collector never sees the old stamp without the claim.
-            // Best-effort: the claim of a run that is not `running` holds nothing.
+            // Best-effort: a claim left behind goes when the run's runtime reservation is
+            // released, or when the collector next looks at the path.
             await releaseWorktreeClaimsForRun(db, run.id).catch(() => undefined);
             if (runScratch && latestRun && isHeartbeatRunTerminalStatus(latestRun.status)) {
               const scratchForCleanup = runScratch;
