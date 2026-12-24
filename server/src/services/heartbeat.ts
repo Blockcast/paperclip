@@ -38765,6 +38765,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const retryAttempt = Math.max(1, Math.floor(asNumber(context[attemptKey], 0)) + 1);
     const retryAt = new Date(now.getTime() + computeK8sIsolationRetryDelayMs(retryAttempt));
     context[attemptKey] = retryAttempt;
+    // A branch refusal means no worktree claim of this dispatch refused, so earlier failed reads no longer count.
+    if (!worktreeConflict) delete context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY];
     context[BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY] = retryAt.toISOString();
     context[RUN_STARTED_ANNOUNCED_CONTEXT_KEY] = run.id;
 
