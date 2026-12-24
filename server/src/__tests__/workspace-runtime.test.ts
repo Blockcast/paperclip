@@ -5397,6 +5397,20 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
     }, 120_000);
 
+    it("fails when a checkout cannot write the submodule's files", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+      const submodule = path.join(repoRoot, "vendor/zlib");
+      await fs.chmod(submodule, 0o555);
+
+      try {
+        await expect(realizeSubmodules(repoRoot)).rejects.toThrow("unable to create file zlib.txt");
+      } finally {
+        await fs.chmod(submodule, 0o755);
+      }
+    }, 120_000);
+
     it("never checks out through a .git file whose worktree is elsewhere", async () => {
       const zlib = await zlibFixture();
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
