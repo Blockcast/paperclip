@@ -297,7 +297,7 @@ describe("paperclip-plugin-linear", () => {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, { companyId: "comp-1" });
 
       expect(result.connected).toBe(true);
       expect(result.teamId).toBe("team-1");
@@ -339,7 +339,7 @@ describe("paperclip-plugin-linear", () => {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, { companyId: "comp-1" });
 
       expect(registerWebhook).toHaveBeenCalledWith(
         expect.any(Function),
@@ -384,6 +384,33 @@ describe("paperclip-plugin-linear", () => {
           secret: "lin_wh_changed",
         }),
       );
+    });
+
+    it("redeems a state only for the company that created it", async () => {
+      const { exchangeCodeForToken } = await import("../src/linear.js");
+      const start = await harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, {
+        companyId: "comp-1",
+        redirectUri: "http://localhost:3000/callback",
+      });
+      const params = { code: "auth-code-xyz", state: start.state };
+
+      for (const options of [{ companyId: "comp-2" }, {}]) {
+        const result = await harness.performAction<{ error: string }>(
+          ACTION_KEYS.oauthCallback,
+          params,
+          options,
+        );
+        expect(result.error).toContain("Invalid or expired OAuth state");
+      }
+      expect(exchangeCodeForToken).not.toHaveBeenCalled();
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken })).toBeFalsy();
+
+      const owner = await harness.performAction<{ connected: boolean }>(
+        ACTION_KEYS.oauthCallback,
+        params,
+        { companyId: "comp-1" },
+      );
+      expect(owner.connected).toBe(true);
     });
 
     it("rejects invalid state token", async () => {

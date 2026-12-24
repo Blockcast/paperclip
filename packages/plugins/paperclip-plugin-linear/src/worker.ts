@@ -861,15 +861,17 @@ const plugin = definePlugin({
     });
 
     /** Exchange OAuth code for token, detect team, store everything */
-    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any, context) => {
       const { code, state: stateToken } = params as { code: string; state: string };
 
       // Validate CSRF state
-      const stateRaw = await ctx.state.get({
+      const stateRaw = (await ctx.state.get({
         scopeKind: "instance",
         stateKey: `oauth-state:${stateToken}`,
-      });
-      if (!stateRaw) {
+      })) as { companyId?: string } | null;
+      // context.companyId is host-authorized, unlike params. Checked before the
+      // delete so another company cannot use up the owner's state.
+      if (!stateRaw || !context.companyId || stateRaw.companyId !== context.companyId) {
         return { error: "Invalid or expired OAuth state. Please try again." };
       }
       // Clean up state token
