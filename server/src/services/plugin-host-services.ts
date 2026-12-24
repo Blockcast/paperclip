@@ -1,4 +1,4 @@
-import { conflict, notFound } from "../errors.js";
+import { conflict, forbidden, notFound } from "../errors.js";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -100,6 +100,16 @@ import { authorizationService, type AuthorizationActor } from "./authorization.j
 import { resolveApprovalWithSideEffects } from "./approval-resolution.js";
 import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../redaction.js";
 import { redactInviteRecord } from "../routes/invite-response.js";
+import {
+  collectIssueHostCommandPaths,
+  collectProjectExecutionWorkspaceCommandPaths,
+} from "../routes/workspace-command-authz.js";
+
+/** A plugin may write on behalf of an agent, so these stay with the board. */
+function assertNoPluginHostCommands(paths: string[]) {
+  if (paths.length === 0) return;
+  throw forbidden(`Plugins cannot set commands the server runs (${paths.join(", ")}).`);
+}
 
 // ---------------------------------------------------------------------------
 // Agent adapter-override (plugin host method `agents.updateAdapterOverrides`)
@@ -1867,6 +1877,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Project", await projects.getById(params.projectId), companyId);
+        assertNoPluginHostCommands(collectProjectExecutionWorkspaceCommandPaths(params.patch.executionWorkspacePolicy));
         return (await projects.update(params.projectId, params.patch as any)) as Project;
       },
 
@@ -2123,6 +2134,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const { actorAgentId, actorUserId, actorRunId, originKind, surfaceVisibility, fencing, ...issueInput } = params;
+        assertNoPluginHostCommands(collectIssueHostCommandPaths(issueInput));
         const fencingPrecondition = await resolveCallerFencingPrecondition(fencing);
         const normalizedOriginKind = normalizePluginOriginKind(
           surfaceVisibility === "plugin_operation" && !originKind
@@ -2177,6 +2189,7 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         const existing = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         const patch = { ...(params.patch as Record<string, unknown>) };
+        assertNoPluginHostCommands(collectIssueHostCommandPaths(patch));
         const actorAgentId = typeof patch.actorAgentId === "string" ? patch.actorAgentId : null;
         const actorUserId = typeof patch.actorUserId === "string" ? patch.actorUserId : null;
         const actorRunId = typeof patch.actorRunId === "string" ? patch.actorRunId : null;

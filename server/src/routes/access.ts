@@ -85,6 +85,7 @@ import {
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
 import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
+import { collectAgentCommandPaths } from "./workspace-command-authz.js";
 import { redactInviteRecord, redactJoinRequestRecord } from "./invite-response.js";
 import {
   claimBoardOwnership,
@@ -4037,6 +4038,11 @@ export function accessRoutes(
 
       if (requestType === "agent" && joinDefaults.fatalErrors.length > 0) {
         throw badRequest(joinDefaults.fatalErrors.join("; "));
+      }
+      // Approval copies these defaults to the new agent.
+      const joinCommands = collectAgentCommandPaths({ adapterConfig: joinDefaults.normalized });
+      if (joinCommands.length > 0) {
+        throw badRequest(`agentDefaultsPayload cannot set commands the server runs (${joinCommands.join(", ")})`);
       }
 
       const persistedJoinDefaultsPayload =

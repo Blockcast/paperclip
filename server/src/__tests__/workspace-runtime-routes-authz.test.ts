@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { keepStoredPolicyCommands } from "../routes/workspace-command-authz.js";
 
 const mockProjectService = vi.hoisted(() => ({
   create: vi.fn(),
@@ -649,6 +650,160 @@ describe.sequential("workspace runtime service route authorization", () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toContain("host-executed workspace commands");
     expect(mockExecutionWorkspaceService.update).not.toHaveBeenCalled();
+  });
+
+  describe("commands the server runs are set by the board only", () => {
+    const agent = { type: "agent", agentId: "agent-1", companyId: "company-1", source: "agent_key", runId: "run-1" };
+    const board = { type: "board", userId: "board-1", companyIds: ["company-1"], source: "local_implicit", isInstanceAdmin: true };
+    const workspaceRuntime = { services: [{ name: "web", command: "pnpm dev" }] };
+    const executionWorkspace = `/api/execution-workspaces/${executionWorkspaceId}`;
+    const workspaces = `/api/projects/${projectId}/workspaces`;
+    const policy = { executionWorkspacePolicy: { enabled: true, workspaceRuntime } };
+
+    const writes: [string, "patch" | "post", string, Record<string, unknown>][] = [
+      ["config.workspaceRuntime", "patch", executionWorkspace, { config: { workspaceRuntime } }],
+      // An agent reads the stored value as null, so writing it back would delete it.
+      ["config.workspaceRuntime", "patch", executionWorkspace, { config: { workspaceRuntime: null } }],
+      ["metadata.config.workspaceRuntime", "patch", executionWorkspace, { metadata: { config: { workspaceRuntime } } }],
+      ["runtimeConfig.workspaceRuntime", "post", workspaces, { cwd: "/tmp/x", runtimeConfig: { workspaceRuntime } }],
+      ["runtimeConfig.workspaceRuntime", "patch", `${workspaces}/${workspaceId}`, { runtimeConfig: { workspaceRuntime } }],
+      [
+        "metadata.runtimeConfig.workspaceRuntime",
+        "patch",
+        `${workspaces}/${workspaceId}`,
+        { metadata: { runtimeConfig: { workspaceRuntime } } },
+      ],
+      ["executionWorkspacePolicy.workspaceRuntime", "patch", `/api/projects/${projectId}`, policy],
+      ["executionWorkspacePolicy.workspaceRuntime", "post", "/api/companies/company-1/projects", { name: "p", ...policy }],
+      [
+        "workspace.runtimeConfig.workspaceRuntime",
+        "post",
+        "/api/companies/company-1/projects",
+        { name: "p", workspace: { cwd: "/tmp/x", runtimeConfig: { workspaceRuntime } } },
+      ],
+    ];
+
+    async function send(
+      actor: Record<string, unknown>,
+      method: "patch" | "post",
+      url: string,
+      body: Record<string, unknown>,
+      boardRuntime?: Record<string, unknown>,
+    ) {
+      const project = buildProject({
+        id: projectId,
+        ...(boardRuntime ? { executionWorkspacePolicy: { enabled: true, workspaceRuntime: boardRuntime } } : {}),
+      });
+      const workspace = {
+        ...project.workspaces[0],
+        id: workspaceId,
+        metadata: boardRuntime ? { note: "n", runtimeConfig: { workspaceRuntime: boardRuntime, desiredState: null } } : null,
+      };
+      mockProjectService.getById.mockResolvedValue(project);
+      mockProjectService.listWorkspaces.mockResolvedValue([{ ...workspace, id: workspaceId }]);
+      for (const write of [mockProjectService.create, mockProjectService.update]) write.mockResolvedValue(project);
+      for (const write of [mockProjectService.createWorkspace, mockProjectService.updateWorkspace]) {
+        write.mockResolvedValue({ ...workspace, id: workspaceId });
+      }
+      const stored = buildExecutionWorkspace({
+        id: executionWorkspaceId,
+        cwd: "/tmp/ws",
+        providerRef: "/tmp/ws",
+        metadata: boardRuntime
+          ? { note: "n", config: { workspaceRuntime: boardRuntime, cleanupCommand: "make clean", desiredState: null } }
+          : null,
+      });
+      mockExecutionWorkspaceService.getById.mockResolvedValue(stored);
+      mockExecutionWorkspaceService.update.mockResolvedValue(stored);
+      const app = await (url.includes("/execution-workspaces/") ? createExecutionWorkspaceApp : createProjectApp)(actor);
+      return request(app)[method](url).send(body);
+    }
+
+    const stored = () =>
+      [
+        mockProjectService.create,
+        mockProjectService.update,
+        mockProjectService.createWorkspace,
+        mockProjectService.updateWorkspace,
+        mockExecutionWorkspaceService.update,
+      ].some((write) => write.mock.calls.length > 0);
+
+    it.each(writes)("refuses %s from an agent (%s %s)", async (path, method, url, body) => {
+      const res = await send(agent, method, url, body);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain(`(${path})`);
+      expect(stored()).toBe(false);
+    });
+
+    it.each(writes)("accepts %s from the board (%s %s)", async (_path, method, url, body) => {
+      const res = await send(board, method, url, body);
+      expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+      expect(stored()).toBe(true);
+    });
+
+    it.each<[string, string, Record<string, unknown>]>([
+      ["config.workspaceRuntime", executionWorkspace, { config: null }],
+      ["config.cleanupCommand", executionWorkspace, { metadata: { config: { desiredState: "running" } } }],
+      ["metadata.runtimeConfig.workspaceRuntime", `${workspaces}/${workspaceId}`, { runtimeConfig: null }],
+      ["metadata.runtimeConfig.workspaceRuntime", `${workspaces}/${workspaceId}`, { metadata: { runtimeConfig: null } }],
+      ["executionWorkspacePolicy.workspaceRuntime", `/api/projects/${projectId}`, { executionWorkspacePolicy: null }],
+    ])("refuses an agent that removes the board's %s (%s %j)", async (path, url, body) => {
+      const res = await send(agent, "patch", url, body, workspaceRuntime);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain(path);
+      expect(stored()).toBe(false);
+      expect((await send(board, "patch", url, body, workspaceRuntime)).status).toBe(200);
+    });
+
+    it("keeps the board's commands when an agent writes other metadata, which it reads as null", async () => {
+      for (const metadata of [{ mine: 1 }, null]) {
+        expect((await send(agent, "patch", executionWorkspace, { metadata }, workspaceRuntime)).status).toBe(200);
+        expect(mockExecutionWorkspaceService.update.mock.lastCall?.[1].metadata).toEqual({
+          ...metadata,
+          config: { workspaceRuntime, cleanupCommand: "make clean", desiredState: null },
+        });
+        const url = `${workspaces}/${workspaceId}`;
+        expect((await send(agent, "patch", url, { metadata }, workspaceRuntime)).status).toBe(200);
+        expect(mockProjectService.updateWorkspace.mock.lastCall?.[2].metadata).toEqual({
+          ...metadata,
+          runtimeConfig: { workspaceRuntime, desiredState: null },
+        });
+        expect((await send(board, "patch", url, { metadata }, workspaceRuntime)).status).toBe(200);
+        expect(mockProjectService.updateWorkspace.mock.lastCall?.[2].metadata).toEqual(metadata);
+      }
+    });
+
+    it("keeps the board's commands when an agent edits the rest of a project policy", async () => {
+      const executionWorkspacePolicy = { enabled: true, defaultMode: "isolated_workspace" };
+      const url = `/api/projects/${projectId}`;
+      const written = () => mockProjectService.update.mock.lastCall?.[1].executionWorkspacePolicy;
+      expect((await send(agent, "patch", url, { executionWorkspacePolicy }, workspaceRuntime)).status).toBe(200);
+      expect(written()).toEqual({ ...executionWorkspacePolicy, workspaceRuntime });
+      expect((await send(board, "patch", url, { executionWorkspacePolicy }, workspaceRuntime)).status).toBe(200);
+      expect(written()).toEqual(executionWorkspacePolicy);
+
+      const strategy = { type: "git_worktree", provisionCommand: "make", teardownCommand: undefined };
+      expect(
+        keepStoredPolicyCommands({ actor: agent } as never, { workspaceStrategy: { type: "project_primary" } }, { workspaceStrategy: strategy }),
+      ).toEqual({ workspaceStrategy: { ...strategy, type: "project_primary" } });
+    });
+
+    it("lets an agent change which of the board's services should run", async () => {
+      expect((await send(agent, "patch", executionWorkspace, { config: { desiredState: "running" } })).status).toBe(200);
+    });
+
+    it("refuses an agent that repoints the workspace, and accepts the same location", async () => {
+      for (const key of ["cwd", "providerRef"]) {
+        for (const value of ["/tmp/elsewhere", null]) {
+          const res = await send(agent, "patch", executionWorkspace, { branchName: "b", [key]: value });
+          expect(res.status).toBe(403);
+          expect(res.body.error).toContain(`(${key})`);
+        }
+      }
+      expect(stored()).toBe(false);
+      expect((await send(agent, "patch", executionWorkspace, { branchName: "b", cwd: "/tmp/ws" })).status).toBe(200);
+      expect((await send(board, "patch", executionWorkspace, { cwd: "/tmp/elsewhere" })).status).toBe(200);
+    });
   });
 
   it("allows board callers through the execution workspace runtime auth gate", async () => {

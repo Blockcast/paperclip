@@ -30,6 +30,10 @@ import {
 } from "./issue-approval-link-authorization.js";
 import { actorCanReadAgentConfig, assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import { projectApprovalPayloadForRead, type AgentWorkspaceCommandViewer } from "../agent-redaction.js";
+import {
+  assertNoAgentHostWorkspaceCommandMutation,
+  collectAgentCommandPaths,
+} from "./workspace-command-authz.js";
 import { resolveWorkspaceRuntimeViewer } from "./workspace-response.js";
 import {
   BUDGET_POLICY_AMOUNT_ASSERTION,
@@ -347,6 +351,11 @@ type ApprovalRunContextDecision =
   | { allowed: true; boardEscalationCoalesceKey?: string };
 
 const ALLOWED: ApprovalRunContextDecision = { allowed: true };
+
+/** Approving a hire writes this config to the agent, so it gets the check `POST /agents` makes. */
+function assertNoAgentHireCommandMutation(req: Request, payload: Record<string, unknown>, existing?: Record<string, unknown>) {
+  assertNoAgentHostWorkspaceCommandMutation(req, collectAgentCommandPaths(payload, existing));
+}
 
 export function approvalRoutes(
   db: Db,
@@ -882,6 +891,8 @@ export function approvalRoutes(
       return;
     }
 
+    if (approvalInput.type === "hire_agent") assertNoAgentHireCommandMutation(req, normalizedPayload);
+
     const budgetRefusal = budgetAssertionRefusal(approvalInput.type, normalizedPayload);
     if (budgetRefusal) {
       res.status(422).json(budgetRefusal);
@@ -1117,6 +1128,7 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
+      assertNoAgentHireCommandMutation(req, normalizedPayload, existing.payload);
     }
     // Guard the payload that will actually end up `pending`. `svc.resubmit()` keeps
     // the existing one when the caller supplies none, so checking only the supplied
@@ -1361,6 +1373,7 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
+      assertNoAgentHireCommandMutation(req, normalizedPayload, existing.payload);
     }
 
     const budgetRefusal = budgetAssertionRefusal(existing.type, normalizedPayload);

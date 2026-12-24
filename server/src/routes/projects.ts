@@ -29,6 +29,9 @@ import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectProjectExecutionWorkspaceCommandPaths,
   collectProjectWorkspaceCommandPaths,
+  collectRemovedCommandPaths,
+  keepStoredCommandConfig,
+  keepStoredPolicyCommands,
 } from "./workspace-command-authz.js";
 import { assertCanManageProjectWorkspaceRuntimeServices } from "./workspace-runtime-service-authz.js";
 import {
@@ -42,6 +45,7 @@ import {
 } from "./workspace-response.js";
 import { maskProjectEnv, restoreMaskedEnvBindings } from "./project-env-response.js";
 import { parseProjectExecutionWorkspacePolicy } from "../services/execution-workspace-policy.js";
+import { mergeProjectWorkspaceRuntimeConfig } from "../services/project-workspace-runtime-config.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { appendWithCap } from "../adapters/utils.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
@@ -241,8 +245,25 @@ export function projectRoutes(db: Db) {
     const body = { ...req.body };
     assertNoAgentHostWorkspaceCommandMutation(
       req,
-      collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy),
+      [
+        ...collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy),
+        // Left out of a policy, the board's commands are kept. `null` would remove them.
+        ...(body.executionWorkspacePolicy === null
+          ? collectRemovedCommandPaths<unknown>(
+              existing.executionWorkspacePolicy,
+              null,
+              collectProjectExecutionWorkspaceCommandPaths,
+            )
+          : []),
+      ],
     );
+    if (body.executionWorkspacePolicy) {
+      body.executionWorkspacePolicy = keepStoredPolicyCommands(
+        req,
+        body.executionWorkspacePolicy,
+        existing.executionWorkspacePolicy,
+      );
+    }
     await assertProjectEnvironmentSelection(
       existing.companyId,
       readProjectPolicyEnvironmentId(body.executionWorkspacePolicy),
@@ -352,12 +373,28 @@ export function projectRoutes(db: Db) {
         req,
         collectProjectWorkspaceCommandPaths(req.body),
       );
-      const workspaceExists = (await svc.listWorkspaces(id)).some((workspace) => workspace.id === workspaceId);
-      if (!workspaceExists) {
+      const stored = (await svc.listWorkspaces(id)).find((workspace) => workspace.id === workspaceId);
+      if (!stored) {
         res.status(404).json({ error: "Project workspace not found" });
         return;
       }
-      const workspace = await svc.updateWorkspace(id, workspaceId, req.body);
+      const patch = { ...req.body };
+      if (patch.metadata !== undefined || patch.runtimeConfig !== undefined) {
+        patch.metadata = keepStoredCommandConfig(req, patch.metadata, stored.metadata, "runtimeConfig");
+        const metadata = patch.metadata === undefined ? stored.metadata : patch.metadata;
+        assertNoAgentHostWorkspaceCommandMutation(
+          req,
+          collectRemovedCommandPaths(
+            stored.metadata,
+            patch.runtimeConfig === undefined
+              ? metadata
+              : mergeProjectWorkspaceRuntimeConfig(metadata, patch.runtimeConfig),
+            (value) => collectProjectWorkspaceCommandPaths({ metadata: value }),
+          ),
+        );
+        if (patch.metadata === undefined) delete patch.metadata;
+      }
+      const workspace = await svc.updateWorkspace(id, workspaceId, patch);
       if (!workspace) {
         res.status(422).json({ error: "Invalid project workspace payload" });
         return;

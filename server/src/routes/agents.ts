@@ -77,6 +77,8 @@ import type { RunTranscriptReadOutcome } from "./authz.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectAgentAdapterWorkspaceCommandPaths,
+  collectAgentCommandPaths,
+  collectRemovedCommandPaths,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { normalizeSnapshotBudgetCents } from "../services/agents.js";
@@ -1852,6 +1854,14 @@ export function agentRoutes(
     existingRuntimeConfig?: unknown,
     agentAdapterConfig?: Record<string, unknown> | null,
   ) {
+    // The request replaces the stored profiles, so one it leaves out is removed.
+    if (existingRuntimeConfig !== undefined) {
+      assertNoAgentHostWorkspaceCommandMutation(
+        req,
+        collectRemovedCommandPaths<unknown>(existingRuntimeConfig, runtimeConfig, (value) =>
+          collectAgentCommandPaths({ runtimeConfig: value })),
+      );
+    }
     const existingByProfileKey = new Map(
       listRuntimeModelProfileAdapterConfigs(existingRuntimeConfig).map((entry) =>
         [entry.profileKey, entry.adapterConfig] as const,
@@ -2580,7 +2590,14 @@ export function agentRoutes(
     );
     assertNoAgentHostWorkspaceCommandMutation(
       req,
-      collectAgentAdapterWorkspaceCommandPaths(adapterConfig, path),
+      [
+        ...collectAgentAdapterWorkspaceCommandPaths(adapterConfig, path, options?.existingAdapterConfig),
+        ...collectRemovedCommandPaths<unknown>(
+          options?.existingAdapterConfig,
+          options?.effectiveAdapterConfig ?? adapterConfig,
+          (config) => collectAgentAdapterWorkspaceCommandPaths(config, path),
+        ),
+      ],
     );
     // Reads the EFFECTIVE config for the same reason the secret-binding guard
     // above does: a PATCH shallow-merges, so the request body alone overstates

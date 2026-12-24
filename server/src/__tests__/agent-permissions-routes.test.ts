@@ -1264,6 +1264,35 @@ describe.sequential("agent permission routes", () => {
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
+  it("blocks an agent that sets the commands its workspaces run, and not one that keeps them", async () => {
+    const workspaceRuntime = { services: [{ name: "web", command: "pnpm dev" }] };
+    const actor = { type: "agent", agentId, companyId, source: "agent_key", runId: "run-1" };
+    const patch = async (adapterConfig: Record<string, unknown>, stored: Record<string, unknown> = {}, extra = {}) => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterConfig: stored });
+      return requestApp(await createApp(actor), (baseUrl) =>
+        request(baseUrl).patch(`/api/agents/${agentId}`).send({ adapterConfig, ...extra }));
+    };
+
+    const set = await patch({ workspaceRuntime });
+    expect(set.status).toBe(403);
+    expect(set.body.error).toContain("(adapterConfig.workspaceRuntime)");
+    expect((await patch({ workspaceRuntime: {} }, { workspaceRuntime })).status).toBe(403);
+    expect((await patch({ model: "m" }, { workspaceRuntime }, { replaceAdapterConfig: true })).status).toBe(403);
+    mockAgentService.getById.mockResolvedValue({
+      ...baseAgent,
+      runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { workspaceRuntime } } } },
+    });
+    const dropped = await requestApp(await createApp(actor), (baseUrl) =>
+      request(baseUrl).patch(`/api/agents/${agentId}`).send({ runtimeConfig: {} }));
+    expect(dropped.status).toBe(403);
+    expect(dropped.body.error).toContain("(runtimeConfig.modelProfiles.cheap.adapterConfig.workspaceRuntime)");
+    expect(mockAgentService.update).not.toHaveBeenCalled();
+
+    // The board set it, and the agent changes something else.
+    const other = await patch({ model: "m" }, { workspaceRuntime });
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+  });
+
   it("blocks agent-authenticated self-updates that set cheap-profile host-executed workspace commands", async () => {
     mockAgentService.getById.mockResolvedValue({
       ...baseAgent,

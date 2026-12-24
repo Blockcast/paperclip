@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
 
@@ -37,7 +38,17 @@ function collectExecutionWorkspaceConfigCommandPaths(raw: unknown, prefix: strin
   if (hasOwn(raw, "cleanupCommand")) {
     paths.push(prefixPath(prefix, "cleanupCommand"));
   }
+  paths.push(...collectWorkspaceRuntimePaths(raw, prefix));
   return paths;
+}
+
+/**
+ * `workspaceRuntime` holds the commands that `runtime-services/*` and `runtime-commands/*` run on the
+ * host. Refused whole, `null` included: agents read it masked or as `null`, so a write-back would
+ * replace the board's services. `desiredState` and `serviceStates` name no command and stay open.
+ */
+function collectWorkspaceRuntimePaths(raw: unknown, prefix: string): string[] {
+  return isRecord(raw) && hasOwn(raw, "workspaceRuntime") ? [prefixPath(prefix, "workspaceRuntime")] : [];
 }
 
 export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: string[]) {
@@ -47,23 +58,35 @@ export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: s
   );
 }
 
+/**
+ * `existing` is the stored config, when there is one. A `workspaceRuntime` equal to the stored value
+ * is not a change: `PATCH /agents/:id` also checks the merged config, which carries every stored key.
+ */
 export function collectAgentAdapterWorkspaceCommandPaths(
   adapterConfig: unknown,
   prefix = "adapterConfig",
+  existing?: unknown,
 ): string[] {
   if (!isRecord(adapterConfig)) return [];
-  return collectWorkspaceStrategyCommandPaths(
+  const paths = collectWorkspaceStrategyCommandPaths(
     adapterConfig.workspaceStrategy,
     `${prefix}.workspaceStrategy`,
   );
+  if (!isRecord(existing) || !isDeepStrictEqual(adapterConfig.workspaceRuntime, existing.workspaceRuntime)) {
+    paths.push(...collectWorkspaceRuntimePaths(adapterConfig, prefix));
+  }
+  return paths;
 }
 
 export function collectProjectExecutionWorkspaceCommandPaths(policy: unknown): string[] {
   if (!isRecord(policy)) return [];
-  return collectWorkspaceStrategyCommandPaths(
-    policy.workspaceStrategy,
-    "executionWorkspacePolicy.workspaceStrategy",
-  );
+  return [
+    ...collectWorkspaceStrategyCommandPaths(
+      policy.workspaceStrategy,
+      "executionWorkspacePolicy.workspaceStrategy",
+    ),
+    ...collectWorkspaceRuntimePaths(policy, "executionWorkspacePolicy"),
+  ];
 }
 
 /**
@@ -107,6 +130,16 @@ export function collectProjectWorkspaceCommandPaths(
   }
   if (hasOwn(workspacePatch, "cleanupCommand")) {
     paths.push(prefixPath(prefix, "cleanupCommand"));
+  }
+  // `runtimeConfig` is stored inside `metadata`, and both can be written directly.
+  paths.push(...collectWorkspaceRuntimePaths(workspacePatch.runtimeConfig, prefixPath(prefix, "runtimeConfig")));
+  if (isRecord(workspacePatch.metadata)) {
+    paths.push(
+      ...collectWorkspaceRuntimePaths(
+        workspacePatch.metadata.runtimeConfig,
+        prefixPath(prefix, "metadata.runtimeConfig"),
+      ),
+    );
   }
   return paths;
 }
@@ -460,4 +493,106 @@ export function collectExecutionWorkspaceCommandPaths(input: {
     paths.push(...collectExecutionWorkspaceConfigCommandPaths(input.metadata.config, "metadata.config"));
   }
   return paths;
+}
+
+/**
+ * An execution workspace's `cwd` and `providerRef` decide where its commands run. A value equal to the
+ * stored one is not a change.
+ */
+export function assertNoAgentExecutionWorkspaceLocationMutation(
+  req: Request,
+  patch: { cwd?: unknown; providerRef?: unknown },
+  existing: { cwd: string | null; providerRef: string | null },
+) {
+  if (req.actor.type !== "agent") return;
+  const changed = (["cwd", "providerRef"] as const).filter(
+    (key) => patch[key] !== undefined && patch[key] !== existing[key],
+  );
+  if (changed.length === 0) return;
+  throw forbidden(
+    `Agent keys cannot change where an execution workspace's commands run (${changed.join(", ")}). `
+      + "Ask a board user to repoint the workspace, or move the issue to a new one.",
+  );
+}
+
+/** Commands in an agent's `adapterConfig` and in the model profiles that overlay it. */
+export function collectAgentCommandPaths(
+  agent: { adapterConfig?: unknown; runtimeConfig?: unknown },
+  existing?: { adapterConfig?: unknown } | null,
+): string[] {
+  const profiles = isRecord(agent.runtimeConfig) && isRecord(agent.runtimeConfig.modelProfiles)
+    ? agent.runtimeConfig.modelProfiles
+    : {};
+  return [
+    ...collectAgentAdapterWorkspaceCommandPaths(agent.adapterConfig, "adapterConfig", existing?.adapterConfig),
+    ...Object.entries(profiles).flatMap(([key, profile]) =>
+      collectAgentAdapterWorkspaceCommandPaths(
+        isRecord(profile) ? profile.adapterConfig : null,
+        `runtimeConfig.modelProfiles.${key}.adapterConfig`,
+      )),
+  ];
+}
+
+/**
+ * The commands the board stored in `stored` that are missing from `next`, as paths. For an
+ * object that replaces the stored one, where leaving a key out removes it.
+ */
+export function collectRemovedCommandPaths<T>(stored: T, next: T, collect: (value: T) => string[]): string[] {
+  const remaining = new Set(collect(dropNullish(next)));
+  return collect(dropNullish(stored)).filter((path) => !remaining.has(path));
+}
+
+function dropNullish<T>(value: T): T {
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== null && entry !== undefined)
+      .map(([key, entry]) => [key, dropNullish(entry)]),
+  ) as T;
+}
+
+/**
+ * `metadata` as an agent may write it. The route replaces `metadata` as a whole and an agent reads it
+ * as `null`, so the part that holds the board's commands is carried over unless the agent wrote its own.
+ */
+export function keepStoredCommandConfig(
+  req: Request,
+  metadata: Record<string, unknown> | null | undefined,
+  stored: Record<string, unknown> | null | undefined,
+  key: "config" | "runtimeConfig",
+): Record<string, unknown> | null | undefined {
+  if (req.actor.type !== "agent" || metadata === undefined || !isRecord(stored?.[key])) return metadata;
+  if (metadata !== null && hasOwn(metadata, key)) return metadata;
+  return { ...metadata, [key]: stored[key] };
+}
+
+/** The same for a project policy, where an agent reads the board's commands masked. */
+export function keepStoredPolicyCommands(req: Request, policy: unknown, stored: unknown): unknown {
+  if (req.actor.type !== "agent" || !isRecord(policy) || !isRecord(stored)) return policy;
+  const next = { ...policy };
+  if (stored.workspaceRuntime) next.workspaceRuntime = stored.workspaceRuntime;
+  if (isRecord(stored.workspaceStrategy)) {
+    const { provisionCommand, teardownCommand } = stored.workspaceStrategy;
+    if (provisionCommand || teardownCommand) {
+      next.workspaceStrategy = {
+        ...(isRecord(policy.workspaceStrategy) ? policy.workspaceStrategy : stored.workspaceStrategy),
+        provisionCommand,
+        teardownCommand,
+      };
+    }
+  }
+  return next;
+}
+
+/** For writes that carry no actor, such as a plugin's: they may be made for an agent. */
+export function collectIssueHostCommandPaths(input: {
+  executionWorkspaceSettings?: unknown;
+  assigneeAdapterOverrides?: unknown;
+}): string[] {
+  const overrides = isRecord(input.assigneeAdapterOverrides) ? input.assigneeAdapterOverrides.adapterConfig : null;
+  return [
+    ...collectIssueWorkspaceCommandPaths(input),
+    ...collectAgentDisallowedIssueWorkspaceRuntimePaths(input),
+    ...collectWorkspaceRuntimePaths(overrides, "assigneeAdapterOverrides.adapterConfig"),
+  ];
 }

@@ -30,8 +30,11 @@ import {
 import { assertBoard, assertCompanyAccess, boardActorIsTranscriptOperator, getAccessibleResource, getActorInfo, runTranscriptReadGate } from "./authz.js";
 import { logger } from "../middleware/logger.js";
 import {
+  assertNoAgentExecutionWorkspaceLocationMutation,
   assertNoAgentHostWorkspaceCommandMutation,
   collectExecutionWorkspaceCommandPaths,
+  collectRemovedCommandPaths,
+  keepStoredCommandConfig,
 } from "./workspace-command-authz.js";
 import { assertCanManageExecutionWorkspaceRuntimeServices } from "./workspace-runtime-service-authz.js";
 import { redactCurrentUserValue } from "../log-redaction.js";
@@ -696,6 +699,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
         metadata: req.body.metadata,
       }),
     );
+    assertNoAgentExecutionWorkspaceLocationMutation(req, req.body, existing);
     const patch: Record<string, unknown> = {
       ...(req.body.name === undefined ? {} : { name: req.body.name }),
       ...(req.body.cwd === undefined ? {} : { cwd: req.body.cwd }),
@@ -710,12 +714,19 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
         : {}),
     };
     if (req.body.metadata !== undefined || req.body.config !== undefined) {
+      const storedMetadata = existing.metadata as Record<string, unknown> | null;
       const requestedMetadata = req.body.metadata === undefined
-        ? (existing.metadata as Record<string, unknown> | null)
-        : (req.body.metadata as Record<string, unknown> | null);
-      patch.metadata = req.body.config === undefined
+        ? storedMetadata
+        : (keepStoredCommandConfig(req, req.body.metadata, storedMetadata, "config") ?? null);
+      const nextMetadata = req.body.config === undefined
         ? requestedMetadata
         : mergeExecutionWorkspaceConfig(requestedMetadata, req.body.config ?? null);
+      assertNoAgentHostWorkspaceCommandMutation(
+        req,
+        collectRemovedCommandPaths(storedMetadata, nextMetadata, (metadata) =>
+          collectExecutionWorkspaceCommandPaths({ config: metadata?.config })),
+      );
+      patch.metadata = nextMetadata;
     }
     let workspace = existing;
     let cleanupWarnings: string[] = [];

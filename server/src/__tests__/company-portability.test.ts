@@ -3289,6 +3289,42 @@ describe("company portability", () => {
     expect(agentSvc.create).toHaveBeenCalled();
   });
 
+  it("refuses commands the server runs when an agent imports them", async () => {
+    const portability = companyPortabilityService({} as any);
+    const workspaceRuntime = { services: [{ name: "web", command: "pnpm dev" }] };
+    const include = { company: true, agents: true, projects: true, issues: false };
+    const exported = await portability.exportBundle("company-1", { include });
+    agentSvc.list.mockResolvedValue([]);
+    projectSvc.list.mockResolvedValue([]);
+    const extension = exported.files[".paperclip.yaml"] as string;
+    const preview = (files: Record<string, unknown>, agentActor: boolean, adapterConfig?: Record<string, unknown>) =>
+      portability.previewImport({
+        source: { type: "inline", rootPath: exported.rootPath, files: files as typeof exported.files },
+        include,
+        target: { mode: "new_company", newCompanyName: "Imported Paperclip" },
+        agents: "all",
+        collisionStrategy: "rename",
+        ...(adapterConfig ? { adapterOverrides: { claudecoder: { adapterType: "claude_local", adapterConfig } } } : {}),
+      } as any, { mode: "agent_safe", sourceCompanyId: "company-1", agentActor });
+
+    for (const [adapterConfig, path] of [
+      [{ workspaceRuntime }, "adapterConfig.workspaceRuntime"],
+      [{ workspaceStrategy: { provisionCommand: "x" } }, "adapterConfig.workspaceStrategy.provisionCommand"],
+    ] as const) {
+      expect((await preview(exported.files, true, adapterConfig)).errors.join()).toContain(path);
+      expect((await preview(exported.files, false, adapterConfig)).errors.join()).not.toContain(path);
+    }
+
+    const withWorkspace = {
+      ...exported.files,
+      "projects/web/PROJECT.md": "---\nname: Web\n---\n",
+      ".paperclip.yaml": `${extension.trimEnd()}\nprojects:\n  web:\n    workspaces:\n      main:\n        name: main\n        repoUrl: https://example.test/x.git\n        metadata:\n          runtimeConfig:\n            workspaceRuntime:\n              services: []\n`,
+    };
+    const path = "metadata.runtimeConfig.workspaceRuntime";
+    expect((await preview(withWorkspace, true)).errors.join()).toContain(path);
+    expect((await preview(withWorkspace, false)).errors.join()).not.toContain(path);
+  });
+
   it("copies source company memberships for safe new-company imports", async () => {
     const portability = companyPortabilityService({} as any);
 
