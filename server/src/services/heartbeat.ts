@@ -21469,6 +21469,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   // Evaluated inside the write, so a flag set after the run read the row is never overwritten.
   const keepsRestoreFailure = (spent: string | null) =>
     sql`(${restoreFailureFlag} is not null and ${restoreFailureFlag} is distinct from ${spent}::text)`;
+  const paramsWithStoredRestoreFailure = (params: Record<string, unknown> | null) =>
+    sql`coalesce(${params ? JSON.stringify(params) : null}::jsonb, '{}'::jsonb)
+      || jsonb_build_object(${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text, ${restoreFailureFlag})`;
   const taskSessionWhere = (key: TaskSessionKey) =>
     and(
       eq(agentTaskSessions.companyId, key.companyId),
@@ -21501,8 +21504,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         target: taskSessionConflictTarget,
         set: {
           sessionParamsJson: sql`case when ${keepsRestoreFailure(spentRestoreFailure)}
-            then coalesce(${nextJson}::jsonb, '{}'::jsonb)
-              || jsonb_build_object(${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text, ${restoreFailureFlag})
+            then ${paramsWithStoredRestoreFailure(params)}
             else ${nextJson}::jsonb end`,
           sessionDisplayId: values.sessionDisplayId,
           lastRunId: values.lastRunId,
@@ -21537,7 +21539,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
   // Deletes the row, unless it carries a restore failure this run did not clear: then only the session goes.
   async function clearFinishedTaskSession(
-    input: TaskSessionKey & { spentRestoreFailure: string | null; lastRunId: string; lastError: string | null },
+    input: TaskSessionKey & {
+      sessionMetadataJson: Record<string, unknown> | null;
+      spentRestoreFailure: string | null;
+      lastRunId: string;
+      lastError: string | null;
+    },
   ) {
     const deleted = await db
       .delete(agentTaskSessions)
@@ -21547,13 +21554,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     await db
       .update(agentTaskSessions)
       .set({
-        sessionParamsJson: sql`jsonb_build_object(${SESSION_WORKSPACE_RESTORE_FAILED_KEY}::text, ${restoreFailureFlag})`,
+        sessionParamsJson: paramsWithStoredRestoreFailure(input.sessionMetadataJson),
         sessionDisplayId: null,
         lastRunId: input.lastRunId,
         lastError: input.lastError,
         updatedAt: new Date(),
       })
-      .where(taskSessionWhere(input));
+      // Guarded again: an overlapping run may have written the row since the delete.
+      .where(and(taskSessionWhere(input), keepsRestoreFailure(input.spentRestoreFailure)));
   }
 
   async function clearTaskSessions(
@@ -38796,6 +38804,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // the finally block below must not treat this exit as a completion.
     let abandonedForLiveOwnJob = false;
     let runScratch: HeartbeatRunScratch | null = null;
+    // Set only while the restore-failed flag write has failed.
+    let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
 
     try {
     const agent = await getAgent(run.agentId);
@@ -41802,7 +41812,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   );
                   // Written now because a run that was cancelled or stage-exited never writes its task session.
                   if (!taskKey) return;
-                  await flagTaskSessionRestoreFailure({
+                  const flag = () => flagTaskSessionRestoreFailure({
                     companyId: agent.companyId,
                     agentId: agent.id,
                     adapterType: agent.adapterType,
@@ -41814,9 +41824,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     ),
                     lastRunId: run.id,
                     lastError: workspaceRestoreError,
-                  }).catch((flagErr) =>
-                    logger.warn({ err: flagErr, runId: run.id }, "failed to flag workspace restore failure"),
+                  }).then(
+                    () => {
+                      retryRestoreFailureFlag = null;
+                    },
+                    (flagErr) => {
+                      retryRestoreFailureFlag = flag;
+                      logger.warn({ err: flagErr, runId: run.id }, "failed to flag workspace restore failure");
+                    },
                   );
+                  await flag();
                 },
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
@@ -42994,6 +43011,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               agentId: agent.id,
               adapterType: agent.adapterType,
               taskKey,
+              sessionMetadataJson: attachPaperclipSessionMetadataToSessionParams(
+                null,
+                configuredModel,
+                sessionConfigMetadata,
+              ),
               spentRestoreFailure,
               lastRunId: finalizedRun.id,
               lastError: finalizedRun.error,
@@ -43407,6 +43429,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             }).catch(() => undefined);
           }
         } finally {
+          await retryRestoreFailureFlag?.();
           const latestRun = await getRun(run.id).catch(() => null);
           if (latestRun && TERMINAL_RUN_STATUSES.has(latestRun.status)) {
             await releaseExternalRuntimeReservationIfQuiesced(
