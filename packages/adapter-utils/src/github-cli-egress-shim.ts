@@ -13,6 +13,8 @@
 // This module holds the pure part — argv in, argv out — so the shell shim
 // stays a few lines and every rule below is unit-testable without a sandbox.
 
+import { basename } from "node:path";
+
 import {
   type GitHubEgressMatchLocation,
   type GitHubEgressScrubClass,
@@ -424,6 +426,8 @@ export interface GitHubCliContentRefusal {
    * does not replace.
    */
   locations: GitHubCliContentLocation[];
+  /** A name or URL `gh` sends as written, so the remedy is to change it. */
+  sentAsWritten?: true;
   /** The `--input` body looks like JSON but does not parse, so it was not scanned. */
   unreadable?: boolean;
   /** An `--input` value holds a private-key header but not the end line, so redacting it is not enough. */
@@ -540,7 +544,7 @@ export function scrubGitHubCliInvocation(
   const rewrites: GitHubCliRewrite[] = [];
 
   const parsed = parseGitHubCliArgv(argv);
-  const { command, flags } = parsed;
+  const { command, flags, positionals } = parsed;
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const record: RecordRewrite = (rewrite) => {
@@ -594,6 +598,42 @@ export function scrubGitHubCliInvocation(
       const { redacted, classes } = scrubGitHubEgressText(name);
       if (redacted) refuse({ field: "label name", path: null, classes, locations: locateContent(null, name) });
     }
+  }
+
+  // Names and endpoints are sent as written, and a rewrite would name something else: refuse.
+  const checkSent = (field: string, text: string, ignored?: GitHubEgressScrubClass) => {
+    let classes = scrubGitHubEgressText(text).classes.filter((cls) => cls !== ignored);
+    // `sk-` also starts ordinary hyphenated names, so a vendor hit on those words alone is dropped.
+    // A UUID marks a key too, as in `sk-<uuid>`.
+    // shortcut: an `sk-` key with no 16-character run, UUID, or mixed case with digits passes here.
+    const unworded = text.replace(/\bsk-[A-Za-z0-9_-]+/g, (match) =>
+      /[A-Za-z0-9]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(match) ||
+      [/[a-z]/, /[A-Z]/, /\d/].every((kind) => kind.test(match))
+        ? match
+        : match.replace(/\bsk-/g, " "), // keeps any other key pattern inside the words
+    );
+    if (!scrubGitHubEgressText(unworded).classes.includes("vendor-key")) {
+      classes = classes.filter((cls) => cls !== "vendor-key");
+    }
+    if (classes.length > 0) {
+      refuse({ field, path: null, classes, locations: locateContent(null, text), sentAsWritten: true });
+    }
+  };
+  const subcommand = command.join(" ");
+  const added = flags.filter((flag) => flag.name === "--add").pop()?.value;
+  // `gh` sends the base name of an uploaded path, but a rename target as written.
+  const gistNames: Record<string, Array<string | undefined>> = {
+    "gist create": positionals.map((path) => basename(path)), // `--filename` only names stdin, which the runtime rejects.
+    "gist edit": [added && basename(added)],
+    "gist rename": [positionals[2]],
+  };
+  for (const name of gistNames[subcommand] ?? []) {
+    if (name) checkSent("gist file name", name);
+  }
+  if (subcommand === "api" && positionals[0]) {
+    // shortcut: high-entropy-assignment is skipped for every query parameter, as it fires on
+    // `?sha=<long branch name>`; apply it if the detector learns to tell a ref from a secret.
+    checkSent("gh api endpoint", positionals[0], "high-entropy-assignment");
   }
 
   return {
@@ -751,6 +791,7 @@ function splitRequestBody(body: string): {
   const proseLocations: GitHubCliContentLocation[] = [];
   const renamed: [key: string, value: string][] = [];
   const renamedKeys: string[] = [];
+  let renamedFile = false;
 
   /** Scrub one string that is not repository bytes, recording what fired. */
   const scrubProse = (key: string | null, text: string) => {
@@ -762,13 +803,13 @@ function splitRequestBody(body: string): {
     return scrubbed.text;
   };
 
-  const walk = (node: unknown): unknown => {
+  const walk = (node: unknown, parent?: string): unknown => {
     // A string reaching walk() came from an ARRAY element (object properties
     // are handled by key in the loop below, which is the only place a
     // content-role key can be recognised). An array element has no key, so it
     // is prose by construction and is always scrubbed.
     if (typeof node === "string") return scrubProse(null, node);
-    if (Array.isArray(node)) return node.map(walk);
+    if (Array.isArray(node)) return node.map((item) => walk(item));
     if (node === null || typeof node !== "object") return node;
 
     const out = new Map<string, unknown>();
@@ -776,10 +817,13 @@ function splitRequestBody(body: string): {
       // Keys are published too, and two redacted to one marker must both survive.
       // Locations name the scrubbed key, so the notice cannot repeat a secret.
       let key = scrubProse(null, rawKey);
-      if (key !== rawKey) renamedKeys.push(rawKey);
+      if (key !== rawKey) {
+        renamedKeys.push(rawKey);
+        renamedFile ||= parent === "files";
+      }
       while (out.has(key)) key += "_";
       if (typeof value !== "string") {
-        out.set(key, walk(value));
+        out.set(key, walk(value, rawKey));
       } else if (CONTENT_FIELD_KEYS.has(rawKey)) {
         sawContent = true;
         const found = scanContent(rawKey, value);
@@ -801,8 +845,9 @@ function splitRequestBody(body: string): {
   if (!sawContent && proseFired.size === 0) return null;
   if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
 
-  // Beside file bytes a key can name the file (a gist's `files`), so renaming it writes another one.
-  if (sawContent) for (const key of renamedKeys) renamed.push(["object key", key]);
+  // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
+  // it would act on another one.
+  if (sawContent || renamedFile) for (const key of renamedKeys) renamed.push(["object key", key]);
   // Checked after the walk: the content key can come after the name.
   for (const [key, value] of renamed) {
     for (const cls of scrubGitHubEgressText(value).classes) contentFired.add(cls);

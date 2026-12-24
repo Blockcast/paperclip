@@ -114,9 +114,12 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * opened with a PEM header is redacted too. That is deliberate: over-redacting
  * <=15 characters of prose inside a chunk already carrying a private-key header
  * is strictly preferable to emitting that many characters of real key material.
+ *
+ * A BEGIN may share some or all of its dashes with the END of the block before
+ * it, which that END's match has already consumed, hence the lookbehind.
  */
 const COMMAND_PEM_PRIVATE_KEY_RE =
-  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{1,15}(?:\s|\\[rn])*$)?)/g;
+  /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{1,15}(?:\s|\\[rn])*$)?)/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token

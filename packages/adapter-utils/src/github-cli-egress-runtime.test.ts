@@ -517,6 +517,15 @@ describe("PEN-5734: a rewrite is announced, never silent", () => {
       }),
     ).toThrow(/refusing to rewrite GitHub repository content/);
   });
+
+  it("tells the author to change a refused name or URL", () => {
+    expect(() =>
+      prepareGitHubCliInvocation({
+        target: "/usr/bin/gh",
+        argv: ["api", `repos/o/r/contents/${syntheticCredential}`],
+      }),
+    ).toThrow(/refusing to send a GitHub name or URL[\s\S]*Change the name or URL/);
+  });
 });
 describe("PEN-6243: a seat's rate-limit refusal is counted, and nothing else is", () => {
   // The classifier is the whole discrimination, so it is tested directly:
@@ -881,9 +890,9 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
 
   const other = `${syntheticCredential.slice(0, -1)}e`;
   it("keeps both of two object keys that redact to one marker", async () => {
-    const sent = await runInput(`/* c */{"files":{"${syntheticCredential}":{"n":1},"${other}":{"n":2}}}`);
+    const sent = await runInput(`/* c */{"inputs":{"${syntheticCredential}":{"n":1},"${other}":{"n":2}}}`);
     expect(sent).not.toContain(syntheticCredential.slice(4, -1));
-    expect(Object.values((JSON.parse(sent) as { files: object }).files)).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(Object.values((JSON.parse(sent) as { inputs: object }).inputs)).toEqual([{ n: 1 }, { n: 2 }]);
   });
 
   it("refuses, not renames, a matching object key beside file content", async () => {
