@@ -10,6 +10,7 @@ import {
   type ExecutionWorkspaceCollectorStopReason,
 } from "./metrics.js";
 import { computeBranchClaimKey } from "./branch-run-claims.js";
+import { claimWorktreeForCollector, releaseWorktreeClaim } from "./worktree-claims.js";
 import {
   cleanupExecutionWorkspaceArtifacts,
   inspectWorktreeReclaimSafety,
@@ -360,29 +361,13 @@ export function executionWorkspaceCleanupService(db: Db) {
     );
 
     /**
-     * Also no live branch claim: a run that takes up an existing row for an issue
-     * claims the branch before it touches the worktree, and clears the stamp only
-     * afterwards. Looked up by branch, not by row: two rows can share one worktree,
-     * and the ownership check accepts a lock on this row's branch whichever row the
-     * run is on. Bounded by the lease, because the claim of a cancelled run stays
-     * unreleased until another run wants it.
+     * Also no live branch claim, looked up by branch and not by row, because two
+     * rows can share one worktree. Bounded by the lease, because the claim of a
+     * cancelled run stays unreleased until another run wants it.
      *
-     * Not every run takes that early claim: one that creates a new row claims only
-     * after the worktree is ready, and one with no issue never claims. A run without
-     * a claim is seen only by its row, through `usedByAnotherRow`.
-     *
-     * shortcut: a run that neither check matches is missed. Known cases:
-     * - It has the worktree but has not written its new row yet.
-     * - It only resumes a saved session in that directory, so it has no worktree row.
-     * - It has no claim, and its row got a stamp when another run on that row ended.
-     * - It has no claim, and its row spells the path another way (a symlinked parent).
-     * - Its claim is on another branch or repo URL than this row's, and its own row
-     *   still has an old stamp.
-     * - It arrives while `git worktree remove` is already running.
-     * One claim on the worktree, taken by every run and by the collector, would cover
-     * them all. That is a schema change (`branch_run_claims` requires a run and an
-     * issue): a row lock cannot span a removal, which may take minutes against a 30s
-     * statement timeout.
+     * A branch claim does not show every run. The worktree claim does: a run takes
+     * it on the real path before it touches the directory, and the collector takes
+     * it before its last check (worktree-claims.ts).
      */
     const stillIdle = (candidate: (typeof candidates)[number]) => and(
       stillEligible(candidate.id),
@@ -506,6 +491,7 @@ export function executionWorkspaceCleanupService(db: Db) {
         skipped += 1;
         continue;
       }
+      let worktreeClaimId: string | null = null;
       try {
         if (candidate.providerType === "git_worktree" && worktreePath) {
           const safety = await inspectWorktreeReclaimSafety(worktreePath, { trigger: "collector", cleanupReason: candidateCleanupReason });
@@ -549,6 +535,11 @@ export function executionWorkspaceCleanupService(db: Db) {
           cleanupReason: candidateCleanupReason,
           timedOutRegistries,
           isStillIdle: async () => {
+            worktreeClaimId = await claimWorktreeForCollector(db, {
+              companyId: candidate.companyId,
+              worktreePath: worktreePath ?? "",
+            });
+            if (!worktreeClaimId) return false;
             const rows = await db
               .select({ id: executionWorkspaces.id })
               .from(executionWorkspaces)
@@ -671,6 +662,13 @@ export function executionWorkspaceCleanupService(db: Db) {
           { err, executionWorkspaceId: candidate.id, worktreePath },
           "reconcileExecutionWorkspaceCleanup: collection failed",
         );
+      } finally {
+        // Held past the archive, so a waiting run reads the row's final state. The lease covers a failed delete.
+        if (worktreeClaimId) {
+          await releaseWorktreeClaim(db, worktreeClaimId).catch((err) => {
+            logger.warn({ err, worktreePath }, "reconcileExecutionWorkspaceCleanup: worktree claim left to expire");
+          });
+        }
       }
     }
 

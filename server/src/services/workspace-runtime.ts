@@ -5565,6 +5565,8 @@ export async function realizeExecutionWorkspace(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
+  /** Called before an existing or new worktree path is touched. Throws to defer the run. */
+  claimWorktree?: (worktreePath: string) => Promise<void>;
 }): Promise<RealizedExecutionWorkspace> {
   const rawStrategy = parseObject(input.config.workspaceStrategy);
   const strategyType = asString(rawStrategy.type, "project_primary");
@@ -5795,6 +5797,7 @@ export async function realizeExecutionWorkspace(input: {
     return { validation, branchName, warnings: [] };
   }
 
+  await input.claimWorktree?.(worktreePath);
   const existingWorktree = await directoryExists(worktreePath);
   if (existingWorktree) {
     const reusable = await validateReusableWorktree(worktreePath);
@@ -5808,6 +5811,7 @@ export async function realizeExecutionWorkspace(input: {
 
   const registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
   if (registeredBranchWorktree) {
+    await input.claimWorktree?.(registeredBranchWorktree);
     const reusable = await validateReusableWorktree(registeredBranchWorktree);
     if (reusable.validation?.valid) {
       return await reuseExistingWorktree(registeredBranchWorktree, reusable.branchName, reusable.warnings);
@@ -5871,6 +5875,7 @@ export async function realizeExecutionWorkspace(input: {
       if (!reusablePath || !await isGitCheckout(reusablePath)) {
         throw attachError;
       }
+      await input.claimWorktree?.(reusablePath);
       return await reuseExistingWorktree(reusablePath);
     }
   }
@@ -6738,6 +6743,8 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         // The collector's own probe ran before the registry list above, which can
         // take minutes, and a run can take the worktree up again in that time. So
         // probe again here, and refuse any unpushed commit as that probe does.
+        // Asked first: the collector claims the worktree here, so no run can arrive during the probe.
+        const idle = !authorization.authorized || !input.isStillIdle || (await input.isStillIdle());
         const safety = authorization.authorized && (trigger === "operator" || trigger === "collector")
           ? await inspectWorktreeReclaimSafety(workspacePath, { trigger, cleanupReason })
           : null;
@@ -6756,7 +6763,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           warnings.push(
             `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${safety?.detail}).`,
           );
-        } else if (authorization.authorized && input.isStillIdle && !(await input.isStillIdle())) {
+        } else if (!idle) {
           warnings.push(`Refusing to remove git worktree "${workspacePath}": its workspace is no longer idle.`);
         } else if (authorization.authorized) {
           // Monotonic, for the reason given at `inspectWorktreeReclaimSafety`.
