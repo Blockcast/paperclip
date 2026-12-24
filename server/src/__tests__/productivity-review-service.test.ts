@@ -12357,6 +12357,30 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(await listProductivityReviews(seeded.companyId)).toHaveLength(1);
   });
 
+  it("counts one creation when a second pass finds the review before its creator finishes it (BLO-66296)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertRuns({
+      companyId: seeded.companyId,
+      agentId: seeded.coderId,
+      issueId: seeded.issueId,
+      count: DEFAULT_PRODUCTIVITY_REVIEW_NO_COMMENT_STREAK_RUNS,
+      now,
+    });
+    const reconcile = { now, companyId: seeded.companyId };
+
+    let second: { created: number; existing: number; failed: number } | undefined;
+    const first = await productivityReviewService(db, {
+      async beforeCreatedReviewFinish() {
+        second = await productivityReviewService(db).reconcileProductivityReviews(reconcile);
+      },
+    }).reconcileProductivityReviews(reconcile);
+
+    expect(second).toMatchObject({ created: 1, failed: 0 });
+    expect(first).toMatchObject({ created: 0, existing: 1, failed: 0 });
+    expect(await listProductivityReviews(seeded.companyId)).toHaveLength(1);
+  });
+
   for (const terminalStatus of ["done", "cancelled"] as const) {
     it(`suppresses a no_comment_streak review as an audit-only decision when the source is ${terminalStatus} (BLO-6243)`, async () => {
       const now = new Date("2026-04-28T12:00:00.000Z");

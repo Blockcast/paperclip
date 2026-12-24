@@ -714,6 +714,7 @@ type ProductivityReviewServiceDeps = {
   enqueueWakeup?: EnqueueWakeup;
   beforeCreateOrUpdateReview?: (evidence: ProductivityReviewEvidence) => Promise<void> | void;
   beforeCreateReviewIssueInsert?: (evidence: ProductivityReviewEvidence) => Promise<void> | void;
+  beforeCreatedReviewFinish?: (review: IssueRow) => Promise<void> | void;
   beforeFinalMonitorSuppressionRevalidation?: (evidence: ProductivityReviewEvidence) => Promise<void> | void;
   afterFinalMonitorReviewReservation?: (evidence: ProductivityReviewEvidence, review: IssueRow) => Promise<void> | void;
   beforeStaleReservationRecoveryFinalize?: (review: IssueRow, sourceIssue: IssueRow) => Promise<void> | void;
@@ -6659,9 +6660,13 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       if (!raced) throw error;
       return { kind: "existing" as const, reviewIssueId: raced.id };
     }
-    await finishCreatedProductivityReview(review, evidence, ownerAgentId);
+    await deps?.beforeCreatedReviewFinish?.(review);
+    const finish = await finishCreatedProductivityReview(review, evidence, ownerAgentId);
 
-    return { kind: "created" as const, reviewIssueId: review.id };
+    // A concurrent pass can find the row and finish it first; that pass then counts the creation (BLO-66296).
+    return finish.createdActivityInserted || finish.assignmentWakeProcessed
+      ? { kind: "created" as const, reviewIssueId: review.id }
+      : { kind: "existing" as const, reviewIssueId: review.id };
   }
 
   function reservationRecoveryFinishEvidence(
