@@ -3476,6 +3476,13 @@ function buildGitHubPublishBrokerSidecar(opts: {
       ...opts.secretMounts,
       { name: GITHUB_BROKER_SOCKET_VOLUME, mountPath: GITHUB_BROKER_SOCKET_DIR },
     ],
+    // Holds the agent container until the fetch door listens: the socket is created after it.
+    // Exec, because the kubelet cannot reach a loopback-only port.
+    startupProbe: {
+      exec: { command: ["test", "-S", GITHUB_BROKER_SOCKET_PATH] },
+      periodSeconds: 1,
+      failureThreshold: 60,
+    },
     restartPolicy: "Always",
   };
 }

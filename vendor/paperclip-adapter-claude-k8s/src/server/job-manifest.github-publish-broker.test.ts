@@ -204,6 +204,14 @@ describe("GitHub publish broker boundary (PEN-4933 / PEN-3183 D1)", () => {
     expect(agentContainer(render(false)).env?.some((e) => e.name === "GIT_CONFIG_COUNT")).toBe(false);
   });
 
+  it("starts the agent only after the broker is listening", () => {
+    const broker = brokerContainer(render(true));
+    const socket = broker?.env?.find((e) => e.name === "PAPERCLIP_GITHUB_BROKER_SOCKET")?.value;
+    expect(broker?.startupProbe?.exec?.command).toEqual(["test", "-S", socket]);
+    // The default of 3 failures would restart a slow-starting broker after 3 s.
+    expect(broker?.startupProbe?.failureThreshold).toBeGreaterThanOrEqual(30);
+  });
+
   it("refuses to overwrite a git config the agent container was already given", () => {
     expect(() => render(true, { env: { GIT_CONFIG_COUNT: "1" } })).toThrow(/GIT_CONFIG_COUNT/);
   });

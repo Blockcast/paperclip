@@ -86,14 +86,14 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const status = (url: string, method = "GET", headers: Record<string, string> = {}) =>
+const status = (url: string, method = "GET", headers: Record<string, string> = {}, body?: string) =>
   new Promise<number>((resolve, reject) => {
     request({ host: "127.0.0.1", port, path: url, method, headers }, (res) => {
       res.resume();
       resolve(res.statusCode!);
     })
       .on("error", reject)
-      .end();
+      .end(body);
   });
 
 describe("broker fetch door (BLO-65807)", () => {
@@ -119,6 +119,15 @@ describe("broker fetch door (BLO-65807)", () => {
     expect(await status("/o/r/git-upload-pack")).toBe(403);
     expect(await status("/o/r/info/refs?service=git-upload-pack", "GET", { host: "attacker.example" })).toBe(403);
     expect(await status("/o/r/info/refs?service=git-upload-pack", "GET", { origin: "https://x.example" })).toBe(403);
+    expect(seen.length).toBe(before);
+  });
+
+  it("sends nothing upstream for a GET that carries a body (request smuggling)", async () => {
+    const before = seen.length;
+    const smuggled = "GET /o/r/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: x\r\n\r\n";
+    const url = "/o/r/info/refs?service=git-upload-pack";
+    expect(await status(url, "GET", { "transfer-encoding": "chunked" }, smuggled)).toBe(403);
+    expect(await status(url, "GET", { "content-length": String(smuggled.length) }, smuggled)).toBe(403);
     expect(seen.length).toBe(before);
   });
 
