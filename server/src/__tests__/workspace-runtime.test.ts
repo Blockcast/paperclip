@@ -55,6 +55,7 @@ import {
   setLockHolderScanForTests,
   setProcessGroupLivenessProbeForTests,
   setSubmoduleInspectSettingsForTests,
+  setSubmoduleRepairTimeoutForTests,
   startRuntimeServicesForWorkspaceControl,
   stopRuntimeServicesForExecutionWorkspace,
   type RealizedExecutionWorkspace,
@@ -762,6 +763,7 @@ afterEach(async () => {
   // process-global left dirty here would leak a 1ms git budget into unrelated
   // cases. Clearing unconditionally is idempotent.
   setSubmoduleInspectSettingsForTests(null);
+  setSubmoduleRepairTimeoutForTests(null);
   setProcessGroupLivenessProbeForTests(null);
   setLockHolderScanForTests(null);
   // Same backstop, for the `git` shim tests. They prepend a temp dir to PATH and
@@ -5312,15 +5314,31 @@ describe("realizeExecutionWorkspace", () => {
       await fs.mkdir(path.join(codecGitDir, "modules"));
       await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}/modules/inner`, oldInner, "inner"]);
 
+      // A sibling that sorts after codec: cloned by the failing update, but not checked out by it.
+      const zlibRepo = await createTempRepo("main");
+      await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");
+      await runGit(zlibRepo, ["add", "zlib.txt"]);
+      await runGit(zlibRepo, ["commit", "-m", "Add zlib"]);
+      const zlibPin = await readGit(zlibRepo, ["rev-parse", "HEAD"]);
+
+      // Checked out but inactive, so git reports it missing too. A forced retry would drop the edit.
+      await runGit(repoRoot, ["clone", "-q", `--separate-git-dir=.git/modules/vendor/alpha`, zlibRepo, "vendor/alpha"]);
+      await fs.writeFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "uncommitted work\n", "utf8");
+
       await fs.writeFile(
         path.join(repoRoot, ".gitmodules"),
-        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n`,
+        `[submodule "vendor/alpha"]\n\tpath = vendor/alpha\n\turl = ${zlibRepo}\n` +
+          `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n` +
+          `[submodule "vendor/zlib"]\n\tpath = vendor/zlib\n\turl = ${zlibRepo}\n`,
         "utf8",
       );
       await runGit(repoRoot, ["config", "submodule.vendor/codec.url", codecRepo]);
+      await runGit(repoRoot, ["config", "submodule.vendor/zlib.url", zlibRepo]);
       await runGit(repoRoot, ["add", ".gitmodules"]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
-      await runGit(repoRoot, ["commit", "-m", "Pin codec"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/zlib`]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/alpha`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin codec and zlib"]);
 
       const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
       process.env.GIT_ALLOW_PROTOCOL = "file";
@@ -5344,6 +5362,79 @@ describe("realizeExecutionWorkspace", () => {
       }
 
       await expect(fs.readFile(path.join(repoRoot, "vendor/codec/inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+      await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
+      await expect(fs.readFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
+    }, 120_000);
+
+    // `git submodule` is faked, so these control exactly how each update fails.
+    it.each([
+      [
+        "gives up a submodule repair after five differing failures, curl timeouts included",
+        [
+          `  calls=$(($(cat "$0.calls" 2>/dev/null || echo 0) + 1))`,
+          `  echo "$calls" > "$0.calls"`,
+          `  echo "fatal: unable to access 'old': Connection timed out after $calls milliseconds" >&2`,
+          "  exit 128",
+        ],
+        5,
+      ],
+      ["does not retry a submodule repair that timed out", ["  exec sleep 30"], 1],
+    ] as const)("%s", async (_name, update, updates) => {
+      const repoRoot = await createTempRepo("main");
+      const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${path.join(repoRoot, "gone")}\n`,
+        "utf8",
+      );
+      const pin = await readGit(repoRoot, ["rev-parse", "HEAD"]);
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${pin},vendor/codec`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin a submodule"]);
+
+      const realGit = (await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim();
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-update-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  "submodule status"*) echo "-${pin} vendor/codec"; exit 0 ;;`,
+          `  "submodule init"*|"submodule sync"*) exit 0 ;;`,
+          `  *"submodule update"*) ;;`,
+          `  *) exec ${JSON.stringify(realGit)} "$@" ;;`,
+          "esac",
+          "if true; then",
+          ...update,
+          "fi",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      setSubmoduleRepairTimeoutForTests(2_000);
+
+      await expect(
+        realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-update",
+            workspaceId: "workspace-submodule-update",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-update", identifier: "PAP-SUBMODULE-UPDATE", title: "Failing update" },
+          agent: { id: "agent-submodule-update", name: "Codex Coder", companyId: "company-submodule-update" },
+          recorder,
+        }),
+      ).rejects.toThrow("could not restore them");
+
+      expect(
+        operations.filter((operation) => operation.metadata?.action === "repair_uninitialized_submodules"),
+      ).toHaveLength(updates);
     }, 120_000);
 
     it("stops retrying a submodule repair once it fails the same way twice", async () => {
