@@ -86,6 +86,10 @@ const LONG_VALUE_FLAGS = new Set([
   "--base",
   "--blocked-by",
   "--blocking",
+  // `release create`/`edit`. Unlisted, the value reads as the tag and the tag as an asset path.
+  "--discussion-category",
+  "--notes-start-tag",
+  "--target",
   "--head",
   "--label",
   "--milestone",
@@ -209,6 +213,9 @@ const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo f
 // publish nothing new. A value of a flag we do not list parses as an operand too.
 const SELECTING_COMMANDS =
   /^((pr|issue|release|repo|gist|run|workflow|ruleset|label|cache|secret|variable) (view|list|delete)|pr (checkout|diff|checks)|release (delete-asset|download)|run (download|watch)|label edit)$/;
+
+// The first operand of these only picks the pull request, by number, URL or branch.
+const PR_SELECTOR_COMMANDS = /^pr (close|comment|edit|merge|ready|reopen|revert|review|update-branch)$/;
 
 /** One value-taking flag occurrence, under its long name. */
 export interface GitHubCliFlag {
@@ -677,7 +684,9 @@ export function scrubGitHubCliInvocation(
     (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand)
       ? []
       : // An asset is named for the file's base name, plus any `#label`.
-        positionals.map((arg, i) => (uploads && i > 0 ? arg.replace(/^[^#]*\//, "") : arg)));
+        positionals
+          .map((arg, i) => (uploads && i > 0 ? arg.replace(/^[^#]*\//, "") : arg))
+          .slice(PR_SELECTOR_COMMANDS.test(subcommand) ? 1 : 0));
   // The subcommand is not echoed: for a one-word command its second part is an argument.
   const field = gistNames[subcommand] ? "gist file name" : subcommand === "api" ? "gh api endpoint" : "gh argument";
   for (const name of sent) {

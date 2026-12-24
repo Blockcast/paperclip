@@ -156,6 +156,13 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     "node_modules/.vite/deps/chunk-ABCDEFGH.js",
   ];
 
+  // A regex that repeats a group per character overflows its stack at about 9M characters.
+  it.each(["token=", "--token ", "Authorization: Bearer "])("redacts a very long value after %s (BLO-65644)", (prefix) => {
+    for (const value of ["a".repeat(12_000_000), "a-".repeat(6_000_000)]) {
+      expect(pod.redactText(prefix + value)).toBe(`${prefix}***REDACTED***`);
+    }
+  });
+
   it.each(corpus)("matches redactCommandText byte-for-byte: %s", (input) => {
     expect(pod.redactText(input)).toBe(redactCommandText(input));
   });
