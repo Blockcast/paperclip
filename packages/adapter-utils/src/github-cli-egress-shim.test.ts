@@ -658,8 +658,7 @@ describe("scrubGitHubCliInvocation", () => {
         makeIo({ "/tmp/b.md": `${VENDOR_TOKEN}${[broken, ...rest].join("\n")}` }),
       );
 
-      expect(result.classes).toContain("private-key-block");
-      expect(result.classes).toContain("vendor-key");
+      expect(result.refusals[0]?.classes).toEqual(expect.arrayContaining(["private-key-block", "vendor-key"]));
     });
 
     it("rewrites a whole private key that NULs interleave, not refusing it as split", () => {

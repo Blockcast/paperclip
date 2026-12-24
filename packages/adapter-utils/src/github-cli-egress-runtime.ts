@@ -320,7 +320,7 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
     const dumped = result.refusals.some((r) => r.field === "env file" && r.classes.includes("environment-dump"));
     throw new GitHubCliEgressRuntimeError(
       `refusing to rewrite GitHub repository content: ${detail}\n` +
-        "Content fields, label names, label mutations and secret or variable values are never scrubbed in place — a silent rewrite would corrupt what is stored. " +
+        "Content fields, label names, label mutations, secret or variable values, and files with NUL bytes (save as UTF-8) are never scrubbed in place — a silent rewrite would corrupt what is stored. " +
         "Remove the credential-shaped material; if it is a test fixture, derive the value at runtime " +
         "rather than embedding a literal." +
         (dumped

@@ -213,6 +213,23 @@ describe("github MCP egress runtime", () => {
       expect(stderr).not.toContain(PEM_LABEL);
     });
 
+    it("refuses one NUL-bearing call and keeps the session up", () => {
+      const call = (id: number, body: string) =>
+        JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { arguments: { body } } });
+      const clean = call(2, "fine");
+
+      const { record } = runRuntime(`${call(1, `x\0${SYNTHETIC_PEM}`)}\n${clean}\n`);
+
+      expect(record.trimEnd().split("\n")).toEqual([
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "paperclip/refused-credential-in-text-with-nul-bytes-save-as-utf-8",
+        }),
+        clean,
+      ]);
+    });
+
     it("handles a frame split across stdin chunks", () => {
       // spawnSync hands the whole input at once, so exercise the buffering
       // boundary by sending two frames where the second is only completed by

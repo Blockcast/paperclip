@@ -182,6 +182,8 @@ const VENDOR_KEY_RE = new RegExp(
 
 // A single environment assignment line, anchored to line start under /m.
 const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
+// The same where a NUL ends a line too, as `env -0` and `/proc/<pid>/environ` separate entries.
+const ENV_NUL_ASSIGNMENT_LINE = String.raw`(?:^|(?<=\0))[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n\0]*(?:$|(?=\0))`;
 
 // A line carrying no content of its own: blank, or a `#` comment.
 //
@@ -192,6 +194,7 @@ const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
 // means the narrowest option is free, so take it. `#` is also the comment
 // marker of every format this rule is actually about: `.env`, shell, YAML.
 const ENV_INERT_LINE = String.raw`^[ \t]*(?:#[^\r\n]*)?$`;
+const ENV_NUL_INERT_LINE = String.raw`[ \t]*(?:#[^\r\n\0]*)?`;
 
 /** For testing ONE line, line ending already stripped: a run can contain an
  *  assignment or an inert line, and anything else ends it. */
@@ -200,13 +203,17 @@ export const ENVIRONMENT_INERT_LINE_RE = new RegExp(ENV_INERT_LINE);
 
 // Assignment, then its line ending, then up to MAX_INERT_GAP inert lines.
 // Anything else between two assignments ends the run.
-const ENV_RUN_SEPARATOR =
-  `\\r?\\n(?:${ENV_INERT_LINE}\\r?\\n){0,${ENVIRONMENT_DUMP_MAX_INERT_GAP}}`;
+const environmentDump = (line: string, inert: string, end: string) =>
+  new RegExp(
+    `(?:${line}${end}(?:${inert}${end}){0,${ENVIRONMENT_DUMP_MAX_INERT_GAP}}){${ENVIRONMENT_DUMP_MIN_RUN - 1},}${line}`,
+    "gm",
+  );
 
-const ENVIRONMENT_DUMP_RE = new RegExp(
-  `(?:${ENV_ASSIGNMENT_LINE}${ENV_RUN_SEPARATOR}){${ENVIRONMENT_DUMP_MIN_RUN - 1},}${ENV_ASSIGNMENT_LINE}`,
-  "gm",
-);
+// Newline runs go first and unchanged, so reading NULs as line ends only ever adds matches.
+const ENVIRONMENT_DUMP_RES = [
+  environmentDump(ENV_ASSIGNMENT_LINE, ENV_INERT_LINE, String.raw`\r?\n`),
+  environmentDump(ENV_NUL_ASSIGNMENT_LINE, ENV_NUL_INERT_LINE, String.raw`(?:\r?\n|\0)`),
+];
 
 // PEN-6123: this rule admits NO value-shape exemption, and the attempt to give
 // it one is recorded here so it is not retried from scratch.
@@ -2519,11 +2526,13 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // private key while showing no marker for it, and a reviewer greps for the
   // class in vain. The invariant is: every class reported in `classes` has a
   // visible marker in `text`.
-  text = text.replace(ENVIRONMENT_DUMP_RE, (match) => {
-    const nested = [...new Set(match.match(NESTED_MARKER_RE) ?? [])];
-    fired.add("environment-dump");
-    return [redactionMarker("environment-dump"), ...nested].join(" ");
-  });
+  for (const re of ENVIRONMENT_DUMP_RES) {
+    text = text.replace(re, (match) => {
+      const nested = [...new Set(match.match(NESTED_MARKER_RE) ?? [])];
+      fired.add("environment-dump");
+      return [redactionMarker("environment-dump"), ...nested].join(" ");
+    });
+  }
 
 
   // The run may hold text before the scheme (`1.https://`), which stays.
@@ -2592,6 +2601,39 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
     redacted: fired.size > 0,
     classes: order.filter((cls) => fired.has(cls)),
   };
+}
+
+/**
+ * UTF-16 that was decoded as UTF-8: the character beside a NUL survives and every other one is a
+ * space, so nothing else sticks to it. A loop, because a `replace` callback per character runs a
+ * large binary file out of memory.
+ */
+function readAsUtf16(text: string, littleEndian: boolean): string {
+  const out = Buffer.allocUnsafe(text.length * 2);
+  let length = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    let unit = 32;
+    if (i + 1 < text.length && text.charCodeAt(littleEndian ? i + 1 : i) === 0) {
+      unit = text.charCodeAt(littleEndian ? i : i + 1);
+      i += 1;
+    }
+    length = out.writeUInt16LE(unit, length);
+  }
+  return out.toString("utf16le", 0, length);
+}
+
+/**
+ * `scrubGitHubEgressText` for a value that may hold NULs, which hide text from the detectors.
+ * Shared by the `gh` and MCP doors.
+ */
+export function scrubGitHubEgressNulText(text: string): GitHubEgressScrubResult {
+  if (!text.includes("\0")) return scrubGitHubEgressText(text);
+  // As written, with NULs deleted, and as UTF-16 (LE, then BE) misread as UTF-8.
+  const readings = [text, text.replaceAll("\0", ""), readAsUtf16(text, true), readAsUtf16(text, false)];
+  const classes = [...new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes))];
+  if (classes.length === 0) return { text, redacted: false, classes };
+  // A match in one reading has no reliable span in the original, so the whole value goes.
+  return { text: classes.map(redactionMarker).join(" "), redacted: true, classes };
 }
 
 /** One line of a refused value, and what fired on it. */

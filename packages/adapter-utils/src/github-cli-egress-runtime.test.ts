@@ -1463,33 +1463,37 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
-  it.each(["issue comment 1 --body-file FILE", "api repos/o/r/issues/1/comments -F body=@FILE"])(
-    "redacts a credential a NUL separates from other text: gh %s",
-    (command) => {
-      const result = run(joinable(command));
+  const half = [syntheticCredential.slice(0, 2), syntheticCredential.slice(2)];
+  const utf16Body = (text: string, order: "le" | "be" = "le") => {
+    const bytes = Buffer.from(text, "utf16le");
+    return order === "le" ? bytes : bytes.swap16();
+  };
 
-      expect(result.stderr).not.toContain(syntheticCredential);
-      expect(result.seen).toContain(redactionMarker("vendor-key"));
-      expect(result.seen).not.toContain(syntheticCredential);
-    },
-  );
+  it.each<[string, string | Buffer]>([
+    ["a credential a NUL separates from other text", `x\0${syntheticCredential}`],
+    ["a vendor key a NUL splits", `${syntheticCredential.slice(0, 28)}\0${syntheticCredential.slice(28)}`],
+    ["a secret-named value a NUL splits", `API_TOKEN=${syntheticCredential.slice(4, 32)}\0${syntheticCredential.slice(32)}`],
+    ["a split secret after a marker", `${redactionMarker("jwt")}\0${half.join("\0")}`],
+    [
+      "both encodings",
+      Buffer.concat([Buffer.from(`x\0${syntheticCredential} `), utf16Body(`API_TOKEN=${syntheticCredential}`)]),
+    ],
+    ["UTF-16 after non-ASCII text", utf16Body(`héllo — ${syntheticCredential}`)],
+    ["UTF-16 whose previous character ends in a digit byte", utf16Body(`。${syntheticCredential}`)],
+    ["UTF-16 with a BOM, same", utf16Body(`\uFEFF。${syntheticCredential}`)],
+    ["big-endian UTF-16", utf16Body(`\uFEFFぁ${syntheticCredential}`, "be")],
+  ])("refuses, never rewrites, a NUL-bearing body file with %s", (_name, contents) => {
+    for (const command of ["pr comment 1 --body-file FILE", "api repos/o/r/issues/1/comments -F body=@FILE"]) {
+      const result = run((d) => {
+        const file = path.join(d, "n.txt");
+        writeFileSync(file, contents);
+        return command.split(" ").map((arg) => arg.replace("FILE", file));
+      });
 
-  it("redacts both encodings from one file, and names neither in the notice", () => {
-    const result = run((d) => {
-      const file = path.join(d, "m.txt");
-      writeFileSync(
-        file,
-        Buffer.concat([
-          Buffer.from(`x\0${syntheticCredential} `),
-          Buffer.from(`API_TOKEN=${syntheticCredential}`, "utf16le"),
-        ]),
-      );
-      return ["pr", "comment", "1", "--body-file", file];
-    });
-
-    expect(result.stderr).toContain("REWROTE");
-    expect(result.stderr.replaceAll("\0", "")).not.toContain(syntheticCredential);
-    expect(result.seen!.replaceAll("\0", "")).not.toContain(syntheticCredential);
+      expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+      expect(result.stderr.replaceAll("\0", "")).not.toContain(syntheticCredential.slice(32));
+      expect(result.seen).toBeNull();
+    }
   });
 
   it.each<[string, (directory: string) => string[]]>([
@@ -1517,25 +1521,6 @@ describe("gh argv spellings (BLO-64621)", () => {
 
     expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
     expect(result.seen).toBeNull();
-  });
-
-  it.each([
-    ["a vendor key", `${syntheticCredential.slice(0, 28)}\0${syntheticCredential.slice(28)}`],
-    ["a secret-named value", `API_TOKEN=${syntheticCredential.slice(4, 32)}\0${syntheticCredential.slice(32)}`],
-  ])("redacts the whole of %s that a NUL splits", (_name, contents) => {
-    const result = run(nulSeparated(contents)("pr comment 1 --body-file FILE"));
-
-    expect(result.seen).toContain("redacted:");
-    expect(result.seen).not.toContain(syntheticCredential.slice(32));
-    expect(result.stderr).not.toContain(syntheticCredential.slice(32));
-  });
-
-  it("does not let a marker already in the text hide a split secret after it", () => {
-    const contents = `${redactionMarker("jwt")}\0${syntheticCredential.slice(0, 2)}\0${syntheticCredential.slice(2)}`;
-    const result = run(nulSeparated(contents)("pr comment 1 --body-file FILE"));
-
-    expect(result.stderr).toContain("REWROTE");
-    expect(result.seen).not.toContain(syntheticCredential.slice(2));
   });
 
   it("passes a binary asset that holds early UTF-16 strings", () => {
@@ -1571,8 +1556,8 @@ describe("gh argv spellings (BLO-64621)", () => {
       piped: [...`API_TOKEN=${syntheticCredential}`].map((c) => `${c}\\000`).join(""),
     });
 
-    expect(result.stderr).toContain("REWROTE");
-    expect(result.seen).not.toContain(syntheticCredential);
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
   });
 
   it.each([

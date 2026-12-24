@@ -418,6 +418,21 @@ describe("scrubGitHubEgressText", () => {
       expect(result.text).toBe(redactionMarker("environment-dump"));
     });
 
+    it.each([
+      ["inside each value", "ab\0cd", "\n"],
+      ["in a comment between entries", "short", "\n# a\0b\n"],
+    ])("still sees a newline dump with a NUL %s", (_name, value, between) => {
+      const dump = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=${value}`).join(between);
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("treats NUL as a line break, as in `env -0` and /proc/<pid>/environ", () => {
+      const dump = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=short`).join("\0");
+
+      expect(scrubGitHubEgressText(`${dump}\0`).text).toBe(`${redactionMarker("environment-dump")}\0`);
+      expect(scrubGitHubEgressText(dump.replace("\0VAR_1", "\0not an entry\0VAR_1")).redacted).toBe(false);
+    });
+
     it("collapses the whole run into one marker, not one per line", () => {
       const dump = Array.from({ length: 12 }, (_, i) => `VAR_${i}=value_${i}`).join("\n");
       const result = scrubGitHubEgressText(dump);
