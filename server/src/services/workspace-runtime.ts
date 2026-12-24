@@ -212,6 +212,7 @@ const PROCESS_STDIO_DRAIN_GRACE_MS = 2_000;
 const PROCESS_TIMEOUT_GROUP_LIVENESS_GRACE_MS = 750;
 const PROCESS_TIMEOUT_GROUP_LIVENESS_POLL_MS = 25;
 const WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS = 5 * 60 * 1000;
+let submoduleRepairTimeoutOverrideForTests: number | null = null;
 
 // `git submodule status --recursive` is ~96% filesystem latency, not CPU: on the
 // shared pim-multicast-gateway checkout only ~50ms of a 1160ms run is git work,
@@ -321,6 +322,10 @@ let processGroupLivenessProbeForTests: ((processGroupId: number) => boolean) | n
  */
 export function setSubmoduleInspectSettingsForTests(override: Partial<SubmoduleInspectSettings> | null) {
   submoduleInspectSettingsOverrideForTests = override;
+}
+
+export function setSubmoduleRepairTimeoutForTests(override: number | null) {
+  submoduleRepairTimeoutOverrideForTests = override;
 }
 
 export function setProcessGroupLivenessProbeForTests(override: ((processGroupId: number) => boolean) | null) {
@@ -4416,6 +4421,10 @@ async function ensureGitSubmodulesReady(input: {
       },
       failureLabel: "git submodule init",
     });
+    // A failed update leaves submodules it cloned but never reached with no files, and git skips
+    // them next time when HEAD already is the pin. Force only those that had no checkout to lose.
+    const freshPaths = missingPaths.filter((candidate) => !existsSync(path.join(input.cwd, candidate, ".git")));
+    const otherPaths = missingPaths.filter((candidate) => !freshPaths.includes(candidate));
     // `sync` cannot see below a parent that is not checked out. A failed `--recursive` update
     // leaves the parents it reached checked out, so go again while the failure moves (BLO-65659).
     let previousFailure = "";
@@ -4434,41 +4443,52 @@ async function ensureGitSubmodulesReady(input: {
         failureLabel: "git submodule sync",
       });
       await repointSubmoduleGitDirs(input.cwd, missingPaths, env);
+      const updates =
+        attempt === 1
+          ? [{ paths: missingPaths, force: [] }]
+          : [{ paths: freshPaths, force: ["--force"] }, { paths: otherPaths, force: [] }];
       try {
-        await recordGitOperation(input.recorder, {
-          phase: "worktree_prepare",
-          args: [
-            "-c",
-            "protocol.version=2",
-            "submodule",
-            "update",
-            "--init",
-            "--recursive",
-            "--recommend-shallow",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--jobs",
-            "4",
-            "--",
-            ...missingPaths,
-          ],
-          cwd: input.cwd,
-          env,
-          timeoutMs: WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-          metadata: {
-            ...metadata,
-            action: "repair_uninitialized_submodules",
-            depth: 1,
-            filter: "blob:none",
-          },
-          successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
-          failureLabel: "git submodule update",
-        });
+        for (const { paths, force } of updates) {
+          if (paths.length === 0) continue;
+          await recordGitOperation(input.recorder, {
+            phase: "worktree_prepare",
+            args: [
+              "-c",
+              "protocol.version=2",
+              "submodule",
+              "update",
+              "--init",
+              "--recursive",
+              ...force,
+              "--recommend-shallow",
+              "--depth",
+              "1",
+              "--filter=blob:none",
+              "--jobs",
+              "4",
+              "--",
+              ...paths,
+            ],
+            cwd: input.cwd,
+            env,
+            timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+            metadata: {
+              ...metadata,
+              action: "repair_uninitialized_submodules",
+              depth: 1,
+              filter: "blob:none",
+            },
+            successMessage: `Initialized git submodules for ${paths.join(", ")}\n`,
+            failureLabel: "git submodule update",
+          });
+        }
         break;
       } catch (error) {
-        const failure = error instanceof Error ? error.message : String(error);
-        if (attempt === 5 || failure === previousFailure || failure.includes("timed out after")) throw error;
+        if (attempt === 5 || error instanceof GitCommandTimeoutError) throw error;
+        // Progress lines differ between a first and a later try, so compare only the faults.
+        const message = error instanceof Error ? error.message : String(error);
+        const failure = message.match(/(?:fatal|error): .*/g)?.join("\n") ?? message;
+        if (failure === previousFailure) throw error;
         previousFailure = failure;
       }
     }
@@ -5298,7 +5318,9 @@ async function recordGitOperation(
   });
 
   if (timedOut) {
-    throw new Error(`${input.failureLabel ?? `git ${input.args.join(" ")}`} timed out after ${input.timeoutMs}ms`);
+    throw new GitCommandTimeoutError(
+      `${input.failureLabel ?? `git ${input.args.join(" ")}`} timed out after ${input.timeoutMs}ms`,
+    );
   }
 
   if (code !== 0) {
