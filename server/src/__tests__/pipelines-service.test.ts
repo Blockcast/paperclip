@@ -2175,6 +2175,144 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(links.find((link) => link.automationAttemptId !== retriedAttemptId)).toMatchObject({ retiredAt: null });
   });
 
+  it.each(["a retry", "a reparent", "a stage deletion", "an empty breakdown"])(
+    "runs the automation of an item that %s auto-advances",
+    async (trigger) => {
+      const company = await seedCompany();
+      const routine = await seedRoutine(company.id, "Gate automation");
+      const pieces = await svc.createPipeline({ companyId: company.id, key: "gate-pieces", name: "Pieces", actor: userActor });
+      const runRoutine = { onEnter: { type: "run_routine" as const, routineId: routine.id } };
+      const pipeline = await svc.createPipeline({
+        companyId: company.id,
+        key: "gate-automation",
+        name: "Gate automation",
+        actor: userActor,
+        stages: [
+          { key: "intake", name: "Intake", kind: "open" },
+          { key: "drafting", name: "Drafting", kind: "working", config: runRoutine },
+          {
+            key: "waiting",
+            name: "Waiting",
+            kind: "working",
+            config: {
+              breakdown: {
+                targetPipelineId: pieces.id,
+                targetStageKey: "intake",
+                waitForPieces: true,
+                whenFinishedMoveTo: "reviewing",
+              },
+            },
+          },
+          { key: "reviewing", name: "Reviewing", kind: "working", config: runRoutine },
+          { key: "done", name: "Done", kind: "done" },
+          { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+        ],
+      });
+      const ingest = (caseKey: string, stageKey: string, parentCaseId?: string) =>
+        svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, stageKey, parentCaseId, actor: userActor });
+      let waiting: Awaited<ReturnType<typeof ingest>>;
+      if (trigger === "a retry") {
+        const retried = await ingest("retried", "intake");
+        const entered = await svc.transitionCase({
+          companyId: company.id,
+          caseId: retried.case.id,
+          toStageKey: "drafting",
+          expectedVersion: retried.case.version,
+          actor: userActor,
+        });
+        waiting = await ingest("survivor", "waiting", retried.case.id);
+        await db.update(pipelineCases)
+          .set({ automationAttemptId: entered.automationLedger!.id })
+          .where(eq(pipelineCases.id, waiting.case.id));
+        await ingest("grandchild", "intake", waiting.case.id);
+        await svc.retryStageAutomation({
+          companyId: company.id,
+          caseId: retried.case.id,
+          scope: "current_stage",
+          expectedVersion: entered.case.version,
+          cleanup: { retireDirectChildren: false, retireDescendants: true, cancelLinkedAutomationIssues: true },
+          actor: userActor,
+        });
+      } else if (trigger === "a reparent") {
+        waiting = await ingest("parent", "waiting");
+        const child = await ingest("child", "done");
+        await svc.patchCaseContent({ companyId: company.id, caseId: child.case.id, parentCaseId: waiting.case.id, actor: userActor });
+      } else if (trigger === "a stage deletion") {
+        waiting = await ingest("parent", "waiting");
+        await ingest("child", "intake", waiting.case.id);
+        const stages = await svc.listStages(company.id, pipeline.id);
+        const stageId = (key: string) => stages.find((stage) => stage.key === key)!.id;
+        await svc.deleteStage({ companyId: company.id, pipelineId: pipeline.id, stageId: stageId("intake"), moveCasesToStageId: stageId("done") });
+      } else {
+        waiting = await ingest("parent", "waiting");
+        await svc.breakdownCase({ companyId: company.id, caseId: waiting.case.id, items: [], actor: userActor });
+      }
+
+      const executions = await db.select().from(pipelineAutomationExecutions)
+        .where(eq(pipelineAutomationExecutions.caseId, waiting.case.id));
+      expect(executions.map(({ status, error }) => ({ status, error }))).toEqual([{ status: "succeeded", error: null }]);
+    },
+  );
+
+  it.each(["succeeds", "fails"])("cancels every live attempt on a retry after a rerun that %s", async (outcome) => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Retry after rerun");
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "retry-after-rerun",
+      name: "Retry after rerun",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "drafting", name: "Drafting", kind: "working", config: { onEnter: { type: "run_routine", routineId: routine.id } } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rerun", title: "Rerun", actor: userActor });
+    const entered = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "drafting",
+      expectedVersion: created.case.version,
+      actor: userActor,
+    });
+    const retry = () => svc.retryStageAutomation({
+      companyId: company.id,
+      caseId: created.case.id,
+      scope: "current_stage",
+      expectedVersion: entered.case.version,
+      cleanup: { retireDirectChildren: false, retireDescendants: false, cancelLinkedAutomationIssues: true },
+      actor: userActor,
+    });
+    const first = await retry();
+    if (outcome === "fails") await db.update(routines).set({ status: "archived" }).where(eq(routines.id, routine.id));
+    const rerun = await svc.rerunCurrentStageAutomation({ companyId: company.id, caseId: created.case.id, actor: userActor });
+    expect(rerun.automationExecution.status).toBe(outcome === "fails" ? "failed" : "succeeded");
+    await db.update(routines).set({ status: "active" }).where(eq(routines.id, routine.id));
+    if (outcome === "succeeds") {
+      const latest = await svc.retryAutomation({
+        companyId: company.id,
+        caseId: created.case.id,
+        automationId: rerun.automationLedger.automationId,
+        actor: userActor,
+      });
+      expect(latest.status === "succeeded" && latest.execution.id).toBe(rerun.automationLedger.id);
+    }
+
+    const second = await retry();
+
+    const links = await db.select({ attemptId: pipelineCaseIssueLinks.automationAttemptId, status: issues.status })
+      .from(pipelineCaseIssueLinks)
+      .innerJoin(issues, eq(pipelineCaseIssueLinks.issueId, issues.id))
+      .where(eq(pipelineCaseIssueLinks.caseId, created.case.id));
+    expect(second.plan.previousAttemptId)
+      .toBe((outcome === "fails" ? first : rerun).automationLedger.id);
+    expect(links.filter((link) => link.attemptId !== second.automationLedger.id).map((link) => link.status))
+      .toEqual(links.slice(1).map(() => "cancelled"));
+    expect(links.find((link) => link.attemptId === second.automationLedger.id)!.status).toBe("todo");
+  });
+
   it("releases the running owner and deferred wakes of an issue a current-stage retry cancels", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry running owner");
