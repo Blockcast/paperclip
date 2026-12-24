@@ -924,6 +924,26 @@ describe("realizeExecutionWorkspace", () => {
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(1);
   });
 
+  // `uploadpack` runs once per fetch, so the lock appears and clears at exact points.
+  it.each([
+    { name: "clears on retry", script: 'if [ -e "$0.ran" ]; then rm -f "$LOCK"; else : > "$0.ran"; : > "$LOCK"; fi', counted: undefined },
+    { name: "is left behind", script: ': > "$LOCK"', counted: 1 },
+  ])("counts a ref-lock failure only when the lock $name (BLO-64231)", async ({ script, counted }) => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+    const head = await advanceRemoteMaster(sourceRepo, remotePath, "advanced.txt");
+    const lock = path.join(repoRoot, ".git", "refs", "remotes", "origin", "master.lock");
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    const uploadPack = path.join(await makeTempDir("paperclip-upload-pack-"), "upload-pack.sh");
+    await fs.writeFile(uploadPack, `#!/bin/sh\nLOCK='${lock}'\n${script}\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    await runGit(repoRoot, ["config", "remote.origin.uploadpack", uploadPack]);
+
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+
+    expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(counted);
+    expect(workspace.warnings).toEqual(counted ? [expect.stringContaining("cannot lock ref")] : []);
+    if (!counted) expect(await readGit(workspace.cwd, ["rev-parse", "HEAD"])).toBe(head);
+  });
+
   it("does not count a base branch that the remote does not have (BLO-64231)", async () => {
     const { repoRoot } = await createClonedRepoWithRemote();
     await runGit(repoRoot, ["branch", "local-only"]);
