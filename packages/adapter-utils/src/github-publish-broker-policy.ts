@@ -343,8 +343,8 @@ const GH_CHECKOUT_SWITCHES: Record<string, RegExp> = {
   "issue develop": /^(--checkout(=|$)|-l*c)/,
 };
 
-/** A switch given an explicit false value, which pflag attaches to the last letter of a group. */
-const GH_SWITCH_OFF = /^(--[a-z]+|-[a-z]*c)=(0|f|F|false|FALSE|False)$/;
+/** A switch given an explicit false value. Only switch letters may precede `c`: `-cdc=false` is `-c -d c=false`. */
+const GH_SWITCH_OFF = /^(--[a-z]+|-[ly]*c)=(0|f|F|false|FALSE|False)$/;
 
 /**
  * Commands that need git to make or wire up a checkout, which the broker does not give `gh`. Refused up

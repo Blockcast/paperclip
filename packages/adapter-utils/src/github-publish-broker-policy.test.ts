@@ -209,6 +209,8 @@ describe("gh admission", () => {
     "issue develop 1 --checkout",
     "issue develop 1 -c",
     "issue develop 1 -cb=false",
+    "repo create o/r --public -cdc=false",
+    "issue develop 1 -cnc=false",
   ])("refuses a command that needs a checkout: gh %s", (line) => {
     expectRefusal(() => admitGhInvocation(line.split(" ")), /runs no git under gh/);
   });
