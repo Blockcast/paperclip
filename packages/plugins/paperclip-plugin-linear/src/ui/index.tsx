@@ -612,6 +612,13 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     } catch {}
   }
 
+  async function handleRemoveSecret() {
+    if (!window.confirm("Remove the stored signing secret? The plugin webhook route will then accept unsigned deliveries, and the server webhook route will refuse every delivery.")) return;
+    try {
+      await save({ ...configJson, linearWebhookSigningSecret: "" });
+    } catch {}
+  }
+
   if (configLoading || conn.loading) {
     return <div style={{ fontSize: "12px", opacity: 0.7 }}>Loading…</div>;
   }
@@ -1057,6 +1064,11 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
             <button type="submit" style={primaryBtnStyle} disabled={saving}>
               {saving ? "Saving…" : "Save webhook settings"}
             </button>
+            {hasStoredSecret && (
+              <button type="button" style={destructiveBtnStyle} disabled={saving} onClick={handleRemoveSecret}>
+                Remove stored secret
+              </button>
+            )}
           </div>
         </div>
       </form>
