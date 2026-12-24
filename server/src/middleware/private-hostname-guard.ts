@@ -5,10 +5,16 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "[::1]"; // URL.hostname keeps IPv6 brackets
 }
 
+// Browsers do not let a page set a `Sec-` header, so a server-side hop can carry the host here.
+export const VALIDATED_HOST_HEADER = "sec-paperclip-validated-host";
+
+/** `req.host` reads X-Forwarded-Host only from a peer that `TRUST_PROXY` trusts. */
+export function requestHost(req: Request): string | undefined {
+  return req.header(VALIDATED_HOST_HEADER)?.trim() || req.host?.trim();
+}
+
 function extractHostname(req: Request): string | null {
-  const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
-  const hostHeader = req.header("host")?.trim();
-  const raw = forwardedHost || hostHeader;
+  const raw = requestHost(req);
   if (!raw) return null;
 
   try {
