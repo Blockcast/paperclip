@@ -615,6 +615,7 @@ async function refreshLinearWebhookRegistration(
     teamId,
     url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
     secret: (config.linearWebhookSigningSecret as string | undefined)?.trim(),
+    warn: (message) => ctx.logger.warn(message),
   });
   return { registered: true, webhookId: webhook.id };
 }
@@ -979,7 +980,11 @@ const plugin = definePlugin({
         // A configured teamId wins over Linear's unordered team list; a miss binds nothing.
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
         const configuredTeamId = (config.teamId as string | undefined)?.trim();
-        const team = configuredTeamId ? teams.find((t) => t.id === configuredTeamId) : teams[0];
+        // Without one, keep the stored team: moving teams deletes its webhook.
+        const storedTeamId = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
+        const team = configuredTeamId
+          ? teams.find((t) => t.id === configuredTeamId)
+          : (teams.find((t) => t.id === storedTeamId) ?? teams[0]);
         if (!team) {
           // getTeamId prefers state over config, so an earlier binding must not survive.
           await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });

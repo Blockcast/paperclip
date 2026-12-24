@@ -68,6 +68,26 @@ describe("registerWebhook", () => {
     expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps this plugin's hook over a shared-label one, and drops old-team copies despite a failed delete", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        hook("server-hook", "https://pc.example/api/auth/linear/webhook", "team-new"),
+        hook("stale-1", url, "team-old"),
+        hook("plugin-hook", url, "team-new"),
+        hook("stale-2", url, "team-older"),
+      ] } } },
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+      { errors: [{ message: "boom" }] },
+      { data: { webhookDelete: { success: true } } },
+    ]);
+    const warn = vi.fn();
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new", warn })).resolves.toMatchObject({ id: "plugin-hook" });
+
+    expect(bodies(fetch).slice(1).map((b) => b.variables.id)).toEqual(["plugin-hook", "stale-1", "stale-2"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("stale-1"));
+  });
 });
 
 describe("getTeams", () => {

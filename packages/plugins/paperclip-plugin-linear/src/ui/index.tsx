@@ -430,6 +430,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     setActionError(null);
     try {
       await oauthDisconnect({});
+      setConnectWarning(null);
       await conn.refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -582,6 +583,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }).catch(() => undefined);
       await conn.refresh();
       setTeamPickerOpen(false);
+      setConnectWarning(null);
       setNewTeamName("");
       setNewTeamKey("");
     } catch (err) {
@@ -612,6 +614,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }
       await conn.refresh();
       setTeamPickerOpen(false);
+      setConnectWarning(null);
       setSelectedTeamId("");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -786,6 +789,12 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
         </div>
       </div>
 
+      {connectWarning && (
+        <div role="alert" style={{ fontSize: "12px", color: "var(--destructive, #dc2626)" }}>
+          {connectWarning}
+        </div>
+      )}
+
       {/* Team picker — shown on first connect (defaults to create-new)
           and reachable later via the "Change team" button. */}
       {isConnected && teamPickerOpen && (
@@ -800,11 +809,6 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               Each Paperclip company maps to one Linear team. Creating a new team
               keeps issues for this company isolated from your other work.
             </div>
-            {connectWarning && (
-              <div role="alert" style={{ fontSize: "12px", color: "var(--destructive, #dc2626)" }}>
-                {connectWarning}
-              </div>
-            )}
 
             <div style={rowStyle}>
               <button
