@@ -5222,6 +5222,99 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
     }, 120_000);
 
+    it("checks out submodules an earlier failed repair cloned but left empty", async () => {
+      const codecRepo = await createTempRepo("main");
+      // A pin the codec remote does not have yet, so the first repair fails on it.
+      const newerCodec = await makeTempDir("paperclip-submodule-leftover-newer-");
+      await runGit(newerCodec, ["clone", "-q", codecRepo, "."]);
+      await runGit(newerCodec, ["config", "user.email", "paperclip@example.com"]);
+      await runGit(newerCodec, ["config", "user.name", "Paperclip Test"]);
+      await fs.writeFile(path.join(newerCodec, "codec.txt"), "codec fixture\n", "utf8");
+      await runGit(newerCodec, ["add", "codec.txt"]);
+      await runGit(newerCodec, ["commit", "-m", "Add codec"]);
+      const codecPin = await readGit(newerCodec, ["rev-parse", "HEAD"]);
+
+      const zlibRepo = await createTempRepo("main");
+      await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");
+      await runGit(zlibRepo, ["add", "zlib.txt"]);
+      await runGit(zlibRepo, ["commit", "-m", "Add zlib"]);
+      const zlibPin = await readGit(zlibRepo, ["rev-parse", "HEAD"]);
+
+      const repoRoot = await createTempRepo("main");
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n` +
+          `[submodule "vendor/zlib"]\n\tpath = vendor/zlib\n\turl = ${zlibRepo}\n`,
+        "utf8",
+      );
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/zlib`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin codec and zlib"]);
+
+      const realize = () =>
+        realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-leftover",
+            workspaceId: "workspace-submodule-leftover",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-leftover", identifier: "PAP-SUBMODULE-LEFTOVER", title: "Leftover clones" },
+          agent: { id: "agent-submodule-leftover", name: "Codex Coder", companyId: "company-submodule-leftover" },
+        });
+      const read = (file: string) => fs.readFile(path.join(repoRoot, file), "utf8");
+
+      // End the first repair before its retry, as a timeout or server restart would.
+      const realGit = resolveServerGitInvocation([]).command;
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-leftover-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"submodule update"*) touch "$0.updated" ;;`,
+          `  *"submodule sync"*)`,
+          `    if [ -e "$0.updated" ] && [ ! -e "$0.interrupted" ]; then`,
+          `      touch "$0.interrupted"`,
+          `      echo "fatal: interrupted" >&2`,
+          "      exit 128",
+          "    fi",
+          "    ;;",
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        await expect(realize()).rejects.toThrow("fatal: interrupted");
+        await expect(fs.readdir(path.join(repoRoot, "vendor/zlib"))).resolves.toEqual([".git"]);
+
+        await runGit(codecRepo, ["fetch", "-q", newerCodec, "main:newer"]);
+        await realize();
+        await expect(read("vendor/codec/codec.txt")).resolves.toBe("codec fixture\n");
+        await expect(read("vendor/zlib/zlib.txt")).resolves.toBe("zlib fixture\n");
+
+        // Emptied after a checkout: someone's uncommitted deletion, not a leftover.
+        await fs.rm(path.join(repoRoot, "vendor/zlib/zlib.txt"));
+        await fs.rm(path.join(repoRoot, "vendor/zlib/README.md"));
+        await realize();
+        await expect(fs.readdir(path.join(repoRoot, "vendor/zlib"))).resolves.toEqual([".git"]);
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+    }, 120_000);
+
     it("keeps an edit another run made in a submodule between two repair attempts", async () => {
       const zlibRepo = await createTempRepo("main");
       await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");
