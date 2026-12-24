@@ -39,6 +39,14 @@ routine's latest return to `active`, read from `routine_revisions`. So after a
 resume a routine that stays broken pages again only once 2x its cadence has
 passed.
 
+These do **not** restart the ages, so a page after one of them may not be a real
+stall:
+
+- `paperclipai routines disable-all` and the worktree routine pause write no
+  revision, so the resume after them is not seen.
+- Disabling and re-enabling a **trigger**.
+- Pausing and unpausing a **project**.
+
 ### Why there are two gauges at all
 
 `paperclip_routine_last_done_fire_age_seconds` ages a **completion**;
