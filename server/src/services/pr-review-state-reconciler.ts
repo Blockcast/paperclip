@@ -288,16 +288,17 @@ export async function fetchPullRequestReviews(input: {
  * ages from PR creation).
  *
  * Oldest, not newest: stacking a second request must not reset the age. A
- * removal cancels the oldest standing request with the same login. Team requests
- * carry no login, so team removals pair with them positionally.
+ * removal cancels every standing request with its login: a reviewer is pending at
+ * most once. Team requests carry no login, so team removals pair with them
+ * positionally.
  *
  * A submitted review answers its author's request without emitting a removal
  * event, so it clears that request here. Ally reviews do not: they must not move
  * this clock (see `pr-review-request-ageing.ts`).
  *
  * `events` is only the newest window on a long history. A removal whose request
- * fell outside it is dropped if it has a login. Without one (team or Bot) it can
- * cancel a different loginless request.
+ * fell outside it is dropped if it has a login. Without one (a team) it can cancel
+ * a different loginless request.
  */
 function oldestStandingRequestAt(
   events: GraphQlPullRequestReviewState["requestEvents"],
@@ -311,10 +312,14 @@ function oldestStandingRequestAt(
   for (const step of [...events, ...answers].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
     if ("answeredBy" in step) {
       standing = standing.filter((request) => request.reviewerLogin === null || request.reviewerLogin !== step.answeredBy);
-    } else if (step.removed) {
-      const cancelled = standing.findIndex((request) => request.reviewerLogin === step.reviewerLogin);
+    } else if (!step.removed) {
+      standing.push(step);
+    } else if (step.reviewerLogin !== null) {
+      standing = standing.filter((request) => request.reviewerLogin !== step.reviewerLogin);
+    } else {
+      const cancelled = standing.findIndex((request) => request.reviewerLogin === null);
       if (cancelled >= 0) standing.splice(cancelled, 1);
-    } else standing.push(step);
+    }
   }
   return standing[0]?.createdAt ?? null;
 }
