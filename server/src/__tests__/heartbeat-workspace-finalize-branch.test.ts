@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -722,6 +722,44 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
 
     const warned = warnings.map((list) => list.some((warning) => warning.includes("could not copy its workspace")));
     expect(warned).toEqual([false, true]);
+  }, 120_000);
+
+  it("stores the flag before the run is released when the first write failed", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { agentId, issueId } = await seedRunTarget(db, repoRoot);
+    const heartbeat = createHeartbeat();
+
+    // The terminal status write precedes the release that starts a queued run.
+    await db.execute(sql`create table restore_flag_probe (flagged boolean not null)`);
+    await db.execute(sql`create function probe_restore_flag() returns trigger language plpgsql as $$ begin
+      insert into restore_flag_probe select exists (
+        select 1 from agent_task_sessions where session_params_json ? '__paperclipWorkspaceRestoreFailed');
+      return new; end $$`);
+    await db.execute(sql`create trigger probe_restore_flag after update on heartbeat_runs for each row
+      when (old.status = 'running' and new.status in ('succeeded', 'failed')) execute function probe_restore_flag()`);
+    try {
+      adapterExecute.mockImplementationOnce(async (input) => {
+        await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+        const insert = db.insert.bind(db);
+        const spy = vi.spyOn(db, "insert").mockImplementation((table) => {
+          if (table !== agentTaskSessions) return insert(table);
+          spy.mockRestore();
+          throw new Error("database unavailable");
+        });
+        await input.onWorkspaceRestoreFailure!(new Error("restore rejected"));
+        return { exitCode: 0, signal: null, timedOut: false, resultJson: { subtype: "success" } };
+      });
+      const run = await wakeIssue(heartbeat, agentId, issueId);
+      await waitForRunToFinish(heartbeat, run!.id, 30_000);
+      await waitForHeartbeatIdle(db);
+      await heartbeat.drainInFlightExecutions(15_000);
+
+      expect(await db.execute(sql`select flagged from restore_flag_probe`)).toMatchObject([{ flagged: true }]);
+    } finally {
+      await db.execute(sql`drop function probe_restore_flag() cascade`);
+      await db.execute(sql`drop table restore_flag_probe`);
+    }
   }, 120_000);
 
   it("leaves a session alone that another run writes while this one is clearing its own", async () => {

@@ -41888,7 +41888,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   });
                 },
                 authToken: authToken ?? undefined,
-              });
+              }).finally(() => retryRestoreFailureFlag?.()); // before the release, so a promoted run reads the flag
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||
