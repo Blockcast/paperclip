@@ -164,6 +164,10 @@ const ACTIVITY_GATE_IGNORED_ACTIONS = [
   "issue.inbox_unarchived",
 ];
 const ACTIVITY_GATE_EVALUATED_AT_KEY = "__paperclipActivityGateEvaluatedAt";
+// The gate reads up to this far behind `now`: `activity_log.created_at` is stamped at transaction
+// start, so a newer row can still be uncommitted. It is counted by the next window instead.
+// shortcut: a transaction (or app-ahead clock skew) longer than this is still missed; raise it then.
+const ACTIVITY_GATE_SETTLE_MS = 60_000;
 async function resolveCompanyDefaultResponsibleUserId(db: Db, companyId: string) {
   const company = await db
     .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
@@ -1489,6 +1493,7 @@ export function routineService(
   }
 
   async function evaluateActivityGate(routine: typeof routines.$inferSelect, now: Date) {
+    const windowEnd = new Date(now.getTime() - ACTIVITY_GATE_SETTLE_MS);
     // Not `triggeredAt`: the first run after a resume carries the pre-pause cron slot, which would
     // reopen the window over activity already counted (BLO-65871).
     const lastDispatchedRun = await db
@@ -1510,10 +1515,10 @@ export function routineService(
       .then((rows) => rows[0] ?? null);
 
     if (!lastDispatchedRun) {
-      return { fire: true, windowStart: null, matchedActivity: null };
+      return { fire: true, windowStart: null, windowEnd, matchedActivity: null };
     }
 
-    // The previous evaluation instant, so nothing logged before the run row was inserted is skipped.
+    // Where the previous evaluation stopped, so nothing logged before the run row was inserted is skipped.
     // Schedule runs only: other sources persist caller-supplied payloads.
     const evaluatedAt = lastDispatchedRun.source === "schedule"
       ? (lastDispatchedRun.triggerPayload as Record<string, unknown> | null)?.[ACTIVITY_GATE_EVALUATED_AT_KEY]
@@ -1577,7 +1582,7 @@ export function routineService(
         and(
           eq(activityLog.companyId, routine.companyId),
           gt(activityLog.createdAt, windowStart),
-          lte(activityLog.createdAt, now),
+          lte(activityLog.createdAt, windowEnd),
           sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
           sql`not (
             ${activityLog.actorId} = 'routine-scheduler'
@@ -1607,6 +1612,7 @@ export function routineService(
     return {
       fire: matchedActivity !== null,
       windowStart,
+      windowEnd,
       matchedActivity,
     };
   }
@@ -4218,7 +4224,7 @@ export function routineService(
             source: "schedule",
             triggeredAtOverride: runTriggeredAtOverrides[i] ?? row.trigger.nextRunAt,
             nextRunAtOverride: runNextRunAtOverrides[i] ?? claimedNextRunAt,
-            activityGateEvaluatedAt: activityGate ? now : null,
+            activityGateEvaluatedAt: activityGate?.windowEnd ?? null,
           });
           triggered += 1;
         }
