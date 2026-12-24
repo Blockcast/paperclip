@@ -8997,7 +8997,7 @@ function ensureRegistry(): {
         + ", which cannot see this at any age: every label there requires a fire to have "
         + "ATTEMPTED dispatch, so none move when fires stop completing, and none are emitted "
         + "at all when a fire dispatches fine and its run then dies quietly. A routine that has "
-        + "NEVER completed a fire ages from routines.created_at rather than going absent -- an "
+        + "NEVER completed a fire ages from routines.created_at (or its last resume, if later) rather than going absent -- an "
         + "absent series and `nothing is wrong` render identically on a dashboard, which is the "
         + "exact failure this gauge exists to close. Refreshed on the scrape-metrics collector "
         + "tick from a live MAX(routine_runs.completed_at) WHERE status='completed' aggregate, "
@@ -9029,7 +9029,7 @@ function ensureRegistry(): {
         + "Both nonetheless carry a linked_issue_id (the row they stood down behind), so the age "
         + "comes off runs that are neither -- see the 0266 partial index. A dispatch that failed "
         + "before creating its issue carries no link and likewise does not count. A routine that "
-        + "has NEVER dispatched ages from routines.created_at rather than going absent, for the "
+        + "has NEVER dispatched ages from routines.created_at (or its last resume, if later) rather than going absent, for the "
         + "reason on the sibling gauge: absent and `nothing is wrong` render identically.",
       labelNames: ["routine_id", "company_id"],
       registers: [registry],
