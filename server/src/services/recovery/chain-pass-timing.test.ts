@@ -246,4 +246,17 @@ describe("createRecoveryChainTimer", () => {
     timer.settle(0);
     expect(logged[logged.length - 1]).toMatchObject({ passesRun: 1, passesSkipped: 1 });
   });
+
+  it("reports a throwing pass to onPassError and still runs the later ones (BLO-65713)", async () => {
+    const boom = new Error("boom");
+    const failed: unknown[] = [];
+    const ran: string[] = [];
+    const timer = createRecoveryChainTimer({ log: () => {}, onPassError: (err, pass) => failed.push(err, pass) });
+    await timer
+      .time(1, "one", async () => {})
+      .then(timer.pass(2, "two", async () => { throw boom; }))
+      .then(timer.pass(3, "three", async () => { ran.push("three"); }));
+    expect(failed).toEqual([boom, "two"]);
+    expect(ran).toEqual(["three"]);
+  });
 });

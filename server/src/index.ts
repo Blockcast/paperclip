@@ -2754,6 +2754,8 @@ export async function startServer(): Promise<StartedServer> {
               log: (fields, message) => logger.info(fields, message),
               // BLO-49596: stop at the next pass boundary on shutdown.
               shouldSkip: () => heartbeatSchedulerStopped,
+              // BLO-65713: one failing pass must not starve the ones after it.
+              onPassError: (err, pass) => logger.error({ err, pass }, "periodic heartbeat recovery pass failed"),
             });
             trackHeartbeatSchedulerWork(chainTimer
               // Pass 1's span is the sweep call alone, so it stays directly
