@@ -163,11 +163,13 @@ const ACTIVITY_GATE_IGNORED_ACTIONS = [
   "issue.inbox_archived",
   "issue.inbox_unarchived",
 ];
-const ACTIVITY_GATE_EVALUATED_AT_KEY = "__paperclipActivityGateEvaluatedAt";
-// The gate reads up to this far behind `now`: `activity_log.created_at` is stamped at transaction
-// start, so a newer row can still be uncommitted. It is counted by the next window instead.
-// shortcut: a transaction (or app-ahead clock skew) longer than this is still missed; raise it then.
+const ACTIVITY_GATE_EVALUATION_KEY = "__paperclipActivityGateEvaluation";
+// `activity_log.created_at` is stamped at transaction start, so a row this close behind `now` can
+// still be uncommitted. An evaluation saves how many it saw; a higher count later is a late commit.
+// shortcut: a count, not ids, and a transaction (or app-ahead clock skew) longer than this is still
+// missed; raise it then.
 const ACTIVITY_GATE_SETTLE_MS = 60_000;
+type ActivityGateEvaluation = { at: string; settling: number };
 async function resolveCompanyDefaultResponsibleUserId(db: Db, companyId: string) {
   const company = await db
     .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
@@ -1493,7 +1495,6 @@ export function routineService(
   }
 
   async function evaluateActivityGate(routine: typeof routines.$inferSelect, now: Date) {
-    const windowEnd = new Date(now.getTime() - ACTIVITY_GATE_SETTLE_MS);
     // Not `triggeredAt`: the first run after a resume carries the pre-pause cron slot, which would
     // reopen the window over activity already counted (BLO-65871).
     const lastDispatchedRun = await db
@@ -1514,16 +1515,13 @@ export function routineService(
       .limit(1)
       .then((rows) => rows[0] ?? null);
 
-    if (!lastDispatchedRun) {
-      return { fire: true, windowStart: null, windowEnd, matchedActivity: null };
-    }
-
     // Where the previous evaluation stopped, so nothing logged before the run row was inserted is skipped.
     // Schedule runs only: other sources persist caller-supplied payloads.
-    const evaluatedAt = lastDispatchedRun.source === "schedule"
-      ? (lastDispatchedRun.triggerPayload as Record<string, unknown> | null)?.[ACTIVITY_GATE_EVALUATED_AT_KEY]
+    const previous = lastDispatchedRun?.source === "schedule"
+      ? (lastDispatchedRun.triggerPayload as Record<string, unknown> | null)?.[ACTIVITY_GATE_EVALUATION_KEY] as
+        ActivityGateEvaluation | undefined
       : undefined;
-    const windowStart = typeof evaluatedAt === "string" ? new Date(evaluatedAt) : lastDispatchedRun.createdAt;
+    const windowStart = previous ? new Date(previous.at) : lastDispatchedRun?.createdAt ?? null;
 
     const projectScopeCondition = routine.activityGateScope === "project"
       ? routine.projectId
@@ -1571,49 +1569,62 @@ export function routineService(
         : sql`false`
       : undefined;
 
-    const matchedActivity = await db
-      .select({
-        id: activityLog.id,
-        action: activityLog.action,
-        createdAt: activityLog.createdAt,
-      })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.companyId, routine.companyId),
-          gt(activityLog.createdAt, windowStart),
-          lte(activityLog.createdAt, windowEnd),
-          sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
-          sql`not (
-            ${activityLog.actorId} = 'routine-scheduler'
-            and (
-              (${activityLog.details} ->> 'routineId') = ${routine.id}
-              or (${activityLog.entityType} = 'routine' and ${activityLog.entityId} = ${routine.id})
-            )
-          )`,
-          sql`not exists (
-            select 1
-            from ${heartbeatRuns} own_run
-            inner join ${issues} own_issue
-              on own_issue.company_id = ${routine.companyId}
-              and own_issue.id::text = own_run.context_snapshot ->> 'issueId'
-            where own_run.company_id = ${routine.companyId}
-              and own_run.id = ${activityLog.runId}
-              and own_issue.origin_kind = 'routine_execution'
-              and own_issue.origin_id = ${routine.id}
-          )`,
-          projectScopeCondition,
-        ),
-      )
-      .orderBy(asc(activityLog.createdAt), asc(activityLog.id))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
+    const countedBetween = (after: Date, upTo: Date) =>
+      and(
+        eq(activityLog.companyId, routine.companyId),
+        gt(activityLog.createdAt, after),
+        lte(activityLog.createdAt, upTo),
+        sql`${activityLog.action} not in (${sql.join(ACTIVITY_GATE_IGNORED_ACTIONS.map((action) => sql`${action}`), sql`, `)})`,
+        sql`not (
+          ${activityLog.actorId} = 'routine-scheduler'
+          and (
+            (${activityLog.details} ->> 'routineId') = ${routine.id}
+            or (${activityLog.entityType} = 'routine' and ${activityLog.entityId} = ${routine.id})
+          )
+        )`,
+        sql`not exists (
+          select 1
+          from ${heartbeatRuns} own_run
+          inner join ${issues} own_issue
+            on own_issue.company_id = ${routine.companyId}
+            and own_issue.id::text = own_run.context_snapshot ->> 'issueId'
+          where own_run.company_id = ${routine.companyId}
+            and own_run.id = ${activityLog.runId}
+            and own_issue.origin_kind = 'routine_execution'
+            and own_issue.origin_id = ${routine.id}
+        )`,
+        projectScopeCondition,
+      );
+    const countSettling = (at: Date) =>
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(activityLog)
+        .where(countedBetween(new Date(at.getTime() - ACTIVITY_GATE_SETTLE_MS), at))
+        .then((rows) => rows[0]!.count);
+
+    const matchedActivity = windowStart
+      ? await db
+        .select({
+          id: activityLog.id,
+          action: activityLog.action,
+          createdAt: activityLog.createdAt,
+        })
+        .from(activityLog)
+        .where(countedBetween(windowStart, now))
+        .orderBy(asc(activityLog.createdAt), asc(activityLog.id))
+        .limit(1)
+        .then((rows) => rows[0] ?? null)
+      : null;
+    const fire = !windowStart
+      || matchedActivity !== null
+      || (previous !== undefined && (await countSettling(new Date(previous.at))) > previous.settling);
 
     return {
-      fire: matchedActivity !== null,
+      fire,
       windowStart,
-      windowEnd,
       matchedActivity,
+      // Counted after the match, so a row committing between the two queries is never counted twice.
+      evaluation: fire ? { at: now.toISOString(), settling: await countSettling(now) } : null,
     };
   }
 
@@ -2589,7 +2600,7 @@ export function routineService(
     descriptionAppendix?: string | null;
     triggeredAtOverride?: Date | null;
     nextRunAtOverride?: Date | null;
-    activityGateEvaluatedAt?: Date | null;
+    activityGateEvaluation?: ActivityGateEvaluation | null;
     actor?: Actor;
   }) {
     const projectId = input.projectId ?? input.routine.projectId ?? null;
@@ -2649,8 +2660,8 @@ export function routineService(
       ? {
         ...(triggerPayload ?? {}),
         __paperclipRoutineWindowClosesAt: nextRunAt.toISOString(),
-        ...(input.activityGateEvaluatedAt
-          ? { [ACTIVITY_GATE_EVALUATED_AT_KEY]: input.activityGateEvaluatedAt.toISOString() }
+        ...(input.activityGateEvaluation
+          ? { [ACTIVITY_GATE_EVALUATION_KEY]: input.activityGateEvaluation }
           : {}),
       }
       : triggerPayload;
@@ -4224,7 +4235,7 @@ export function routineService(
             source: "schedule",
             triggeredAtOverride: runTriggeredAtOverrides[i] ?? row.trigger.nextRunAt,
             nextRunAtOverride: runNextRunAtOverrides[i] ?? claimedNextRunAt,
-            activityGateEvaluatedAt: activityGate?.windowEnd ?? null,
+            activityGateEvaluation: activityGate?.evaluation ?? null,
           });
           triggered += 1;
         }
