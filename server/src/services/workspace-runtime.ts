@@ -4426,50 +4426,62 @@ async function ensureGitSubmodulesReady(input: {
       },
       failureLabel: "git submodule init",
     });
-    await recordGitOperation(input.recorder, {
-      phase: "worktree_prepare",
-      args: ["submodule", "sync", "--recursive", "--", ...missingPaths],
-      cwd: input.cwd,
-      env,
-      timeoutMs: 60_000,
-      metadata: {
-        ...metadata,
-        action: "sync_submodules",
-      },
-      successMessage: `Synchronized git submodule URLs for ${missingPaths.join(", ")}\n`,
-      failureLabel: "git submodule sync",
-    });
-    await repointSubmoduleGitDirs(input.cwd, missingPaths, env);
-    await recordGitOperation(input.recorder, {
-      phase: "worktree_prepare",
-      args: [
-        "-c",
-        "protocol.version=2",
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--recommend-shallow",
-        "--depth",
-        "1",
-        "--filter=blob:none",
-        "--jobs",
-        "4",
-        "--",
-        ...missingPaths,
-      ],
-      cwd: input.cwd,
-      env,
-      timeoutMs: WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-      metadata: {
-        ...metadata,
-        action: "repair_uninitialized_submodules",
-        depth: 1,
-        filter: "blob:none",
-      },
-      successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
-      failureLabel: "git submodule update",
-    });
+    // `sync` cannot see below a parent that is not checked out. A failed `--recursive` update
+    // leaves the parents it reached checked out, so go again while the failure moves (BLO-65659).
+    let previousFailure = "";
+    for (let attempt = 1; ; attempt++) {
+      await recordGitOperation(input.recorder, {
+        phase: "worktree_prepare",
+        args: ["submodule", "sync", "--recursive", "--", ...missingPaths],
+        cwd: input.cwd,
+        env,
+        timeoutMs: 60_000,
+        metadata: {
+          ...metadata,
+          action: "sync_submodules",
+        },
+        successMessage: `Synchronized git submodule URLs for ${missingPaths.join(", ")}\n`,
+        failureLabel: "git submodule sync",
+      });
+      await repointSubmoduleGitDirs(input.cwd, missingPaths, env);
+      try {
+        await recordGitOperation(input.recorder, {
+          phase: "worktree_prepare",
+          args: [
+            "-c",
+            "protocol.version=2",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--recommend-shallow",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "--jobs",
+            "4",
+            "--",
+            ...missingPaths,
+          ],
+          cwd: input.cwd,
+          env,
+          timeoutMs: WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+          metadata: {
+            ...metadata,
+            action: "repair_uninitialized_submodules",
+            depth: 1,
+            filter: "blob:none",
+          },
+          successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
+          failureLabel: "git submodule update",
+        });
+        break;
+      } catch (error) {
+        const failure = error instanceof Error ? error.message : String(error);
+        if (attempt === 5 || failure === previousFailure || failure.includes("timed out after")) throw error;
+        previousFailure = failure;
+      }
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
