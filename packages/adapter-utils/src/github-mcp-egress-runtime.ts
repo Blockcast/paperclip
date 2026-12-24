@@ -75,15 +75,15 @@ export class GitHubMcpEgressRuntimeError extends Error {
 /** Where a redaction notice goes. Split out so tests can capture it. */
 export interface GitHubMcpEgressRuntimeIo {
   /** Structured audit line. Receives the fired CLASSES only, never the content. */
-  notify(classes: readonly string[]): void;
+  notify(classes: readonly string[], refused?: boolean): void;
 }
 
 const defaultIo: GitHubMcpEgressRuntimeIo = {
-  notify: (classes) => {
+  notify: (classes, refused) => {
     // Classes only. Logging the matched text would re-publish the very material
     // this runtime exists to contain, into a stream the operator then reads.
     console.error(
-      `paperclip-github-mcp-egress: redacted outbound frame (${classes.join(", ")})`,
+      `paperclip-github-mcp-egress: ${refused ? "refused" : "redacted"} outbound frame (${classes.join(", ")})`,
     );
   },
 };
@@ -165,7 +165,7 @@ export function transformFrame(
   const payload = hasCr ? line.slice(0, -1) : line;
 
   const result = scrubGitHubMcpClientFrame(payload);
-  if (result.redacted) io.notify(result.classes);
+  if (result.redacted) io.notify(result.classes, result.refused);
 
   return `${result.line}${hasCr ? "\r" : ""}\n`;
 }

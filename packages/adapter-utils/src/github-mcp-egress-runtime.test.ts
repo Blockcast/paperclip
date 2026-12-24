@@ -134,6 +134,15 @@ describe("github MCP egress runtime", () => {
       expect(transformFrame(line, { notify: () => {} })).toBe(`${line}\n`);
     });
 
+    it("tells the notifier a refused call from a redacted one", () => {
+      const refused: (boolean | undefined)[] = [];
+      for (const body of [SYNTHETIC_PEM, `-----BEGIN ${"PRIVATE"} KEY-----`]) {
+        const line = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { arguments: { body } } });
+        transformFrame(line, { notify: (_classes, flag) => refused.push(flag) });
+      }
+      expect(refused).toEqual([undefined, true]);
+    });
+
     it("notifies with CLASSES only, never the matched content", () => {
       const notified: string[][] = [];
       const line = JSON.stringify({

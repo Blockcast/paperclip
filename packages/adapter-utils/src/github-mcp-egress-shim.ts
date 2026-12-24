@@ -83,6 +83,8 @@ export interface GitHubMcpFrameScrubResult {
   line: string;
   /** True when any detector fired. */
   redacted: boolean;
+  /** True when `line` replaces a refused call: nothing from its payload is forwarded. */
+  refused?: boolean;
   /** Which classes fired, deduped, in a stable order. */
   classes: GitHubEgressScrubClass[];
 }
@@ -142,6 +144,7 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
     return {
       line: JSON.stringify(Array.isArray(parsed) ? parsed.map(refuse) : refuse(parsed)),
       redacted: true,
+      refused: true,
       classes: ["private-key-block"],
     };
   }

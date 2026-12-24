@@ -870,6 +870,17 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     await expect(runInput(JSON.stringify(body))).rejects.toThrow("no private-key end line");
   });
 
+  it.each([
+    ["an --input content value", () => runInput(JSON.stringify({ content: pemEdge("BEGIN") }))],
+    ["a content field", () => {
+      const fixture = makeFixture();
+      const argv = ["api", "repos/acme/widget/x", "-f", `content=${pemEdge("BEGIN")}`];
+      return runGitHubCliEgressRuntime({ target: fixture.target, argv });
+    }],
+  ])("refuses a header in %s as repository content", async (_shape, call) => {
+    await expect(call()).rejects.toThrow("refusing to rewrite GitHub repository content");
+  });
+
   // 2^53 + 1, written as text because a number literal would already be rounded.
   const big = "9007199254740993";
   it.each([
