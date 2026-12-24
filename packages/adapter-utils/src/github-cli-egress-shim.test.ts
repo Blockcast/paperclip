@@ -751,6 +751,12 @@ describe("scrubGitHubCliInvocation", () => {
       ["a tag after --notes-start-tag", ["release", "create", "--notes-start-tag", "v0", `${token}/v1`]],
       ["a tag after --discussion-category", ["release", "create", "--discussion-category", "c", `${token}/v1`]],
       ["a second operand of pr comment", ["pr", "comment", "1", token]],
+      ["a --target value", ["release", "create", "v1", "--target", token]],
+      ["a --target= value", ["release", "edit", "v1", `--target=${token}`]],
+      ["a --notes-start-tag value", ["release", "create", "v1", "--notes-start-tag", token]],
+      ["a --discussion-category value", ["release", "create", "v1", "--discussion-category", token]],
+      ["a --match-head-commit value", ["pr", "merge", "--match-head-commit", token, "5"]],
+      ["a --match-head-commit= value", ["pr", "merge", "5", `--match-head-commit=${token}`]],
     ])("refuses %s carrying a token, without echoing it (BLO-65644)", (_label, argv) => {
       const result = scrubGitHubCliInvocation(argv, makeIo());
 
