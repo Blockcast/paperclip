@@ -123,39 +123,44 @@ async function registerLinearWebhook(
       }),
     });
 
-    if (listRes.ok) {
-      const listData = (await listRes.json()) as {
-        data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string; enabled: boolean }> } };
-      };
-      const existing = listData.data?.webhooks?.nodes?.find(
-        (w) => w.label === label || w.url.includes("/api/auth/linear/webhook"),
-      );
-
-      if (existing) {
-        const updateRes = await fetch("https://api.linear.app/graphql", {
-          method: "POST",
-          headers: { Authorization: token, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: `mutation($id: String!, $input: WebhookUpdateInput!) {
-              webhookUpdate(id: $id, input: $input) { webhook { id url } }
-            }`,
-            variables: { id: existing.id, input: { url: webhookUrl, enabled: true, secret } },
-          }),
-        });
-        if (updateRes.ok) {
-          // Linear reports mutation failures as 200 + errors. Return rather than throw: the catch would create a duplicate.
-          const updated = (await updateRes.json().catch(() => null)) as { errors?: Array<{ message: string }> } | null;
-          if (!updated || updated.errors?.length) {
-            logger.warn({ errors: updated?.errors }, "[linear-tunnel] webhook update failed");
-            return null;
-          }
-          logger.info({ id: existing.id }, "[linear-tunnel] updated existing webhook URL");
-          return existing.id;
-        }
-      }
+    // Create only once a list proves there is none to update: a second webhook delivers every event twice.
+    const listData = (listRes.ok ? await listRes.json() : null) as {
+      data?: { webhooks?: { nodes?: Array<{ id: string; label: string; url: string; enabled: boolean }> } };
+    } | null;
+    const nodes = listData?.data?.webhooks?.nodes;
+    if (!nodes) {
+      logger.warn({ status: listRes.status }, "[linear-tunnel] webhook list failed");
+      return null;
     }
-  } catch {
-    // Fall through to create
+    const existing = nodes.find(
+      (w) => w.label === label || w.url.includes("/api/auth/linear/webhook"),
+    );
+
+    if (existing) {
+      const updateRes = await fetch("https://api.linear.app/graphql", {
+        method: "POST",
+        headers: { Authorization: token, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: `mutation($id: String!, $input: WebhookUpdateInput!) {
+            webhookUpdate(id: $id, input: $input) { webhook { id url } }
+          }`,
+          variables: { id: existing.id, input: { url: webhookUrl, enabled: true, secret } },
+        }),
+      });
+      // Linear reports mutation failures as 200 + errors.
+      const updated = (updateRes.ok ? await updateRes.json().catch(() => null) : null) as
+        | { errors?: Array<{ message: string }> }
+        | null;
+      if (!updated || updated.errors?.length) {
+        logger.warn({ status: updateRes.status, errors: updated?.errors }, "[linear-tunnel] webhook update failed");
+        return null;
+      }
+      logger.info({ id: existing.id }, "[linear-tunnel] updated existing webhook URL");
+      return existing.id;
+    }
+  } catch (err) {
+    logger.warn({ err }, "[linear-tunnel] webhook list or update request failed");
+    return null;
   }
 
   // Create new webhook
@@ -172,7 +177,7 @@ async function registerLinearWebhook(
             url: webhookUrl,
             label,
             teamId,
-            resourceTypes: ["Issue", "Comment", "IssueLabel"],
+            resourceTypes: ["Issue"],
             enabled: true,
             secret,
           },

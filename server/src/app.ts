@@ -699,41 +699,6 @@ export async function createApp(
       redirectUri: appConfig.linearOAuthRedirectUri,
       secretsProvider: appConfig.secretsProvider,
       triggerPluginJob: triggerLinearPluginJob,
-      // 2026-05-06 BLO-3182 RCA: Linear comments must drive a wake on
-      // the issue's assignee, not just sit silently in the comment
-      // thread. We construct heartbeatService lazily so the existing
-      // route signature stays clean. enqueueWakeup is no-op-safe when
-      // the assignee is missing or paused.
-      wakeIssueAssigneeOnComment: async (input) => {
-        const [issueRow] = await db
-          .select({ assigneeAgentId: issues.assigneeAgentId })
-          .from(issues)
-          .where(eq(issues.id, input.issueId))
-          .limit(1);
-        if (!issueRow?.assigneeAgentId) return;
-        const { heartbeatService } = await import("./services/heartbeat.js");
-        const heartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
-        await heartbeat.wakeup(issueRow.assigneeAgentId, {
-          source: "automation",
-          triggerDetail: "system",
-          reason: "linear_comment",
-          payload: {
-            issueId: input.issueId,
-            commentId: input.commentId,
-            source: "linear",
-          },
-          contextSnapshot: {
-            issueId: input.issueId,
-            taskId: input.issueId,
-            commentId: input.commentId,
-            wakeReason: "issue_commented",
-            wakeSource: "automation",
-            wakeTriggerDetail: "system",
-            commentSource: "linear",
-            commentAuthor: input.linearCommentAuthor,
-          },
-        });
-      },
     }),
   );
   if (opts.betterAuthHandler) {
