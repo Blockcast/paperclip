@@ -284,3 +284,51 @@ describe("Linear comment wake during an in-flight run (BLO-65785)", () => {
     expect(merged).toMatchObject({ wakeReason, source: "assignment", wakeCommentIds: ["mirror"] });
   });
 });
+
+describe("comment wake merged into a queued interaction-resolution run (BLO-66323)", () => {
+  const resolution = (interactionKind: string, interactionStatus: string) => ({
+    wakeReason: "issue_commented",
+    interactionId: "interaction-1",
+    interactionKind,
+    interactionStatus,
+    continuationPolicy: "wake_assignee",
+    checkboxSelection: { selectedOptionIds: ["file-b"] },
+  });
+  const comments = [
+    { wakeReason: "issue_commented", source: "issue.comment", wakeCommentId: "human" },
+    { wakeReason: "linear_comment", source: "linear.comment", wakeCommentId: "mirror" },
+  ];
+
+  it.each([
+    ["ask_user_questions", "answered"],
+    ["request_checkbox_confirmation", "accepted"],
+    ["request_confirmation", "rejected"],
+  ])("keeps the %s %s resolution", (kind, status) => {
+    for (const comment of comments) {
+      expect(mergeCoalescedContextSnapshot(resolution(kind, status), comment)).toMatchObject({
+        ...resolution(kind, status),
+        wakeReason: "issue_commented",
+        wakeCommentIds: [comment.wakeCommentId],
+      });
+    }
+  });
+
+  it("drops an old plan acceptance so it does not stay in force beside a newer comment", () => {
+    for (const comment of comments) {
+      const merged = mergeCoalescedContextSnapshot(resolution("request_confirmation", "accepted"), comment);
+
+      expect(merged.interactionId).toBeUndefined();
+      expect(merged.interactionKind).toBeUndefined();
+      expect(merged.interactionStatus).toBeUndefined();
+      expect(merged.checkboxSelection).toBeUndefined();
+    }
+  });
+
+  it("still drops the resolution for a later wake that carries no comment", () => {
+    const merged = mergeCoalescedContextSnapshot(resolution("ask_user_questions", "answered"), {
+      wakeReason: "issue_assigned",
+    });
+
+    expect(merged.interactionId).toBeUndefined();
+  });
+});
