@@ -244,34 +244,31 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(prepared.env.GH_CONFIG_DIR).toBe(made[0]);
   });
 
-  // BLO-65565: real git, with a hook supplied the two ways `clone` accepts one.
-  it("gives gh an environment in which a clone runs no hook", () => {
-    const hooks = path.join(workdir, "template", "hooks");
-    const ran = path.join(workdir, "hook-ran");
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\ntouch '${ran}'\n`);
-    chmodSync(path.join(hooks, "post-checkout"), 0o755);
+  // BLO-65680: a checkout owned by the child's own uid is one git's ownership check accepts.
+  it("gives gh no git, so nothing a repository's config names runs", () => {
+    const ran = path.join(workdir, "ran");
+    spawnSync("/usr/bin/git", ["-C", workspaceRoot, "config", "core.fsmonitor", `touch '${ran}'; false`]);
     const { env } = prepareBrokeredInvocation({
       request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS.gh, tool: "gh", argv: ["pr", "list"], cwd: workspaceRoot },
       workspaceRoot,
       wrapperDir,
       env: { PATH: process.env.PATH },
-      realpath: (p) => p,
       makeTempDir: () => path.join(workdir, "gh-config"),
     });
-    const git = (...args: string[]) => {
-      const result = spawnSync("git", args, { cwd: workdir, env: { ...env, GIT_ALLOW_PROTOCOL: "file" } });
-      expect(result.status, result.stderr?.toString()).toBe(0);
-    };
-    git("init", "-q", "source");
-    git("-C", "source", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x");
-    git("clone", "-q", `--template=${path.dirname(hooks)}`, "source", "by-template");
-    git("clone", "-q", "-c", `core.hooksPath=${hooks}`, "source", "by-config");
+    const git = (childEnv: NodeJS.ProcessEnv, ...args: string[]) =>
+      spawnSync("/usr/bin/git", args, { cwd: workspaceRoot, env: { ...childEnv, GIT_ALLOW_PROTOCOL: "file" } });
 
+    for (const args of [["status"], ["remote", "-v"], ["init", "-q", "made"], ["clone", "-q", ".", "copy"]]) {
+      const result = git(env, ...args);
+      expect(result.status, args.join(" ")).toBe(128);
+      expect(result.stderr.toString()).toContain("runs no git under gh");
+    }
     expect(existsSync(ran)).toBe(false);
+    expect(existsSync(path.join(workspaceRoot, "made"))).toBe(false);
+    expect(existsSync(path.join(workspaceRoot, "copy"))).toBe(false);
 
-    // The push scan is installed with `-c`, which still outranks the override.
-    git("-c", `core.hooksPath=${hooks}`, "clone", "-q", "source", "by-command-line");
+    // Control: the same config does run a program once git is allowed to read it.
+    git({ PATH: process.env.PATH, HOME: workdir }, "status");
     expect(existsSync(ran)).toBe(true);
   });
 
