@@ -4363,8 +4363,8 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
 }
 
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
-// next time when HEAD already is the pin. Only a clone that was never checked out (nothing but a
-// `.git` file, no index) is restored, so there is no work to overwrite (BLO-65659).
+// next time when HEAD already is the pin. Only a directory with nothing but a `.git` file and nothing
+// staged is restored, so at most unstaged deletions of every file are undone (BLO-65659).
 async function checkOutEmptySubmodules(input: {
   cwd: string;
   paths: string[];
@@ -4379,7 +4379,9 @@ async function checkOutEmptySubmodules(input: {
     const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
     if (gitFile && names.length === 1) {
       const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
-      if (!(await fs.stat(index).then(() => true, () => false))) {
+      // A checkout that cannot write its files still writes the index, so an index proves nothing.
+      const indexed = await fs.stat(index).then(() => true, () => false);
+      if (!indexed || !(await git(["diff", "--cached", "--name-only", "--no-renames"]))) {
         // A `.git` file can point anywhere, so the checkout must land here, from a gitdir under `modules/`.
         const [top, gitDir] = (await git(["rev-parse", "--show-toplevel", "--absolute-git-dir"])).split("\n");
         const modules = path.resolve(input.cwd, await git(["rev-parse", "--git-path", "modules"], input.cwd));
