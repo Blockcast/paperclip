@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { executionWorkspaces, issues, projects, projectWorkspaces } from "@paperclipai/db";
@@ -866,7 +867,7 @@ async function listChangedWorkspaceFiles(input: {
   try {
     const result = await execFileAsync(
       "git",
-      ["-C", input.rootReal, "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      await guardGitArgs(["-C", input.rootReal, "status", "--porcelain=v1", "-z", "--untracked-files=all"], input.rootReal),
       { maxBuffer: GIT_STATUS_MAX_BUFFER_BYTES },
     );
     stdout = result.stdout;

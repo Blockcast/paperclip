@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
+import { guardGitArgs } from "./git-exec-guard.js";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
 import {
@@ -846,7 +847,7 @@ async function runLocalGit(
     maxBuffer?: number;
   } = {},
 ): Promise<SshCommandResult> {
-  return await execFileText("git", ["-C", localDir, ...args], options);
+  return await execFileText("git", await guardGitArgs(["-C", localDir, ...args], process.cwd(), options.timeout), options);
 }
 
 async function commandExists(command: string): Promise<boolean> {

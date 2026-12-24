@@ -5,6 +5,7 @@ import net from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { AdapterRuntimeServiceReport } from "@paperclipai/adapter-utils";
 import {
   gitGlobalOptions,
@@ -1256,11 +1257,15 @@ function assertServerGitDoesNotPublish(args: readonly string[]): void {
  * for a host with neither. `paths` exists
  * only so tests can drive both branches against real files; production passes
  * nothing.
+ *
+ * `cwd` is where the command runs. {@link guardGitArgs} makes git use the
+ * host's programs, not the repository's. The override skips this too.
  */
-export function resolveServerGitInvocation(
+export async function resolveServerGitInvocation(
   args: readonly string[],
-  paths: { gitBinary?: string; credentialHelper?: string } = {},
-): { command: string; args: string[] } {
+  cwd: string,
+  paths: { gitBinary?: string; credentialHelper?: string; timeoutMs?: number } = {},
+): Promise<{ command: string; args: string[] }> {
   // First, so the PAPERCLIP_SERVER_GIT test seam below is covered as well: the
   // invariant is about what this module asks git to do, not which binary runs it.
   assertServerGitDoesNotPublish(args);
@@ -1269,12 +1274,19 @@ export function resolveServerGitInvocation(
   const override = process.env.PAPERCLIP_SERVER_GIT?.trim();
   if (override) return { command: override, args: [...args] };
   const command = existsSync(gitBinary) ? gitBinary : "git";
+  const guard = (guarded: readonly string[]) =>
+    guardGitArgs(guarded, cwd, paths.timeoutMs || undefined).catch((error: unknown) => {
+      // The same stall as in the command itself, so callers retry or degrade as they do for that.
+      if (!(error instanceof GitExecGuardError) || !error.timedOut) throw error;
+      throw new GitCommandTimeoutError(`git ${args.join(" ")} timed out: ${error.message}`);
+    });
   if (command === "git" || !existsSync(credentialHelper)) {
-    return { command, args: [...args] };
+    return { command, args: await guard(args) };
   }
   return {
     command,
-    args: [
+    // The guard's own settings go first, so the helper list it may clear is rebuilt after it.
+    args: await guard([
       "-c",
       "credential.https://github.com.helper=",
       "-c",
@@ -1290,7 +1302,7 @@ export function resolveServerGitInvocation(
       "-c",
       "url.https://github.com/.insteadOf=git@github.com:",
       ...args,
-    ],
+    ]),
   };
 }
 
@@ -1412,7 +1424,7 @@ async function runGit(
   } = {},
 ): Promise<string> {
   const proc = await executeProcess({
-    ...resolveServerGitInvocation(args),
+    ...(await resolveServerGitInvocation(args, cwd, { timeoutMs: options.timeoutMs })),
     cwd,
     env: options.env,
     timeoutMs: options.timeoutMs,
@@ -2370,10 +2382,12 @@ async function getGitWorktreeBranchAncestryVerdict(input: {
 }): Promise<GitWorktreeBranchAncestryVerdict> {
   if (!input.expectedHeadSha || !input.actualHeadSha) return "unknown";
 
-  const proc = await executeProcess({
-    ...resolveServerGitInvocation(["merge-base", "--is-ancestor", input.expectedHeadSha, input.actualHeadSha]),
-    cwd: input.repoRoot,
-  }).catch(() => null);
+  const proc = await resolveServerGitInvocation(
+    ["merge-base", "--is-ancestor", input.expectedHeadSha, input.actualHeadSha],
+    input.repoRoot,
+  )
+    .then((invocation) => executeProcess({ ...invocation, cwd: input.repoRoot }))
+    .catch(() => null);
   if (!proc) return "unknown";
   if (proc.code === 0) return "ancestor";
   if (proc.code === 1) return "diverged";
@@ -4552,10 +4566,11 @@ async function ensureGitSubmodulesReady(input: {
       },
       failureLabel: "git submodule init",
     });
-    // `sync` cannot see below a parent that is not checked out. A failed `--recursive` update
+    // `sync` cannot see below a parent that is not checked out. A failed update
     // leaves the parents it reached checked out, so go again while the failure moves (BLO-65659).
     let previousFailure = "";
     for (let attempt = 1; ; attempt++) {
+      let level = input.cwd;
       await recordGitOperation(input.recorder, {
         phase: "worktree_prepare",
         args: ["submodule", "sync", "--recursive", "--", ...missingPaths],
@@ -4578,46 +4593,55 @@ async function ensureGitSubmodulesReady(input: {
         await restore().catch((error) => {
           if (error instanceof GitCommandTimeoutError) throw error;
         });
-        await recordGitOperation(input.recorder, {
-          phase: "worktree_prepare",
-          args: [
-            "-c",
-            "protocol.version=2",
-            "submodule",
-            "update",
-            "--init",
-            "--recursive",
-            "--recommend-shallow",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--jobs",
-            "4",
-            "--",
-            ...missingPaths,
-          ],
-          cwd: input.cwd,
-          env,
-          timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-          metadata: {
-            ...metadata,
-            action: "repair_uninitialized_submodules",
-            depth: 1,
-            filter: "blob:none",
-          },
-          successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
-          failureLabel: "git submodule update",
-        });
+        // One level at a time, not `--recursive`: `guardGitArgs` reads each submodule's config, which it
+        // can do only once the parent is checked out.
+        const levels = [{ cwd: input.cwd, paths: missingPaths }];
+        for (const { cwd, paths } of levels) {
+          level = cwd;
+          await recordGitOperation(input.recorder, {
+            phase: "worktree_prepare",
+            args: [
+              "-c",
+              "protocol.version=2",
+              "submodule",
+              "update",
+              "--init",
+              "--recommend-shallow",
+              "--depth",
+              "1",
+              "--filter=blob:none",
+              "--jobs",
+              "4",
+              "--",
+              ...paths,
+            ],
+            cwd,
+            env,
+            timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+            metadata: {
+              ...metadata,
+              action: "repair_uninitialized_submodules",
+              depth: 1,
+              filter: "blob:none",
+            },
+            successMessage: `Initialized git submodules for ${paths.join(", ")}\n`,
+            failureLabel: "git submodule update",
+          });
+          for (const nested of paths.map((submodule) => path.join(cwd, submodule))) {
+            const next = await listSubmodulePaths(nested, env);
+            if (next.length > 0) levels.push({ cwd: nested, paths: next });
+          }
+        }
         await restore();
         break;
       } catch (error) {
         if (attempt === 5 || error instanceof GitCommandTimeoutError) throw error;
         // Progress lines, curl's elapsed time and `--jobs` ordering vary between identical faults.
         const message = error instanceof Error ? error.message : String(error);
-        const failure = (message.match(/(?:fatal|error): .*/g) ?? [message])
+        // Git names a path as seen from the level it failed in.
+        const failure = [level, ...(message.match(/(?:fatal|error): .*/g) ?? [message])
           .map((line) => line.replace(/after \d+ (ms|milliseconds)/g, "after N $1"))
-          .sort()
-          .join("\n");
+          .sort()].join("\n");
         if (failure === previousFailure) throw error;
         previousFailure = failure;
       }
@@ -5429,7 +5453,7 @@ async function recordGitOperation(
     metadata: input.metadata ?? null,
     run: async () => {
       const result = await executeProcess({
-        ...resolveServerGitInvocation(input.args),
+        ...(await resolveServerGitInvocation(input.args, input.cwd, { timeoutMs: input.timeoutMs })),
         cwd: input.cwd,
         env: input.env,
         timeoutMs: input.timeoutMs,

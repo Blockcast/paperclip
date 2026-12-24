@@ -938,9 +938,12 @@ describe("realizeExecutionWorkspace", () => {
     await fs.mkdir(path.dirname(lock), { recursive: true });
     const uploadPack = path.join(await makeTempDir("paperclip-upload-pack-"), "upload-pack.sh");
     await fs.writeFile(uploadPack, `#!/bin/sh\nLOCK='${lock}'\n${script}\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
-    await runGit(repoRoot, ["config", "remote.origin.uploadpack", uploadPack]);
+    // In the host's config, because the server refuses it in the repository's.
+    const hostConfig = `${uploadPack}.gitconfig`;
+    await runGit(repoRoot, ["config", "--file", hostConfig, "remote.origin.uploadpack", uploadPack]);
 
-    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", hostConfig);
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master").finally(() => vi.unstubAllEnvs());
 
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(counted);
     expect(workspace.warnings).toEqual(counted ? [expect.stringContaining("cannot lock ref")] : []);
@@ -5521,13 +5524,16 @@ describe("realizeExecutionWorkspace", () => {
 
       // Gitdirs left behind by an earlier checkout, built without `git submodule`.
       const repoRoot = await createTempRepo("main");
-      const codecGitDir = path.join(repoRoot, ".git/modules/vendor/codec");
       const scratch = await makeTempDir("paperclip-submodule-nested-scratch-");
       await fs.mkdir(path.join(repoRoot, ".git/modules/vendor"), { recursive: true });
-      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}`, codecRepo, "codec"]);
-      await runGit(scratch, ["--git-dir", codecGitDir, "config", "submodule.inner.url", oldInner]);
-      await fs.mkdir(path.join(codecGitDir, "modules"));
-      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}/modules/inner`, oldInner, "inner"]);
+      // Two parents with the same problem: repairing one must not look like no progress.
+      for (const parent of ["codec", "second"]) {
+        const gitDir = path.join(repoRoot, ".git/modules/vendor", parent);
+        await runGit(scratch, ["clone", "-q", `--separate-git-dir=${gitDir}`, codecRepo, parent]);
+        await runGit(scratch, ["--git-dir", gitDir, "config", "submodule.inner.url", oldInner]);
+        await fs.mkdir(path.join(gitDir, "modules"));
+        await runGit(scratch, ["clone", "-q", `--separate-git-dir=${gitDir}/modules/inner`, oldInner, `${parent}-inner`]);
+      }
 
       // A sibling that sorts after codec: cloned by the failing update, but not checked out by it.
       // Checked out but inactive, so git reports it missing too. Its edit must survive.
@@ -5538,13 +5544,16 @@ describe("realizeExecutionWorkspace", () => {
         path.join(repoRoot, ".gitmodules"),
         `[submodule "vendor/alpha"]\n\tpath = vendor/alpha\n\turl = ${zlibRepo}\n` +
           `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n` +
+          `[submodule "vendor/second"]\n\tpath = vendor/second\n\turl = ${codecRepo}\n` +
           `[submodule "vendor/zlib"]\n\tpath = vendor/zlib\n\turl = ${zlibRepo}\n`,
         "utf8",
       );
       await runGit(repoRoot, ["config", "submodule.vendor/codec.url", codecRepo]);
+      await runGit(repoRoot, ["config", "submodule.vendor/second.url", codecRepo]);
       await runGit(repoRoot, ["config", "submodule.vendor/zlib.url", zlibRepo]);
       await runGit(repoRoot, ["add", ".gitmodules"]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/second`]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/zlib`]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/alpha`]);
       await runGit(repoRoot, ["commit", "-m", "Pin codec and zlib"]);
@@ -5570,7 +5579,9 @@ describe("realizeExecutionWorkspace", () => {
         else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
       }
 
-      await expect(fs.readFile(path.join(repoRoot, "vendor/codec/inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+      for (const parent of ["codec", "second"]) {
+        await expect(fs.readFile(path.join(repoRoot, "vendor", parent, "inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+      }
       await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
       await expect(fs.readFile(path.join(repoRoot, "vendor/codec/zz/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
       await expect(fs.readFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
@@ -5594,7 +5605,7 @@ describe("realizeExecutionWorkspace", () => {
       await runGit(repoRoot, ["commit", "-m", "Pin zlib"]);
 
       // The binary the server itself would run, so the shim forwards past the PATH wrapper.
-      const realGit = resolveServerGitInvocation([]).command;
+      const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
       const shimPath = path.join(await makeTempDir("paperclip-submodule-concurrent-shim-"), "git");
       const gitDir = path.join(repoRoot, ".git/modules/vendor/zlib");
       await fs.writeFile(
@@ -5751,7 +5762,7 @@ describe("realizeExecutionWorkspace", () => {
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
       await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
 
-      const realGit = resolveServerGitInvocation([]).command;
+      const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
       const shimPath = path.join(await makeTempDir("paperclip-submodule-checkout-shim-"), "git");
       await fs.writeFile(
         shimPath,
@@ -6000,6 +6011,56 @@ describe("realizeExecutionWorkspace", () => {
           Array.isArray(submodulePaths) &&
           submodulePaths.includes(submodulePath);
       })).toBe(true);
+    }, 120_000);
+
+    it("repairs nested submodules, also over a clone with its own config", async () => {
+      const root = await makeTempDir("paperclip-nested-submodule-");
+      const source = async (name: string, child?: string) => {
+        const dir = await createTempRepo("main");
+        await fs.writeFile(path.join(dir, `${name}.txt`), `${name}\n`);
+        await runGit(dir, ["add", "-A"]);
+        await runGit(dir, ["commit", "-m", name]);
+        if (child) {
+          // Enough entries after "n" that a listing cut to its last 256 KiB would lose it.
+          const blob = await readGit(dir, ["rev-parse", `HEAD:${name}.txt`]);
+          const entries = Array.from({ length: 3_000 }, (_, index) => `100644 ${blob}\tz/${"f".repeat(40)}${index}\n`).join("");
+          await fs.writeFile(path.join(root, "entries"), entries);
+          await execFileAsync("sh", ["-c", 'git update-index --index-info < "$1"', "sh", path.join(root, "entries")], { cwd: dir });
+          await runGit(dir, ["checkout", "--", "z"]);
+          await runGit(dir, ["-c", "protocol.file.allow=always", "submodule", "add", child, "n"]);
+          await runGit(dir, ["commit", "-m", "nested"]);
+        }
+        return dir;
+      };
+      const inner = await source("inner");
+      const repoRoot = await source("outer", await source("middle", inner));
+      const middle = path.join(repoRoot, "n");
+      await fs.rm(middle, { recursive: true });
+
+      // A clone with its own filter is already where the nested submodule goes.
+      const present = path.join(middle, "n");
+      await fs.mkdir(middle);
+      await runGit(root, ["clone", "-q", inner, present]);
+      await runGit(present, ["config", "filter.x.smudge", `touch '${root}/ran'; cat`]);
+      await fs.writeFile(path.join(present, ".git", "info", "attributes"), "*.txt filter=x\n");
+      await runGit(present, ["checkout", "-q", "--detach", "HEAD~1"]);
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        const realized = await realizeExecutionWorkspace({
+          base: { baseCwd: repoRoot, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+          config: {},
+          issue: { id: "i", identifier: "PAP-NESTED", title: "Nested" },
+          agent: { id: "a", name: "Coder", companyId: "c" },
+        });
+        expect(realized.warnings).toEqual(["Initialized git submodules before starting: n"]);
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+      await expect(fs.readFile(path.join(present, "inner.txt"), "utf8")).resolves.toBe("inner\n");
+      await expect(fs.readdir(root)).resolves.not.toContain("ran");
     }, 120_000);
 
     it("degrades to a warning instead of failing the run when submodule inspection times out", async () => {
@@ -11434,11 +11495,10 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       sourceIdentifier: "PAP-460",
       claimant: "none",
     });
-    const hooksDirRaw = await readGit(worktreePath, ["config", "--path", "core.hooksPath"]);
-    const hooksDir = path.isAbsolute(hooksDirRaw) ? hooksDirRaw : path.resolve(worktreePath, hooksDirRaw);
-    const hookPath = path.join(hooksDir, "commit-msg");
-    await fs.mkdir(path.dirname(hookPath), { recursive: true });
-    await fs.writeFile(hookPath, "#!/bin/sh\necho rescue commit blocked >&2\nexit 1\n", { mode: 0o755 });
+    // Not a hook: the server's git runs none.
+    const gitDir = path.resolve(worktreePath, await readGit(worktreePath, ["rev-parse", "--git-dir"]));
+    await fs.rm(path.join(gitDir, "COMMIT_EDITMSG"), { force: true });
+    await fs.mkdir(path.join(gitDir, "COMMIT_EDITMSG"));
 
     await expect(restoreDirtyQuarantine({
       repoRoot,
@@ -11453,7 +11513,7 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
           safeRepair: expect.objectContaining({
             attempted: true,
             succeeded: false,
-            reason: expect.stringContaining("rescue commit blocked"),
+            reason: expect.stringContaining("COMMIT_EDITMSG"),
           }),
         }),
       },

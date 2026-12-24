@@ -4,6 +4,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, not, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
 
@@ -4630,7 +4631,7 @@ async function resolveManagedProjectWorkspaceCheckout(input: {
   }
 
   try {
-    await execFile("git", ["clone", input.repoUrl, cwd], {
+    await execFile("git", await guardGitArgs(["clone", input.repoUrl, cwd]), {
       env: sanitizeRuntimeServiceBaseEnv(process.env),
       timeout: MANAGED_WORKSPACE_GIT_CLONE_TIMEOUT_MS,
     });
@@ -4817,7 +4818,7 @@ async function probeGitCheckout(cwd: string | null | undefined): Promise<{ ok: b
   const normalized = readNonEmptyString(cwd);
   if (!normalized) return { ok: false, detail: "no workspace path" };
   try {
-    const result = await execFile("git", ["rev-parse", "--show-toplevel"], {
+    const result = await execFile("git", await guardGitArgs(["rev-parse", "--show-toplevel"], normalized), {
       cwd: normalized,
       env: strictGitCheckoutProbeEnv(),
     });
@@ -4892,7 +4893,7 @@ export async function probeGitCheckoutStateStrict(
   cwd: string,
 ): Promise<"checkout" | "not_a_checkout" | "indeterminate"> {
   try {
-    const result = await execFile("git", ["rev-parse", "--show-toplevel"], {
+    const result = await execFile("git", await guardGitArgs(["rev-parse", "--show-toplevel"], cwd, strictGitCheckoutProbeTimeoutMs()), {
       cwd,
       timeout: strictGitCheckoutProbeTimeoutMs(),
       env: strictGitCheckoutProbeEnv(),
@@ -4933,7 +4934,8 @@ async function hasGitPushRemote(cwd: string | null | undefined) {
   const normalized = readNonEmptyString(cwd);
   if (!normalized) return false;
   const env = strictGitCheckoutProbeEnv();
-  const remoteNames = await execFile("git", ["remote"], { cwd: normalized, env })
+  const remoteNames = await guardGitArgs(["remote"], normalized)
+    .then((args) => execFile("git", args, { cwd: normalized, env }))
     .then((result) =>
       result.stdout
         .split(/\r?\n/)
@@ -4943,7 +4945,8 @@ async function hasGitPushRemote(cwd: string | null | undefined) {
     .catch(() => []);
 
   for (const remoteName of remoteNames) {
-    const pushUrl = await execFile("git", ["remote", "get-url", "--push", remoteName], { cwd: normalized, env })
+    const pushUrl = await guardGitArgs(["remote", "get-url", "--push", remoteName], normalized)
+      .then((args) => execFile("git", args, { cwd: normalized, env }))
       .then((result) => readNonEmptyString(result.stdout))
       .catch(() => null);
     if (pushUrl) return true;

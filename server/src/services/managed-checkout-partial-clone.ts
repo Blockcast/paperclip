@@ -52,6 +52,7 @@ import { execFile as execFileCallback, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 
 const execFile = promisify(execFileCallback);
 
@@ -116,7 +117,7 @@ export type PartialCloneGitRunner = (args: string[], cwd: string) => Promise<str
 export type MissingObjectCounter = (cwd: string) => Promise<{ count: number; truncated: boolean }>;
 
 async function defaultRunGit(args: string[], cwd: string): Promise<string> {
-  const result = await execFile("git", args, { cwd, timeout: PARTIAL_CLONE_CONFIG_TIMEOUT_MS });
+  const result = await execFile("git", await guardGitArgs(args, cwd, PARTIAL_CLONE_CONFIG_TIMEOUT_MS), { cwd, timeout: PARTIAL_CLONE_CONFIG_TIMEOUT_MS });
   return result.stdout;
 }
 
@@ -130,10 +131,11 @@ async function defaultRunGit(args: string[], cwd: string): Promise<string> {
  * lines for the missing ones.
  */
 export async function countMissingObjects(cwd: string): Promise<{ count: number; truncated: boolean }> {
+  const args = await guardGitArgs(["rev-list", "--objects", "--all", "--missing=print", "--no-object-names"], cwd);
   return await new Promise((resolve, reject) => {
     const child = spawn(
       "git",
-      ["rev-list", "--objects", "--all", "--missing=print", "--no-object-names"],
+      args,
       { cwd, stdio: ["ignore", "pipe", "pipe"] },
     );
 

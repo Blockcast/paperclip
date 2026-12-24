@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { guardGitArgs } from "./git-exec-guard.js";
 import { type DirectoryMergeResult, runCopyLine } from "./workspace-restore-merge.js";
 
 export interface GitCommandResult {
@@ -34,10 +35,11 @@ export async function runLocalGit(
     maxBuffer?: number;
   } = {},
 ): Promise<GitCommandResult> {
+  const guarded = await guardGitArgs(["-C", localDir, ...args], process.cwd(), options.timeout);
   return await new Promise<GitCommandResult>((resolve, reject) => {
     execFile(
       "git",
-      ["-C", localDir, ...args],
+      guarded,
       {
         timeout: options.timeout ?? 15_000,
         maxBuffer: options.maxBuffer ?? 1024 * 128,

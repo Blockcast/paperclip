@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { and, eq, inArray } from "drizzle-orm";
 import { builtInManagedResources, principalPermissionGrants, type Db } from "@paperclipai/db";
 import type {
@@ -1140,7 +1141,7 @@ function stripPortableProjectExecutionWorkspaceRefs(policy: Record<string, unkno
 }
 
 async function readGitOutput(cwd: string, args: string[]) {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { cwd });
+  const { stdout } = await execFileAsync("git", await guardGitArgs(["-C", cwd, ...args], cwd), { cwd });
   const trimmed = stdout.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
