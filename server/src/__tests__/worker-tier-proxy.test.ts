@@ -317,7 +317,7 @@ describe("registerWorkerTierProxyRoutes", () => {
     expect(captured?.headers.authorization).toBe("Bearer tok");
   });
 
-  it("pins x-forwarded-host to the original hostname so the worker hostname guard passes", async () => {
+  it("pins x-forwarded-host to the original hostname for the worker origin check", async () => {
     let captured: CapturedRequest | undefined;
     worker = await startWorkerStub((req) => {
       captured = req;
@@ -331,7 +331,7 @@ describe("registerWorkerTierProxyRoutes", () => {
       .send({});
 
     // host is rewritten to the worker Service by fetch; the original
-    // hostname survives as x-forwarded-host (checked first by the guard).
+    // hostname survives as x-forwarded-host (the hostname guard reads sec-paperclip-validated-host).
     expect(captured?.headers["x-forwarded-host"]).toBe("paperclip.blockcast.net");
   });
 

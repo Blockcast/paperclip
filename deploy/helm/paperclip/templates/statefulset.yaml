@@ -757,6 +757,9 @@ spec:
             # workers + Linear tunnel + database backup all live here.
             - name: PAPERCLIP_NODE_ROLE
               value: worker
+            # The Host the API tier dials; the private-hostname guard must allow it.
+            - name: PAPERCLIP_INTERNAL_HOSTNAME
+              value: {{ include "paperclip.fullname" . }}-workers
             {{- end }}
             # BLO-47803: advertised in the scheduler lease holder id, so a
             # follower worker can forward plugin routes to the holder pod.
