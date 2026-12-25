@@ -454,6 +454,11 @@ export function setupLiveEventsWebSocketServer(
       return;
     }
 
+    if (!URL.canParse(req.url, "http://localhost")) {
+      rejectUpgrade(socket, "400 Bad Request", "invalid url");
+      return;
+    }
+
     const url = new URL(req.url, "http://localhost");
     const companyId = parseCompanyId(url.pathname);
     if (!companyId) {
