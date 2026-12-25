@@ -408,13 +408,15 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       // Fallback: if the user closes the popup without completing the flow,
       // stop listening so the page doesn't leak handlers.
       const pollInterval = setInterval(() => {
+        // The callback page answers this when it could not name our origin up front.
+        popup?.postMessage({ type: "linear-oauth-hello" }, publicOrigin);
         if (popup?.closed) {
           clearInterval(pollInterval);
           if (!cleanup.resolved) {
             window.removeEventListener("message", messageHandler);
           }
         }
-      }, 1000);
+      }, 500); // the callback page closes itself after 2s
       setTimeout(() => {
         clearInterval(pollInterval);
         if (!cleanup.resolved) {

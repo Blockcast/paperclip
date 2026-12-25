@@ -133,7 +133,7 @@ export interface SetCompanyIssueIdentityInput extends IssueIdentityRequest {
   raiseCounterOnly?: boolean;
   actorType?: "agent" | "user" | "system" | "plugin";
   actorId?: string;
-  /** Recorded in the audit row, e.g. "linear-oauth-callback". */
+  /** Recorded in the audit row, e.g. "linear-import". */
   reason: string;
 }
 

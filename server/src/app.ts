@@ -59,7 +59,7 @@ import {
 import { llmRoutes } from "./routes/llms.js";
 import { agentImageBumpRoutes } from "./routes/agent-image-bump.js";
 import { authRoutes } from "./routes/auth.js";
-import { linearAuthRoutes, linearOAuthPopupPage } from "./routes/linear-auth.js";
+import { linearAuthRoutes, linearOAuthPopupRoutes } from "./routes/linear-auth.js";
 import { githubWebhookRoutes } from "./routes/github-webhook.js";
 import { assetRoutes } from "./routes/assets.js";
 import { accessRoutes } from "./routes/access.js";
@@ -512,9 +512,21 @@ export async function createApp(
   // Minimal OAuth callback page — captures the code from Linear and sends it
   // back to the opener window via postMessage. The plugin settings UI listens
   // for this message and exchanges the code for a token via the plugin action.
-  app.get("/api/auth/linear/callback", (req, res) => {
-    res.status(200).set("Content-Type", "text/html").send(linearOAuthPopupPage(req.query));
-  });
+  const { deriveAuthTrustedOrigins } = await import("./auth/better-auth.js");
+  app.use(
+    "/api/auth/linear",
+    linearOAuthPopupRoutes(db, [
+      ...deriveAuthTrustedOrigins({
+        authBaseUrlMode: "explicit",
+        authPublicBaseUrl: opts.authPublicBaseUrl ?? undefined,
+        // Also in local_trusted: the opener is then on a loopback or allowed hostname.
+        deploymentMode: "authenticated",
+        allowedHostnames: [...privateHostnameAllowSet],
+        port: opts.serverPort,
+      }),
+      ...(process.env.BETTER_AUTH_TRUSTED_ORIGINS ?? "").split(","),
+    ], opts.deploymentExposure !== "public"),
+  );
 
   // The /api/auth/{*authPath} catch-all that routes everything else to
   // betterAuthHandler is mounted further down, after the linear-auth router
@@ -695,9 +707,6 @@ export async function createApp(
     "/api/auth/linear",
     linearAuthRoutes(db, {
       clientId: appConfig.linearOAuthClientId,
-      clientSecret: appConfig.linearOAuthClientSecret,
-      redirectUri: appConfig.linearOAuthRedirectUri,
-      secretsProvider: appConfig.secretsProvider,
       triggerPluginJob: triggerLinearPluginJob,
     }),
   );

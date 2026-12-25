@@ -270,10 +270,6 @@ export async function stopLinearTunnel(linearToken?: string): Promise<void> {
   }
 }
 
-export function getTunnelUrl(): string | null {
-  return tunnelUrl;
-}
-
 /**
  * Register or update webhook using a specific token (e.g. after reconnecting Linear).
  */

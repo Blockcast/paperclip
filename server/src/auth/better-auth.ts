@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
+import { isIPv6 } from "node:net";
 import { betterAuth, type Auth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { toNodeHandler } from "better-auth/node";
@@ -169,7 +170,10 @@ function headersFromExpressRequest(req: Request): Headers {
   return headersFromNodeHeaders(req.headers);
 }
 
-export function deriveAuthTrustedOrigins(config: Config, opts?: { listenPort?: number }): string[] {
+export function deriveAuthTrustedOrigins(
+  config: Pick<Config, "authBaseUrlMode" | "authPublicBaseUrl" | "deploymentMode" | "allowedHostnames" | "port">,
+  opts?: { listenPort?: number },
+): string[] {
   const baseUrl = config.authBaseUrlMode === "explicit" ? config.authPublicBaseUrl : undefined;
   const trustedOrigins = new Set<string>();
 
@@ -186,11 +190,12 @@ export function deriveAuthTrustedOrigins(config: Config, opts?: { listenPort?: n
     for (const hostname of config.allowedHostnames) {
       const trimmed = hostname.trim().toLowerCase();
       if (!trimmed) continue;
-      trustedOrigins.add(`https://${trimmed}`);
-      trustedOrigins.add(`http://${trimmed}`);
+      const host = isIPv6(trimmed) ? `[${trimmed}]` : trimmed;
+      trustedOrigins.add(`https://${host}`);
+      trustedOrigins.add(`http://${host}`);
       if (needsPortVariants) {
-        trustedOrigins.add(`https://${trimmed}:${port}`);
-        trustedOrigins.add(`http://${trimmed}:${port}`);
+        trustedOrigins.add(`https://${host}:${port}`);
+        trustedOrigins.add(`http://${host}:${port}`);
       }
     }
   }
