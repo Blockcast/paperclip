@@ -1448,6 +1448,21 @@ describe("paperclip-plugin-linear", () => {
       expect(syncModule.syncToLinear).toHaveBeenCalledOnce();
     });
 
+    it("still syncs a linked issue while no team is bound", async () => {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      const config = { ...(await harness.ctx.config.get()), teamId: undefined };
+      harness.ctx.config.get = async () => config;
+      syncModule.getLink.mockResolvedValueOnce({
+        paperclipIssueId: "iss-1",
+        linearIssueId: "lin-1",
+        syncDirection: "bidirectional",
+      });
+
+      await harness.emit("issue.updated", { id: "iss-1", title: "Updated title" }, { entityId: "iss-1" });
+
+      expect(syncModule.syncToLinear).toHaveBeenCalledOnce();
+    });
+
     it("passes Paperclip project moves through to issue sync", async () => {
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
@@ -1726,6 +1741,19 @@ describe("paperclip-plugin-linear", () => {
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }),
       ).toBe("team-1");
+    });
+
+    it("keeps the previous team when Linear cannot list teams", async () => {
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockRejectedValueOnce(new Error("Linear unavailable"));
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, "team-old");
+
+      await expect(harness.performAction(ACTION_KEYS.configure, { teamId: "team-new" })).rejects.toThrow(
+        "Linear unavailable",
+      );
+
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBe("team-old");
     });
 
     it("returns a warning when the webhook cannot be registered", async () => {

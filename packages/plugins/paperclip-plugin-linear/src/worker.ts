@@ -2853,7 +2853,7 @@ const plugin = definePlugin({
 
       try {
         const token = await resolveToken(ctx);
-        const teamId = await getTeamId(ctx);
+        const teamId = (await findTeamId(ctx)) ?? "";
         await sync.syncToLinear(
           ctx,
           link,
