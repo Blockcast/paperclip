@@ -39979,8 +39979,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;
         if (!giveUp) throw error;
         throw new WorkspaceValidationFailure(
-          `Cannot read the real path of worktree "${worktreePath}" after ${failedReads} attempts. ` +
-            "Check the filesystem under it.",
+          `Cannot use worktree "${worktreePath}" after ${failedReads} attempts: it is missing, not a directory, ` +
+            "or unreadable. Check the filesystem under it.",
           { workspaceValidation: { reason: "worktree_path_unreadable", worktreePath, failedReads } },
         );
       });

@@ -10,10 +10,10 @@ export const WORKTREE_COLLECTOR_LEASE_MS = 30 * 60 * 1000;
 
 /** A run that cannot claim its worktree yet. A subclass, so it is deferred like any claim conflict. */
 export class WorktreeClaimConflictError extends BranchClaimConflictError {
-  /** `unreadable`: no lease ends this one, so the caller has to stop retrying at some point. */
+  /** `unreadable`: the path cannot be used. No lease ends that, so the caller has to stop retrying at some point. */
   constructor(runId: string, readonly worktreePath: string, readonly unreadable = false) {
     super(runId, worktreePath, null, null);
-    const reason = unreadable ? "its real path cannot be read" : "the collector is removing or has removed it";
+    const reason = unreadable ? "it is missing, not a directory, or unreadable" : "the collector is removing or has removed it";
     this.message = `Run ${runId} cannot use worktree "${worktreePath}" yet: ${reason}`;
     this.name = "WorktreeClaimConflictError";
   }
@@ -70,7 +70,7 @@ export async function claimWorktreeForRun(
   });
   // The collector can have removed it since the run resolved it. Checked under the claim, so it stays.
   if (input.mustExist && !(await fs.stat(realPath).then((stats) => stats.isDirectory(), () => false))) {
-    throw new WorktreeClaimConflictError(input.runId, realPath);
+    throw new WorktreeClaimConflictError(input.runId, realPath, true);
   }
 }
 

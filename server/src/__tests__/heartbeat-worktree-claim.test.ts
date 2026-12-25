@@ -445,6 +445,9 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       runId = (await wake())!.id;
       await expectDeferred(runId);
       expect(adapterExecute).not.toHaveBeenCalled();
+      // It counts against the limit: nothing else ends it if the path stays unusable.
+      expect((await heartbeat.getRun(runId))!.contextSnapshot)
+        .toHaveProperty("paperclipWorktreeUnreadableAttempt", 1);
     } finally {
       removal.mockRestore();
     }
@@ -476,6 +479,75 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     })).rejects.toThrow("held");
     expect(claimWorktree).toHaveBeenCalledWith(baseCwd, true);
   });
+
+  async function seedBranchWorktreeRepo() {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-claim-list-"));
+    tempRoots.push(root);
+    const repoRoot = path.join(root, "repo");
+    const elsewhere = path.join(root, "elsewhere");
+    const git = (...args: string[]) => promisify(execFile)("git", args, { cwd: repoRoot });
+    await fs.mkdir(repoRoot);
+    await git("init", "-b", "main");
+    await writeFile(path.join(repoRoot, "README.md"), "claim\n", "utf8");
+    await git("add", "README.md");
+    await git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-m", "initial");
+    const realize = (
+      claimWorktree: (worktreePath: string, mustExist?: boolean) => Promise<void>,
+      recorder?: Parameters<typeof realizeExecutionWorkspace>[0]["recorder"],
+    ) =>
+      realizeExecutionWorkspace({
+        base: {
+          baseCwd: repoRoot,
+          source: "project_primary",
+          projectId: null,
+          workspaceId: null,
+          repoUrl: null,
+          repoRef: "main",
+        },
+        config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "claimed" } },
+        issue: null,
+        agent: { id: "agent", name: "Coder", companyId: "company" },
+        claimWorktree,
+        recorder,
+      });
+    return { git, elsewhere, realize };
+  }
+
+  it("creates the worktree again when the branch's one is removed before its claim", async () => {
+    const { git, elsewhere, realize } = await seedBranchWorktreeRepo();
+    await git("worktree", "add", "-b", "claimed", elsewhere);
+    const listed = await fs.realpath(elsewhere);
+
+    const workspace = await realize(async (worktreePath) => {
+      if (worktreePath === listed) await git("worktree", "remove", listed);
+    });
+
+    expect(workspace.cwd).not.toBe(listed);
+    expect((await fs.stat(workspace.cwd)).isDirectory()).toBe(true);
+  }, 120_000);
+
+  it("requires a worktree found after a failed add to still exist once claimed", async () => {
+    const { git, elsewhere, realize } = await seedBranchWorktreeRepo();
+    const claims: Array<[string, boolean | undefined]> = [];
+    const addErrors = ["already exists", "already checked out"];
+
+    await expect(realize(
+      async (worktreePath, mustExist) => {
+        claims.push([worktreePath, mustExist]);
+        if (claims.length === 2) throw new Error("held");
+      },
+      {
+        attachExecutionWorkspaceId: async () => {},
+        // Another run takes the branch between the list and the add. The errors are git's before 2.42.
+        recordOperation: (async () => {
+          if (addErrors.length === 2) await git("worktree", "add", "-b", "claimed", elsewhere);
+          throw new Error(addErrors.shift());
+        }) as never,
+      },
+    )).rejects.toThrow("held");
+
+    expect(claims[1]).toEqual([await fs.realpath(elsewhere), true]);
+  }, 120_000);
 
   function failReadsOf(dir: string) {
     const realpath = fs.realpath;
