@@ -5370,6 +5370,99 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.readFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
     }, 120_000);
 
+    it("checks out submodules an earlier failed repair cloned but left empty", async () => {
+      const codecRepo = await createTempRepo("main");
+      // A pin the codec remote does not have yet, so the first repair fails on it.
+      const newerCodec = await makeTempDir("paperclip-submodule-leftover-newer-");
+      await runGit(newerCodec, ["clone", "-q", codecRepo, "."]);
+      await runGit(newerCodec, ["config", "user.email", "paperclip@example.com"]);
+      await runGit(newerCodec, ["config", "user.name", "Paperclip Test"]);
+      await fs.writeFile(path.join(newerCodec, "codec.txt"), "codec fixture\n", "utf8");
+      await runGit(newerCodec, ["add", "codec.txt"]);
+      await runGit(newerCodec, ["commit", "-m", "Add codec"]);
+      const codecPin = await readGit(newerCodec, ["rev-parse", "HEAD"]);
+
+      const zlibRepo = await createTempRepo("main");
+      await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");
+      await runGit(zlibRepo, ["add", "zlib.txt"]);
+      await runGit(zlibRepo, ["commit", "-m", "Add zlib"]);
+      const zlibPin = await readGit(zlibRepo, ["rev-parse", "HEAD"]);
+
+      const repoRoot = await createTempRepo("main");
+      await fs.writeFile(
+        path.join(repoRoot, ".gitmodules"),
+        `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n` +
+          `[submodule "vendor/zlib"]\n\tpath = vendor/zlib\n\turl = ${zlibRepo}\n`,
+        "utf8",
+      );
+      await runGit(repoRoot, ["add", ".gitmodules"]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/zlib`]);
+      await runGit(repoRoot, ["commit", "-m", "Pin codec and zlib"]);
+
+      const realize = () =>
+        realizeExecutionWorkspace({
+          base: {
+            baseCwd: repoRoot,
+            source: "project_primary",
+            projectId: "project-submodule-leftover",
+            workspaceId: "workspace-submodule-leftover",
+            repoUrl: null,
+            repoRef: "main",
+          },
+          config: {},
+          issue: { id: "issue-submodule-leftover", identifier: "PAP-SUBMODULE-LEFTOVER", title: "Leftover clones" },
+          agent: { id: "agent-submodule-leftover", name: "Codex Coder", companyId: "company-submodule-leftover" },
+        });
+      const read = (file: string) => fs.readFile(path.join(repoRoot, file), "utf8");
+
+      // End the first repair before its retry, as a timeout or server restart would.
+      const realGit = resolveServerGitInvocation([]).command;
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-leftover-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"submodule update"*) touch "$0.updated" ;;`,
+          `  *"submodule sync"*)`,
+          `    if [ -e "$0.updated" ] && [ ! -e "$0.interrupted" ]; then`,
+          `      touch "$0.interrupted"`,
+          `      echo "fatal: interrupted" >&2`,
+          "      exit 128",
+          "    fi",
+          "    ;;",
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        await expect(realize()).rejects.toThrow("fatal: interrupted");
+        await expect(fs.readdir(path.join(repoRoot, "vendor/zlib"))).resolves.toEqual([".git"]);
+
+        await runGit(codecRepo, ["fetch", "-q", newerCodec, "main:newer"]);
+        await realize();
+        await expect(read("vendor/codec/codec.txt")).resolves.toBe("codec fixture\n");
+        await expect(read("vendor/zlib/zlib.txt")).resolves.toBe("zlib fixture\n");
+
+        // Emptied after a checkout: someone's uncommitted deletion, not a leftover.
+        await fs.rm(path.join(repoRoot, "vendor/zlib/zlib.txt"));
+        await fs.rm(path.join(repoRoot, "vendor/zlib/README.md"));
+        await realize();
+        await expect(fs.readdir(path.join(repoRoot, "vendor/zlib"))).resolves.toEqual([".git"]);
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+    }, 120_000);
+
     it("keeps an edit another run made in a submodule between two repair attempts", async () => {
       const zlibRepo = await createTempRepo("main");
       await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");
@@ -5487,6 +5580,70 @@ describe("realizeExecutionWorkspace", () => {
         else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
       }
     }
+
+    // zlib.txt sorts after trigger.bin, whose smudge filter runs `smudge`, so a checkout that fails
+    // there has written some files and not others.
+    async function partialCheckoutFixture(smudge: string) {
+      const zlib = await zlibFixture();
+      await fs.mkdir(path.join(zlib.repo, "zz"));
+      await fs.writeFile(path.join(zlib.repo, "zz/last.txt"), "last\n", "utf8");
+      await fs.writeFile(path.join(zlib.repo, "trigger.bin"), "trigger\n", "utf8");
+      await fs.writeFile(path.join(zlib.repo, ".gitattributes"), "trigger.bin filter=paperclip-test\n", "utf8");
+      await runGit(zlib.repo, ["add", "-A"]);
+      await runGit(zlib.repo, ["commit", "-m", "Add filtered file"]);
+      const pin = await readGit(zlib.repo, ["rev-parse", "HEAD"]);
+      // The pin is behind the branch tip, so the clone's HEAD is not the commit being checked out.
+      for (const file of ["README.md", "zlib.txt", "zz/last.txt"]) {
+        await fs.writeFile(path.join(zlib.repo, file), "newer\n", "utf8");
+      }
+      await runGit(zlib.repo, ["commit", "-am", "Move on"]);
+      const repoRoot = await superprojectPinning({ "vendor/zlib": { repo: zlib.repo, pin } });
+
+      const once = path.join(await makeTempDir("paperclip-submodule-partial-filter-"), "ran");
+      const script = `${once}.sh`;
+      await fs.writeFile(script, `[ -e "${once}" ] || { : > "${once}"; ${smudge}; }\nexec cat\n`, "utf8");
+      vi.stubEnv("GIT_CONFIG_COUNT", "3");
+      Object.entries({ smudge: `sh ${script}`, clean: "cat", required: "true" }).forEach(([key, value], index) => {
+        vi.stubEnv(`GIT_CONFIG_KEY_${index}`, `filter.paperclip-test.${key}`);
+        vi.stubEnv(`GIT_CONFIG_VALUE_${index}`, value);
+      });
+      return { repoRoot, read: (file: string) => fs.readFile(path.join(repoRoot, "vendor/zlib", file), "utf8") };
+    }
+
+    it("restores the files a submodule checkout never wrote before it died", async () => {
+      // A required filter failing is fatal to git: no index is written at all.
+      const { repoRoot, read } = await partialCheckoutFixture("exit 1");
+      try {
+        await realizeSubmodules(repoRoot);
+        await expect(read("zlib.txt")).resolves.toBe("zlib fixture\n");
+        await expect(read("zz/last.txt")).resolves.toBe("last\n");
+        await expect(read("trigger.bin")).resolves.toBe("trigger\n");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }, 120_000);
+
+    // Root writes into a read-only directory, so the failure cannot be staged.
+    it.skipIf(process.getuid?.() === 0)("fails every run until the files a checkout could not write are restored", async () => {
+      // A write error is not fatal: git writes the index, exits non-zero and skips the file next time.
+      const { repoRoot, read } = await partialCheckoutFixture("mkdir zz && chmod 500 zz");
+      const locked = path.join(repoRoot, "vendor/zlib/zz");
+      try {
+        await expect(realizeSubmodules(repoRoot)).rejects.toThrow("zz/last.txt");
+        // The submodule now reads as healthy; the next run must not take that at its word.
+        await expect(realizeSubmodules(repoRoot)).rejects.toThrow("zz/last.txt");
+
+        await fs.chmod(locked, 0o755);
+        await fs.rm(path.join(repoRoot, "vendor/zlib/zlib.txt"));
+        await realizeSubmodules(repoRoot);
+        await expect(read("zz/last.txt")).resolves.toBe("last\n");
+        // Written by git and deleted by someone since: left alone.
+        await expect(read("zlib.txt")).rejects.toThrow("ENOENT");
+      } finally {
+        await fs.chmod(locked, 0o755).catch(() => {});
+        vi.unstubAllEnvs();
+      }
+    }, 120_000);
 
     it("restores under a hand-cloned parent and keeps a staged deletion", async () => {
       const zlib = await zlibFixture();

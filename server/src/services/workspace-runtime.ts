@@ -4372,8 +4372,10 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
 }
 
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
-// next time when HEAD already is the pin. Only a directory with nothing but a `.git` file and nothing
-// staged is restored, so at most unstaged deletions of every file are undone (BLO-65659).
+// next time when HEAD already is the pin. A directory with nothing but a `.git` file and nothing
+// staged is checked out again, so at most unstaged deletions of every file are undone (BLO-65659).
+// A checkout that fails part way leaves some files. A file git never wrote has no mtime in the index,
+// while one deleted later keeps its own, so writing only the former undoes nobody's work (BLO-66441).
 async function checkOutEmptySubmodules(input: {
   cwd: string;
   paths: string[];
@@ -4386,14 +4388,9 @@ async function checkOutEmptySubmodules(input: {
     const names = await fs.readdir(cwd).catch((): string[] => []);
     // Only a `.git` file: with a broken `.git` directory git walks up and would reset the superproject.
     const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
-    if (gitFile && names.length === 1) {
-      const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
-      // A checkout that cannot write its files still writes the index, so an index proves nothing.
-      const indexed = await fs.stat(index).then(() => true, () => false);
-      // `--ignore-submodules=none`: config or `.gitmodules` can otherwise hide a staged pointer.
-      const staged = ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none"];
-      if (!indexed || !(await git(staged))) {
-        // A `.git` file can point anywhere, so the checkout must land here, from a gitdir under `modules/`.
+    if (gitFile) {
+      // A `.git` file can point anywhere, so writes must land here, from a gitdir under `modules/`.
+      const assertLandsHere = async () => {
         const [top, gitDir] = (await git(["rev-parse", "--show-toplevel", "--absolute-git-dir"])).split("\n");
         const modules = path.resolve(input.cwd, await git(["rev-parse", "--git-path", "modules"], input.cwd));
         if (
@@ -4402,15 +4399,44 @@ async function checkOutEmptySubmodules(input: {
         ) {
           throw new Error(`Submodule ${submodulePath} has a .git file pointing outside its checkout`);
         }
+      };
+      const checkOut = async (args: string[]) => {
+        await assertLandsHere();
         await recordGitOperation(input.recorder, {
           phase: "worktree_prepare",
-          args: ["checkout", "-f"],
+          args,
           cwd,
           env: input.env,
           timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
           metadata: { cwd, action: "check_out_empty_submodule" },
           failureLabel: `git checkout of empty submodule ${submodulePath}`,
         });
+      };
+      const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
+      const hasIndex = () => fs.stat(index).then(() => true, () => false);
+      const indexed = await hasIndex();
+      // `--ignore-submodules=none`: config or `.gitmodules` can otherwise hide a staged pointer.
+      const staged = ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none"];
+      // A checkout that cannot write its files still writes the index, so an index proves nothing.
+      if (names.length === 1) {
+        if (!indexed || !(await git(staged))) await checkOut(["checkout", "-f"]);
+      } else if (!indexed) {
+        // git died part way and wrote no index: no checkout here ever finished, so the files are its
+        // leftovers. HEAD can still be the clone's branch tip, so name the pin.
+        await checkOut(["checkout", "-f", await git(["rev-parse", `:${submodulePath}`], input.cwd)]);
+      }
+      const deleted = await runGit(["ls-files", "-z", "--deleted", "--debug"], cwd, {
+        env: input.env,
+        timeoutMs: 60_000,
+        maxStdoutBytes: 32 * 1024 * 1024,
+        rejectTruncatedStdout: true,
+      });
+      const unwritten = [...deleted.matchAll(/([^\0]+)\0  ctime: .*\n  mtime: (.*)(?:\n  .*){3}\n?/g)]
+        .filter((entry) => entry[2] === "0:0")
+        .map((entry) => entry[1]!);
+      // `-u` records their mtime; without `-f` a file that appeared meanwhile is left alone.
+      for (let i = 0; i < unwritten.length; i += 500) {
+        await checkOut(["checkout-index", "-u", "--", ...unwritten.slice(i, i + 500)]);
       }
     }
     await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
@@ -4459,9 +4485,19 @@ async function ensureGitSubmodulesReady(input: {
     );
   }
 
-  const missingPaths = entries
-    .filter((entry) => entry.state === "uninitialized")
-    .map((entry) => entry.path);
+  // Paths of a repair that never finished: git can read them as healthy with files missing (BLO-66441).
+  const marker = path.resolve(
+    input.cwd,
+    await runGit(["rev-parse", "--git-path", "paperclip-submodule-repair"], input.cwd, { env, timeoutMs: 60_000 }),
+  );
+  const unfinished = (await fs.readFile(marker, "utf8").catch(() => "")).split("\0").filter(Boolean);
+  const declared = unfinished.length ? await listSubmodulePaths(input.cwd, env) : [];
+  const missingPaths = [
+    ...new Set([
+      ...entries.filter((entry) => entry.state === "uninitialized").map((entry) => entry.path),
+      ...unfinished.filter((candidate) => declared.includes(candidate)),
+    ]),
+  ];
   if (missingPaths.length === 0) return [];
 
   if (inspection.partial && inspection.processGroupAliveAfterTimeout) {
@@ -4489,6 +4525,7 @@ async function ensureGitSubmodulesReady(input: {
   };
 
   try {
+    await fs.writeFile(marker, missingPaths.join("\0"), "utf8");
     // `sync` skips submodules that were never initialised, so register them first.
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -4572,6 +4609,7 @@ async function ensureGitSubmodulesReady(input: {
         previousFailure = failure;
       }
     }
+    await fs.rm(marker, { force: true });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
