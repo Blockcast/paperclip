@@ -138,8 +138,10 @@ export function hasSplitPrivateKey(text: string): boolean {
 // scheme://user:pass@host. Requires a colon-separated credential pair before
 // the @, so `git@github.com` (SSH, no secret) and a bare `https://host/path`
 // are both left alone.
+// Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
+// the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
 const CREDENTIALED_URI_RE =
-  /\b[a-z][a-z0-9+.\-]*:\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/g;
@@ -2467,9 +2469,9 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   const fired = new Set<GitHubEgressScrubClass>();
   let text = input;
 
-  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string) => string) => {
-    text = text.replace(re, (match) => {
-      const replacement = replacer ? replacer(match) : redactionMarker(cls);
+  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string, group: string) => string) => {
+    text = text.replace(re, (match, group) => {
+      const replacement = replacer ? replacer(match, group) : redactionMarker(cls);
       if (replacement === match) return match;
       fired.add(cls);
       return replacement;
@@ -2499,7 +2501,10 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   });
 
 
-  apply(CREDENTIALED_URI_RE, "credentialed-uri");
+  // The run may hold text before the scheme (`1.https://`), which stays.
+  apply(CREDENTIALED_URI_RE, "credentialed-uri", (match, scheme) =>
+    match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri"),
+  );
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 
