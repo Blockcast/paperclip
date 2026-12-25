@@ -7412,43 +7412,62 @@ describe("ensureRuntimeServicesForRun", () => {
     }
   });
 
-  it("releases every service a run leased when the same run acquires twice", async () => {
+  const ephemeralWebAcquire = (workspace: RealizedExecutionWorkspace, runId: string, version = "1") =>
+    ensureRuntimeServicesForRun({
+      runId,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      issue: null,
+      workspace,
+      config: {
+        workspaceRuntime: {
+          services: [
+            {
+              name: "web",
+              command:
+                "node -e \"require('node:http').createServer((req,res)=>res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1')\"",
+              port: { type: "auto" },
+              env: { VERSION: version },
+              readiness: { type: "http", urlTemplate: "http://127.0.0.1:{{port}}", timeoutSec: 10, intervalMs: 100 },
+              expose: { type: "url", urlTemplate: "http://127.0.0.1:{{port}}" },
+              lifecycle: "ephemeral",
+            },
+          ],
+        },
+      },
+      adapterEnv: {},
+    });
+
+  it("hands a repeat acquire its held services and releases every one it leased", async () => {
     const workspace = buildWorkspace(await makeTempDir("paperclip-runtime-reacquire-"));
     const runId = "run-reacquire";
     leasedRunIds.add(runId);
-    const acquire = () =>
-      ensureRuntimeServicesForRun({
-        runId,
-        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
-        issue: null,
-        workspace,
-        config: {
-          workspaceRuntime: {
-            services: [
-              {
-                name: "web",
-                command:
-                  "node -e \"require('node:http').createServer((req,res)=>res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1')\"",
-                port: { type: "auto" },
-                readiness: { type: "http", urlTemplate: "http://127.0.0.1:{{port}}", timeoutSec: 10, intervalMs: 100 },
-                expose: { type: "url", urlTemplate: "http://127.0.0.1:{{port}}" },
-                lifecycle: "ephemeral",
-              },
-            ],
-          },
-        },
-        adapterEnv: {},
-      });
 
-    const [first] = await acquire();
-    const [second] = await acquire();
-    expect(second!.id).not.toBe(first!.id);
+    const [first] = await ephemeralWebAcquire(workspace, runId);
+    const [repeat] = await ephemeralWebAcquire(workspace, runId);
+    expect(repeat).toMatchObject({ id: first!.id, url: first!.url, reused: true });
+    const [changed] = await ephemeralWebAcquire(workspace, runId, "2");
+    expect(changed!.id).not.toBe(first!.id);
 
     await releaseRuntimeServicesForRun(runId);
     leasedRunIds.delete(runId);
 
     await expect(fetch(first!.url!)).rejects.toThrow();
-    await expect(fetch(second!.url!)).rejects.toThrow();
+    await expect(fetch(changed!.url!)).rejects.toThrow();
+  });
+
+  it("still releases a service that becomes ready after the run was released", async () => {
+    const workspace = buildWorkspace(await makeTempDir("paperclip-runtime-release-race-"));
+    const runId = "run-release-race";
+    leasedRunIds.add(runId);
+
+    const acquiring = ephemeralWebAcquire(workspace, runId);
+    // A cancel releases the run while the acquire is still waiting on readiness.
+    await releaseRuntimeServicesForRun(runId);
+    const [service] = await acquiring;
+    await releaseRuntimeServicesForRun(runId);
+    leasedRunIds.delete(runId);
+
+    await expect(fetch(service!.url!)).rejects.toThrow();
   });
 
   it("reuses shared runtime services across runs and starts a new service after release", async () => {

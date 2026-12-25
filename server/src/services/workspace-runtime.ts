@@ -198,6 +198,15 @@ type StoppedRuntimeServiceReuseCandidate = {
 const runtimeServicesById = new Map<string, RuntimeServiceRecord>();
 const runtimeServicesByReuseKey = new Map<string, string>();
 const runtimeServiceLeasesByRun = new Map<string, string[]>();
+
+// Looks the list up on every push: a cancel can release the run while its acquire is still
+// starting services, and the run's next release must find the later ones.
+function leaseRuntimeServiceForRun(runId: string, serviceId: string) {
+  const leases = runtimeServiceLeasesByRun.get(runId);
+  if (leases) leases.push(serviceId);
+  else runtimeServiceLeasesByRun.set(runId, [serviceId]);
+}
+
 const DEFAULT_EXECUTE_PROCESS_OUTPUT_BYTES = 256 * 1024;
 /**
  * How long to keep draining stdio after the spawned command has already exited.
@@ -7928,11 +7937,12 @@ export async function ensureRuntimeServicesForRun(input: {
     defaultDesiredState: readDesiredRuntimeState(input.config.desiredState) ?? "running",
     serviceStates: readConfiguredServiceStates(input.config),
   });
-  // A repeat acquire (k8s reattach) keeps the earlier leases, or a `port: auto` service it
-  // replaces is never released.
-  const acquiredServiceIds = runtimeServiceLeasesByRun.get(input.runId) ?? [];
+  // Held from an earlier acquire (k8s reattach). The live Job has these URLs, so hand them back
+  // rather than start copies. Shared services already come back through their reuse key.
+  const held = (runtimeServiceLeasesByRun.get(input.runId) ?? []).flatMap(
+    (id) => runtimeServicesById.get(id) ?? [],
+  );
   const refs: RuntimeServiceRef[] = [];
-  runtimeServiceLeasesByRun.set(input.runId, acquiredServiceIds);
 
   try {
     for (const service of rawServices) {
@@ -7944,7 +7954,7 @@ export async function ensureRuntimeServicesForRun(input: {
         runId: input.runId,
         agent: input.agent,
       });
-      const reuseKey = resolveRuntimeServiceReuseIdentity({
+      const identity = resolveRuntimeServiceReuseIdentity({
         service,
         workspace: input.workspace,
         agent: input.agent,
@@ -7952,7 +7962,8 @@ export async function ensureRuntimeServicesForRun(input: {
         adapterEnv: input.adapterEnv,
         scopeType,
         scopeId,
-      }).reuseKey;
+      });
+      const { reuseKey } = identity;
 
       if (reuseKey) {
         const existingId = runtimeServicesByReuseKey.get(reuseKey);
@@ -7967,8 +7978,24 @@ export async function ensureRuntimeServicesForRun(input: {
             lastSeenAt: existing.lastUsedAt,
           });
           await persistRuntimeServiceRecord(input.db, existing);
-          acquiredServiceIds.push(existing.id);
+          leaseRuntimeServiceForRun(input.runId, existing.id);
           refs.push(toRuntimeServiceRef(existing, { reused: true }));
+          continue;
+        }
+      } else {
+        const index = held.findIndex(
+          (record) =>
+            record.status === "running" &&
+            record.serviceName === identity.serviceName &&
+            record.command === identity.command &&
+            record.cwd === identity.serviceCwd &&
+            record.envFingerprint === identity.envFingerprint &&
+            record.scopeType === scopeType &&
+            record.scopeId === scopeId,
+        );
+        if (index >= 0) {
+          // Spliced out so two identical entries in one config still get one service each.
+          refs.push(toRuntimeServiceRef(held.splice(index, 1)[0]!, { reused: true }));
           continue;
         }
       }
@@ -7989,7 +8016,7 @@ export async function ensureRuntimeServicesForRun(input: {
       });
       registerRuntimeService(input.db, record);
       await persistRuntimeServiceRecord(input.db, record);
-      acquiredServiceIds.push(record.id);
+      leaseRuntimeServiceForRun(input.runId, record.id);
       refs.push(toRuntimeServiceRef(record));
     }
   } catch (err) {
