@@ -208,7 +208,7 @@ const LONG_SWITCHES: Record<string, string> = {
 };
 
 /** The GraphQL mutations that take a label's name. */
-const LABEL_MUTATION = /\b(create|update)Label\s*\(/;
+const LABEL_MUTATION = /(create|update)Label(\s|\\[nrt])*\(/; // no `\b`: in raw JSON `\n` puts a letter first
 
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;

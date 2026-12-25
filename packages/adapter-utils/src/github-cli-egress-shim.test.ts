@@ -788,6 +788,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["a variable ahead of its query file", [...graphql, "-f", `n=${redactable}`, "-F", "query=@/tmp/q"], makeIo({ "/tmp/q": create })],
       ["an updateLabel literal", [...graphql, "-f", `query=${update}`], makeIo()],
       ["a createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create, variables: { n: redactable } })],
+      // In the raw body a new line reads as a backslash and a letter.
+      ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
 
