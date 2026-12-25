@@ -11,6 +11,8 @@ export type RunLogStoreType = "local_file";
 export interface RunLogHandle {
   store: RunLogStoreType;
   logRef: string;
+  /** Stdout lines an earlier attempt persisted (hash -> count), not to be written twice. */
+  persisted?: Map<string, number>;
 }
 
 export interface RunLogReadOptions {
@@ -160,6 +162,51 @@ function describeRunLogWriteFailure(
   return wrapped;
 }
 
+// BLO-66516: a k8s reattach calls `begin` again for the same run, and the adapter then
+// re-sends the pod log from its first line. So the file is kept, and `append` skips each
+// stdout line already in it once. `[paperclip] ` lines are the new attempt's own status.
+const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
+const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
+
+async function readPersistedLines(absPath: string): Promise<Map<string, number>> {
+  const persisted = new Map<string, number>();
+  let tail = "";
+  // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
+  for await (const piece of createReadStream(absPath, "utf8")) {
+    const records = (tail + piece).split("\n");
+    tail = records.pop()!;
+    for (const record of records) {
+      let event: { stream?: string; chunk?: string };
+      try {
+        event = JSON.parse(record);
+      } catch {
+        continue; // torn by a crash mid-append
+      }
+      if (event.stream !== "stdout" || !event.chunk) continue;
+      for (const line of splitLines(event.chunk)) {
+        const key = lineKey(line);
+        persisted.set(key, (persisted.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  // Without this the next record would join the torn one and be lost with it.
+  if (tail) await fs.appendFile(absPath, "\n", "utf8");
+  return persisted;
+}
+
+function dropPersistedLines(persisted: Map<string, number>, chunk: string): string {
+  return splitLines(chunk)
+    .filter((line) => {
+      if (line.startsWith("[paperclip] ")) return true;
+      const key = lineKey(line);
+      const count = persisted.get(key);
+      if (!count) return true;
+      persisted.set(key, count - 1);
+      return false;
+    })
+    .join("");
+}
+
 function normalizeKeyPrefix(prefix: string | undefined): string {
   if (!prefix) return "";
   return prefix.trim().replace(/^\/+/, "").replace(/\/+$/, "");
@@ -285,31 +332,38 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const relPath = path.join(relDir, `${runId}.ndjson`);
       await ensureDir(relDir);
       const absPath = resolveWithin(basePath, relPath);
+      let persisted: Map<string, number>;
       try {
-        await fs.writeFile(absPath, "", "utf8");
+        await fs.appendFile(absPath, "", "utf8");
+        persisted = await readPersistedLines(absPath);
       } catch (err) {
         // The other half of "open the log": the directory can be present and
         // traversable while the file itself is not creatable.
         throw describeRunLogWriteFailure(err, absPath, basePath, basePathOrigin);
       }
-      return { store: "local_file", logRef: relPath };
+      return { store: "local_file", logRef: relPath, persisted };
     },
 
     async append(handle, event) {
       if (handle.store !== "local_file") return 0;
       const absPath = resolveWithin(basePath, handle.logRef);
+      const chunk =
+        event.stream === "stdout" && handle.persisted?.size
+          ? dropPersistedLines(handle.persisted, event.chunk)
+          : event.chunk;
+      if (!chunk && event.chunk) return 0;
       const line = JSON.stringify({
         ts: event.ts,
         stream: event.stream,
-        chunk: event.chunk,
+        chunk,
         // Monotonic per-run sequence so readers can dedupe and order records
         // even when several identical chunks share the same millisecond ts
         // (common for ACP-style token deltas).
         ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
       });
-      const persisted = `${line}\n`;
-      await fs.appendFile(absPath, persisted, "utf8");
-      return Buffer.byteLength(persisted, "utf8");
+      const record = `${line}\n`;
+      await fs.appendFile(absPath, record, "utf8");
+      return Buffer.byteLength(record, "utf8");
     },
 
     async finalize(handle) {
