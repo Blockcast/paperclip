@@ -5985,7 +5985,9 @@ export async function realizeExecutionWorkspace(input: {
       return await reuseExistingWorktree(registeredBranchWorktree, reusable.branchName, reusable.warnings);
     }
     // Removed between the list and the claim: no longer registered, so create it again below.
-    if (await findRegisteredGitWorktreeByBranch(repoRoot, branchName)) {
+    // A failed list proves nothing, so it keeps the refusal.
+    const entries = await listRegisteredGitWorktrees(repoRoot);
+    if (!entries || findGitWorktreeEntryByBranch(entries, branchName)) {
       const validation = reusable.validation;
       const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
       throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);

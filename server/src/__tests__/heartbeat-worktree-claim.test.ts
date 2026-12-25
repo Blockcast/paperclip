@@ -526,6 +526,16 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     expect((await fs.stat(workspace.cwd)).isDirectory()).toBe(true);
   }, 120_000);
 
+  it("refuses the branch's worktree when it cannot be listed again after its claim", async () => {
+    const { git, elsewhere, realize } = await seedBranchWorktreeRepo();
+    await git("worktree", "add", "-b", "claimed", elsewhere);
+    const listed = await fs.realpath(elsewhere);
+
+    await expect(realize(async (worktreePath) => {
+      if (worktreePath === listed) await writeFile(path.join(elsewhere, "..", "repo", ".git", "config"), "[", "utf8");
+    })).rejects.toThrow("is not reusable");
+  }, 120_000);
+
   it("requires a worktree found after a failed add to still exist once claimed", async () => {
     const { git, elsewhere, realize } = await seedBranchWorktreeRepo();
     const claims: Array<[string, boolean | undefined]> = [];
