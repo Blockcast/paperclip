@@ -573,6 +573,18 @@ async function assertConnectionOwner(ctx: PluginContext, context: PluginPerformA
   return companyId;
 }
 
+/**
+ * The shared token acts on the owner's Linear workspace, so only the owner may
+ * use it. Pass a host-authorized company id, never one from caller params.
+ */
+async function assertConnectionCompany(ctx: PluginContext, companyId: string | null | undefined): Promise<string> {
+  const owner = await getCompanyId(ctx);
+  if (!owner || companyId !== owner) {
+    throw new Error("Only the company that owns the Linear connection can use it.");
+  }
+  return owner;
+}
+
 function getEventCompanyId(event: PluginEvent, payload?: Record<string, unknown>): string | null {
   const value = payload?.companyId ?? event.companyId;
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -1154,7 +1166,10 @@ const plugin = definePlugin({
     }));
 
     /** Get connection status (called from settings UI) */
-    ctx.actions.register(ACTION_KEYS.oauthStatus, async () => {
+    ctx.actions.register(ACTION_KEYS.oauthStatus, async (_params, context) => {
+      // With no owner yet this still answers, so a first connection can be set up.
+      if (await getCompanyId(ctx)) await assertConnectionCompany(ctx, context.companyId);
+
       const connectedRaw = await ctx.state.get({
         scopeKind: "instance",
         stateKey: STATE_KEYS.connected,
@@ -1201,7 +1216,8 @@ const plugin = definePlugin({
     });
 
     /** List available Linear teams */
-    ctx.actions.register(ACTION_KEYS.listTeams, async () => {
+    ctx.actions.register(ACTION_KEYS.listTeams, async (_params, context) => {
+      await assertConnectionCompany(ctx, context.companyId);
       const token = await resolveToken(ctx);
       const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
       return { teams };
@@ -1312,19 +1328,14 @@ const plugin = definePlugin({
     });
 
     /** Trigger a full re-sync of all linked issues */
-    ctx.actions.register(ACTION_KEYS.triggerSync, async (params: any, context: { companyId?: string | null } | undefined) => {
-      const requestedCompanyId =
-        (context?.companyId as string | null | undefined) ??
-        (typeof params?.companyId === "string" ? params.companyId : null);
-      return await runFullSync(ctx, requestedCompanyId);
+    ctx.actions.register(ACTION_KEYS.triggerSync, async (_params, context) => {
+      return await runFullSync(ctx, await assertConnectionCompany(ctx, context.companyId));
     });
 
     /** Bounded Paperclip -> Linear repair pass for linked issues. */
-    ctx.actions.register(ACTION_KEYS.reconcileLinearMirrors, async (params: any, context: { companyId?: string | null } | undefined) => {
-      const requestedCompanyId =
-        (context?.companyId as string | null | undefined) ??
-        (typeof params?.companyId === "string" ? params.companyId : null);
-      return await runLinearMirrorReconcile(ctx, requestedCompanyId, {
+    ctx.actions.register(ACTION_KEYS.reconcileLinearMirrors, async (params: any, context) => {
+      const companyId = await assertConnectionCompany(ctx, context.companyId);
+      return await runLinearMirrorReconcile(ctx, companyId, {
         maxPerRun: typeof params?.maxPerRun === "number" ? params.maxPerRun : undefined,
         resetCursor: params?.resetCursor === true,
         syncStatuses: params?.syncStatuses === false ? false : undefined,
@@ -1337,12 +1348,8 @@ const plugin = definePlugin({
     // matching on name (case-insensitive) within the same project. Idempotent —
     // skips milestones that already have a MilestoneLink. Creates Linear
     // milestones for Paperclip milestones with no match.
-    ctx.actions.register(ACTION_KEYS.reconcileMilestones, async (params: any, context: { companyId?: string | null } | undefined) => {
-      const companyId =
-        (context?.companyId as string | null | undefined) ??
-        (typeof params?.companyId === "string" ? params.companyId : null) ??
-        (await getCompanyId(ctx));
-      if (!companyId) return { reconciled: 0, created: 0, imported: 0, error: "company not connected" };
+    ctx.actions.register(ACTION_KEYS.reconcileMilestones, async (_params, context) => {
+      const companyId = await assertConnectionCompany(ctx, context.companyId);
 
       const token = await resolveToken(ctx);
       let reconciled = 0;
@@ -1595,8 +1602,8 @@ const plugin = definePlugin({
     // issues/projects that predate paperclipBaseUrl. Idempotent (Linear dedupes
     // by URL/external link), bounded per run, and resumable via offset cursors
     // in instance state.
-    ctx.actions.register(ACTION_KEYS.backfillBackLinks, async (params: any) => {
-      const { companyId } = params as { companyId: string };
+    ctx.actions.register(ACTION_KEYS.backfillBackLinks, async (params: any, context) => {
+      const companyId = await assertConnectionCompany(ctx, context.companyId);
 
       if (!(await resolvePaperclipBaseUrl(ctx))) {
         return {
@@ -1692,7 +1699,8 @@ const plugin = definePlugin({
     });
 
     /** Link a Paperclip issue to a Linear issue (UI counterpart of the link tool). */
-    ctx.actions.register(ACTION_KEYS.linkIssue, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.linkIssue, async (params: any, context) => {
+      const owner = await assertConnectionCompany(ctx, context.companyId);
       const { paperclipIssueId, linearRef, replaceExisting } = params as {
         paperclipIssueId: string;
         linearRef: string;
@@ -1721,8 +1729,7 @@ const plugin = definePlugin({
       );
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
-      const companyId = existing?.paperclipCompanyId ?? (await getCompanyId(ctx));
-      if (!companyId) return { ok: false, error: "Company id is not configured for this plugin" };
+      const companyId = existing?.paperclipCompanyId ?? owner;
 
       if (existing) {
         await sync.removeLink(ctx, paperclipIssueId);
@@ -1771,7 +1778,8 @@ const plugin = definePlugin({
     });
 
     /** Remove the Linear link from a Paperclip issue (UI counterpart of the unlink tool). */
-    ctx.actions.register(ACTION_KEYS.unlinkIssue, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.unlinkIssue, async (params: any, context) => {
+      await assertConnectionCompany(ctx, context.companyId);
       const { paperclipIssueId } = params as { paperclipIssueId: string };
       if (!paperclipIssueId) return { ok: false, error: "paperclipIssueId is required" };
       const removed = await sync.removeLink(ctx, paperclipIssueId);
@@ -1783,17 +1791,13 @@ const plugin = definePlugin({
      * issues that the bulk-import filter skips. Creates a Paperclip issue and
      * link, or returns the existing one if already imported.
      */
-    ctx.actions.register(ACTION_KEYS.importIssue, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.importIssue, async (params: any, context) => {
+      const companyId = await assertConnectionCompany(ctx, context.companyId);
       const { linearRef } = params as { linearRef: string };
       if (!linearRef) return { ok: false, error: "linearRef is required" };
 
       const ref = linear.parseLinearIssueRef(linearRef);
       if (!ref) return { ok: false, error: "Could not parse Linear issue reference" };
-
-      const companyId = await getCompanyId(ctx);
-      if (!companyId) {
-        return { ok: false, error: "Company id is not configured for this plugin" };
-      }
 
       const token = await resolveToken(ctx);
       const linearIssue = await linear.getIssueByIdentifier(
@@ -1982,7 +1986,8 @@ const plugin = definePlugin({
     ctx.tools.register(
       TOOL_NAMES.search,
       { displayName: "Search Linear Issues", description: "Search Linear issues by query", parametersSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
-      async (params: any) => {
+      async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { query } = params as { query: string };
         const token = await resolveToken(ctx);
         const teamId = await getTeamId(ctx).catch(() => "");
@@ -2006,6 +2011,7 @@ const plugin = definePlugin({
       TOOL_NAMES.create,
       { displayName: "Create Linear Issue", description: "Create a new issue in Linear", parametersSchema: { type: "object", properties: { title: { type: "string" }, description: { type: "string" }, teamId: { type: "string" } }, required: ["title"] } },
       async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { title, description, teamId: paramTeamId } = params as { title: string; description?: string; teamId?: string };
         const token = await resolveToken(ctx);
         const teamId = paramTeamId || await getTeamId(ctx).catch(() => "");
@@ -2044,7 +2050,8 @@ const plugin = definePlugin({
           },
         },
       },
-      async (params: any) => {
+      async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const {
           query,
           teamId,
@@ -2091,7 +2098,8 @@ const plugin = definePlugin({
           },
         },
       },
-      async (params: any) => {
+      async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { query, limit } = params as { query?: string; limit?: number };
         const token = await resolveToken(ctx);
         const labels = await linear.listProjectLabels(ctx.http.fetch.bind(ctx.http), token, {
@@ -2130,6 +2138,7 @@ const plugin = definePlugin({
         },
       },
       async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { linearRef } = params as { linearRef?: string };
         const ref = linear.parseLinearIssueRef(linearRef ?? "");
         if (!ref) {
@@ -2388,13 +2397,7 @@ const plugin = definePlugin({
           };
         }
 
-        const companyId = runCtx?.companyId || await getCompanyId(ctx);
-        if (!companyId) {
-          return {
-            content: "Error: company id is not configured",
-            data: { ok: false, error: "Company id is not configured for this plugin." },
-          };
-        }
+        const companyId = await assertConnectionCompany(ctx, runCtx?.companyId);
 
         const config = await ctx.config.get();
         const effectiveSyncDirection = (
@@ -2627,19 +2630,12 @@ const plugin = definePlugin({
       TOOL_NAMES.link,
       { displayName: "Link Linear Issue", description: "Link a Linear issue to a Paperclip issue", parametersSchema: { type: "object", properties: { linearRef: { type: "string", description: "Linear issue identifier (e.g. LUC-123) or URL" }, paperclipIssueId: { type: "string", description: "Paperclip issue ID to link to" } }, required: ["linearRef", "paperclipIssueId"] } },
       async (params, runCtx) => {
+        const companyId = await assertConnectionCompany(ctx, runCtx?.companyId);
         const { linearRef, paperclipIssueId } = params as { linearRef: string; paperclipIssueId: string };
         const ref = linear.parseLinearIssueRef(linearRef);
         if (!ref) return { content: "Error: invalid ref", data: { error: "Could not parse Linear issue reference" } };
 
         const issueId = paperclipIssueId;
-        const companyId = runCtx?.companyId || await getCompanyId(ctx);
-        if (!companyId) {
-          return {
-            content: "Error: company id is not configured",
-            data: { error: "Company id is not configured for this plugin." },
-          };
-        }
-
         const existing = await sync.getLink(ctx, issueId);
         if (existing) return { content: "Error: already linked", data: { error: `Already linked to ${existing.linearIdentifier}` } };
 
@@ -2682,7 +2678,8 @@ const plugin = definePlugin({
     ctx.tools.register(
       TOOL_NAMES.unlink,
       { displayName: "Unlink Linear Issue", description: "Remove the Linear sync link", parametersSchema: { type: "object", properties: { paperclipIssueId: { type: "string", description: "Paperclip issue ID to unlink" } }, required: ["paperclipIssueId"] } },
-      async (params: any) => {
+      async (params: any, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { paperclipIssueId } = params as { paperclipIssueId: string };
         const removed = await sync.removeLink(ctx, paperclipIssueId);
         return { content: removed ? "Unlinked" : "No link found", data: { unlinked: removed } };
@@ -2692,7 +2689,8 @@ const plugin = definePlugin({
     ctx.tools.register(
       TOOL_NAMES.markDuplicate,
       { displayName: "Mark Linear Duplicate", description: "Mark one Linear issue as a native duplicate of another", parametersSchema: { type: "object", properties: { dupeRef: { type: "string", description: "Linear identifier/URL of the duplicate issue" }, keeperRef: { type: "string", description: "Linear identifier/URL of the keeper issue" } }, required: ["dupeRef", "keeperRef"] } },
-      async (params) => {
+      async (params, runCtx) => {
+        await assertConnectionCompany(ctx, runCtx?.companyId);
         const { dupeRef, keeperRef } = params as { dupeRef: string; keeperRef: string };
         const dupe = linear.parseLinearIssueRef(dupeRef);
         const keeper = linear.parseLinearIssueRef(keeperRef);
@@ -2749,13 +2747,8 @@ const plugin = definePlugin({
           includeLinearValidation?: boolean;
           limit?: number;
         };
-        const companyId = requestedCompanyId?.trim() || runCtx?.companyId || await getCompanyId(ctx);
-        if (!companyId) {
-          return {
-            content: "Error: company id is not configured",
-            data: { ok: false, error: "Company id is not configured for this plugin." },
-          };
-        }
+        const owner = await assertConnectionCompany(ctx, runCtx?.companyId);
+        const companyId = await assertConnectionCompany(ctx, requestedCompanyId?.trim() || owner);
 
         const report = await auditLinearBindings(ctx, {
           companyId,
@@ -3261,7 +3254,8 @@ const plugin = definePlugin({
 
     ctx.data.register(DATA_KEYS.issueLink, async (params: any) => {
       const issueId = params.issueId as string | undefined;
-      if (!issueId) return { linked: false };
+      const owner = await getCompanyId(ctx);
+      if (!issueId || !owner || params.companyId !== owner) return { linked: false };
       const link = await sync.getLink(ctx, issueId);
       if (!link) return { linked: false };
 
@@ -3287,12 +3281,12 @@ const plugin = definePlugin({
       }
     });
 
-    ctx.data.register(DATA_KEYS.connectionStatus, async () => {
+    ctx.data.register(DATA_KEYS.connectionStatus, async (params) => {
       const connectedRaw = await ctx.state.get({
         scopeKind: "instance",
         stateKey: STATE_KEYS.connected,
       });
-      if (!connectedRaw) return { connected: false };
+      if (!connectedRaw || params.companyId !== await getCompanyId(ctx)) return { connected: false };
       return { connected: true, ...(connectedRaw as Record<string, unknown>) };
     });
 
