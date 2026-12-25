@@ -5181,7 +5181,10 @@ describe("paperclip-plugin-linear", () => {
       expect(calls[1]![2]).toMatchObject({ url: "https://paperclip.test/BLO/issues/BLO-2" });
     });
 
-    it("backfills Linear project external links from stored Paperclip project bindings", async () => {
+    it.each([
+      { syncDirection: "bidirectional", refused: false, written: 1, skipped: 0 },
+      { syncDirection: "linear-to-paperclip", refused: true, written: 0, skipped: 1 },
+    ])("backfills Linear project external links from stored Paperclip project bindings ($syncDirection)", async ({ syncDirection, refused, written, skipped }) => {
       harness = createTestHarness({
         manifest,
         config: {
@@ -5225,7 +5228,7 @@ describe("paperclip-plugin-linear", () => {
           paperclipCompanyId: "comp-1",
           linearProjectId: "lin-proj-1",
           linearProjectName: "Cloud Service",
-          syncDirection: "bidirectional",
+          syncDirection,
           lastSyncAt: new Date().toISOString(),
           lastLinearState: "started",
         },
@@ -5234,11 +5237,13 @@ describe("paperclip-plugin-linear", () => {
       const { attachmentLinkURL, ensureProjectLink } = await import("../src/linear.js");
       (attachmentLinkURL as ReturnType<typeof vi.fn>).mockClear();
       (ensureProjectLink as ReturnType<typeof vi.fn>).mockClear();
+      if (refused) vi.mocked(ensureProjectLink).mockRejectedValueOnce(new Error("no link API"));
 
       const result = await harness.performAction<{
         backfilled: number;
         issueBackfilled: number;
         projectBackfilled: number;
+        projectSkipped: number;
         projectsDone: boolean;
       }>(
         ACTION_KEYS.backfillBackLinks,
@@ -5246,8 +5251,9 @@ describe("paperclip-plugin-linear", () => {
       );
 
       expect(result.issueBackfilled).toBe(0);
-      expect(result.projectBackfilled).toBe(1);
-      expect(result.backfilled).toBe(1);
+      expect(result.projectBackfilled).toBe(written);
+      expect(result.projectSkipped).toBe(skipped);
+      expect(result.backfilled).toBe(written);
       expect(result.projectsDone).toBe(true);
       expect(attachmentLinkURL).not.toHaveBeenCalled();
       expect(ensureProjectLink).toHaveBeenCalledTimes(1);
