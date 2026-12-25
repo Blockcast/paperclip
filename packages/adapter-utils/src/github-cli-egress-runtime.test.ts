@@ -1741,3 +1741,28 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.stdout).toBe(received);
   });
 });
+
+describe("BLO-66022: a credential-shaped file name is never printed", () => {
+  const secret = `token: ${syntheticCredential}\n`;
+
+  it.each([
+    ["a content refusal", secret, (file: string) => ["api", "repos/o/r/contents/a", "-F", `content=@${file}`]],
+    ["a rewrite notice", secret, (file: string) => ["pr", "comment", "1", "--body-file", file]],
+    ["an unreadable --input", '{"body":"a\\nb",}', (file: string) => ["api", "repos/o/r/issues", "--input", file]],
+    ["a gist refusal", null, (file: string) => ["gist", "create", `${file}*`]],
+    ["a missing file", null, (file: string) => ["pr", "comment", "1", "--body-file", file]],
+  ])("in %s", (_name, contents, args) => {
+    const { directory, target } = makeFixture();
+    const file = path.join(directory, `${syntheticCredential}.md`);
+    if (contents !== null) writeFileSync(file, contents);
+
+    const result = spawnSync(process.execPath, ["--import", "tsx", runtimeEntryPoint, target, ...args(file)], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+    });
+
+    expect(result.stderr).toContain("paperclip-github-egress: ");
+    expect(result.stderr).toContain(redactionMarker("vendor-key"));
+    expect(result.stderr).not.toContain(syntheticCredential);
+  });
+});
