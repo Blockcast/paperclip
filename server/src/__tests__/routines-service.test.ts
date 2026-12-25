@@ -629,6 +629,53 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     await expect(svc.evaluateActivityGate(projectRoutine, now)).resolves.toMatchObject({ fire: true });
   });
 
+  it.each([
+    { name: "a run on a project issue", via: "run", inProject: true },
+    { name: "a run on an outside issue", via: "run", inProject: false },
+    { name: "a run naming an issue identifier", via: "identifier", inProject: false },
+    { name: "a run of a project routine", via: "routine_run", inProject: true },
+    { name: "a run of an outside routine", via: "routine_run", inProject: false },
+  ])("applies project scope to activity from $name", async ({ via, inProject }) => {
+    const { companyId, agentId, projectId, routine, svc } = await seedFixture();
+    const otherProjectId = randomUUID();
+    await db.insert(projects).values({ id: otherProjectId, companyId, name: "Other", status: "in_progress" });
+    const scope = inProject ? projectId : otherProjectId;
+    const windowStart = new Date(Date.now() - 60_000);
+    await insertDispatchedRun({ companyId, routineId: routine.id, triggeredAt: windowStart });
+    const activity = {
+      companyId,
+      actorType: "user",
+      actorId: "user-1",
+      action: "issue.comment_added",
+      entityType: "company",
+      entityId: companyId,
+      runId: null as string | null,
+      createdAt: new Date(windowStart.getTime() + 1_000),
+    };
+    if (via === "routine_run") {
+      const source = await svc.create(companyId, { projectId: scope, title: "source", assigneeAgentId: agentId }, {});
+      const sourceRun = await insertDispatchedRun({ companyId, routineId: source.id, triggeredAt: windowStart });
+      Object.assign(activity, { entityType: "routine_run", entityId: sourceRun.id });
+    } else {
+      const issueId = randomUUID();
+      await db.insert(issues).values({ id: issueId, companyId, projectId: scope, title: "Run work" });
+      const runId = randomUUID();
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId,
+        agentId,
+        status: "succeeded",
+        contextSnapshot: { issueId: via === "identifier" ? "PAP-1" : issueId },
+      });
+      activity.runId = runId;
+    }
+    await db.insert(activityLog).values(activity);
+
+    await expect(
+      svc.evaluateActivityGate({ ...routine, activityGateScope: "project" }, new Date()),
+    ).resolves.toMatchObject({ fire: inProject });
+  });
+
   it("creates a fresh execution issue when the previous routine issue is open but idle", async () => {
     const { companyId, issueSvc, routine, svc } = await seedFixture();
     const previousRunId = randomUUID();
@@ -3904,6 +3951,39 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       } finally {
         warn.mockRestore();
       }
+    });
+
+    // COMMIT can report an error after the writes landed; what follows a commit must still happen.
+    it.each([
+      { status: "issue_created", wakeup: undefined, receiptCount: 0 },
+      {
+        status: "failed",
+        wakeup: async () => {
+          throw new Error("queue unavailable");
+        },
+        receiptCount: 1,
+      },
+    ])("records an automated $status fire whose COMMIT reported an error", async ({ status, wakeup, receiptCount }) => {
+      const { routine, svc, alertIssueId } = await seedWithAlertSurface({ wakeup });
+      const { trigger } = await svc.createTrigger(routine.id, { kind: "webhook", signingMode: "none" }, {});
+      const transaction = db.transaction.bind(db);
+      // The first transaction of a fire is the dispatch one.
+      const spy = vi.spyOn(db, "transaction").mockImplementationOnce(async (work) => {
+        await transaction(work);
+        throw new Error("commit reply lost");
+      });
+      try {
+        await expect(svc.firePublicTrigger(trigger.publicId!, { payload: {} })).rejects.toThrow("commit reply lost");
+      } finally {
+        spy.mockRestore();
+      }
+
+      const [run] = await db.select().from(routineRuns).where(eq(routineRuns.routineId, routine.id));
+      expect(run?.status).toBe(status);
+      const logged = await db.select({ details: activityLog.details }).from(activityLog)
+        .where(and(eq(activityLog.action, "routine.run_triggered"), eq(activityLog.entityId, run!.id)));
+      expect(logged.map((row) => row.details?.status)).toEqual([status]);
+      expect(await schedulerReceipts(alertIssueId)).toHaveLength(receiptCount);
     });
 
     it("leaves the dispatch failure itself intact", async () => {
