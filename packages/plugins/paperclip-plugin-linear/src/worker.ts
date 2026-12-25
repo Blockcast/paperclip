@@ -989,6 +989,8 @@ const plugin = definePlugin({
         );
 
         const token = tokenResponse.access_token;
+        // Fetched before any write: a failure must not leave this company owning a half-made connection.
+        const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
 
         // Claim before storing the token, so events never pair it with another company.
         await ctx.state.set(
@@ -1007,7 +1009,6 @@ const plugin = definePlugin({
         );
 
         // A configured teamId wins over Linear's unordered team list; a miss binds nothing.
-        const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
         const configuredTeamId = (config.teamId as string | undefined)?.trim();
         // Without one, keep the stored team: moving teams deletes its webhook.
         const storedTeamId = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
@@ -1062,11 +1063,16 @@ const plugin = definePlugin({
         // Get highest issue number for the team
         let highestNumber = 0;
         if (team) {
-          highestNumber = await linear.getHighestIssueNumber(
-            ctx.http.fetch.bind(ctx.http),
-            token,
-            team.id,
-          );
+          // Only displayed, so a failure must not fail a stored connection.
+          try {
+            highestNumber = await linear.getHighestIssueNumber(
+              ctx.http.fetch.bind(ctx.http),
+              token,
+              team.id,
+            );
+          } catch (err) {
+            ctx.logger.warn(`Failed to read the highest Linear issue number: ${err}`);
+          }
         }
 
         try {
@@ -1101,24 +1107,35 @@ const plugin = definePlugin({
 
     // shortcut: serialized per worker process only; needs a compare-and-set in
     // plugin state if the worker ever runs on more than one replica.
+    const connectionBusy = "Another Linear connection change is in progress. Please try again.";
     let connecting = false;
-    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any, context) => {
-      if (connecting) return { error: "Another Linear connection is finishing. Please try again." };
+    const withConnectionLock = async <T>(change: () => Promise<T>): Promise<T> => {
+      if (connecting) throw new Error(connectionBusy);
       connecting = true;
       try {
-        return await redeemOauthCallback(params, context);
+        return await change();
       } finally {
         connecting = false;
       }
+    };
+    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any, context) => {
+      // Returned, not thrown, so the settings page shows it as the callback result.
+      if (connecting) return { error: connectionBusy };
+      return withConnectionLock(() => redeemOauthCallback(params, context));
     });
 
     /** Disconnect Linear: revoke token, delete secret, and clear state */
-    ctx.actions.register(ACTION_KEYS.oauthDisconnect, async (_params, context) => {
-      await assertConnectionOwner(ctx, context);
+    ctx.actions.register(ACTION_KEYS.oauthDisconnect, (_params, context) => withConnectionLock(async () => {
+      // The host lets only an instance admin omit the company: the way out when the owner cannot act.
+      const adminRelease = context.actor.type === "user" && !context.companyId;
+      if (!adminRelease) await assertConnectionOwner(ctx, context);
       clearTokenRefCache();
       try {
-        const token = await resolveToken(ctx);
-        await linear.revokeToken(ctx.http.fetch.bind(ctx.http), token);
+        // config.get needs a company scope, which an admin release has none of.
+        const token = adminRelease
+          ? await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken })
+          : await resolveToken(ctx);
+        if (token) await linear.revokeToken(ctx.http.fetch.bind(ctx.http), String(token));
       } catch {
         // Best effort — token may already be invalid
       }
@@ -1134,7 +1151,7 @@ const plugin = definePlugin({
 
       ctx.logger.info("Linear disconnected");
       return { disconnected: true };
-    });
+    }));
 
     /** Get connection status (called from settings UI) */
     ctx.actions.register(ACTION_KEYS.oauthStatus, async () => {
@@ -1282,15 +1299,17 @@ const plugin = definePlugin({
 
     /** Trigger import (called from settings UI after OAuth) */
     ctx.actions.register(ACTION_KEYS.triggerImport, async (_params, context) => {
-      const companyId = await assertConnectionOwner(ctx, context);
-      // A company with no usable token must not claim ownership.
-      await resolveToken(ctx);
+      await withConnectionLock(async () => {
+        const companyId = await assertConnectionOwner(ctx, context);
+        // A company with no usable token must not claim ownership.
+        await resolveToken(ctx);
 
-      // Store company ID for the import job
-      await ctx.state.set(
-        { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
-        companyId,
-      );
+        // Store company ID for the import job
+        await ctx.state.set(
+          { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
+          companyId,
+        );
+      });
 
       // Run import inline (not as a job — UI wants progress feedback)
       return await runImport(ctx);
