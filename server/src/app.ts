@@ -707,6 +707,7 @@ export async function createApp(
     linearAuthRoutes(db, {
       clientId: appConfig.linearOAuthClientId,
       triggerPluginJob: triggerLinearPluginJob,
+      pluginWorkerManager: workerManager,
     }),
   );
   if (opts.betterAuthHandler) {
