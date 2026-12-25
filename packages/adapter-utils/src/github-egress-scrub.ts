@@ -2398,29 +2398,35 @@ function isJwtHeader(segment: string): boolean {
 }
 
 /** Where in `segment` a JWT header starts, or -1. Text joined on by `_` or `-`
- *  lands in the same segment, so the header need not start it. */
-function jwtHeaderStart(segment: string): number {
+ *  lands in the same segment, so the header need not start it. `budget` caps the
+ *  characters decoded at later offsets; once spent, the whole segment counts. */
+function jwtHeaderStart(segment: string, budget: { left: number }): number {
   if (segment.length < 8) return -1;
-  if (isJwtHeader(segment)) return 0;
+  const lead = /^[-_]*/.exec(segment)![0].length;
+  if (isJwtHeader(segment.slice(lead))) return lead;
   // `{` plus a quote or JSON whitespace always encodes as `ey` or `ew`.
-  // shortcut: a joined-on header over 8192 characters passes; the bound keeps a run of `ey` from stalling the check.
-  for (let at = Math.max(1, segment.length - 8192); at <= segment.length - 8; at++) {
+  for (let at = lead + 1; at <= segment.length - 8; at++) {
     if (segment[at] !== "e" || (segment[at + 1] !== "y" && segment[at + 1] !== "w")) continue;
+    budget.left -= segment.length - at;
+    if (budget.left < 0) return 0;
     if (isJwtHeader(segment.slice(at))) return at;
   }
   return -1;
 }
 
-/** Replaces each JWT in a dotted run, keeping what is around it. */
+/** Replaces each JWT in a dotted run, keeping what is around it. A payload that
+ *  carries `alg` reads as a header too, so the segment after the token also goes. */
 function redactJwtRun(run: string): string {
   const parts = run.split(".");
   let out = "";
   let done = 0; // characters of `run` already copied or redacted
   let offset = 0; // where parts[i] starts
+  // Proportional to the run, so a crafted run of `ey` cannot stall the check.
+  const budget = { left: 16 * run.length };
   for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
     const [header, payload, signature] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
     if (payload.length < 8 || signature.length < 8) continue;
-    const headerStart = jwtHeaderStart(header);
+    const headerStart = jwtHeaderStart(header, budget);
     if (headerStart < 0) continue;
     const start = offset + headerStart;
     // A token starting inside the previous one's signature shares its marker.
