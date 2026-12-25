@@ -86,9 +86,50 @@ describe("registerWebhook", () => {
       { data: { webhookUpdate: { webhook: { id: "all-public", enabled: true } } } },
     ]);
 
-    await expect(registerWebhook(fetch, "tok", { url, teamId: "gone" })).resolves.toMatchObject({ id: "all-public" });
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "gone", logger })).resolves.toMatchObject({ id: "all-public" });
 
     expect(fetch).toHaveBeenCalledTimes(3);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("gone was not found; no stale webhooks"));
+  });
+
+  it("moves the all-public hook with a private team's hook off an old base URL, and no other instance's", async () => {
+    const oldUrl = url.replace("pc.example", "old.example");
+    const allPublic = (id: string, hookUrl: string) => ({ ...hook(id, hookUrl, "x"), allPublicTeams: true, team: null });
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        allPublic("other-instance", url.replace("pc.example", "staging.example")),
+        allPublic("old-public", oldUrl),
+        hook("plugin-hook", oldUrl, "team-hidden"),
+      ] } } },
+      team("private"),
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+      { data: { webhookUpdate: { webhook: { id: "old-public", enabled: true } } } },
+    ]);
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-hidden" });
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(bodies(fetch)[3].variables).toMatchObject({ id: "old-public", input: { url } });
+  });
+
+  it("rejects when the kept all-public hook cannot be updated, after removing stale copies", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        { ...hook("all-public", url, "x"), allPublicTeams: true, team: null },
+        hook("plugin-hook", url, "team-hidden"),
+        hook("stale", url, "team-old"),
+      ] } } },
+      team("private"),
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+      { errors: [{ message: "boom" }] },
+      { data: { webhookDelete: { success: true } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden" })).rejects.toThrow(/all-public at .*boom/);
+
+    expect(bodies(fetch)[4].variables).toEqual({ id: "stale" });
   });
 
   it("changes no hook when the team lookup fails for another reason", async () => {

@@ -221,19 +221,31 @@ export async function registerWebhook(
     webhook = created.webhookCreate.webhook;
   }
 
+  if (!team) params.logger?.warn(`Linear team ${params.teamId} was not found; no stale webhooks were removed`);
+
+  const ours = existing.webhooks.nodes.filter((w) => w.label === label && w.id !== webhook.id);
+  // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
+  const publicAt = (url: string) => (allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams && w.url === url));
+  const refresh = publicAt(params.url);
+  // It moves with the team hook off an old base URL; matching that URL leaves other instances' hooks alone.
+  // shortcut: a failed move is not retried, so the thrown error names the hook to fix in Linear.
+  if (!refresh.length && match) refresh.push(...publicAt(match.url).slice(0, 1));
+  const failed: string[] = [];
+  for (const w of refresh) {
+    await update(w.id).catch((err) => failed.push(`${w.id} at ${w.url}: ${err}`));
+  }
+
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
-  for (const w of team ? existing.webhooks.nodes : []) {
-    if (w.url !== params.url || w.label !== label || w.id === webhook.id) continue;
-    // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
-    if (w.allPublicTeams && !allPublicCovers) {
-      await update(w.id).catch((err) => params.logger?.warn(`Failed to update Linear webhook ${w.id}: ${err}`));
-      continue;
-    }
+  for (const w of team ? ours : []) {
+    if (w.url !== params.url || refresh.includes(w)) continue;
     await deleteWebhook(fetch, token, w.id).then(
       () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
     );
+  }
+  if (failed.length) {
+    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${failed.join("; ")}`);
   }
   return webhook;
 }
