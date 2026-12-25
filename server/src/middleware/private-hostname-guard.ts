@@ -20,7 +20,7 @@ function extractHostname(req: Request): string | null {
 }
 
 // Host headers are matched as URL.hostname, which brackets and compresses IPv6.
-function canonicalHostname(value: string): string {
+export function canonicalHostname(value: string): string {
   const bare = value.replace(/^\[(.*)\]$/, "$1");
   return isIPv6(bare) && !bare.includes("%") ? new URL(`http://[${bare}]`).hostname : value;
 }

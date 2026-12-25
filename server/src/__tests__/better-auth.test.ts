@@ -222,6 +222,18 @@ describe("Better Auth cookie scoping", () => {
     ]));
   });
 
+  it("brackets and compresses IPv6 hostnames, as a browser sends the origin", () => {
+    const trustedOrigins = deriveAuthTrustedOrigins({
+      deploymentMode: "authenticated",
+      authBaseUrlMode: "auto",
+      authPublicBaseUrl: undefined,
+      allowedHostnames: ["FD7A:0:0::1", "[fd7a::2]"],
+      port: 3101,
+    } as Parameters<typeof deriveAuthTrustedOrigins>[0]);
+
+    expect(trustedOrigins).toEqual(expect.arrayContaining(["http://[fd7a::1]:3101", "https://[fd7a::2]"]));
+  });
+
   it("prefers an explicit resolved listen port over the configured port", () => {
     const trustedOrigins = deriveAuthTrustedOrigins({
       deploymentMode: "authenticated",

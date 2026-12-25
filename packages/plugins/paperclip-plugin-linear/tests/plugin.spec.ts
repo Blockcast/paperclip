@@ -381,6 +381,16 @@ describe("paperclip-plugin-linear", () => {
       expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBeUndefined();
     });
 
+    it("tells the operator when connect cannot register the webhook", async () => {
+      const { registerWebhook } = await import("../src/linear.js");
+      vi.mocked(registerWebhook).mockRejectedValueOnce(new Error("admin scope required"));
+
+      const result = await connectWithTeamId("team-2");
+
+      expect(result.connected).toBe(true);
+      expect(result.warning).toContain("registering its webhook failed: admin scope required");
+    });
+
     it("registers the Linear webhook with the configured signing secret", async () => {
       const { registerWebhook } = await import("../src/linear.js");
       harness.setConfig({

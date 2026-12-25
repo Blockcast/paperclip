@@ -148,6 +148,19 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await target()).toEqual({ linearToken: "token-other", teamId: "team-other", webhookSecret: undefined });
   });
 
+  it("leaves delivery to the plugin when its webhook reaches this instance", async () => {
+    await db.update(pluginConfig)
+      .set({ configJson: { teamId: "team", paperclipBaseUrl: "https://pc.example/" } })
+      .where(eq(pluginConfig.companyId, signingCompany));
+    await db.update(pluginConfig).set({ configJson: {} }).where(eq(pluginConfig.companyId, otherCompany));
+    const target = (publicUrl?: string) =>
+      findLinearTunnelTarget(db, [signingCompany], async () => "token", publicUrl);
+    expect(await target("https://pc.example/app")).toBeNull();
+    // Another instance's address, or none configured here: the tunnel is still needed.
+    expect(await target("https://other.example")).toMatchObject({ teamId: "team" });
+    expect(await target()).toMatchObject({ teamId: "team" });
+  });
+
   it("moves on to the next company when one company's token fails to resolve", async () => {
     for (const [companyId, secret] of [[signingCompany, SECRET], [otherCompany, undefined]] as const) {
       await db.update(pluginConfig)
@@ -173,7 +186,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   });
 
   const existingWebhook = () =>
-    Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } }] } } });
+    Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "https://old.trycloudflare.com/api/auth/linear/webhook", allPublicTeams: false, team: { id: "team" } }] } } });
 
   it.each([
     ["the list is refused", () => [new Response("", { status: 500 })]],
@@ -210,7 +223,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
 
   it("reuses only a webhook that covers the team, reading every page", async () => {
     const hook = (id: string, teamId: string) =>
-      ({ id, label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: teamId } });
+      ({ id, label: "Paperclip Sync (auto)", url: "https://old.trycloudflare.com/api/auth/linear/webhook", allPublicTeams: false, team: { id: teamId } });
     const page = (nodes: unknown[], endCursor: string | null) =>
       Response.json({ data: { webhooks: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes } } });
     const fetchMock = vi.fn()

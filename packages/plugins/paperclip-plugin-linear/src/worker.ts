@@ -1053,18 +1053,27 @@ const plugin = definePlugin({
           );
         }
 
+        let webhookWarning: string | undefined;
         try {
           const webhookResult = await refreshLinearWebhookRegistration(ctx, config);
           if (webhookResult.registered) {
             ctx.logger.info(`Linear webhook registered: ${webhookResult.webhookId}`);
           } else {
             ctx.logger.warn(`Linear webhook registration skipped: ${webhookResult.reason}`);
+            webhookWarning = `Linear is connected, but its webhook was not registered: ${webhookResult.reason}`;
           }
         } catch (err) {
           ctx.logger.warn(`Linear webhook registration failed: ${err}`);
+          webhookWarning = `Linear is connected, but registering its webhook failed: ${err instanceof Error ? err.message : String(err)}`;
         }
 
         ctx.logger.info(`Linear OAuth connected: team=${team?.key}, highestNumber=${highestNumber}`);
+
+        const teamWarning = team
+          ? undefined
+          : configuredTeamId
+            ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID. If issue identifiers come from Linear, new issues cannot be created until a team is picked, or the setting is fixed and Linear is reconnected.`
+            : "No Linear team was bound, because no previously picked team is in the list Linear returned and it did not return exactly one. Pick a team.";
 
         return {
           connected: true,
@@ -1072,11 +1081,7 @@ const plugin = definePlugin({
           teamKey: team?.key,
           teamName: team?.name,
           highestNumber,
-          warning: team
-            ? undefined
-            : configuredTeamId
-              ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID. If issue identifiers come from Linear, new issues cannot be created until a team is picked, or the setting is fixed and Linear is reconnected.`
-              : "No Linear team was bound, because no previously picked team is in the list Linear returned and it did not return exactly one. Pick a team.",
+          warning: [teamWarning, webhookWarning].filter(Boolean).join(" ") || undefined,
         };
       } catch (err) {
         ctx.logger.error("OAuth callback failed", { error: String(err) });

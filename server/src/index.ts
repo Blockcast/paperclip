@@ -4028,6 +4028,7 @@ export async function startServer(): Promise<StartedServer> {
               const linearSecret = await svc.getByName(companyId, "linear-oauth-token");
               return linearSecret ? svc.resolveSecretValue(companyId, linearSecret.id, "latest") : null;
             },
+            config.authPublicBaseUrl,
           );
           if (target && !stopped) {
             const { startLinearTunnel, stopLinearTunnel } = await import("./linear-tunnel.js");
