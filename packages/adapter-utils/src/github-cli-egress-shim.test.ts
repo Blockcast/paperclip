@@ -788,7 +788,11 @@ describe("scrubGitHubCliInvocation", () => {
       ["a variable ahead of its query file", [...graphql, "-f", `n=${redactable}`, "-F", "query=@/tmp/q"], makeIo({ "/tmp/q": create })],
       ["an updateLabel literal", [...graphql, "-f", `query=${update}`], makeIo()],
       ["a createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create, variables: { n: redactable } })],
-      // In the raw body a new line reads as a backslash and a letter.
+      ["a comma before the arguments", [...graphql, "-f", `query=${create.replace("createLabel(", "createLabel,(")}`, "-f", `n=${redactable}`], makeIo()],
+      ["a comment before the arguments", [...graphql, "-F", "query=@/tmp/q", "-f", `n=${redactable}`], makeIo({ "/tmp/q": create.replace("createLabel(", "createLabel # ( \n# two\r\n (") })],
+      ["a commented mutation in a request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replace("createLabel(", "createLabel#x\n("), variables: { n: redactable } })],
+      ["a mutation in the endpoint", ["api", `graphql?query=${create}`, "-f", `n=${redactable}`], makeIo()],
+      ["a mutation in a request body that is not JSON", [...graphql, "--input", "/tmp/b.json"], makeIo({ "/tmp/b.json": `${create} ${redactable}` })],
       ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
@@ -801,6 +805,8 @@ describe("scrubGitHubCliInvocation", () => {
     it.each([
       ["an issue body beside clean labels", input, body({ body: redactable, labels: ["bug"] })],
       ["another list", input, body({ assignees: [redactable] })],
+      ["a comment body file quoting a label mutation", [...graphql, "-f", "query=mutation { addComment { id } }", "-F", "b=@/tmp/r"], makeIo({ "/tmp/r": `svc.createLabel(x) ${redactable}` })],
+      ["a request body variable quoting a label mutation", [...graphql, "--input", "/tmp/b.json"], body({ query: "mutation { addComment { id } }", variables: { b: `svc.createLabel(x) ${redactable}` } })],
       ["another GraphQL mutation", [...graphql, "-f", "query=mutation { addComment { id } }", "-f", `n=${redactable}`], makeIo()],
       ["a workflow input called labels", ["workflow", "run", "w.yml", "-f", `labels=${redactable}`], makeIo()],
     ])("still rewrites %s", (_label, argv, io) => {
