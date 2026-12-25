@@ -4355,9 +4355,19 @@ async function repointSubmoduleGitDirs(cwd: string, paths: string[], env: NodeJS
   }
 }
 
+// A scan only reads, so a stalled one runs once more, unless the stalled git may still be running (BLO-66914).
+async function runSubmoduleScan(args: string[], cwd: string, options: Parameters<typeof runGit>[2] = {}) {
+  const scan = () =>
+    runGit(args, cwd, { ...options, timeoutMs: submoduleRepairTimeoutOverrideForTests ?? 60_000 });
+  return scan().catch((error) => {
+    if (!(error instanceof GitCommandTimeoutError) || error.processGroupAliveAfterTimeout) throw error;
+    return scan();
+  });
+}
+
 async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   if (!(await fs.stat(path.join(cwd, ".gitmodules")).then(() => true, () => false))) return [];
-  const git = (args: string[]) => runGit(args, cwd, { env, timeoutMs: 60_000 });
+  const git = (args: string[]) => runSubmoduleScan(args, cwd, { env });
   // `--list`, not `--get-regexp`, which exits 1 on a file that declares no paths.
   const declared = (await git(["config", "-f", ".gitmodules", "--list"]))
     .split("\n")
@@ -4385,7 +4395,7 @@ async function checkOutEmptySubmodules(input: {
 }) {
   for (const submodulePath of input.paths) {
     const cwd = path.join(input.cwd, submodulePath);
-    const git = (args: string[], at = cwd) => runGit(args, at, { env: input.env, timeoutMs: 60_000 });
+    const git = (args: string[], at = cwd) => runSubmoduleScan(args, at, { env: input.env });
     const names = await fs.readdir(cwd).catch((): string[] => []);
     // Only a `.git` file: with a broken `.git` directory git walks up and would reset the superproject.
     const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
@@ -4442,9 +4452,8 @@ async function checkOutEmptySubmodules(input: {
         refreshError = error;
       }
       const list = (args: string[]) =>
-        runGit(args, cwd, {
+        runSubmoduleScan(args, cwd, {
           env: input.env,
-          timeoutMs: 60_000,
           maxStdoutBytes: 32 * 1024 * 1024,
           rejectTruncatedStdout: true,
         });

@@ -6110,6 +6110,64 @@ describe("realizeExecutionWorkspace", () => {
       ).toHaveLength(2);
     }, 120_000);
 
+    it.each([
+      { name: "reruns a stalled submodule scan once", stalls: 1, alive: false, scans: 1 },
+      { name: "fails when the rerun also stalls", stalls: 2, alive: false, scans: 2 },
+      { name: "no rerun while the stalled git lives", stalls: 1, alive: true, scans: 1 },
+    ])("$name", async ({ stalls, alive, scans }) => {
+      const { repoRoot, submodulePath } = await createTempRepoWithSubmodule({ removeCheckout: false });
+      const marker = path.join(repoRoot, ".git", "paperclip-submodule-repair");
+      await fs.writeFile(marker, submodulePath, "utf8");
+
+      const realGit = (await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim();
+      const shimDir = await makeTempDir("paperclip-submodule-scan-shim-");
+      const shimPath = path.join(shimDir, "git");
+      const log = path.join(shimDir, "scans");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"ls-files -z --deleted"*)`,
+          `    echo >> ${JSON.stringify(log)}`,
+          `    if [ "$(wc -l < ${JSON.stringify(log)})" -le ${stalls} ]; then exec sleep 30; fi ;;`,
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      setSubmoduleRepairTimeoutForTests(3_000);
+      if (alive) setProcessGroupLivenessProbeForTests(() => true);
+
+      const realized = realizeExecutionWorkspace({
+        base: {
+          baseCwd: repoRoot,
+          source: "project_primary",
+          projectId: "project-submodule-scan",
+          workspaceId: "workspace-submodule-scan",
+          repoUrl: null,
+          repoRef: "main",
+        },
+        config: {},
+        issue: { id: "issue-submodule-scan", identifier: "PAP-SUBMODULE-SCAN", title: "Stalled scan" },
+        agent: { id: "agent-submodule-scan", name: "Codex Coder", companyId: "company-submodule-scan" },
+      });
+
+      if (stalls === 1 && !alive) {
+        await expect(realized).resolves.toMatchObject({ cwd: repoRoot });
+        await expect(fs.stat(marker)).rejects.toThrow("ENOENT");
+        // The pre-update pass reran it, and the post-update pass scanned again.
+        expect((await fs.readFile(log, "utf8")).length).toBe(3);
+      } else {
+        await expect(realized).rejects.toThrow("could not restore them");
+        await expect(fs.stat(marker)).resolves.toBeTruthy();
+        expect((await fs.readFile(log, "utf8")).length).toBe(scans);
+      }
+    }, 120_000);
+
     it("repairs missing project_primary submodules before returning the workspace", async () => {
       const { repoRoot, submodulePath } = await createTempRepoWithSubmodule();
       const { recorder, operations } = createWorkspaceOperationRecorderDouble();
