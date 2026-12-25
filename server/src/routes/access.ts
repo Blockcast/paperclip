@@ -711,6 +711,34 @@ export function mergeJoinDefaultsPayloadForReplay(
   return merged;
 }
 
+function applyJoinReplayToAgentConfig(input: {
+  current: Record<string, unknown>;
+  // What this request sent, before and after normalization.
+  sent: Record<string, unknown>;
+  normalizedSent: Record<string, unknown>;
+  normalizedJoin: Record<string, unknown>;
+}): Record<string, unknown> {
+  const { current, sent, normalizedSent, normalizedJoin } = input;
+  // The normalizer also generates a device key; keep only what was sent.
+  const patch = Object.fromEntries(
+    Object.entries(normalizedSent).filter(([key]) => key in sent)
+  );
+  if (isPlainObject(patch.headers)) {
+    const sentNames = new Set(
+      Object.keys(patch.headers).map((name) => name.toLowerCase())
+    );
+    const kept = Object.entries(
+      isPlainObject(current.headers) ? current.headers : {}
+    ).filter(([name]) => !sentNames.has(name.toLowerCase()));
+    patch.headers = { ...Object.fromEntries(kept), ...patch.headers };
+  }
+  // Turning device auth on needs a persisted key, or every run pairs anew.
+  if (patch.disableDeviceAuth === false && !current.devicePrivateKeyPem) {
+    patch.devicePrivateKeyPem = normalizedJoin.devicePrivateKeyPem;
+  }
+  return { ...current, ...patch };
+}
+
 export function canReplayOpenClawGatewayInviteAccept(input: {
   requestType: "human" | "agent";
   adapterType: string | null;
@@ -4019,27 +4047,27 @@ export function accessRoutes(
           )
         : req.body.agentDefaultsPayload ?? null;
 
-      const gatewayDefaultsPayload =
-        requestType === "agent"
-          ? buildJoinDefaultsPayloadForAccept({
-              adapterType,
-              defaultsPayload: replayMergedDefaults,
-              paperclipApiUrl: req.body.paperclipApiUrl ?? null,
-              inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
-              inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
-            })
-          : null;
+      const buildGatewayDefaults = (defaultsPayload: unknown) =>
+        buildJoinDefaultsPayloadForAccept({
+          adapterType,
+          defaultsPayload,
+          paperclipApiUrl: req.body.paperclipApiUrl ?? null,
+          inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
+          inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
+        });
+      const normalizeDefaults = (defaultsPayload: unknown) =>
+        normalizeAgentDefaultsForJoin({
+          adapterType,
+          defaultsPayload,
+          deploymentMode: opts.deploymentMode,
+          deploymentExposure: opts.deploymentExposure,
+          bindHost: opts.bindHost,
+          allowedHostnames: opts.allowedHostnames
+        });
 
       const joinDefaults =
         requestType === "agent"
-          ? normalizeAgentDefaultsForJoin({
-              adapterType,
-              defaultsPayload: gatewayDefaultsPayload,
-              deploymentMode: opts.deploymentMode,
-              deploymentExposure: opts.deploymentExposure,
-              bindHost: opts.bindHost,
-              allowedHostnames: opts.allowedHostnames
-            })
+          ? normalizeDefaults(buildGatewayDefaults(replayMergedDefaults))
           : {
               normalized: null as Record<string, unknown> | null,
               diagnostics: [] as JoinDiagnostic[],
@@ -4205,6 +4233,16 @@ export function accessRoutes(
         throw conflict("Join request not found");
       }
 
+      const activityActor = {
+        actorType:
+          req.actor.type === "agent" ? ("agent" as const) : ("user" as const),
+        actorId:
+          req.actor.type === "agent"
+            ? req.actor.agentId ?? "invite-agent"
+            : req.actor.userId ??
+              (requestType === "agent" ? "invite-anon" : "board")
+      };
+
       if (
         inviteAlreadyAccepted &&
         requestType === "agent" &&
@@ -4219,10 +4257,19 @@ export function accessRoutes(
         const existingAdapterConfig = isPlainObject(existingAgent.adapterConfig)
           ? (existingAgent.adapterConfig as Record<string, unknown>)
           : {};
-        const nextAdapterConfig = {
-          ...existingAdapterConfig,
-          ...(joinDefaults.normalized ?? {})
-        };
+        // Saved join defaults would undo later agent edits, so only this request's
+        // fields go on. An agent moved to another adapter has none to keep.
+        const sent = (buildGatewayDefaults(req.body.agentDefaultsPayload) ??
+          {}) as Record<string, unknown>;
+        const nextAdapterConfig =
+          existingAgent.adapterType === adapterType
+            ? applyJoinReplayToAgentConfig({
+                current: existingAdapterConfig,
+                sent,
+                normalizedSent: normalizeDefaults(sent).normalized ?? {},
+                normalizedJoin: joinDefaults.normalized ?? {}
+              })
+            : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
         const updatedAgent = await agents.update(created.createdAgentId, {
           adapterType,
           adapterConfig: nextAdapterConfig
@@ -4232,11 +4279,7 @@ export function accessRoutes(
         }
         await logActivity(db, {
           companyId,
-          actorType: req.actor.type === "agent" ? "agent" : "user",
-          actorId:
-            req.actor.type === "agent"
-              ? req.actor.agentId ?? "invite-agent"
-              : req.actor.userId ?? "board",
+          ...activityActor,
           action: "agent.updated_from_join_replay",
           entityType: "agent",
           entityId: updatedAgent.id,
@@ -4308,12 +4351,7 @@ export function accessRoutes(
 
       await logActivity(db, {
         companyId,
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId:
-          req.actor.type === "agent"
-            ? req.actor.agentId ?? "invite-agent"
-            : req.actor.userId ??
-              (requestType === "agent" ? "invite-anon" : "board"),
+        ...activityActor,
         action: inviteAlreadyAccepted
           ? "join.request_replayed"
           : "join.requested",
