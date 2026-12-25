@@ -798,6 +798,17 @@ async function findUnlinkedExactTitleIssue(
   return null;
 }
 
+// The Sync Direction setting, for writes with no link to ask.
+async function linearWritesPaperclip(ctx: PluginContext): Promise<boolean> {
+  return (await ctx.config.get()).syncDirection !== "paperclip-to-linear";
+}
+
+// Milestones have no direction of their own: the project link's applies, else the setting.
+async function milestoneWritesLinear(ctx: PluginContext, paperclipProjectId: string | null): Promise<boolean> {
+  const link = paperclipProjectId ? await sync.getProjectLink(ctx, paperclipProjectId) : null;
+  return (link?.syncDirection ?? (await ctx.config.get()).syncDirection) !== "linear-to-paperclip";
+}
+
 async function updateExistingPaperclipIssueFromLinear(
   ctx: PluginContext,
   issue: Issue,
@@ -812,6 +823,9 @@ async function updateExistingPaperclipIssueFromLinear(
     assigneeUserId?: string;
   },
 ): Promise<void> {
+  // Callers still link the pair; only Linear's fields stay off the Paperclip issue.
+  if (!(await linearWritesPaperclip(ctx))) return;
+
   const patch: Record<string, unknown> = {
     title: params.linearIssue.title,
     priority: params.priority,
@@ -1363,7 +1377,7 @@ const plugin = definePlugin({
                 `reconcile-milestones phase 1: linked existing PC milestone ${existingByName.id} ("${lm.name}") to Linear milestone ${lm.id}`,
               );
               reconciled++;
-            } else {
+            } else if (entry.value.syncDirection !== "paperclip-to-linear") {
               // Create the Paperclip milestone
               const pc = await ctx.milestones.create({
                 companyId,
@@ -1453,6 +1467,10 @@ const plugin = definePlugin({
                 membershipSkipped++;
                 continue;
               }
+              if (issueLink.syncDirection === "paperclip-to-linear") {
+                membershipSkipped++;
+                continue;
+              }
               const pcIssue = await ctx.issues.get(issueLink.paperclipIssueId, companyId);
               if (!pcIssue) {
                 ctx.logger.debug(`reconcile-milestones phase 1.5: skipping ${li.identifier} — PC issue ${issueLink.paperclipIssueId} not found`);
@@ -1517,7 +1535,7 @@ const plugin = definePlugin({
             linearMilestoneName: match.name,
           });
           reconciled++;
-        } else {
+        } else if (projectLink.syncDirection !== "linear-to-paperclip") {
           const lm = await linear.createProjectMilestone(ctx.http.fetch.bind(ctx.http), token, {
             name: milestone.name,
             projectId: projectLink.linearProjectId,
@@ -1867,6 +1885,10 @@ const plugin = definePlugin({
           url: linearIssue.url,
           alreadyImported: false,
         };
+      }
+
+      if (!(await linearWritesPaperclip(ctx))) {
+        return { ok: false, error: "Sync Direction is paperclip-to-linear, so no issue is created from Linear" };
       }
 
       const created = await ctx.issues.create({
@@ -3067,6 +3089,7 @@ const plugin = definePlugin({
 
       const existing = await sync.getMilestoneLink(ctx, milestoneId);
       if (existing) return;
+      if (!(await milestoneWritesLinear(ctx, projectId))) return;
 
       const projectLink = await sync.getProjectLink(ctx, projectId);
       if (!projectLink) {
@@ -3105,6 +3128,7 @@ const plugin = definePlugin({
       const link = await sync.getMilestoneLink(ctx, milestoneId);
       if (!link) return;
       if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.updated")) return;
+      if (!(await milestoneWritesLinear(ctx, link.paperclipProjectId))) return;
 
       const input: { name?: string; description?: string | null; targetDate?: string | null } = {};
       if (payload?.name !== undefined) input.name = payload.name as string;
@@ -3134,6 +3158,12 @@ const plugin = definePlugin({
       const link = await sync.getMilestoneLink(ctx, milestoneId);
       if (!link) return;
       if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.deleted")) return;
+
+      // The Paperclip milestone is gone either way, so a kept link would only dangle.
+      if (!(await milestoneWritesLinear(ctx, link.paperclipProjectId))) {
+        await sync.removeMilestoneLink(ctx, milestoneId);
+        return;
+      }
 
       try {
         const token = await resolveToken(ctx);
@@ -3401,6 +3431,8 @@ async function handleWebhookEvent(
         );
         return;
       }
+
+      if (config.syncDirection === "paperclip-to-linear") return;
 
       // New issue created in Linear → create in Paperclip
       const companyId = await getCompanyId(ctx);
@@ -3939,6 +3971,7 @@ async function handleWebhookEvent(
         const adoption = await findAdoptablePaperclipProject(ctx, companyId, linearProjectId, name);
         if (adoption.conflict) return;
         const adoptedProject = adoption.project;
+        if (!adoptedProject && !(await linearWritesPaperclip(ctx))) return;
         const project = adoptedProject ?? (await (ctx.projects as any).create({
           companyId,
           name,
@@ -4001,6 +4034,7 @@ async function handleWebhookEvent(
   if (type === "Initiative") {
     const linearInitiativeId = data.id as string;
     if (!linearInitiativeId) return;
+    if (!(await linearWritesPaperclip(ctx))) return;
 
     if (action === "create") {
       const companyId = await getCompanyId(ctx);
@@ -4180,7 +4214,7 @@ async function handleWebhookEvent(
     if (!linearIssueId) return;
 
     const link = await sync.getLinkByLinear(ctx, linearIssueId);
-    if (!link) return;
+    if (!link || link.syncDirection === "paperclip-to-linear") return;
 
     const title = (data.title as string) ?? "Attachment";
     const url = (data.url as string) ?? "";
@@ -4263,6 +4297,7 @@ async function runImport(ctx: PluginContext): Promise<{
   }
 
   const fetch = ctx.http.fetch.bind(ctx.http);
+  const fromLinear = await linearWritesPaperclip(ctx);
 
   // ---- Phase 1: Sync projects from Linear ----
   ctx.logger.info("Import phase: syncing projects");
@@ -4282,7 +4317,7 @@ async function runImport(ctx: PluginContext): Promise<{
   };
 
   for (const lp of linearProjects) {
-    if (!projectMap.has(lp.name)) {
+    if (fromLinear && !projectMap.has(lp.name)) {
       try {
         const status = linearStatusMap[lp.state?.toLowerCase() ?? ""] ?? "backlog";
         const created = await (ctx.projects as any).create({
@@ -4410,7 +4445,7 @@ async function runImport(ctx: PluginContext): Promise<{
 
       // Ensure labels exist in Paperclip
       const issueLabelIds: string[] = [];
-      for (const ll of linearIssue.labels.nodes) {
+      for (const ll of fromLinear ? linearIssue.labels.nodes : []) {
         if (!labelMap.has(ll.name)) {
           const color = ll.color || defaultColors[colorIdx % defaultColors.length];
           colorIdx++;
@@ -4514,6 +4549,11 @@ async function runImport(ctx: PluginContext): Promise<{
           continue;
         }
 
+        if (!fromLinear) {
+          skipped++;
+          continue;
+        }
+
         const created = await ctx.issues.create({
           companyId,
           title: linearIssue.title,
@@ -4552,11 +4592,13 @@ async function runImport(ctx: PluginContext): Promise<{
     cursor = page.endCursor ?? undefined;
   }
 
-  // Mark import as done
-  await ctx.state.set(
-    { scopeKind: "instance", stateKey: "initial-import-done" },
-    new Date().toISOString(),
-  );
+  // Not marked done when nothing could be imported, so a later direction change can re-run it.
+  if (fromLinear) {
+    await ctx.state.set(
+      { scopeKind: "instance", stateKey: "initial-import-done" },
+      new Date().toISOString(),
+    );
+  }
 
   const companyIdForLog = companyId;
   await ctx.activity.log({
@@ -5658,6 +5700,8 @@ async function runProjectSync(
         continue;
       }
 
+      if (!(await linearWritesPaperclip(ctx))) continue;
+
       if (!supportsCreate) {
         skippedCreate++;
         continue;
@@ -5731,6 +5775,8 @@ async function pushGoalToLinear(
   companyId: string,
   goalId: string,
 ): Promise<GoalPushOutcome> {
+  if ((await ctx.config.get()).syncDirection === "linear-to-paperclip") return "unchanged";
+
   const raw = await ctx.goals.get(goalId, companyId);
   if (!raw) {
     ctx.logger.warn(`pushGoalToLinear: goal ${goalId} not found in company ${companyId}`);
