@@ -23,6 +23,7 @@ import {
   projectWorkspaces,
   projects,
   routineRuns,
+  routineRevisions,
   routines,
 } from "@paperclipai/db";
 import {
@@ -1742,6 +1743,33 @@ describeEmbeddedPostgres("pipelineService", () => {
       .from(issues)
       .where(eq(issues.id, executionIssueId!));
     expect(issue!.title).toBe("Content / In progress: Pulpit opinion piece");
+  });
+
+  it("keeps the routine's triggers in pipeline automation revisions (BLO-66073)", async () => {
+    const { company, pipeline, byKey } = await seedPipeline();
+    const { assigneeAgentId } = await seedRoutine(company.id, "Automation seed");
+    const save = (instructionsBody: string) =>
+      svc.updateStage({
+        companyId: company.id,
+        pipelineId: pipeline.id,
+        stageId: byKey.get("in_progress")!.id,
+        patch: { config: { automation: { assigneeAgentId, instructionsBody } } },
+        actor: userActor,
+      });
+    const routineId = ((await save("First.")).config as { onEnter: { routineId: string } }).onEnter.routineId;
+    // The default title's placeholders are required variables, which a schedule cannot fill.
+    await db.update(routines).set({ variables: [] }).where(eq(routines.id, routineId));
+    await routineService(db, { heartbeat: noopHeartbeat })
+      .createTrigger(routineId, { kind: "schedule", cronExpression: "0 * * * *", timezone: "UTC", enabled: true }, {});
+
+    await save("Second.");
+
+    const [latest] = await db
+      .select({ snapshot: routineRevisions.snapshot })
+      .from(routineRevisions)
+      .innerJoin(routines, eq(routines.latestRevisionId, routineRevisions.id))
+      .where(eq(routines.id, routineId));
+    expect(latest!.snapshot.triggers).toMatchObject([{ kind: "schedule", enabled: true }]);
   });
 
   it("rejects cross-company stage automation routines at save and execution", async () => {
