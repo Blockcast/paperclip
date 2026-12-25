@@ -11514,16 +11514,17 @@ export function mergeCoalescedContextSnapshot(
     delete merged.wakeCommentId;
     delete merged[PAPERCLIP_WAKE_PAYLOAD_KEY];
   }
-  // BLO-66323: a comment keeps the queued human answer beside it. Every accepted request_confirmation,
-  // plan approval or not, is deliberately superseded: producers do not mark which one approves a plan.
-  const commentKeepsResolution =
-    mergeWakeCommentIds(incoming).length > 0 &&
-    !(
+  // BLO-66323, BLO-66546: a wake without a comment keeps the queued human answer. A newer comment keeps
+  // it too, but ends a plan acceptance. Every accepted request_confirmation, plan approval or not, is
+  // deliberately superseded: producers do not mark which one approves a plan.
+  if (mergeWakeCommentIds(incoming).length > 0 && !hasInteractionContinuationWakeContext(incoming)) {
+    delete merged.workspaceRefreshReason;
+    if (
       readNonEmptyString(existing.interactionKind) === "request_confirmation" &&
       readNonEmptyString(existing.interactionStatus) === "accepted"
-    );
-  if (!hasInteractionContinuationWakeContext(incoming) && !commentKeepsResolution) {
-    clearInteractionContinuationWakeContext(merged);
+    ) {
+      clearInteractionContinuationWakeContext(merged);
+    }
   }
   // PEN-6407 review follow-up: `{...existing, ...incoming}` above overwrites
   // `wakeReason`, so an issue-local wake coalescing into a DEFERRED github row
