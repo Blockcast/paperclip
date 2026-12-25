@@ -4428,11 +4428,12 @@ async function checkOutEmptySubmodules(input: {
         // HEAD first: dying between these leaves no index, so the next pass runs this again.
         await checkOut(["update-ref", "--no-deref", "HEAD", pin]);
         await checkOut(["read-tree", pin]);
-        await checkOut(["update-index", "-q", "--refresh"]);
-        // `read-tree` sets no skip-worktree bits, so excluded files would be restored too.
-        if ((await git(["config", "--type=bool", "--default=false", "core.sparseCheckout"])) === "true") {
-          await checkOut(["sparse-checkout", "reapply"]);
-        }
+      }
+      // Every pass: one that fails here leaves an index, so the next does not rebuild it. The refresh
+      // records present files' mtime, and `read-tree` sets no skip-worktree bits.
+      await checkOut(["update-index", "-q", "--unmerged", "--refresh"]);
+      if ((await git(["config", "--type=bool", "--default=false", "core.sparseCheckout"])) === "true") {
+        await checkOut(["sparse-checkout", "reapply"]);
       }
       const list = (args: string[]) =>
         runGit(args, cwd, {
@@ -4528,7 +4529,25 @@ async function ensureGitSubmodulesReady(input: {
     );
   }
 
-  const { marker, unfinished } = await readSubmoduleRepairMarker(input.cwd, env);
+  let repairMarker: Awaited<ReturnType<typeof readSubmoduleRepairMarker>>;
+  try {
+    repairMarker = await readSubmoduleRepairMarker(input.cwd, env);
+  } catch (error) {
+    // Nothing to repair as far as the probe can see, so warn rather than strand the run (BLO-18784).
+    if (entries.some((entry) => entry.state === "uninitialized")) throw error;
+    const reason =
+      "could not check for an unfinished submodule repair, so files may be missing: " +
+      (error instanceof Error ? error.message : String(error));
+    await recordSubmoduleInspectionDegradation(input.recorder, {
+      cwd: input.cwd,
+      reason,
+      attempts: 1,
+      stage: "initial",
+      cause: "inconclusive_probe",
+    });
+    return [describeSubmoduleInspectionDegradation(input.cwd, { reason, attempts: 1 })];
+  }
+  const { marker, unfinished } = repairMarker;
   const declared = unfinished.length ? await listSubmodulePaths(input.cwd, env) : [];
   const missingPaths = [
     ...new Set([

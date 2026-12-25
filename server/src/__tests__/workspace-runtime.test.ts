@@ -5709,10 +5709,56 @@ describe("realizeExecutionWorkspace", () => {
       // A file already there, or the empty directory is checked out by `checkout -f` instead.
       await fs.writeFile(path.join(submodule, "zlib.txt"), "zlib fixture\n", "utf8");
 
-      await realizeSubmodules(repoRoot);
+      // The first reapply fails, after the index is built: a later pass must still apply it.
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-sparse-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"sparse-checkout reapply"*)`,
+          `    if [ ! -e "$0.failed" ]; then touch "$0.failed"; echo "fatal: interrupted" >&2; exit 128; fi ;;`,
+          "esac",
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      try {
+        await realizeSubmodules(repoRoot);
+        await expect(fs.stat(`${shimPath}.failed`)).resolves.toBeDefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
 
       await expect(fs.readFile(path.join(submodule, "zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
       await expect(fs.stat(path.join(submodule, "README.md"))).rejects.toThrow("ENOENT");
+    }, 120_000);
+
+    it("does not fail a healthy workspace when the repair marker cannot be looked up", async () => {
+      const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: false });
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-marker-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in *paperclip-submodule-repair*) echo "fatal: interrupted" >&2; exit 128 ;; esac`,
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      try {
+        await expect(realizeSubmodules(repoRoot)).resolves.toMatchObject({
+          warnings: [expect.stringContaining("could not check for an unfinished submodule repair")],
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
     }, 120_000);
 
     // With `update = merge`, a HEAD that already contains the pin makes `submodule update` do nothing,
