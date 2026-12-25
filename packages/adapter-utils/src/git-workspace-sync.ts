@@ -113,6 +113,21 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
   }
 }
 
+// Only what history integration needs, so a failing status or diff does not block it.
+export async function readGitHead(
+  localDir: string,
+): Promise<{ headCommit: string; branchName: string | null } | null> {
+  const revParse = async (args: string[]) =>
+    (await runLocalGit(localDir, ["rev-parse", ...args], { timeout: 10_000, maxBuffer: 16 * 1024 })).stdout.trim();
+  try {
+    const headCommit = await revParse(["HEAD"]);
+    const branchName = await revParse(["--abbrev-ref", "HEAD"]);
+    return { headCommit, branchName: branchName === "HEAD" ? null : branchName };
+  } catch {
+    return null;
+  }
+}
+
 export async function withShallowGitWorkspaceClone<T>(
   input: {
     localDir: string;
@@ -338,28 +353,37 @@ export function buildRemoteGitDeltaBundleScript(input: {
   ].filter(Boolean).join("\n");
 }
 
-async function keepRunCommits(localDir: string, importedHead: string, reason: string, cause?: unknown): Promise<Error> {
+async function keepRunCommits(
+  localDir: string,
+  importedHead: string,
+  reason: string,
+  cause?: unknown,
+  // Already holds the commits, and is not deleted unless something else does.
+  importedRef?: string | null,
+): Promise<Error> {
   const keptRef = `refs/paperclip/git-sync/conflict/${importedHead}`;
   // A failed ref write must not replace the reason we are here.
   const kept = await runLocalGit(localDir, ["update-ref", keptRef, importedHead]).then(() => true, () => false);
-  return new Error(kept ? `${reason}\nThe run's commits are kept at ${keptRef}.` : reason, { cause });
+  const heldBy = kept ? keptRef : importedRef;
+  return new Error(heldBy ? `${reason}\nThe run's commits are kept at ${heldBy}.` : reason, { cause });
 }
 
 // The restore deletes its imported ref, so run commits that HEAD does not contain need another one.
 export async function keepUnintegratedRunCommits(input: {
   localDir: string;
   importedHead: string | null;
+  importedRef: string | null;
   baseCommit: string | undefined;
   error: unknown;
 }): Promise<unknown> {
-  const { localDir, importedHead, baseCommit, error } = input;
+  const { localDir, importedHead, importedRef, baseCommit, error } = input;
   if (!importedHead || importedHead === baseCommit) return error;
   const message = error instanceof Error ? error.message : String(error);
   // A failed merge has already kept them and said so.
   if (message.includes(`refs/paperclip/git-sync/conflict/${importedHead}`)) return error;
   const integrated = await runLocalGit(localDir, ["merge-base", "--is-ancestor", importedHead, "HEAD"])
     .then(() => true, () => false);
-  return integrated ? error : await keepRunCommits(localDir, importedHead, message, error);
+  return integrated ? error : await keepRunCommits(localDir, importedHead, message, error, importedRef);
 }
 
 // The imported ref goes only once something else holds the run's commits: writing the conflict ref can fail too.
@@ -498,7 +522,7 @@ export async function integrateImportedGitHead(input: {
   };
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await readGitWorkspaceSnapshot(input.localDir);
+    const snapshot = await readGitHead(input.localDir);
     if (!snapshot) return new Error("The workspace's git state could not be read, so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;

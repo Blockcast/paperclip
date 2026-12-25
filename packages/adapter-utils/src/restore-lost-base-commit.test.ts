@@ -532,6 +532,7 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
   it("sandbox: still reports the merge failure when the run commits cannot be kept", async () => {
     const { prepared, remote } = await prepareSandbox();
     await commit(remote, "host.txt", "from run\n");
+    const runHead = await git(remote, "rev-parse", "HEAD");
     await commit(local, "host.txt", "v2\n");
     // A ref at the parent path makes the kept-ref write fail.
     await git(local, "update-ref", "refs/paperclip/git-sync/conflict", "HEAD");
@@ -539,7 +540,8 @@ describe.skipIf(process.platform === "win32")("workspace restore when the host l
     const error = await prepared.restoreWorkspace().then(() => "", String);
 
     expect(error).toContain("merge-tree --write-tree");
-    expect(error).not.toContain("are kept at");
+    const keptRef = error.match(/are kept at (refs\/paperclip\/git-sync\/imported\/.+)\./)?.[1] ?? "";
+    expect(await git(local, "rev-parse", keptRef)).toBe(runHead);
   }, 60_000);
 
   it("sandbox: still returns the file edits when the history cannot be imported, then reports it", async () => {

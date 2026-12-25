@@ -500,9 +500,9 @@ describe("sandbox managed runtime", () => {
   });
 
   it.each([
-    ["the git snapshot reads as null", ["status --ignored"], "git-sync/conflict"],
+    ["the host HEAD cannot be read", ["rev-parse --abbrev-ref HEAD"], "git-sync/conflict"],
     ["the imported ref cannot be read", ["rev-parse refs/paperclip/git-sync/imported/"], "git-sync/imported"],
-    ["the conflict ref cannot be written", ["status --ignored", "update-ref refs/paperclip/git-sync/conflict/"], "git-sync/imported"],
+    ["the conflict ref cannot be written", ["rev-parse --abbrev-ref HEAD", "update-ref refs/paperclip/git-sync/conflict/"], "git-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
     const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unread-"));
@@ -564,7 +564,7 @@ describe("sandbox managed runtime", () => {
     process.env.PATH = `${rootDir}${path.delimiter}${originalPath}`;
     try {
       await expect(prepared.restoreWorkspace()).rejects.toThrow(
-      failingGitArgs.length > 1 ? "git state could not be read" : `refs/paperclip/${keptUnder}/`,
+      `refs/paperclip/${keptUnder}/`,
     );
     } finally {
       process.env.PATH = originalPath;
