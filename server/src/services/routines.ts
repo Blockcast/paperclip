@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, not, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -3790,7 +3790,33 @@ export function routineService(
         .then((rows) => rows[0] ?? null);
       if (!targetRevision) throw notFound("Routine revision not found");
 
-      const snapshot = targetRevision.snapshot as RoutineRevisionSnapshotV1;
+      const storedSnapshot = targetRevision.snapshot as RoutineRevisionSnapshotV1;
+      // Pipeline saves once stored `triggers: []` whatever the routine had. Each trigger change
+      // appends its own revision, so the newest other revision before it holds the real list.
+      const pipelineSummaries = ["Created pipeline automation", "Updated pipeline automation", "Updated pipeline stage secrets"];
+      let triggers = storedSnapshot.triggers;
+      if (triggers.length === 0 && pipelineSummaries.includes(targetRevision.changeSummary ?? "")) {
+        const known = await db
+          .select({ snapshot: routineRevisions.snapshot })
+          .from(routineRevisions)
+          .where(
+            and(
+              eq(routineRevisions.companyId, existingRoutine.companyId),
+              eq(routineRevisions.routineId, existingRoutine.id),
+              lt(routineRevisions.revisionNumber, targetRevision.revisionNumber),
+              or(
+                sql`${routineRevisions.snapshot} -> 'triggers' <> '[]'`,
+                isNull(routineRevisions.changeSummary),
+                notInArray(routineRevisions.changeSummary, pipelineSummaries),
+              ),
+            ),
+          )
+          .orderBy(desc(routineRevisions.revisionNumber))
+          .limit(1)
+          .then((rows) => rows[0] ?? null);
+        triggers = (known?.snapshot as RoutineRevisionSnapshotV1 | undefined)?.triggers ?? [];
+      }
+      const snapshot: RoutineRevisionSnapshotV1 = { ...storedSnapshot, triggers };
       const routineSnapshot = snapshot.routine;
       await assertRestorableAssignee(existingRoutine.companyId, routineSnapshot.assigneeAgentId, actor);
 
