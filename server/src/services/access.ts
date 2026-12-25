@@ -630,10 +630,17 @@ export function accessService(db: Db) {
         const updated = await db
           .update(companyMemberships)
           .set({ status, membershipRole, updatedAt: new Date() })
-          .where(eq(companyMemberships.id, existing.id))
+          // Only updateMember or an instance admin lifts a suspension; checked in the write so it cannot race.
+          .where(
+            and(
+              eq(companyMemberships.id, existing.id),
+              principalType === "user" ? ne(companyMemberships.status, "suspended") : undefined,
+            ),
+          )
           .returning(membershipColumns)
           .then((rows) => rows[0] ?? null);
-        return updated ?? existing;
+        if (!updated) throw conflict("Member is suspended");
+        return updated;
       }
       return existing;
     }

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import express from "express";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   activityLog,
@@ -8,13 +10,17 @@ import {
   companyMemberships,
   createDb,
   instanceUserRoles,
+  invites,
   issues,
+  joinRequests,
   principalPermissionGrants,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { errorHandler } from "../middleware/index.js";
+import { accessRoutes } from "../routes/access.js";
 import { accessService } from "../services/access.js";
 import { grantsForHumanRole } from "../services/company-member-roles.js";
 import { backfillPrincipalAccessCompatibility } from "../services/principal-access-compatibility.js";
@@ -64,6 +70,8 @@ describeEmbeddedPostgres("access service", () => {
     // suite passed before only because those paths wrote nothing at all,
     // which is the defect PEN-6571 is about.
     await db.delete(activityLog);
+    await db.delete(joinRequests);
+    await db.delete(invites);
     await db.delete(issues);
     await db.delete(principalPermissionGrants);
     await db.delete(instanceUserRoles);
@@ -74,6 +82,80 @@ describeEmbeddedPostgres("access service", () => {
 
   afterAll(async () => {
     await tempDb?.cleanup();
+  });
+
+  it("refuses manual join approval for a suspended member and leaves the membership as it was", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const userId = `suspended-${randomUUID()}`;
+    const membership = await db
+      .insert(companyMemberships)
+      .values({
+        companyId: company.id,
+        principalType: "user",
+        principalId: userId,
+        status: "suspended",
+        membershipRole: "viewer",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    await db.insert(principalPermissionGrants).values({
+      companyId: company.id,
+      principalType: "user",
+      principalId: userId,
+      permissionKey: "environments:manage",
+    });
+    const invite = await db
+      .insert(invites)
+      .values({
+        companyId: company.id,
+        inviteType: "company_join",
+        allowedJoinTypes: "human",
+        tokenHash: randomUUID(),
+        defaultsPayload: { human: { role: "owner" } },
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const joinRequest = await db
+      .insert(joinRequests)
+      .values({
+        inviteId: invite.id,
+        companyId: company.id,
+        requestType: "human",
+        requestIp: "127.0.0.1",
+        requestingUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "local_trusted",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+
+    const res = await request(app).post(`/api/companies/${company.id}/join-requests/${joinRequest.id}/approve`);
+
+    expect(res.status).toBe(409);
+    const after = await db.select().from(companyMemberships).where(eq(companyMemberships.id, membership.id));
+    expect(after[0]).toMatchObject({ status: "suspended", membershipRole: "viewer" });
+    const grants = await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, userId));
+    expect(grants.map((grant) => grant.permissionKey)).toEqual(["environments:manage"]);
+    const requests = await db.select().from(joinRequests).where(eq(joinRequests.id, joinRequest.id));
+    expect(requests[0]!.status).toBe("pending_approval");
   });
 
   it("rejects combined access updates that would demote the last active owner", async () => {

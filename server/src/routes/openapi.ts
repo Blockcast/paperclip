@@ -3789,7 +3789,7 @@ registry.registerPath({
   tags: ["access"],
   summary: "Approve a company join request",
   request: { params: z.object({ companyId: z.string(), requestId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
+  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound, 409: r.conflict },
 });
 
 registry.registerPath({
