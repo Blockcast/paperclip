@@ -145,7 +145,7 @@ const CREDENTIALED_URI_RE =
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+){2,}/g;
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2469,9 +2469,9 @@ function redactJwtRun(run: string): string {
   let done = 0; // characters of `run` already copied or redacted
   let offset = 0; // where parts[i] starts
   for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
-    const [first, second, third] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
-    // An empty second part is a JWE with no encrypted key, or a JWS with a detached payload.
-    if ((second && second.length < 8) || third.length < 8) continue;
+    const [first, third] = [parts[i]!, parts[i + 2]!];
+    // No minimum on the second part: it is empty (direct-key JWE, detached JWS) or short (`{}` claims).
+    if (third.length < 8) continue;
     const found = findJwtHeader(first);
     if (!found) continue;
     const start = offset + found.start;
