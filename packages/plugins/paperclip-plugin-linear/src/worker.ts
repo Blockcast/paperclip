@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
-import type { Issue, PluginContext, PluginEvent, PluginWebhookInput } from "@paperclipai/plugin-sdk";
+import type { Issue, PluginContext, PluginEvent, PluginPerformActionContext, PluginWebhookInput } from "@paperclipai/plugin-sdk";
 
 // Goal type with `targetDate` — added in paperclipai/shared post-2026-04-26
 // (BLO-584). Cast at the boundary until the SDK ships the updated type.
@@ -140,6 +140,7 @@ const recentlyCreatedGoalFromLinear = new Set<string>();
 const inFlightInitiativeCreates = new Set<string>();
 const LINEAR_APP_ACTOR_NAME = "Paperclip";
 
+const OAUTH_STATE_TTL_MS = 10 * 60_000;
 const TOKEN_REF_CACHE_TTL_MS = 10 * 60_000;
 const tokenRefCache = new Map<string, { token: string; expiresAt: number }>();
 const tokenRefInFlight = new Map<string, Promise<string>>();
@@ -559,6 +560,19 @@ async function getCompanyId(ctx: PluginContext): Promise<string | null> {
   return stored ? String(stored) : null;
 }
 
+/**
+ * The Linear token and team are instance-wide, so only the company recorded in
+ * `company-id` may change them. With none recorded, the first to connect claims it.
+ */
+async function assertConnectionOwner(ctx: PluginContext, context: PluginPerformActionContext): Promise<string> {
+  const owner = await getCompanyId(ctx);
+  const { companyId } = context;
+  if (context.actor.type !== "user" || !companyId || (owner && owner !== companyId)) {
+    throw new Error("Only a board user of the company that owns the Linear connection can change it.");
+  }
+  return companyId;
+}
+
 function getEventCompanyId(event: PluginEvent, payload?: Record<string, unknown>): string | null {
   const value = payload?.companyId ?? event.companyId;
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -902,26 +916,18 @@ const plugin = definePlugin({
     // -----------------------------------------------------------------------
 
     /** Generate the OAuth authorize URL for the user to open */
-    ctx.actions.register(ACTION_KEYS.oauthStart, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.oauthStart, async (params: any, context) => {
+      const companyId = await assertConnectionOwner(ctx, context);
       const config = await ctx.config.get();
       const clientId = config.linearClientId as string;
       if (!clientId) {
         return { error: "linearClientId not configured. Set it in plugin config." };
       }
 
-      const { companyId, redirectUri } = params as {
-        companyId: string;
-        redirectUri: string;
-      };
-
-      // Store companyId and server URL for later use during import
-      await ctx.state.set(
-        { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
-        companyId,
-      );
+      const { redirectUri } = params as { redirectUri: string };
 
       // Generate a state token for CSRF protection
-      const stateToken = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const stateToken = crypto.randomUUID();
       await ctx.state.set(
         { scopeKind: "instance", stateKey: `oauth-state:${stateToken}` },
         { companyId, createdAt: Date.now() },
@@ -940,19 +946,25 @@ const plugin = definePlugin({
     });
 
     /** Exchange OAuth code for token, detect team, store everything */
-    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any, context) => {
+    const redeemOauthCallback = async (params: any, context: PluginPerformActionContext) => {
       const { code, state: stateToken } = params as { code: string; state: string };
 
       // Validate CSRF state
       const stateRaw = (await ctx.state.get({
         scopeKind: "instance",
         stateKey: `oauth-state:${stateToken}`,
-      })) as { companyId?: string } | null;
+      })) as { companyId: string; createdAt: number } | null;
       // context.companyId is host-authorized, unlike params. Checked before the
       // delete so another company cannot use up the owner's state.
-      if (!stateRaw || !context.companyId || stateRaw.companyId !== context.companyId) {
+      if (
+        !stateRaw ||
+        stateRaw.companyId !== context.companyId ||
+        !(Date.now() - stateRaw.createdAt < OAUTH_STATE_TTL_MS)
+      ) {
         return { error: "Invalid or expired OAuth state. Please try again." };
       }
+      // Another company may have connected since this flow started.
+      const companyId = await assertConnectionOwner(ctx, context);
       // Clean up state token
       await ctx.state.delete({
         scopeKind: "instance",
@@ -977,6 +989,12 @@ const plugin = definePlugin({
         );
 
         const token = tokenResponse.access_token;
+
+        // Claim before storing the token, so events never pair it with another company.
+        await ctx.state.set(
+          { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
+          companyId,
+        );
 
         // Store token in plugin state
         await ctx.state.set(
@@ -1079,10 +1097,24 @@ const plugin = definePlugin({
         ctx.logger.error("OAuth callback failed", { error: String(err) });
         return { error: `OAuth failed: ${err instanceof Error ? err.message : String(err)}` };
       }
+    };
+
+    // shortcut: serialized per worker process only; needs a compare-and-set in
+    // plugin state if the worker ever runs on more than one replica.
+    let connecting = false;
+    ctx.actions.register(ACTION_KEYS.oauthCallback, async (params: any, context) => {
+      if (connecting) return { error: "Another Linear connection is finishing. Please try again." };
+      connecting = true;
+      try {
+        return await redeemOauthCallback(params, context);
+      } finally {
+        connecting = false;
+      }
     });
 
     /** Disconnect Linear: revoke token, delete secret, and clear state */
-    ctx.actions.register(ACTION_KEYS.oauthDisconnect, async () => {
+    ctx.actions.register(ACTION_KEYS.oauthDisconnect, async (_params, context) => {
+      await assertConnectionOwner(ctx, context);
       clearTokenRefCache();
       try {
         const token = await resolveToken(ctx);
@@ -1097,6 +1129,7 @@ const plugin = definePlugin({
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.connected });
+      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.companyId });
       clearTokenRefCache();
 
       ctx.logger.info("Linear disconnected");
@@ -1161,7 +1194,8 @@ const plugin = definePlugin({
      * Create a new Linear team and bind the plugin instance to it.
      * Used by onboarding to give each Paperclip company its own isolated team.
      */
-    ctx.actions.register(ACTION_KEYS.createTeam, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.createTeam, async (params: any, context) => {
+      await assertConnectionOwner(ctx, context);
       const { name, key, description } = params as {
         name: string;
         key: string;
@@ -1193,7 +1227,8 @@ const plugin = definePlugin({
     });
 
     /** Configure prefix/counter */
-    ctx.actions.register(ACTION_KEYS.configure, async (params: any) => {
+    ctx.actions.register(ACTION_KEYS.configure, async (params: any, context) => {
+      await assertConnectionOwner(ctx, context);
       const { teamId } = params as { teamId?: string };
       if (teamId) {
         await ctx.state.set(
@@ -1246,8 +1281,10 @@ const plugin = definePlugin({
     });
 
     /** Trigger import (called from settings UI after OAuth) */
-    ctx.actions.register(ACTION_KEYS.triggerImport, async (params: any) => {
-      const { companyId } = params as { companyId: string };
+    ctx.actions.register(ACTION_KEYS.triggerImport, async (_params, context) => {
+      const companyId = await assertConnectionOwner(ctx, context);
+      // A company with no usable token must not claim ownership.
+      await resolveToken(ctx);
 
       // Store company ID for the import job
       await ctx.state.set(

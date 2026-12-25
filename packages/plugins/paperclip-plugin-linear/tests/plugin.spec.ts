@@ -22,6 +22,7 @@ vi.mock("../src/linear.js", () => ({
     token_type: "Bearer",
   }),
   revokeToken: vi.fn().mockResolvedValue(undefined),
+  createTeam: vi.fn(),
   isRateLimitError: vi.fn().mockImplementation((err: unknown) => String(err).includes("RATELIMITED")),
   getTeams: vi.fn().mockResolvedValue([
     { id: "team-1", key: "LUC", name: "Lucitra" },
@@ -170,6 +171,8 @@ vi.mock("../src/sync.js", () => syncModule);
 // Test suite
 // ---------------------------------------------------------------------------
 
+const asUser = { companyId: "comp-1", actor: { type: "user" as const } };
+
 describe("paperclip-plugin-linear", () => {
   let harness: TestHarness;
 
@@ -272,7 +275,7 @@ describe("paperclip-plugin-linear", () => {
       }>(ACTION_KEYS.oauthStart, {
         companyId: "comp-1",
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, asUser);
 
       expect(result.authorizeUrl).toContain(LINEAR_OAUTH.authorizeUrl);
       expect(result.authorizeUrl).toContain("client_id=client-id-123");
@@ -289,6 +292,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await harness.performAction<{ error: string }>(
         ACTION_KEYS.oauthStart,
         { companyId: "comp-1", redirectUri: "http://localhost:3000/callback" },
+        asUser,
       );
       expect(result.error).toContain("linearClientId not configured");
     });
@@ -303,7 +307,7 @@ describe("paperclip-plugin-linear", () => {
       }>(ACTION_KEYS.oauthStart, {
         companyId: "comp-1",
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, asUser);
 
       const result = await harness.performAction<{
         connected: boolean;
@@ -313,7 +317,7 @@ describe("paperclip-plugin-linear", () => {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri: "http://localhost:3000/callback",
-      }, { companyId: "comp-1" });
+      }, asUser);
 
       expect(result.connected).toBe(true);
       expect(result.teamId).toBe("team-1");
@@ -394,13 +398,13 @@ describe("paperclip-plugin-linear", () => {
       }>(ACTION_KEYS.oauthStart, {
         companyId: "comp-1",
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, asUser);
 
       await harness.performAction(ACTION_KEYS.oauthCallback, {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri: "http://localhost:3000/callback",
-      }, { companyId: "comp-1" });
+      }, asUser);
 
       expect(registerWebhook).toHaveBeenCalledWith(
         expect.any(Function),
@@ -452,7 +456,7 @@ describe("paperclip-plugin-linear", () => {
       const start = await harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, {
         companyId: "comp-1",
         redirectUri: "http://localhost:3000/callback",
-      });
+      }, asUser);
       const params = { code: "auth-code-xyz", state: start.state };
 
       for (const options of [{ companyId: "comp-2" }, {}]) {
@@ -469,7 +473,7 @@ describe("paperclip-plugin-linear", () => {
       const owner = await harness.performAction<{ connected: boolean }>(
         ACTION_KEYS.oauthCallback,
         params,
-        { companyId: "comp-1" },
+        asUser,
       );
       expect(owner.connected).toBe(true);
     });
@@ -478,7 +482,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await harness.performAction<{ error: string }>(
         ACTION_KEYS.oauthCallback,
         { code: "auth-code-xyz", state: "bogus-state" },
-        { companyId: "comp-1" },
+        asUser,
       );
       expect(result.error).toContain("Invalid or expired OAuth state");
     });
@@ -498,6 +502,8 @@ describe("paperclip-plugin-linear", () => {
 
       const result = await harness.performAction<{ disconnected: boolean }>(
         ACTION_KEYS.oauthDisconnect,
+        {},
+        asUser,
       );
 
       expect(result.disconnected).toBe(true);
@@ -507,6 +513,80 @@ describe("paperclip-plugin-linear", () => {
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.connected }),
       ).toBeUndefined();
+    });
+  });
+
+  describe("connection ownership", () => {
+    const otherUser = { companyId: "comp-2", actor: { type: "user" as const } };
+    const instanceState = (stateKey: string) => harness.getState({ scopeKind: "instance", stateKey });
+    const setInstanceState = (stateKey: string, value: unknown) =>
+      harness.ctx.state.set({ scopeKind: "instance", stateKey }, value);
+    const start = (options: typeof asUser) =>
+      harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, { redirectUri: "http://localhost:3000/callback" }, options);
+    const redeem = (state: string, options: typeof asUser) =>
+      harness.performAction<{ connected?: boolean; error?: string }>(ACTION_KEYS.oauthCallback, { code: "c", state }, options);
+
+    it("refuses every connection change from another company or from an agent", async () => {
+      await setInstanceState(STATE_KEYS.companyId, "comp-1");
+      await setInstanceState(STATE_KEYS.oauthToken, "owner-token");
+      await setInstanceState(STATE_KEYS.oauthTeamId, "owner-team");
+      const { revokeToken, createTeam } = await import("../src/linear.js");
+      const calls: Array<[string, Record<string, unknown>]> = [
+        [ACTION_KEYS.oauthDisconnect, {}],
+        [ACTION_KEYS.oauthStart, { redirectUri: "http://localhost:3000/callback" }],
+        [ACTION_KEYS.createTeam, { name: "Other", key: "OTH" }],
+        [ACTION_KEYS.configure, { teamId: "team-1" }],
+        [ACTION_KEYS.triggerImport, {}],
+      ];
+      const ownerAgent = { companyId: "comp-1", actor: { type: "agent" as const } };
+
+      for (const options of [otherUser, ownerAgent]) {
+        for (const [key, params] of calls) {
+          await expect(harness.performAction(key, params, options)).rejects.toThrow("owns the Linear connection");
+        }
+      }
+
+      expect(revokeToken).not.toHaveBeenCalled();
+      expect(createTeam).not.toHaveBeenCalled();
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+      expect(instanceState(STATE_KEYS.oauthToken)).toBe("owner-token");
+      expect(instanceState(STATE_KEYS.oauthTeamId)).toBe("owner-team");
+    });
+
+    it("gives the connection to the company that completes it, not the last to start", async () => {
+      const mine = await start(asUser);
+      const theirs = await start(otherUser);
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+
+      expect((await redeem(mine.state, asUser)).connected).toBe(true);
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+      await expect(redeem(theirs.state, otherUser)).rejects.toThrow("owns the Linear connection");
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+    });
+
+    it("lets the owner disconnect, which releases the connection", async () => {
+      await setInstanceState(STATE_KEYS.companyId, "comp-1");
+      await harness.performAction(ACTION_KEYS.oauthDisconnect, {}, asUser);
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+      expect((await start(otherUser)).state).toBeTruthy();
+    });
+
+    it("redeems a state once when two callbacks arrive together", async () => {
+      const { exchangeCodeForToken } = await import("../src/linear.js");
+      const { state } = await start(asUser);
+      const results = await Promise.all([redeem(state, asUser), redeem(state, asUser)]);
+      expect(results.filter((r) => r.connected)).toHaveLength(1);
+      expect(exchangeCodeForToken).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not let a company without a token claim the connection through import", async () => {
+      await expect(harness.performAction(ACTION_KEYS.triggerImport, {}, asUser)).rejects.toThrow("Not connected to Linear");
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+    });
+
+    it("rejects an expired state", async () => {
+      await setInstanceState("oauth-state:old", { companyId: "comp-1", createdAt: Date.now() - 11 * 60_000 });
+      expect((await redeem("old", asUser)).error).toContain("Invalid or expired OAuth state");
     });
   });
 
@@ -1404,6 +1484,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await harness.performAction<{ ok: boolean }>(
         ACTION_KEYS.configure,
         { teamId: "team-1" },
+        asUser,
       );
 
       expect(result.ok).toBe(true);
@@ -1435,7 +1516,7 @@ describe("paperclip-plugin-linear", () => {
         skipped: number;
         labels: number;
         projects: number;
-      }>(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+      }>(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
       expect(result.imported).toBe(0);
       expect(result.skipped).toBe(0);
@@ -1462,7 +1543,7 @@ describe("paperclip-plugin-linear", () => {
       const result = await harness.performAction<{
         imported: number;
         skipped: number;
-      }>(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+      }>(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
       expect(result.imported).toBe(0);
       expect(result.skipped).toBe(0);
@@ -4633,7 +4714,7 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
 
-      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
       expect(createIssue).not.toHaveBeenCalled();
       expect(syncModule.createLink).toHaveBeenCalledWith(
@@ -4697,7 +4778,7 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
 
-      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
       expect(createIssue).not.toHaveBeenCalled();
       expect(syncModule.createLink).toHaveBeenCalledWith(
