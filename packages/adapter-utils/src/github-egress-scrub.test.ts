@@ -184,6 +184,11 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input)).toEqual({ text: marker, redacted: true, classes: ["credentialed-uri"] });
     });
 
+    it.each([`:x@host`, `${SYNTHETIC_OPAQUE_VALUE}@host`])("takes a quoted query value along: %#", (tail) => {
+      const input = uri("https", `${tail}?token="${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
     it.each([
       uri("http", "host:8080/a@b"),
       uri("http", "host:8080?next=/a@b"),

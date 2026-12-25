@@ -145,12 +145,13 @@ export function hasSplitPrivateKey(text: string): boolean {
 // or runs past 256 characters.
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
 // the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
+// Both URI forms also take a quoted value after a final `=`, whose name the match swallows.
 const CREDENTIALED_URI_RE =
-  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)(?!\d*[/?#,;&]|port[/?#]|[$\{<]|%[sdv])[^\s@"'`<>]{0,256})@[^\s<>"')\]]+/gi;
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)(?!\d*[/?#,;&]|port[/?#]|[$\{<]|%[sdv])[^\s@"'`<>]{0,256})@[^\s<>"')\]]+(?:(?<==)["'][^\s"'<>]*["']?)?/gi;
 
 // scheme://token@host. With no colon, only userinfo that looks random counts.
 const BARE_USERINFO_URI_RE =
-  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[A-Za-z0-9_.~%+=\-]{24,}@[^\s<>"')\]]+/gi;
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[A-Za-z0-9_.~%+=\-]{24,}@[^\s<>"')\]]+(?:(?<==)["'][^\s"'<>]*["']?)?/gi;
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
