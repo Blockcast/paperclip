@@ -315,8 +315,12 @@ describe("comment wake merged into a queued interaction-resolution run (BLO-6632
 
   it("drops an old plan acceptance so it does not stay in force beside a newer comment", () => {
     for (const comment of comments) {
-      const merged = mergeCoalescedContextSnapshot(resolution("request_confirmation", "accepted"), comment);
+      const merged = mergeCoalescedContextSnapshot(
+        { ...resolution("request_confirmation", "accepted"), workspaceRefreshReason: "accepted_plan_confirmation" },
+        comment,
+      );
 
+      expect(merged.workspaceRefreshReason).toBeUndefined();
       expect(merged.interactionId).toBeUndefined();
       expect(merged.interactionKind).toBeUndefined();
       expect(merged.interactionStatus).toBeUndefined();
@@ -324,11 +328,15 @@ describe("comment wake merged into a queued interaction-resolution run (BLO-6632
     }
   });
 
-  it("still drops the resolution for a later wake that carries no comment", () => {
-    const merged = mergeCoalescedContextSnapshot(resolution("ask_user_questions", "answered"), {
+  it.each([
+    ["ask_user_questions", "answered"],
+    ["request_confirmation", "accepted"],
+  ])("keeps the %s %s resolution for a later wake that carries no comment (BLO-66546)", (kind, status) => {
+    const queued = { ...resolution(kind, status), workspaceRefreshReason: "accepted_plan_confirmation" };
+
+    expect(mergeCoalescedContextSnapshot(queued, { wakeReason: "issue_assigned" })).toMatchObject({
+      ...queued,
       wakeReason: "issue_assigned",
     });
-
-    expect(merged.interactionId).toBeUndefined();
   });
 });

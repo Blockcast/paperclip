@@ -295,7 +295,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     expect(runs[0]?.id).toBe(runId);
   });
 
-  it("keeps a queued answer through deferred promotion when a comment merges into it (BLO-66323)", async () => {
+  it.each(["a comment", "a comment-less wake"])("keeps a queued answer through deferred promotion when %s merges into it (BLO-66323, BLO-66546)", async (later) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const holderId = randomUUID();
@@ -364,7 +364,8 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         requestedByActorId: "user-1",
       });
     await wake({ ...answer, mutation: "interaction" }, answer);
-    await wake({ commentId, mutation: "comment" }, { commentId });
+    const comment = later === "a comment" ? { commentId } : {};
+    await wake({ ...comment, mutation: later === "a comment" ? "comment" : "update" }, comment);
 
     runningProcesses.delete(runId);
     await heartbeat.cancelRun(runId);
@@ -376,7 +377,10 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       const runs = await promoted();
       return runs.length > 0 && runs.every((run) => !["queued", "running"].includes(run.status));
     });
-    expect((await promoted())[0]?.contextSnapshot).toMatchObject({ ...answer, wakeCommentId: commentId });
+    expect((await promoted())[0]?.contextSnapshot).toMatchObject({
+      ...answer,
+      ...(comment.commentId ? { wakeCommentId: commentId } : {}),
+    });
   });
 
   it("retains deferred comment identity while forwarding only the newest comment", async () => {
