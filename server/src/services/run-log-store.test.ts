@@ -489,3 +489,60 @@ describe("getRunLogStore base-path provenance", () => {
     }
   });
 });
+
+// BLO-66516: a k8s reattach calls `begin` again for the same run.
+describe("createDurableRunLogStore reattach", () => {
+  const ts = "2026-01-01T00:00:00.000Z";
+  const chunksOf = async (logRef: string) =>
+    (await fs.readFile(path.join(baseDir, logRef), "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((record) => JSON.parse(record).chunk as string);
+
+  async function firstAttempt() {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "[paperclip] Created K8s Job\n", ts });
+    await store.append(handle, { stream: "stdout", chunk: "one\nsame\n", ts });
+    await store.append(handle, { stream: "stdout", chunk: "same\n", ts });
+    return { store, logRef: handle.logRef };
+  }
+
+  it("keeps the earlier transcript when the reattach is refused", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stderr", chunk: "[paperclip] Failed to create K8s Job\n", ts });
+    expect(await chunksOf(logRef)).toEqual([
+      "[paperclip] Created K8s Job\n",
+      "one\nsame\n",
+      "same\n",
+      "[paperclip] Failed to create K8s Job\n",
+    ]);
+  });
+
+  it("does not repeat the lines a successful reattach replays", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(begin);
+    // Status lines belong to this attempt even when they repeat an earlier one.
+    await store.append(handle, { stream: "stdout", chunk: "[paperclip] Created K8s Job\n", ts });
+    expect(await store.append(handle, { stream: "stdout", chunk: "one\n", ts })).toBe(0);
+    // The replay re-slices the stream; the third "same" is new output.
+    await store.append(handle, { stream: "stdout", chunk: "same\nsame\nsame\ntwo\n", ts });
+    expect(await chunksOf(logRef)).toEqual([
+      "[paperclip] Created K8s Job\n",
+      "one\nsame\n",
+      "same\n",
+      "[paperclip] Created K8s Job\n",
+      "same\ntwo\n",
+    ]);
+  });
+
+  it("starts a new record after one torn by a crash", async () => {
+    const { store, logRef } = await firstAttempt();
+    await fs.appendFile(path.join(baseDir, logRef), '{"ts":"torn');
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "two\n", ts });
+    const records = (await fs.readFile(path.join(baseDir, logRef), "utf8")).split("\n");
+    expect(JSON.parse(records.at(-2)!).chunk).toBe("two\n");
+  });
+});
