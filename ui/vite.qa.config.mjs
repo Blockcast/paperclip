@@ -41,10 +41,12 @@ const galleryMockPlugin = {
 
 export default defineConfig({
   plugins: [galleryMockPlugin, react(), tailwindcss()],
+  // Same prebundle target as vite.config.ts: esbuild 0.28.x cannot lower destructuring for Vite's default targets.
+  optimizeDeps: { esbuildOptions: { target: "es2022" } },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      lexical: path.resolve(__dirname, "./node_modules/lexical/Lexical.mjs"),
+      lexical: path.resolve(__dirname, "./node_modules/lexical/dist/Lexical.mjs"),
     },
   },
   server: {
