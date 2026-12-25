@@ -537,6 +537,25 @@ describe("createDurableRunLogStore reattach", () => {
     ]);
   });
 
+  it("reports how far the kept file got", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    expect(first).toMatchObject({ lastSeq: 0, bytes: 0 });
+    const bytes = await store.append(first, { stream: "stderr", chunk: "boom\n", ts, seq: 7 });
+    expect(await store.begin(begin)).toMatchObject({ lastSeq: 7, bytes });
+  });
+
+  it("keeps a new line that matches one the replay went past", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(begin);
+    const written: string[] = [];
+    // A partial replay: the first lines of the file are not re-sent.
+    await store.append(handle, { stream: "stdout", chunk: "same\n", ts });
+    await store.append(handle, { stream: "stdout", chunk: "same\none\n", ts }, (chunk) => written.push(chunk));
+    expect(written).toEqual(["one\n"]);
+    expect((await chunksOf(logRef)).at(-1)).toBe("one\n");
+  });
+
   it("starts a new record after one torn by a crash", async () => {
     const { store, logRef } = await firstAttempt();
     await fs.appendFile(path.join(baseDir, logRef), '{"ts":"torn');
