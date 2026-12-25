@@ -369,7 +369,9 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     runningProcesses.delete(runId);
     await heartbeat.cancelRun(runId);
 
-    const promoted = () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    // Oldest first: the promoted `process` run fails on its empty config, which queues a recovery run.
+    const promoted = () =>
+      db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId)).orderBy(asc(heartbeatRuns.createdAt));
     await waitFor(async () => {
       const runs = await promoted();
       return runs.length > 0 && runs.every((run) => !["queued", "running"].includes(run.status));
