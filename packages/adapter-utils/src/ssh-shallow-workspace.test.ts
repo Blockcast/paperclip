@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -112,9 +112,9 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
   });
 
   it.each([
-    ["the git snapshot reads as null", ["ls-files --deleted"], "git-sync/conflict"],
+    ["the host HEAD cannot be read", ["rev-parse --abbrev-ref HEAD"], "git-sync/conflict"],
     ["the imported ref cannot be read", ["rev-parse refs/paperclip/ssh-sync/imported/"], "ssh-sync/imported"],
-    ["the conflict ref cannot be written", ["ls-files --deleted", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
+    ["the conflict ref cannot be written", ["rev-parse --abbrev-ref HEAD", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
     const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     root = await mkdtemp(path.join(os.tmpdir(), "ssh-unread-"));
@@ -160,7 +160,7 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
         baseHeadCommit,
       }),
     ).rejects.toThrow(
-      failingGitArgs.length > 1 ? "git state could not be read" : `refs/paperclip/${keptUnder}/`,
+      `refs/paperclip/${keptUnder}/`,
     );
     await rm(path.join(root, "git.down"));
     expect(git(local, "for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`)).toBe(runHead);
@@ -186,7 +186,7 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
       strictHostKeyChecking: false,
     };
     const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [] });
-    const restored = ["secret.txt", "list-only/child.txt", "locked/inner.txt"];
+    const restored = ["secret.txt", "list-only/child.txt", "locked/inner.txt", "read-only/file.txt"];
     for (const file of restored) {
       await mkdir(path.dirname(path.join(remote, file)), { recursive: true });
       await writeFile(path.join(remote, file), `${file}\n`);
@@ -195,14 +195,23 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     await chmod(path.join(remote, "locked", "inner.txt"), 0o000);
     await chmod(path.join(remote, "list-only"), 0o600);
     await chmod(path.join(remote, "locked"), 0o000);
+    await chmod(path.join(remote, "read-only"), 0o500);
+    const originalTmpdir = process.env.TMPDIR;
+    const tempDir = path.join(root, "tmp");
+    await mkdir(tempDir);
+    process.env.TMPDIR = tempDir;
 
     try {
       await restoreWorkspaceFromSshExecution({ spec, localDir: local, baselineSnapshot });
+      // No staged copy of the workspace is left behind.
+      expect((await readdir(tempDir)).filter((name) => name.startsWith("paperclip-ssh-sync-back-"))).toEqual([]);
       for (const file of restored) {
         await expect(readFile(path.join(local, file), "utf8")).resolves.toBe(`${file}\n`);
       }
     } finally {
-      for (const dir of ["list-only", "locked"]) {
+      if (originalTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = originalTmpdir;
+      for (const dir of ["list-only", "locked", "read-only"]) {
         await chmod(path.join(remote, dir), 0o755).catch(() => undefined);
       }
     }

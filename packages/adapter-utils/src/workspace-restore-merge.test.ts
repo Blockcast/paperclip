@@ -205,6 +205,31 @@ describe("workspace restore merge", () => {
     },
   );
 
+  it("keeps the run's files when the merge cannot start (BLO-66234)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-nostart-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir);
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(sourceDir);
+    await writeFile(path.join(sourceDir, "new.txt"), "from run\n", "utf8");
+
+    const error = await mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      beforeApply: async () => {
+        throw new Error("no backup directory");
+      },
+    }).then(() => null, (caught: Error) => caught);
+
+    expect(error?.message).toMatch(/^no backup directory\n/);
+    const kept = error?.message.match(/They are in (.+) until this host restarts/)?.[1] ?? "";
+    cleanupDirs.push(path.dirname(kept));
+    await expect(readFile(path.join(kept, "new.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
   it("uses one backup directory for every path it saves", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
     cleanupDirs.push(rootDir);

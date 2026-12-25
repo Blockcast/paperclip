@@ -16,6 +16,7 @@ import {
   keepUnintegratedRunCommits,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
+  readGitHead,
   reportOverwrittenHostFiles,
   withHistoryError,
   restoreFailure,
@@ -1479,7 +1480,7 @@ async function integrateImportedGitHead(input: {
   };
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await readLocalGitWorkspaceSnapshot(input.localDir);
+    const snapshot = await readGitHead(input.localDir);
     if (!snapshot) return new Error("The workspace's git state could not be read, so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
@@ -2102,6 +2103,8 @@ export async function syncDirectoryFromSsh(input: {
     await progress?.fail();
     throw error;
   } finally {
+    // tar keeps the run's directory modes, and entries of a read-only directory cannot be unlinked.
+    await execFileText("chmod", ["-R", "u+rwX", stagingDir]).catch(() => undefined);
     await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     await auth.cleanup();
   }
@@ -2262,6 +2265,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
       throw await keepUnintegratedRunCommits({
         localDir: input.localDir,
         importedHead,
+        importedRef,
         baseCommit: input.baseHeadCommit,
         error: withHistoryError(error, historyError),
       });

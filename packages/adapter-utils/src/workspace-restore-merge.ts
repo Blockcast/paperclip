@@ -308,7 +308,19 @@ export async function mergeDirectoryWithBaseline(input: {
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], kept: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
-    const backupDir = await input.beforeApply?.();
+    let backupDir: string | void;
+    try {
+      backupDir = await input.beforeApply?.();
+    } catch (error) {
+      // Nothing has been applied, and the caller deletes its copy of the run's files.
+      const runCopyDir = await keepRunCopy(input.sourceDir);
+      if (!runCopyDir) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `${message}\nThe run's files were not restored. They are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`,
+        { cause: error },
+      );
+    }
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))

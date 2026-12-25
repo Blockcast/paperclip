@@ -842,6 +842,7 @@ export async function prepareSandboxManagedRuntime(input: {
           throw await keepUnintegratedRunCommits({
             localDir: input.workspaceLocalDir,
             importedHead,
+            importedRef,
             baseCommit: gitSnapshot?.headCommit,
             error: withHistoryError(error, historyError),
           });
