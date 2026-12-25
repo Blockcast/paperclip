@@ -45,6 +45,12 @@ export function resolvePrivateHostnameAllowSet(opts: { allowedHostnames: string[
   allowSet.add("localhost");
   allowSet.add("127.0.0.1");
   allowSet.add("::1");
+  // The worker tier is dialled by its Service name or pod IP, which a rebound page cannot send as Host.
+  // Without these, the previous release's API and follower pods get 403 during a rolling upgrade.
+  const podIp = process.env.PAPERCLIP_POD_IP?.trim().toLowerCase();
+  const internalHost = process.env.PAPERCLIP_INTERNAL_HOSTNAME?.trim().toLowerCase();
+  if (podIp) allowSet.add(podIp.includes(":") ? `[${podIp}]` : podIp);
+  if (internalHost) allowSet.add(internalHost);
   return allowSet;
 }
 

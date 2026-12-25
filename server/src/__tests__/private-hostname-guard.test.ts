@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { privateHostnameGuard } from "../middleware/private-hostname-guard.js";
@@ -25,6 +25,8 @@ function createApp(opts: { enabled: boolean; allowedHostnames?: string[]; bindHo
 }
 
 describe("privateHostnameGuard", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("allows requests when disabled", async () => {
     const app = createApp({ enabled: false });
     const res = await request(app).get("/api/health").set("Host", "dotta-macbook-pro:3100");
@@ -50,6 +52,19 @@ describe("privateHostnameGuard", () => {
       .set("Host", `${unknownHostname}:3100`)
       .set("X-Forwarded-Host", "localhost");
     expect(res.status).toBe(403);
+  });
+
+  it.each([
+    ["PAPERCLIP_INTERNAL_HOSTNAME", "paperclip-workers", "paperclip-workers"],
+    ["PAPERCLIP_POD_IP", "10.1.2.3", "10.1.2.3"],
+    ["PAPERCLIP_POD_IP", "fd00::5", "[fd00::5]"],
+  ])("allows a peer tier that dials this pod by %s (%s)", async (name, value, host) => {
+    vi.stubEnv(name, value);
+    const res = await request(createApp({ enabled: true }))
+      .get("/api/health")
+      .set("Host", `${host}:3100`)
+      .set("X-Forwarded-Host", "public.example");
+    expect(res.status).toBe(200);
   });
 
   it("reads X-Forwarded-Host from a trusted proxy", async () => {
