@@ -339,4 +339,21 @@ describe("comment wake merged into a queued interaction-resolution run (BLO-6632
       wakeReason: "issue_assigned",
     });
   });
+
+  it("does not show the first answer's selection beside a second answer (BLO-66546)", () => {
+    const first = {
+      ...resolution("request_checkbox_confirmation", "accepted"),
+      planReviewInteraction: { id: "interaction-1" },
+      toolAction: { status: "succeeded" },
+    };
+    const second = { interactionId: "interaction-2", interactionKind: "ask_user_questions", interactionStatus: "answered" };
+
+    const merged = mergeCoalescedContextSnapshot(first, second);
+
+    expect(merged).toMatchObject(second);
+    expect(merged.checkboxSelection).toBeUndefined();
+    expect(merged.planReviewInteraction).toBeUndefined();
+    expect(merged.toolAction).toBeUndefined();
+    expect(mergeCoalescedContextSnapshot(first, { interactionId: "interaction-1" })).toMatchObject(first);
+  });
 });
