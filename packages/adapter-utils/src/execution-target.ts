@@ -1423,6 +1423,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
   if (startResult.timedOut || (startResult.exitCode ?? 1) !== 0) {
     throw new Error(`Failed to start sandbox ACP process session bridge: ${startResult.stderr || startResult.stdout}`);
   }
+  const remotePid = Number(startResult.stdout.trim().split("\n").pop());
 
   let socket: net.Socket | null = null;
   let stopping = false;
@@ -1590,10 +1591,22 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
       for (const liveSocket of liveSockets) liveSocket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve())).catch(() => undefined);
       await stdinWriteChain.catch(() => undefined);
-      await client.writeTextFile(
-        path.posix.join(stdinDir, `${String(stdinSeq + 1).padStart(12, "0")}.json`),
-        jsonLine({ type: "stdinEnd" }),
-      ).catch(() => undefined);
+      // The detached wrapper must be gone before its directory is: a slow one
+      // recreates it, and a running one never sees stdinEnd and polls forever.
+      if (Number.isInteger(remotePid) && remotePid > 0) {
+        await runner.execute({
+          command: shellCommand,
+          args: shellCommandArgs(
+            `kill ${remotePid} 2>/dev/null; i=0; ` +
+              `while kill -0 ${remotePid} 2>/dev/null && [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done`,
+          ),
+          cwd: target.remoteCwd,
+          env: {
+            PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
+          },
+          timeoutMs,
+        }).catch(() => undefined);
+      }
       await client.remove(sessionDir).catch(() => undefined);
       await fs.rm(proxyDir, { recursive: true, force: true }).catch(() => undefined);
     },
@@ -1682,6 +1695,16 @@ const child = spawn(config.command, Array.isArray(config.args) ? config.args : [
   cwd: config.cwd || process.cwd(),
   env: { ...process.env, ...(config.env || {}) },
   stdio: ["pipe", "pipe", "pipe"],
+});
+process.on("SIGTERM", () => {
+  stdinClosed = true;
+  child.kill("SIGTERM");
+  setTimeout(() => {
+    child.kill("SIGKILL");
+    // A grandchild can hold the pipes open after the child is gone.
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }, 1000).unref();
 });
 
 child.stdout.on("data", (chunk) => void writeEvent({ type: "data", stream: "stdout", data: Buffer.from(chunk).toString("base64") }));
