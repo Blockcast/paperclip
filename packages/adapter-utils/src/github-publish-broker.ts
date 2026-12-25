@@ -367,8 +367,8 @@ export function toSingleLogLine(message: string): string {
  * several refusals interpolate caller argv (a `-c` spelling, a `cwd`, a path
  * token), and this is the same scrubber the push door itself uses — one
  * definition of what may leave, as the header comment requires. The agent's
- * copy over the socket is deliberately NOT scrubbed or collapsed: it is the
- * diagnostic, and it never leaves the pod.
+ * copy over the socket is scrubbed too, in `refuse`, but not collapsed or
+ * capped: it is the diagnostic.
  *
  * `refused` and `exit` are spelled differently on purpose. `refuse` defaults to
  * code 64 and a child can genuinely return 64, so the code alone cannot
