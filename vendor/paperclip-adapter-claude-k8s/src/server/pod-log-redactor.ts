@@ -121,7 +121,7 @@ const COMMAND_PEM_CUT_KEY_RE =
 const COMMAND_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
 
 const COMMAND_SECRET_HINTS = [
   "api", "key", "token", "auth", "bearer", "secret", "pass", "credential",

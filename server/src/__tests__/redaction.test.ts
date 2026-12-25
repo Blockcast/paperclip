@@ -13,6 +13,7 @@ import {
   withholdRunTranscriptStateContent,
 } from "../redaction.js";
 import { projectApprovalPayloadForRead } from "../agent-redaction.js";
+import { createFeedbackRedactionState, sanitizeFeedbackText } from "../services/feedback-redaction.js";
 
 describe("redaction", () => {
   it("redacts sensitive keys and nested secret values", () => {
@@ -90,6 +91,30 @@ describe("redaction", () => {
     };
     expect(redactEventPayload(plain)).toEqual(plain);
     expect(redactSensitiveText(plain.range)).toBe(plain.range);
+  });
+
+  it("masks compact tokens in more places (BLO-67097)", () => {
+    const part = (value: string) => Buffer.from(value).toString("base64url");
+    const header = part(JSON.stringify({ alg: "dir", enc: "A256GCM" }));
+    const iv = part("synthetic-iv");
+    const tag = part("synthetic-tag-16");
+    const tokens = ["synthetic ciphertext", "ab", ""].map((body) => [header, "", iv, part(body), tag].join("."));
+    const signed = [header, part("synthetic-claims"), part("synthetic-signature")].join(".");
+
+    for (const token of [...tokens, signed]) {
+      expect(redactEventPayload({ list: [token, [token]], wrapped: { type: "plain", value: token } })).toEqual({
+        list: [REDACTED_EVENT_VALUE, [REDACTED_EVENT_VALUE]],
+        wrapped: { type: "plain", value: REDACTED_EVENT_VALUE },
+      });
+    }
+    const plain = { list: ["redaction.test.ts", "api.example.com", "10.0.0.1", "2.1.292", "eyrie.ns.svc.cluster.local", "ewr1.edge.cdn.example.net", "ew1-cluster.prod.svc.cluster.local"] };
+    expect(redactEventPayload(plain)).toEqual(plain);
+
+    for (const token of tokens) {
+      const feedback = sanitizeFeedbackText(`got ${token}. done`, createFeedbackRedactionState(), "body", 1000);
+      expect(feedback).toBe("got [REDACTED_JWT]. done");
+      expect(redactSensitiveText(`got ${tokens[0]}...${token}. done`)).toBe(`got ${REDACTED_EVENT_VALUE}. done`);
+    }
   });
 
   it("redacts jwt-looking values even when key name is not sensitive", () => {

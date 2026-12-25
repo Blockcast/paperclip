@@ -153,7 +153,8 @@ const COMMAND_JWT_RE =
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
+export { COMMAND_EMPTY_KEY_JWE_RE };
 const COMMAND_SECRET_HINTS = [
   "api",
   "key",
