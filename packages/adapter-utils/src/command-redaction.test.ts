@@ -193,7 +193,7 @@ describe("redactCommandText private keys", () => {
 });
 
 describe("redactCommandText cost on long runs of name characters (BLO-66856)", () => {
-  it.each(["a-", "-", "x--", "token", "TOKEN_", "aaaaaaaa-.", "aaaaaaaa."])("is linear over 1 MiB of %j", (unit) => {
+  it.each(["a-", "-", "x--", "token", "TOKEN_", "a-------.", "aaaaaaaa."])("is linear over 1 MiB of %j", (unit) => {
     const started = performance.now();
     redactCommandText(`token ${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
     expect(performance.now() - started).toBeLessThan(5_000);
