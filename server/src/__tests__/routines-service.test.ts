@@ -24,6 +24,7 @@ import {
   projectWorkspaces,
   projects,
   routineDocuments,
+  routineRevisions,
   routineRuns,
   routines,
   routineTriggers,
@@ -923,6 +924,34 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
         currentRevisionId: routine.latestRevisionId,
       },
     });
+  });
+
+  it("keeps the triggers a routine had when restoring a legacy pipeline revision (BLO-66586)", async () => {
+    const { routine, svc } = await seedFixture();
+    const schedule = { kind: "schedule" as const, cronExpression: "0 * * * *", timezone: "UTC", enabled: true };
+    const kept = await svc.createTrigger(routine.id, schedule, {});
+    // Old pipeline saves stored `triggers: []` whatever the routine had.
+    const legacySave = async (description: string) => {
+      const saved = await svc.update(routine.id, { description }, {});
+      await db
+        .update(routineRevisions)
+        .set({
+          changeSummary: "Updated pipeline automation",
+          snapshot: sql`jsonb_set(${routineRevisions.snapshot}, '{triggers}', '[]')`,
+        })
+        .where(eq(routineRevisions.id, saved!.latestRevisionId!));
+      return saved!.latestRevisionId!;
+    };
+    await legacySave("first pipeline save");
+    const legacyRevisionId = await legacySave("second pipeline save");
+    await svc.createTrigger(routine.id, schedule, {});
+
+    const restored = await svc.restoreRevision(routine.id, legacyRevisionId, {});
+
+    expect(restored.revision.snapshot.triggers.map((trigger) => trigger.id)).toEqual([kept.trigger.id]);
+    await expect(
+      db.select({ id: routineTriggers.id }).from(routineTriggers).where(eq(routineTriggers.routineId, routine.id)),
+    ).resolves.toEqual([{ id: kept.trigger.id }]);
   });
 
   it("recreates deleted webhook trigger secrets when restoring a historical revision", async () => {
