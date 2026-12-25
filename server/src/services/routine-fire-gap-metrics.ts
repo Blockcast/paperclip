@@ -66,6 +66,21 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
  * still prove the partial index's predicate.
  */
 function selectScheduledRoutinesWithFireReceipts(db: Db) {
+  // A slot the scheduler skipped on purpose (BLO-66882), read from the 10 newest runs so the probe
+  // stays bounded on a routine that never had one.
+  // shortcut: 10 newer runs hide an older slot, so 10 manual runs during a project pause lose it.
+  // If that ever pages, index the skip reasons and drop the window.
+  const lastSkippedSlotAt = (reason: "paused" | "no_external_activity") => sql<Date | string | null>`(
+    select max(recent.created_at) from (
+      select ${routineRuns.createdAt}, ${routineRuns.source}, ${routineRuns.status}, ${routineRuns.failureReason}
+      from ${routineRuns}
+      where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
+      order by ${routineRuns.createdAt} desc
+      limit 10
+    ) recent
+    where recent.source = 'schedule' and recent.status = 'skipped' and recent.failure_reason = ${reason}
+  )`;
+
   return db
     .select({
       routineId: routines.id,
@@ -104,6 +119,20 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
               ), '[]') @> '[{"kind":"schedule","enabled":true}]'
             )
         )
+      )`,
+      pausedSlotAt: lastSkippedSlotAt("paused"),
+      quietSlotAt: lastSkippedSlotAt("no_external_activity"),
+      // The oldest fire since the last completion that has not completed.
+      unfinishedSince: sql<Date | string | null>`(
+        select ${routineRuns.createdAt} from ${routineRuns}
+        where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
+          and ${routineRuns.status} not in ('skipped', 'coalesced', 'completed')
+          and ${routineRuns.createdAt} > coalesce((
+            select max(${routineRuns.completedAt}) from ${routineRuns}
+            where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
+          ), '-infinity')
+        order by ${routineRuns.createdAt}
+        limit 1
       )`,
       lastCompletedAt: sql<Date | string | null>`(
         select max(${routineRuns.completedAt}) from ${routineRuns}
@@ -192,9 +221,17 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
     >();
     for (const row of scheduledRoutines) {
       // A resume restarts both clocks: neither age may span a pause or a disabled schedule.
-      const resumedMs = row.resumedAt === null ? 0 : new Date(row.resumedAt).getTime();
-      const ageSecondsSince = (value: Date | string) =>
-        Math.max(0, (now.getTime() - Math.max(new Date(value).getTime(), resumedMs)) / 1000);
+      // So does a slot skipped for a paused project or a quiet activity gate, except that a quiet
+      // gate does not forgive the completion age for a fire that is still unfinished.
+      const toMs = (value: Date | string | null) => (value === null ? 0 : new Date(value).getTime());
+      const restartedMs = Math.max(toMs(row.resumedAt), toMs(row.pausedSlotAt));
+      const quietMs = toMs(row.quietSlotAt);
+      const completionFloorMs = Math.max(
+        restartedMs,
+        row.unfinishedSince === null ? quietMs : Math.min(quietMs, toMs(row.unfinishedSince)),
+      );
+      const ageSecondsSince = (value: Date | string, floorMs: number) =>
+        Math.max(0, (now.getTime() - Math.max(toMs(value), floorMs)) / 1000);
       const gaps = deriveRoutineFireGapsMs(
         { kind: row.triggerKind, cronExpression: row.cronExpression, timezone: row.timezone },
         now,
@@ -225,8 +262,8 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
       byRoutineId.set(row.routineId, {
         routineId: row.routineId,
         companyId: row.companyId,
-        ageSeconds: ageSecondsSince(since),
-        fireStartAgeSeconds: ageSecondsSince(dispatchedSince),
+        ageSeconds: ageSecondsSince(since, completionFloorMs),
+        fireStartAgeSeconds: ageSecondsSince(dispatchedSince, Math.max(restartedMs, quietMs)),
         intervalSeconds,
       });
     }
