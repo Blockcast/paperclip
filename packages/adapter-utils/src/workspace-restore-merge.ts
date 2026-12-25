@@ -286,6 +286,12 @@ async function keepRunCopy(sourceDir: string): Promise<string | undefined> {
   }
 }
 
+export function runCopyLine(runCopyDir: string | undefined): string {
+  return runCopyDir
+    ? `The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`
+    : "The run's files could not be kept on this host; recover them from the run's own workspace before it is removed";
+}
+
 export async function mergeDirectoryWithBaseline(input: {
   baseline: DirectorySnapshot;
   sourceDir: string;
@@ -314,12 +320,8 @@ export async function mergeDirectoryWithBaseline(input: {
     } catch (error) {
       // Nothing has been applied, and the caller deletes its copy of the run's files.
       const runCopyDir = await keepRunCopy(input.sourceDir);
-      if (!runCopyDir) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `${message}\nThe run's files were not restored. They are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`,
-        { cause: error },
-      );
+      throw new Error(`${message}\nThe run's files were not restored. ${runCopyLine(runCopyDir)}`, { cause: error });
     }
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
