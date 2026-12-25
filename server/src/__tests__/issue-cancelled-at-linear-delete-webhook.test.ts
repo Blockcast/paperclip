@@ -2,8 +2,18 @@ import { createHmac, randomUUID } from "node:crypto";
 import request from "supertest";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
-import { companies, createDb, issues, pluginConfig, plugins, pluginState } from "@paperclipai/db";
+import { eq, sql } from "drizzle-orm";
+import {
+  agents,
+  agentWakeupRequests,
+  companies,
+  createDb,
+  heartbeatRuns,
+  issues,
+  pluginConfig,
+  plugins,
+  pluginState,
+} from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { linearAuthRoutes } from "../routes/linear-auth.js";
 import {
@@ -49,11 +59,11 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     return { id, linearId };
   }
 
-  async function deliver(action: "update" | "remove", data: Record<string, unknown>) {
+  async function deliver(action: "update" | "remove", data: Record<string, unknown>, status = 200, createdAt?: string) {
     const app = express();
     registerBodyParsers(app);
     app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
-    const body = JSON.stringify({ type: "Issue", action, data, webhookTimestamp: Date.now() });
+    const body = JSON.stringify({ type: "Issue", action, data, createdAt, webhookTimestamp: Date.now() });
 
     const res = await request(app)
       .post("/api/auth/linear/webhook")
@@ -61,7 +71,7 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
       .set("Linear-Signature", createHmac("sha256", secret).update(body).digest("hex"))
       .send(body);
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(status);
   }
 
   it.each([
@@ -108,5 +118,137 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
       else if (keeps) expect(at).toEqual(earlier);
       else expect(at!.getTime()).toBeGreaterThanOrEqual(startedAt);
     }
+  });
+
+  it("stops every run of a removed issue and cancels its deferred wakes", async () => {
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Runner",
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    const [running, queued] = [randomUUID(), randomUUID()];
+    for (const [runId, status] of [[running, "running"], [queued, "queued"]] as const) {
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId,
+        agentId,
+        status,
+        invocationSource: "assignment",
+        contextSnapshot: { issueId: id },
+      });
+    }
+    await db.update(issues)
+      .set({ assigneeAgentId: agentId, checkoutRunId: running, executionRunId: running, executionLockedAt: new Date() })
+      .where(eq(issues.id, id));
+    await db.insert(agentWakeupRequests).values({
+      companyId,
+      agentId,
+      source: "comment",
+      status: "deferred_issue_execution",
+      payload: { issueId: id },
+    });
+
+    await deliver("remove", { id: linearId });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    expect(issue).toMatchObject({
+      status: "cancelled",
+      checkoutRunId: null,
+      executionRunId: null,
+      executionLockedAt: null,
+    });
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs.map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
+    expect(wakes.map((wake) => wake.status)).toEqual(["cancelled"]);
+  });
+
+  it("releases a lock that a finished run still holds on a removed issue", async () => {
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Finished",
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const runId = randomUUID();
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "succeeded", invocationSource: "assignment" });
+    await db.update(issues)
+      .set({ checkoutRunId: runId, executionRunId: runId, executionAgentNameKey: "finished", executionLockedAt: new Date() })
+      .where(eq(issues.id, id));
+
+    await deliver("remove", { id: linearId });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    expect(issue).toMatchObject({
+      checkoutRunId: null,
+      executionRunId: null,
+      executionAgentNameKey: null,
+      executionLockedAt: null,
+    });
+  });
+
+  it("keeps the start time when a later delivery repeats the started state", async () => {
+    const { id, linearId } = await seedLinked({ status: "todo" });
+
+    await deliver("update", { id: linearId, state: { type: "started" } });
+    await db.update(issues).set({ startedAt: earlier }).where(eq(issues.id, id));
+    await deliver("update", { id: linearId, state: { type: "started" }, title: "edited" });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    expect(issue).toMatchObject({ title: "edited", startedAt: earlier });
+  });
+
+  it("fails the delivery when a run cannot be stopped, so Linear's retry stops it", async () => {
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Stuck",
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const runId = randomUUID();
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "assignment",
+      contextSnapshot: { issueId: id },
+    });
+    await db.execute(sql.raw(`
+      create function refuse_cancel() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+      create trigger refuse_cancel before update of status on heartbeat_runs
+        for each row when (old.id = '${runId}') execute function refuse_cancel();
+    `));
+    // Linear's retry repeats the event time, so the removal's claim is already taken.
+    const eventAt = new Date().toISOString();
+
+    try {
+      await deliver("remove", { id: linearId }, 500, eventAt);
+    } finally {
+      await db.execute(sql.raw("drop trigger refuse_cancel on heartbeat_runs; drop function refuse_cancel();"));
+    }
+    await deliver("remove", { id: linearId }, 200, eventAt);
+
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run!.status).toBe("cancelled");
   });
 });
