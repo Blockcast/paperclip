@@ -304,6 +304,8 @@ export interface GitHubCliArgv {
   command: string[];
   flags: GitHubCliFlag[];
   positionals: string[];
+  /** Text attached to a short flag the command's tables do not list: `-nTEXT`. */
+  unlisted: Array<{ written: string; value: string }>;
   /** `--help` or `-h` was given as a flag, not as another flag's value. */
   help: boolean;
 }
@@ -340,6 +342,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
   const passThrough = PASSTHROUGH_COMMANDS.test(command.join(" "));
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
+  const unlisted: GitHubCliArgv["unlisted"] = [];
   let help = false;
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
 
@@ -384,6 +387,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
         }
         if (!name) {
           help ||= letter === "h";
+          if (j + 1 < arg.length) unlisted.push({ written: `-${letter}`, value: arg.slice(j + 1) });
           break;
         }
         written = `-${arg[j]}`;
@@ -414,7 +418,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     flags.push({ name, written, index, prefix: element.slice(0, from), value: element.slice(from) });
   }
 
-  return { command, flags, positionals, help };
+  return { command, flags, positionals, unlisted, help };
 }
 
 /** BLO-33171: request fields that carry REPOSITORY FILE BYTES rather than
@@ -910,6 +914,17 @@ export function scrubGitHubCliInvocation(
   }
   for (const { name, written, value } of flags) {
     if (REF_FLAGS.has(name)) checkSent(written, value, refuse, "high-entropy-assignment");
+  }
+  // Sent like the operand its spaced form parses as. The letter may be a switch grouped before the
+  // flag that takes the value, and no key pattern matches with a letter glued to its front.
+  // shortcut: looks past at most three such switches.
+  if (!SELECTING_COMMANDS.test(subcommand) && !PASSTHROUGH_COMMANDS.test(subcommand)) {
+    for (const { written, value } of parsed.unlisted) {
+      const before = refusals.length;
+      for (let i = 0; i < 4 && refusals.length === before; i += 1) {
+        checkSent(written, value.slice(i), "high-entropy-assignment");
+      }
+    }
   }
 
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
