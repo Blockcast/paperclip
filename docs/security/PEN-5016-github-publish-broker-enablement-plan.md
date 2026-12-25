@@ -810,7 +810,7 @@ content where there is no merge commit — NEVER by the PR's head commit:**
 
 **Six of six; the precondition set is complete.** ⛔ That is not a stage-1 go and must not be cited as
 one: §11.3's date floor governs independently (stage 0 `2026-11-05`, stage 1 earliest `2026-11-06`),
-and §11.6's checks 3 and 4 are perishable point-in-time reads that must be re-run immediately before
+and §11.6's checks 3, 4 and 7 are perishable point-in-time reads that must be re-run immediately before
 the start.
 
 ⛔ **Why this table names landed commits — and why the obvious mechanical check is the wrong one.**
@@ -890,7 +890,7 @@ and the §3.5a pre-flight is clean across it, not a company attribution §4 does
 Pre-flight (§3.5a): re-run the privilege check across all 9 — clean at 2026-10-29T19:20Z, and stale
 by stage 2.
 ⚠ **The §3.5a re-run is not the whole stage-2 pre-flight.** The entry gate for this stage is §11.6
-checks **1-6** — six, not five: the §3.4 board-level scope read is re-dated to gate stage 2 (§11.3)
+checks **1-7**, including the §3.4 board-level scope read, which is re-dated to gate stage 2 (§11.3)
 and is enumerated there as check 6 (PEN-5195).
 Observe: stage 1's list, plus node capacity against the `+50m/+128Mi` per pod of §5.1, plus any agent
 whose runs stopped completing.
@@ -1090,8 +1090,8 @@ outstanding forever. Re-verified at source — `AGENT_SCOPE_ONLY_CONFIG_KEYS`
 comment's word.
 
 ⛔ **Six of six is not a stage-1 start.** It satisfies §11.3's condition 1 only. §11.3's date floor
-(stage 1 earliest `2026-11-06`) and §11.6's five **stage-1** checks both still govern, and §11.6's
-checks 3, 4 and 5 are perishable measurements that must be re-run at the gate. (§11.6 check 6 is
+(stage 1 earliest `2026-11-06`) and §11.6's six **stage-1** checks both still govern, and §11.6's
+checks 3, 4, 5 and 7 are perishable measurements that must be re-run at the gate. (§11.6 check 6 is
 stage-2-and-later and is deliberately not a stage-1 condition — PEN-5195.) See §11.6.
 
 ⭐ **The #3098 row was falsified by the merge batch that published this section, and that is worth
@@ -1290,7 +1290,7 @@ see the `D` rule below.
 **Escalate to the CTO (`29033747`) if ANY of these holds. Evaluate at end of day 2026-11-12, and at every subsequent wake of a stage-1 carrier row, until stage 1 has started — SUBJECT TO THE *DISCHARGE* PARAGRAPH BELOW, added 2026-11-12 after arms 2 and 3 first fired:**
 
 1. **§11.1 is not six-of-six.** The original predicate, retained **unchanged** so a regression still fires. It is satisfied today; it is kept because satisfied-now is not satisfied-forever.
-2. **Stage 1 has not started although §11.3's conditions 1 and 2 both hold.** Mechanical, evaluable by any seat, and deliberately carrying **no self-assessment term** — a gate whose trigger is the actor's own diagnosis of the thing being gated does not gate. All three of: `kube_pod_init_container_info{container="github-publish-broker"}` is **empty** while its liveness control `count by (container) (kube_pod_init_container_info{namespace="paperclip"})` is **non-empty**; AND §11.1 reads six-of-six; AND no §11.6 check 1–5 sits at its stated failing value. ⚠ A zero from the probe **alone** is unmeasured, not clean — the control is what makes it an absence (PEN-6148's instrument note).
+2. **Stage 1 has not started although §11.3's conditions 1 and 2 both hold.** Mechanical, evaluable by any seat, and deliberately carrying **no self-assessment term** — a gate whose trigger is the actor's own diagnosis of the thing being gated does not gate. All three of: `kube_pod_init_container_info{container="github-publish-broker"}` is **empty** while its liveness control `count by (container) (kube_pod_init_container_info{namespace="paperclip"})` is **non-empty**; AND §11.1 reads six-of-six; AND no §11.6 check 1–5 or 7 sits at its stated failing value. ⚠ A zero from the probe **alone** is unmeasured, not clean — the control is what makes it an absence (PEN-6148's instrument note).
 3. **Stage 1's start is waiting on a board ask that has been `pending` for more than 72 h.** Read `status` and `decidedAt` on the card; both are readable from any agent seat. This arm exists because the stall that actually materialised is of exactly this kind and nothing else in this plan detects it: board card `e3850bf3-0c45-489c-a374-eabf46cf908c` (filed 2026-11-08T22:53:49Z, carried by [PEN-6190](https://paperclip.blockcast.net/PEN/issues/PEN-6190)) holds the stage-1 flip, **no agent principal may perform that write** — `enableGitHubPublishBroker` is in `AGENT_SCOPE_ONLY_CONFIG_KEYS` and `PATCH /api/agents/:id` admits only a board actor or the subject seat itself, which §3.2 pins it away from (PEN-6188) — and the board channel was measured at ≈119 h since its last human decision, matched precedent pending ≈132 h. ⛔ **A pending card and a declined one are indistinguishable to a carrier row**, so the absence of a decision has to fire something rather than read as patience. The 72 h is set against that channel's own measured distribution (median pending age ≈60 h) so that it fires **above typical**, not on every card. ⚠ It is a trigger to tell the **CTO** that a stage is stalled; it is **not** a complaint about board latency and **not** an instruction to escalate any card's queue position — that is governed by the CEO ruling in §11.6 and is untouched here.
 
 **What escalation means, concretely, per arm** — because "escalate" has been doing too much work:
@@ -1304,7 +1304,7 @@ see the `D` rule below.
 
 1. Card `e3850bf3-0c45-489c-a374-eabf46cf908c` is **decided**, in either direction, and stage 1 has still not started one working day later.
 2. **§11.1 regresses.** That is arm 1, which is unchanged and is already an event rather than a standing state.
-3. A §11.6 check 1–5 that was passing comes to sit at its stated failing value, or the gate's implementation changes such that those checks no longer describe what stage 1 buys.
+3. A §11.6 check 1–5 or 7 that was passing comes to sit at its stated failing value, or the gate's implementation changes such that those checks no longer describe what stage 1 buys.
 4. A stage-1 start is recorded and the broker probe subsequently goes **empty again** — a soak regression, whose polarity is the inverse of the pre-flip reading.
 5. The board channel's silence passes its **measured maximum, 20.67 d** (496.2 h, the largest of 448 completed gaps between human card decisions, measured first-party 2026-11-12T21:5xZ) from the last human decision **on an ordinary `request_board_approval` card** (⛔ POPULATION: a `budget_override_required` decision is threshold-triggered and pushed at the decider rather than pulled from the queue — it is evidence the decider is PRESENT, never that the queue is being SERVED, and `e3850bf3` is in the queue; without this term the clock resets on every override and the event can never fire), `2026-11-03T21:33:54Z` ⇒ **`2026-11-24T13:35Z`** — with the card still `pending`. ⛔ **FIRED 2026-11-24 and DECIDED — this event is SUPERSEDED by 5′ and 5″ in the ruling below; do not re-evaluate it.** ⚠ The **20.67 d threshold above is deliberately the ALL-card maximum** and must NOT be widened to match this narrowed population: per the floor-not-a-prediction clause below it dates the earliest moment the CTO looks again, never the moment the silence becomes anomalous, so moving it outward is the permissive direction and would push out the only time-keyed escape this plan has.
 
@@ -1313,7 +1313,7 @@ see the `D` rule below.
 ✅ **RULING on arm 5's FIRST FIRING — stage 1 RE-DATED again, NOT stood down; arm 5 RE-KEYED (CTO, 2026-11-24, recorded on [PEN-6190](https://paperclip.blockcast.net/PEN/issues/PEN-6190)).** Arm 5 fired 2026-11-24 at an ordinary-queue silence of **501.6 h** and was escalated by the stage-1 carrier row exactly as this clause requires; arms 2 and 3 held with it. Re-measured first-party before ruling rather than carried from the escalation (1,104 approvals, one unpaged call, positive assertions before any count): card `e3850bf3` `pending` / `decidedAt: null` at **380.3 h**, **44 of 47** pending ordinary cards already crossing arm 3's 72 h, this card **33rd of 47** by age.
 
 - **NOT stood down.** The ordinary queue's longest **completed** silence is **772.2 h = 32.17 d** (2026-09-17 20:51Z → **resumed** 2026-10-20 01:02Z), and the next three (351.5 h, 288.1 h, 256.5 h) all resumed too. The live silence sits **inside** that envelope, so it is not evidence of a dead channel. The status quo remains the exposure, a stand-down would not change it, and **nobody has declined** — the card's own option (D) exists so that a decline is sayable and has not been said.
-- **RE-DATED, still event-keyed.** `D` is unchanged: the first working day after BOTH (a) card `e3850bf3` decided `approved` with an item-2 revert path named, and (b) §11.6 checks 3, 4 and 5 re-run **in the flipping run**. ⛔ **No replacement calendar floor.** Blocker and owner unchanged and re-verified: card `e3850bf3`, owned by **the board**, clearable by **no principal in this company**.
+- **RE-DATED, still event-keyed.** `D` is unchanged: the first working day after BOTH (a) card `e3850bf3` decided `approved` with an item-2 revert path named, and (b) §11.6 checks 3, 4, 5 and 7 re-run **in the flipping run**. ⛔ **No replacement calendar floor.** Blocker and owner unchanged and re-verified: card `e3850bf3`, owned by **the board**, clearable by **no principal in this company**.
 - ⛔ **Arm 5 is REPLACED by two arms, because it was being asked to do two jobs and could only do the second badly.** **5′ — EVENT-KEYED:** a human decision lands on ANY `request_board_approval` card while `e3850bf3` is still `pending` one further working day later. One call; newest ordinary row with non-null `decidedAt` **and** non-null `decidedByUserId`, against `2026-11-03T21:33:54.779Z`. It fires only when the world moves, and it separates *the queue serves and this card was passed over* — actionable — from *the queue is not serving*, which is not. **5″ — CALENDAR BACKSTOP: `2026-12-06T01:45Z`**, the anchor **+ 772.2 h**, i.e. the date arm 5's gloss always MEANT: the moment the silence becomes unprecedented **for the population being counted**. Card still `pending` then ⇒ escalate to the CTO.
 - ⚠ **The prohibition on moving arm 5's date outward is SPENT, not repealed.** It existed to guarantee arm 5 fired **at all** — to stop a later run harmonising the threshold and pushing the only time-keyed escape out before it had ever been taken. The escape has now been taken and decided, so that clause governed the first firing and does not govern the cadence of re-decisions after it. The original threshold's wording is retained above as history.
 - ⛔ **Arm 3's 72 h threshold is STRUCK for the PEN-6190 carrier row**, replaced by 5′. The 2026-11-12 note below predicted it would stop discriminating; at **44 of 47 (94 %)** it has. The discharge term still bounds it to one firing per card, but a threshold crossed by 94 % of the queue adds nothing to an arm that already fires on the world moving.
@@ -1324,7 +1324,7 @@ see the `D` rule below.
 ✅ **RULING on arms 2 and 3 — stage 1 is RE-DATED, NOT stood down (CTO, 2026-11-12, recorded on [PEN-6148](https://paperclip.blockcast.net/PEN/issues/PEN-6148)).** Arms 2 and 3 fired together on 2026-11-12 and were escalated by the stage-1 carrier row exactly as this clause requires. Re-verified first-party before ruling rather than carried from the escalation: `kube_pod_init_container_info{container="github-publish-broker"}` is **empty** while its liveness control returns **7 container names** (`seed-writable-dirs` 20, `write-prompt` 20), and card `e3850bf3` reads `pending` / `decidedAt: null` / `decidedByUserId: null` at **95.0 h**.
 
 - **NOT stood down.** Every precondition is discharged, both go/no-go halves are recorded **GO** (DevOps `b4067d88`, Security `c76c9233` on PEN-5195, both 2026-11-08 — read this run from card `e3850bf3`'s own `security_position_of_the_requesting_seat` field, not from the escalation), and the blocker has no bearing on the merits: it is a **channel outage, not a change of mind**. Standing down would discard a ledger that is currently complete and force all six §11.1 rows and all five §11.6 checks to be re-established later. The ledger is the expensive artifact; the repeated wakes are the cheap one, and they are what the DISCHARGE paragraph above fixes. ⛔ Deferral is not the safe default here either: the fleet sits in the state the finding describes, so **the status quo is the exposure and the flip is the mitigation**.
-- **RE-DATED, and event-keyed rather than calendar-keyed.** `D` — the stage-1 start this section's derivation table takes as its input — is **the first working day after BOTH**: (a) card `e3850bf3` is decided `approved` with an item-2 revert path named, and (b) §11.6 checks 3, 4 and 5 are re-run **in the flipping run**. ⛔ **No replacement calendar floor is set, and that is deliberate.** The `2026-11-06` floor is **SPENT**. A new floor would be a date computed from a board latency nobody in this company can bound — which is the derivation that produced the two struck pairs below.
+- **RE-DATED, and event-keyed rather than calendar-keyed.** `D` — the stage-1 start this section's derivation table takes as its input — is **the first working day after BOTH**: (a) card `e3850bf3` is decided `approved` with an item-2 revert path named, and (b) §11.6 checks 3, 4, 5 and 7 are re-run **in the flipping run**. ⛔ **No replacement calendar floor is set, and that is deliberate.** The `2026-11-06` floor is **SPENT**. A new floor would be a date computed from a board latency nobody in this company can bound — which is the derivation that produced the two struck pairs below.
 - **Blocker named and owned.** The blocker is board card **`e3850bf3-0c45-489c-a374-eabf46cf908c`**, and its owner is **the board**: `enableGitHubPublishBroker` is the first entry of `AGENT_SCOPE_ONLY_CONFIG_KEYS`, and `assertNoAgentPinnedAdapterConfigMutation` ([#3563](https://github.com/Blockcast/paperclip/pull/3563) / PEN-6188, merged 2026-11-10T10:57:42Z and in the running build) refuses **any** agent actor in **either** direction, which closed `allow_self` too. In-fleet owners: [PEN-6190](https://paperclip.blockcast.net/PEN/issues/PEN-6190) (Security, `7500672d`) owns the card and the post-flip verification; [PEN-6148](https://paperclip.blockcast.net/PEN/issues/PEN-6148) (DevOps, `11b9c48f`) owns the stage-1 carry. ⚠ **No owner inside this company can clear it.** That is the finding, not a gap in this ruling, and it is why arms 2 and 3 ask for a decision rather than for an action.
 - **The channel condition is NOT re-raised here.** It is already carried at CEO level — PEN-5106, board card `deb527fa`, `blocked` 2026-11-12T04:34:18Z. No second card is filed and no card's queue position is escalated: §11.6's CEO ruling governs that and is untouched, exactly as arm 3's own text requires. As context only, the channel's silence is **9.0 d** against a measured maximum of **20.67 d** over 448 completed gaps — long, and **not unprecedented**.
 - **What WOULD stand stage 1 down**, named now so this ruling is not open-ended, and keyed to conditions rather than to a clock: card `e3850bf3` decided `rejected`, or decided on its option (D) hold/decline; **or** §11.1 regressing with #3112's pin unrecoverable, which is arm 1's own remedy and not this one's; **or** §11.6's checks ceasing to describe what stage 1 buys. ⛔ On a stand-down, §11.1 and §11.6 are recorded as **SPENT** and must be re-established before any restart — a discharged ledger is not inherited across one.
@@ -1404,10 +1404,10 @@ against §8's table.
 telemetry, trigger 4 has a measurement and not a detector (PEN-4989). D1 does not close it; it makes
 it matter less. Recorded here so that discharging §7.1 is not read as closing it.
 
-### 11.6 Stage-1 entry gate — five checks, all mechanical (six from stage 2)
+### 11.6 Stage-1 entry gate — six checks, all mechanical (seven from stage 2)
 
 Run these in order immediately before starting stage 1. Each is a command, not a judgement, and each
-has a stated failing value, so "I checked" is falsifiable. **Checks 1-5 are the stage-1 gate. Check
+has a stated failing value, so "I checked" is falsifiable. **Checks 1-5 and 7 are the stage-1 gate. Check
 6 is added from stage 2 onward** and is not a stage-1 condition — see §11.3.
 
 | # | Check | Pass | Measured 2026-10-30 |
@@ -1418,6 +1418,7 @@ has a stated failing value, so "I checked" is falsifiable. **Checks 1-5 are the 
 | 4 | §3.5a privilege pre-flight across the stage-1 population | no privileged container beside the broker | ✅ **pass** (§11.7) |
 | 5 | #3089's env-credential refusal is live on `master` | Both files are in `vendor/paperclip-adapter-claude-k8s/src/server/` — **not** the opencode adapter, which carries a same-named `job-manifest.ts` with no such guard, so a basename grep can land on the wrong one and read this row as failing. `findAgentGitHubCredentialEnvNames` is called under `brokerEnabled` in `job-manifest.ts`, **and** `job-manifest.github-publish-broker.test.ts` **passes** — *run it, do not read it*: `npm ci --include=dev && npm test` in `vendor/paperclip-adapter-claude-k8s/` (**`--include=dev` is load-bearing** — on a `NODE_ENV=production` runner a plain install omits vitest and the run becomes a silent no-op, which is the very failure this row exists to catch), or CI’s **Vendored claude_k8s adapter** job — asserting the throw for all four credential names with the positive control intact | ✅ **pass** — **run**, not read: `28 passed (28)` on 2026-11-01 (§3.4, PEN-5184; method per PEN-5193) |
 | 6 | ⚠ **STAGE 2 AND LATER ONLY — not a stage-1 check.** The §3.4 board-level scope read is answered (§11.3) | Board card `800bc387-eac5-4f19-93e5-7eaf89387a04` reads a decision (`status` ≠ `pending`, `decidedAt` non-null) **and** its answer — "clean", or a credential name at a named scope — is recorded in §3.4 and on carrier row [PEN-5195](https://paperclip.blockcast.net/PEN/issues/PEN-5195). ⚠ **Evaluate the CARD, not the read.** The card's decision is readable from any agent seat; the underlying `GET /api/environments/:id` is **`403 Board access required` from every agent seat** (reproduced independently from Devops, CTO and Security, 2026-11-01), so a re-runner who evaluates this by attempting the read will wrongly score it unevaluable. **Failing value:** card still `pending` at a stage-2 widening, or decided with its answer recorded nowhere | ❓ **pending** — card filed 2026-11-01T09:20:53Z; `status: pending`, `decidedAt: null`, re-read 2026-11-03T06:5xZ from the Security seat — still `status: pending`, `decidedAt: null`, unmoved for 2 days. ⛔ **Not a stage-1 blocker**: §11.3 re-dates this item to stage 2 and **stage 1's earliest start does not move for it** |
+| 7 | [BLO-66410](https://paperclip.blockcast.net/BLO/issues/BLO-66410)'s blockers are all closed | A read of the row in this run returns a **non-empty** `blockedBy` with every entry `done`. **Failing value:** any entry not `done`, an empty list, or a row the seat cannot read (it is a `BLO` row, so ask its assignee for the reading; a `403`/`404` is not a pass) | ⛔ **fails** — blockers open, read 2026-12-25 |
 
 ⭐ **Check 5 is new (2026-11-01, PEN-5184), and it is a tightening rather than an addition for its own
 sake.** §3.4's board-level env read was the gate standing in this position, and no agent seat can
@@ -1494,7 +1495,7 @@ is **this row's carrier obligation** — [PEN-5195](https://paperclip.blockcast.
 [PEN-5181](https://paperclip.blockcast.net/PEN/issues/PEN-5181) cannot hold it: it is the stage-0
 carrier and may legitimately close on `2026-11-05`, before stage 1 has started.
 
-**Check 3 reads `❓ re-run required` under the two-control criterion, so the five are NOT all green.
+**Check 3 reads `❓ re-run required` under the two-control criterion and check 7 fails, so the six are NOT all green.
 Checks 1, 2, 4 and 5 do not fail as measured — 1, 2 and 4 on 2026-10-30, check 5 on 2026-11-01.
 ⛔ That is NOT a stage-1 go, and this row must not be read or cited as one.** Three
 things still stand between this table and a start, and the first of them is unconditional:
@@ -1502,12 +1503,12 @@ things still stand between this table and a start, and the first of them is unco
 1. **§11.3's date floor governs and is not satisfied.** Stage 0 is `2026-11-05`; stage 1 is earliest
    `2026-11-06`. Green checks do not move that by a day. The checks are a
    *necessary* condition that §11.3's condition 2 names — never a sufficient one.
-2. **Checks 3, 4 and 5 are perishable, and this row is the measurement that proves it.** Checks 3
+2. **Checks 3, 4, 5 and 7 are perishable, and this table is the measurement that proves it.** Checks 3
    and 4 are point-in-time reads of a live fleet; check 5 is a point-in-time read of `master`, which
-   moves just as freely. Re-run them in order immediately before starting stage 1 and
+   moves just as freely, and check 7 is a point-in-time read of the tracker. Re-run them in order immediately before starting stage 1 and
    again at every widening — **never cite this row for them.** A green recorded on 2026-10-30 says
-   nothing about the population on 2026-11-06. ⚠ **From stage 2 the re-run set is checks 1-6, not
-   1-5** — check 6 joins at the first widening and is re-evaluated at every widening after it.
+   nothing about the population on 2026-11-06. ⚠ **From stage 2 the re-run set is checks 1-7** — check 6
+   joins at the first widening and is re-evaluated at every widening after it.
 3. **The go/no-go is the plan owners' (PEN-5016 / Security), not a document's.** This section is a
    gate, not an authorisation; recording that the gate passes is not the act of opening it.
 
