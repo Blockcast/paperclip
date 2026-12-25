@@ -124,6 +124,20 @@ describe("answeringHumanReviews", () => {
     ).toHaveLength(1);
   });
 
+  it("does not count a non-Ally Bot review as a human answering", () => {
+    const report = select([
+      pr({
+        reviews: ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].map((state) => ({
+          authorLogin: "copilot-pull-request-reviewer[bot]",
+          state,
+          submittedAt: daysAgo(1),
+        })),
+      }),
+    ]);
+    expect(report.skipped.answered_by_human).toBe(0);
+    expect(report.escalate).toHaveLength(1);
+  });
+
   it("ignores unsubmitted, dismissed, and timestampless reviews", () => {
     const subject = pr({
       reviews: [
