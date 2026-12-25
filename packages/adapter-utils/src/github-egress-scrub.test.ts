@@ -187,6 +187,29 @@ describe("scrubGitHubEgressText", () => {
       }
     });
 
+    it("finds a joined-on header that is very long or starts with `ew`", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const rest = `${encode("synthetic-payload-not-real")}.${encode("synthetic-signature")}`;
+      const long = encode(JSON.stringify({ alg: "HS256", pad: "a".repeat(9000) }));
+      const spaced = encode('{\n"alg":"HS256"}');
+      expect(spaced.startsWith("ew")).toBe(true);
+
+      for (const [prefix, header] of [
+        ["-", long],
+        ["dump_", long],
+        ["dump_", spaced],
+        ["-", encode(' {"alg":"HS256"}')],
+      ]) {
+        const result = scrubGitHubEgressText(`${prefix}${header}.${rest}`);
+        expect(result.text).toBe(`${prefix}${redactionMarker("jwt")}`);
+      }
+    });
+
+    it("redacts a run it cannot finish checking", () => {
+      const result = scrubGitHubEgressText(`x_${"ey".repeat(2000)}.synthetic1.synthetic2`);
+      expect(result.text).toBe(redactionMarker("jwt"));
+    });
+
     it("leaves a dotted identifier that is not a JWT alone", () => {
       // Matches the three-segment shape but the header does not decode to JSON.
       const text = "See mymodule.submodule.functions for the helper.";
