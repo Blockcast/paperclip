@@ -225,8 +225,9 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
     // tail (AWS, Google and Slack keys are undotted; a PEM body is base64, which
     // excludes `.`), so none strands a remainder for JWT and none is stranded by
     // it — which is why their order among themselves is free as well. The only
-    // load-bearing positions are the two GitHub rules AHEAD of JWT and
-    // COMMAND_OPENAI_KEY_RE AFTER it; both are pinned executably by the suite.
+    // load-bearing positions are the two GitHub rules and
+    // COMMAND_EMPTY_KEY_JWE_RE AHEAD of JWT, and COMMAND_OPENAI_KEY_RE AFTER it;
+    // all are pinned executably by the suites.
     //
     // Measured over the enumerated composite family (2-6 segments x short middle
     // segment x 0-2 context segments each side, 90 cases): this order leaves 0

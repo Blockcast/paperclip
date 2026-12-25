@@ -77,7 +77,11 @@ describe("redaction", () => {
     expect(redactSensitiveText(`got ${longer}`)).toBe(`got ${REDACTED_EVENT_VALUE}`);
     const withKey = [header, part("synthetic-key"), iv, part("synthetic ciphertext"), tag].join(".");
     expect(redactEventPayload({ value: withKey })).toEqual({ value: REDACTED_EVENT_VALUE });
-    const plain = { host: "api.eu.prod.example.net", range: "main..release.2026.12.25" };
+    const plain = {
+      host: "api.eu.prod.example.net",
+      internal: "eyrie.ns.svc.cluster.local",
+      range: "main..release.2026.12.25",
+    };
     expect(redactEventPayload(plain)).toEqual(plain);
     expect(redactSensitiveText(plain.range)).toBe(plain.range);
   });
