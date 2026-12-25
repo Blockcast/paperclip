@@ -1,5 +1,6 @@
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { notFound } from "../errors.js";
 import { resolveRunLogBasePath, resolveRunLogBasePathOverride } from "../home-paths.js";
@@ -19,6 +20,8 @@ export interface RunLogHandle {
   bytes?: number;
   /** Settles when the appends made so far have run. */
   queue?: Promise<unknown>;
+  /** The last write failed, so the file may end in part of a record. */
+  torn?: boolean;
 }
 
 /** The longest one write can hold back the ones behind it. */
@@ -375,10 +378,9 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
     return { content, nextOffset, totalBytes: total };
   }
 
-  async function sha256File(filePath: string): Promise<string> {
+  async function sha256Stream(stream: Readable): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const hash = createHash("sha256");
-      const stream = createReadStream(filePath);
       stream.on("data", (chunk) => hash.update(chunk));
       stream.on("error", reject);
       stream.on("end", () => resolve(hash.digest("hex")));
@@ -407,8 +409,15 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
       ...(at ? { at } : {}),
     });
-    const record = `${line}\n`;
-    await fs.appendFile(absPath, record, "utf8");
+    // A new line first after a failed write, so this record does not join what it left behind.
+    const record = `${handle.torn ? "\n" : ""}${line}\n`;
+    handle.torn = false;
+    try {
+      await fs.appendFile(absPath, record, "utf8");
+    } catch (err) {
+      handle.torn = true;
+      throw err;
+    }
     // Counted only now: a failed write must not shift the positions of later lines.
     if (handle.persisted) handle.persisted.added += added;
     onWritten?.(chunk);
@@ -457,11 +466,17 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
 
     async finalize(handle) {
       if (handle.store !== "local_file") return { bytes: 0, compressed: false };
-      await handle.queue;
       const absPath = resolveWithin(basePath, handle.logRef);
-      const stat = await fs.stat(absPath).catch(() => null);
+      // Sized in the append queue, so a later append cannot be half written at that moment.
+      const sized = Promise.resolve(handle.queue).then(() => fs.stat(absPath).catch(() => null));
+      handle.queue = sized;
+      const stat = await sized;
       if (!stat) throw notFound("Run log not found");
-      const hash = await sha256File(absPath);
+      // The file can still grow (a late append, or a write that outlasted the queue wait),
+      // so hash and upload only the bytes counted here.
+      const snapshot = () =>
+        stat.size ? createReadStream(absPath, { end: stat.size - 1 }) : Readable.from([]);
+      const hash = await sha256Stream(snapshot());
 
       // Mirror the completed log to object storage so it survives a pod roll.
       // Best-effort upload failures must NOT fail run finalization (which also
@@ -470,11 +485,10 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       if (s3) {
         try {
           // Stream from disk instead of buffering the whole .ndjson in the
-          // heap; long agent sessions can produce large logs. The file is
-          // complete at this point, so stat.size is the exact content length.
+          // heap; long agent sessions can produce large logs.
           await s3.provider.putObject({
             objectKey: s3Key(handle.logRef),
-            body: createReadStream(absPath),
+            body: snapshot(),
             contentType: "application/x-ndjson",
             contentLength: stat.size,
           });
