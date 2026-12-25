@@ -2404,9 +2404,12 @@ function jwtHeaderStart(segment: string, budget: { left: number }): number {
   if (segment.length < 8) return -1;
   const lead = /^[-_]*/.exec(segment)![0].length;
   if (isJwtHeader(segment.slice(lead))) return lead;
+  // A header decodes to text ending in `}`, and offsets four apart share that ending.
+  const closes = [0, 1, 2, 3].map((at) => decodeBase64Url(segment.slice(at))?.trimEnd().endsWith("}"));
   // `{` plus a quote or JSON whitespace always encodes as `ey` or `ew`.
   for (let at = lead + 1; at <= segment.length - 8; at++) {
     if (segment[at] !== "e" || (segment[at + 1] !== "y" && segment[at + 1] !== "w")) continue;
+    if (!closes[at % 4]) continue;
     budget.left -= segment.length - at;
     if (budget.left < 0) return 0;
     if (isJwtHeader(segment.slice(at))) return at;
