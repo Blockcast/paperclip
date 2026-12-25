@@ -4,6 +4,7 @@ import { asString, asNumber, asBoolean, parseObject, readPaperclipRuntimeSkillEn
 import { readFile, open as fsOpen, stat as fsStat, writeFile as fsWriteFile, mkdtemp, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   parseOpenCodeJsonl,
   isOpenCodeUnknownSessionError,
@@ -620,6 +621,8 @@ export async function tailPodLogFile(
   }
 
   let offset = 0;
+  // One decoder for the whole file: a read can end inside a multibyte character.
+  const decoder = new StringDecoder("utf8");
   let pending = "";
   let idleCount = 0;
   const accumulator: string[] = [];
@@ -665,7 +668,7 @@ export async function tailPodLogFile(
         }
       }
       offset += bytesRead;
-      const chunk = buf.slice(0, bytesRead).toString("utf-8");
+      const chunk = decoder.write(buf.subarray(0, bytesRead));
       const lineParts = (pending + chunk).split("\n");
       pending = lineParts.pop() ?? "";
       for (const line of lineParts) {
@@ -712,6 +715,7 @@ export async function tailPodLogFile(
   // last read and the job reaching terminal state.
   while (await drain()) { /* read until no more growth */ }
 
+  pending += decoder.end();
   if (pending) {
     await onLog("stdout", pending + "\n");
     accumulator.push(pending + "\n");

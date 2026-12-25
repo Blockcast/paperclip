@@ -2736,8 +2736,25 @@ describe("execute — skill bundle source loading", () => {
   });
 });
 
-// tailPodLogFile tests deferred — requires file-system module isolation
-// not available in the shared test suite's vi.mock("node:fs/promises") setup
+describe("tailPodLogFile", () => {
+  it("keeps a multibyte character that is split across two reads (BLO-66852)", async () => {
+    setMockJsonl("first\n€\n");
+    // The first read ends after the first of the three bytes of "€".
+    fhStatMock.mockImplementationOnce(async () => ({ size: "first\n".length + 1 }));
+    const stopSignal = { stopped: false };
+    const lines: string[] = [];
+    const result = await tailPodLogFile("/pod.ndjson", {
+      stopSignal,
+      onLog: async (stream, chunk) => {
+        if (stream !== "stdout") return;
+        lines.push(chunk);
+        stopSignal.stopped = true;
+      },
+    });
+    expect(lines).toEqual(["first\n", "€\n"]);
+    expect(result).toBe("first\n€\n");
+  });
+});
 
 describe("mergeEnvironmentConfig — Phase E.2 helper", () => {
   it("returns adapter config unchanged when env config is undefined", () => {
