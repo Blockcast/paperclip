@@ -4,7 +4,6 @@ import {
   execute,
   buildAgentDbIsolationSubPath,
   ensureAgentDbPvc,
-  tailPodLogFile,
   mergeEnvironmentConfig,
   captureContainerLogTail,
   resolveCompactThreshold,
@@ -16,9 +15,9 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { buildJobManifest, buildPodLogPath } from "./job-manifest.js";
 
-// Mock node:fs/promises so tailPodLogFile (used by execute()) reads a
-// configurable JSONL payload and returns. Individual tests override the
-// payload via setMockJsonl(...) before calling execute().
+// Mock node:fs/promises, and share a configurable JSONL payload with the log
+// stream mock. Individual tests override it via setMockJsonl(...) before
+// calling execute().
 const { readMock, statMock, fhStatMock, resetFsMocks, setMockJsonl, getMockPayload } = vi.hoisted(() => {
   const HAPPY = [
     JSON.stringify({ type: "text", part: { text: "Task complete" }, sessionID: "ses_happy" }),
@@ -2733,26 +2732,6 @@ describe("execute — skill bundle source loading", () => {
 
     const buildArgs = vi.mocked(buildJobManifest).mock.calls[0][0];
     expect(buildArgs.skillsBundleContent).toContain("skill B flat content");
-  });
-});
-
-describe("tailPodLogFile", () => {
-  it("keeps a multibyte character that is split across two reads (BLO-66852)", async () => {
-    setMockJsonl("first\n€\n");
-    // The first read ends after the first of the three bytes of "€".
-    fhStatMock.mockImplementationOnce(async () => ({ size: "first\n".length + 1 }));
-    const stopSignal = { stopped: false };
-    const lines: string[] = [];
-    const result = await tailPodLogFile("/pod.ndjson", {
-      stopSignal,
-      onLog: async (stream, chunk) => {
-        if (stream !== "stdout") return;
-        lines.push(chunk);
-        stopSignal.stopped = true;
-      },
-    });
-    expect(lines).toEqual(["first\n", "€\n"]);
-    expect(result).toBe("first\n€\n");
   });
 });
 

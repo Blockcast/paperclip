@@ -1806,14 +1806,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // shell exit code instead of being masked by tee's exit code. Mirrors
   // the claude_k8s adapter's fix.
   //
-  // mkdir + touch the podLogPath BEFORE invoking opencode so paperclip's
-  // tailPodLogFile (30s file-existence wait) doesn't time out on the empty
-  // string when opencode is slow to produce its first byte (e.g. ccrotate
-  // negotiation, MCP server fetches, large model handshakes). Without
-  // this, tail returns "" and the run is mis-classified as
-  // adapter_failed/empty-stdout even though opencode is still working.
-  // The marker line is also useful in pod logs for confirming the pod
-  // reached the tee step at all.
+  // `tee -a` keeps a forensic copy of stdout at podLogPath (the live transcript
+  // comes from the log API). Its directory and an empty file are made first.
   // Context-overflow auto-remediation: when the prior run set
   // sessionParams.needsCompactBeforeNextRun (overflow detected, or
   // proactive token-budget gate tripped — see execute.ts), prefix the

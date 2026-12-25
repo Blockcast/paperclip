@@ -1,10 +1,9 @@
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { inferOpenAiCompatibleBiller } from "@paperclipai/adapter-utils";
 import { asString, asNumber, asBoolean, parseObject, readPaperclipRuntimeSkillEntries, resolvePaperclipDesiredSkillNames } from "@paperclipai/adapter-utils/server-utils";
-import { readFile, open as fsOpen, stat as fsStat, writeFile as fsWriteFile, mkdtemp, type FileHandle } from "node:fs/promises";
+import { readFile, writeFile as fsWriteFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import {
   parseOpenCodeJsonl,
   isOpenCodeUnknownSessionError,
@@ -581,147 +580,6 @@ async function getPodTerminatedInfo(
 interface TailOptions {
   onLog: AdapterExecutionContext["onLog"];
   stopSignal: { stopped: boolean };
-}
-
-/**
- * Tail the pod's stdout log file from the shared PVC.
- *
- * Polls the file system with adaptive cadence: 250 ms while the file is
- * growing, backing off to 1000 ms when idle for 5 consecutive polls.
- * Buffers partial lines and emits complete lines to onLog.
- */
-export async function tailPodLogFile(
-  filePath: string,
-  opts: TailOptions,
-): Promise<string> {
-  const { onLog, stopSignal } = opts;
-  const FILE_WAIT_TIMEOUT_MS = 30_000;
-  const POLL_ACTIVE_MS = 250;
-  const POLL_IDLE_MS = 1000;
-  const IDLE_THRESHOLD = 5; // consecutive idle polls before backing off
-
-  // Wait up to 30s for the file to appear
-  const waitDeadline = Date.now() + FILE_WAIT_TIMEOUT_MS;
-  while (Date.now() < waitDeadline) {
-    try {
-      await import("node:fs/promises").then((fs) => fs.stat(filePath));
-      break; // file exists
-    } catch {
-      if (stopSignal.stopped) return "";
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-    }
-  }
-
-  // Sanity-check existence before entering the loop; the loop reopens per
-  // poll so we don't hold an fh that would cache stale data on CephFS.
-  try {
-    await fsStat(filePath);
-  } catch {
-    throw new Error(`Pod log file never appeared at ${filePath}`);
-  }
-
-  let offset = 0;
-  // One decoder for the whole file: a read can end inside a multibyte character.
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let idleCount = 0;
-  const accumulator: string[] = [];
-
-  // The pod-side `tee` and this paperclip-side reader are separate CephFS
-  // clients. A held FileHandle's data cap on the reader side does not
-  // invalidate when the writer extends the file — both `fh.stat()` and
-  // `fh.read(...)` will return the cached metadata + cached data from the
-  // moment the handle was opened, even after the writer has flushed
-  // hundreds of KB. We observed `<runId>.pod.ndjson` at 73 KiB / 107 KiB
-  // with real opencode JSONL on disk while paperclip's `<runId>.ndjson`
-  // (the run-log-store onLog target) had only `[paperclip] keepalive`
-  // lines, because tail's drain loop kept seeing size=0 / bytesRead=0 on
-  // the held fh.
-  //
-  // Open and close a fresh file handle per poll so each read goes through
-  // the kernel's dentry/MDS path and pulls fresh data caps from CephFS.
-  // Open + read + close is cheap on a single-digit-KB-per-poll write rate
-  // and the alternative (kubectl logs streaming) would require a full
-  // refactor of the tail interface.
-  let firstGrowthLogged = false;
-  const drain = async (): Promise<boolean> => {
-    let fh: FileHandle | undefined;
-    try {
-      fh = await fsOpen(filePath, "r");
-      const stat = await fh.stat();
-      const size = stat.size;
-      if (size <= offset) return false;
-      const buf = Buffer.alloc(size - offset);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
-      // Surface diagnostic on the FIRST poll where stat says the file grew
-      // beyond `offset`. If we keep seeing growth-with-zero-bytes-read, that
-      // is the smoking gun for CephFS data caching even after fresh open.
-      if (!firstGrowthLogged) {
-        firstGrowthLogged = true;
-        try {
-          await onLog(
-            "stderr",
-            `[paperclip] tail first-growth stat.size=${size} offset=${offset} bytesRead=${bytesRead}\n`,
-          );
-        } catch {
-          /* non-fatal */
-        }
-      }
-      offset += bytesRead;
-      const chunk = decoder.write(buf.subarray(0, bytesRead));
-      const lineParts = (pending + chunk).split("\n");
-      pending = lineParts.pop() ?? "";
-      for (const line of lineParts) {
-        await onLog("stdout", line + "\n");
-        accumulator.push(line + "\n");
-      }
-      return bytesRead > 0;
-    } catch (err) {
-      // Best-effort drain — a transient open / read error must not kill the
-      // outer poll loop. Swallow and let the next poll retry; if the failure
-      // mode persists, the run-log will show only `[paperclip] keepalive`
-      // lines (matching pre-fix behavior) rather than going completely
-      // silent because tailPodLogFile threw out of `Promise.allSettled`.
-      const message = err instanceof Error ? err.message : String(err);
-      try {
-        await onLog(
-          "stderr",
-          `[paperclip] tail drain error (will retry): ${message}\n`,
-        );
-      } catch {
-        // onLog itself can fail; ignore.
-      }
-      return false;
-    } finally {
-      if (fh !== undefined) {
-        await fh.close().catch(() => undefined);
-      }
-    }
-  };
-
-  while (!stopSignal.stopped) {
-    const grew = await drain();
-    if (grew) {
-      idleCount = 0;
-    } else {
-      idleCount++;
-    }
-    if (stopSignal.stopped) break;
-    const pollMs = idleCount >= IDLE_THRESHOLD ? POLL_IDLE_MS : POLL_ACTIVE_MS;
-    await new Promise((r) => setTimeout(r, pollMs));
-  }
-
-  // Final drain after stopSignal — pick up any bytes written between the
-  // last read and the job reaching terminal state.
-  while (await drain()) { /* read until no more growth */ }
-
-  pending += decoder.end();
-  if (pending) {
-    await onLog("stdout", pending + "\n");
-    accumulator.push(pending + "\n");
-  }
-
-  return accumulator.join("");
 }
 
 /**
