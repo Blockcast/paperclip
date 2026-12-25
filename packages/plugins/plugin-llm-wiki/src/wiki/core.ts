@@ -570,12 +570,14 @@ const DISTILLATION_JSON_SECRET_FIELD_TEXT_RE =
 const DISTILLATION_ESCAPED_JSON_SECRET_FIELD_TEXT_RE =
   /((?:\\")?(?:api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)(?:\\")?\s*:\s*(?:\\"))[^\\\r\n]+((?:\\"))/gi;
 const DISTILLATION_ENV_SECRET_ASSIGNMENT_RE =
-  /(\b[A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTHORIZATION|JWT)[A-Za-z0-9_]*\s*=\s*)[^\s"'`]+/gi;
+  // The lookahead finds the word once and the name is then taken whole, so many words are not rescanned.
+  /(\b(?=[A-Za-z0-9_]*?(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTHORIZATION|JWT))[A-Za-z0-9_]+\s*=\s*)[^\s"'`]+/gi;
 const DISTILLATION_AUTHORIZATION_BEARER_RE = /(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi;
 const DISTILLATION_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
 const DISTILLATION_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g;
+// When no token starts a run, the capture takes the whole run, so it is not retried from every hyphen in it.
 const DISTILLATION_JWT_RE =
-  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b/g;
+  /\b(?:[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*())/g;
 const DISTILLATION_CONNECTION_STRING_RE =
   /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
 // With no end line the capture takes the rest once, so later headers are not each scanned to the end.
@@ -598,7 +600,7 @@ type DistillationSourceProtectionResult = {
   refPatch: Pick<PaperclipSourceRef, "redactionStatus" | "redactionReasons">;
 };
 
-function redactDistillationSensitiveText(input: string): string {
+export function redactDistillationSensitiveText(input: string): string {
   return redactDistillationKeyBlocks(input)
     .replace(DISTILLATION_JSON_SECRET_FIELD_TEXT_RE, `$1${DISTILLATION_REDACTED_VALUE}$2`)
     .replace(DISTILLATION_ESCAPED_JSON_SECRET_FIELD_TEXT_RE, `$1${DISTILLATION_REDACTED_VALUE}$2`)
@@ -607,7 +609,9 @@ function redactDistillationSensitiveText(input: string): string {
     .replace(DISTILLATION_CONNECTION_STRING_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_OPENAI_KEY_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_GITHUB_TOKEN_RE, DISTILLATION_REDACTED_VALUE)
-    .replace(DISTILLATION_JWT_RE, DISTILLATION_REDACTED_VALUE);
+    .replace(DISTILLATION_JWT_RE, (match, kept?: string) =>
+      kept === undefined ? DISTILLATION_REDACTED_VALUE : match,
+    );
 }
 
 function protectDistillationSourceBody(input: {

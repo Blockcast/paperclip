@@ -1643,3 +1643,24 @@ describe("sanitizeFeedbackText on private-key headers with no end line (BLO-6685
     expect(state.counts.get("pem_block")).toBe(1);
   });
 });
+
+describe("sanitizeFeedbackText cost on long hyphenated runs (BLO-66950)", () => {
+  // Each input is slow for one rule only: `jwt` stops at `+`, and `email` takes the second run whole.
+  it.each([
+    ["email", "a+", ""],
+    ["jwt", "a-", "@x.co"],
+  ])("is linear over 1 MiB for the %s rule", (_rule, unit, tail) => {
+    const input = unit.repeat(2 ** 20 / unit.length) + tail;
+    const state = createFeedbackRedactionState();
+    const started = performance.now();
+    sanitizeFeedbackText(input, state, "f", input.length);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 600_000);
+
+  it.each([
+    ["a@b.co-x@y.com", "[REDACTED_EMAIL][REDACTED_EMAIL]"],
+    ["see a-b.c-d.e, then x_-y", "see [REDACTED_JWT], then x_-y"],
+  ])("redacts %j as before", (input, expected) => {
+    expect(sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1_000)).toBe(expected);
+  });
+});
