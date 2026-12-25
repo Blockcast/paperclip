@@ -3900,10 +3900,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const releaseStagedSecrets = async (...written: Array<{ name: string; namespace: string } | null | undefined>) => {
       for (const secret of written) {
         if (!secret) continue;
-        await (reattachedJobUid
-          ? ownSecretByJob(secret, reattachedJobUid)
-          : coreApi.deleteNamespacedSecret({ name: secret.name, namespace: secret.namespace })
-        ).catch(() => undefined);
+        try {
+          await (reattachedJobUid
+            ? ownSecretByJob(secret, reattachedJobUid)
+            : coreApi.deleteNamespacedSecret({ name: secret.name, namespace: secret.namespace }));
+        } catch { /* best-effort */ }
       }
     };
 

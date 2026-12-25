@@ -1744,7 +1744,7 @@ describe("execute: job creation", () => {
     expect(result.errorCode).toBe("k8s_job_create_failed");
     expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
     expect(ownerRefPatchCalls().map(([arg]) => (arg.body[0] as { value: { uid: string }[] }).value[0].uid))
-      .toEqual(["live-uid"]);
+      .toEqual(mockCoreCreateSecret.mock.calls.map(() => "live-uid"));
   });
 
   it("states the JSON Patch Content-Type explicitly on every ownerReference attach", async () => {
