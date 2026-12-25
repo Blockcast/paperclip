@@ -120,6 +120,8 @@ const COMMAND_PEM_CUT_KEY_RE =
   /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*)*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*["'\x60}\])<>])))?(?:(?![A-Za-z0-9_.-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*)?/g;
 const COMMAND_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
+const COMMAND_EMPTY_KEY_JWE_RE =
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
 
 const COMMAND_SECRET_HINTS = [
   "api", "key", "token", "auth", "bearer", "secret", "pass", "credential",
@@ -136,7 +138,7 @@ function maybeContainsSecretText(text) {
 // ORDERING INVARIANT — see the long note on redactCommandText(). The three
 // name-anchored rules consume their whole value and are order-free; the two
 // GitHub rules must PRECEDE JWT (they are self-sufficient over a dotted tail,
-// JWT is not), and COMMAND_OPENAI_KEY_RE must FOLLOW JWT (it is prefix-anchored
+// JWT is not), COMMAND_EMPTY_KEY_JWE_RE must too (JWT would strand the header), and COMMAND_OPENAI_KEY_RE must FOLLOW JWT (it is prefix-anchored
 // and not self-sufficient, so ahead of JWT it would replace only a prefix and
 // destroy the structure JWT matches on — the original 2-of-3-segments leak).
 export function redactText(text) {
@@ -155,6 +157,7 @@ export function redactText(text) {
     .replace(COMMAND_PEM_PRIVATE_KEY_RE, function (block, rest) {
       return rest === undefined ? REDACTED : block.replace(COMMAND_PEM_CUT_KEY_RE, REDACTED);
     })
+    .replace(COMMAND_EMPTY_KEY_JWE_RE, REDACTED)
     .replace(COMMAND_JWT_RE, REDACTED)
     .replace(COMMAND_OPENAI_KEY_RE, REDACTED);
 }
