@@ -59,9 +59,9 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
         configure: (proxy) => {
-          proxy.on("proxyReq", (proxyReq) => {
-            proxyReq.setHeader("origin", BACKEND);
-          });
+          const setOrigin = (proxyReq) => proxyReq.setHeader("origin", BACKEND);
+          proxy.on("proxyReq", setOrigin);
+          proxy.on("proxyReqWs", setOrigin);
         },
       },
     },
