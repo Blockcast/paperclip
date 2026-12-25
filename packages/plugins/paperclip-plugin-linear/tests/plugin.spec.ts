@@ -732,6 +732,31 @@ describe("paperclip-plugin-linear", () => {
       expect(await harness.performAction(ACTION_KEYS.oauthStatus, {}, user)).toEqual({ connected: false });
     });
 
+    it("links only the owner's own Paperclip issues", async () => {
+      const linear = await import("../src/linear.js");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "owner-token");
+      const theirs = await harness.ctx.issues.create({ companyId: "comp-2", title: "Their issue" });
+      const mine = await harness.ctx.issues.create({ companyId: "comp-1", title: "My issue" });
+      const user = { companyId: "comp-1", actor: { type: "user" as const } };
+      const link = (paperclipIssueId: string) => Promise.all([
+        harness.performAction(ACTION_KEYS.linkIssue, { paperclipIssueId, linearRef: "LUC-1", replaceExisting: true }, user),
+        harness.executeTool(TOOL_NAMES.link, { paperclipIssueId, linearRef: "LUC-1" }, { companyId: "comp-1" }),
+      ]);
+
+      const [action, tool] = await link(theirs.id);
+      expect(action).toMatchObject({ ok: false, error: "Paperclip issue not found" });
+      expect(tool).toMatchObject({ data: { error: "Paperclip issue not found" } });
+      expect(linear.getIssueByIdentifier).not.toHaveBeenCalled();
+      expect(syncModule.createLink).not.toHaveBeenCalled();
+      expect(syncModule.removeLink).not.toHaveBeenCalled();
+
+      await link(mine.id);
+      expect(syncModule.createLink).toHaveBeenCalledTimes(2);
+      for (const [, created] of syncModule.createLink.mock.calls) {
+        expect(created).toMatchObject({ paperclipIssueId: mine.id, paperclipCompanyId: "comp-1" });
+      }
+    });
+
     it("lets the owner's agents use it", async () => {
       const agent = { companyId: "comp-1", actor: { type: "agent" as const } };
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "owner-token");
@@ -2995,9 +3020,11 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
 
+      const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "To link" });
+
       const result = await harness.executeTool(TOOL_NAMES.link, {
         linearRef: "LUC-1",
-        paperclipIssueId: "iss-1",
+        paperclipIssueId: issue.id,
       });
 
       expect(result.content).toContain("Linked to LUC-1");
@@ -3021,8 +3048,9 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
 
+      const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Linked" });
       syncModule.getLink.mockResolvedValueOnce({
-        paperclipIssueId: "iss-1",
+        paperclipIssueId: issue.id,
         linearIssueId: "lin-1",
         linearIdentifier: "LUC-99",
         syncDirection: "bidirectional",
@@ -3030,7 +3058,7 @@ describe("paperclip-plugin-linear", () => {
 
       const result = await harness.executeTool(TOOL_NAMES.link, {
         linearRef: "LUC-1",
-        paperclipIssueId: "iss-1",
+        paperclipIssueId: issue.id,
       });
 
       expect(result.content).toContain("Error");
