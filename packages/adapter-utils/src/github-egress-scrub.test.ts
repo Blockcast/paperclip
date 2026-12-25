@@ -172,6 +172,54 @@ describe("scrubGitHubEgressText", () => {
       expect(result.text).not.toContain(SYNTHETIC_OPAQUE_VALUE);
     });
 
+    // Joined, as above.
+    const uri = (scheme: string, tail: string) => `${scheme}:` + `//${tail}`;
+
+    it.each([
+      uri("redis", `:${SYNTHETIC_OPAQUE_VALUE}@host`),
+      uri("postgres", `user:ab/${SYNTHETIC_OPAQUE_VALUE}@host/db`),
+      uri("redis", `:ab/${SYNTHETIC_OPAQUE_VALUE}@host`),
+      uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host/repo`),
+    ])("redacts the whole of %#", (input) => {
+      expect(scrubGitHubEgressText(input)).toEqual({ text: marker, redacted: true, classes: ["credentialed-uri"] });
+    });
+
+    it.each([
+      uri("http", "host:8080/a@b"),
+      uri("http", "host:8080?next=/a@b"),
+      uri("http", "localhost:${PORT}/@vite/client"),
+      uri("http", "localhost:{port}/users/@me"),
+      uri("http", "localhost:PORT/@vite/client"),
+      uri("http", "localhost:3000&next=/a@b"),
+      uri("http", "127.0.0.1:%d/a@b"),
+      uri("http", "[::1]/a@b"),
+      uri("http", "[fe80::1]:8080/a@b"),
+      `{"url":"${uri("http", "h:x/y")}","email":"a@b"}`,
+      uri("ssh", "git@host"),
+      uri("https", "deploy-bot-readonly-mirror@host/repo"),
+    ])("leaves %s alone", (input) => {
+      expect(scrubGitHubEgressText(input).text).toBe(input);
+    });
+
+    it("keeps the class and host of a vendor token used as userinfo", () => {
+      const result = scrubGitHubEgressText(uri("https", `${"gh" + "p_"}${SYNTHETIC_OPAQUE_VALUE}@host/repo`));
+      expect(result.classes).toEqual(["vendor-key"]);
+      expect(result.text).toContain("@host/repo");
+    });
+
+    it.each([
+      uri("a", ""),
+      uri("a", ":"),
+      uri("a", ":b/"),
+      uri("a", "b:c/"),
+      uri("a", `${"b".repeat(30)}@`),
+    ])("scans 1 MiB of %s quickly", (unit) => {
+      const input = unit.repeat(Math.ceil((1 << 20) / unit.length));
+      const started = performance.now();
+      scrubGitHubEgressText(input);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }, 60_000);
+
     it("leaves an SSH remote and a plain https URL alone", () => {
       const text = "git@github.com:Blockcast/paperclip.git and https://api.github.com/repos/a/b";
       const result = scrubGitHubEgressText(text);

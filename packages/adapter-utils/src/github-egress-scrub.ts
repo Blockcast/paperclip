@@ -136,13 +136,21 @@ export function hasSplitPrivateKey(text: string): boolean {
   return parts.length > 1 && !PRIVATE_KEY_END_RE.test(parts[parts.length - 1] as string);
 }
 
-// scheme://user:pass@host. Requires a colon-separated credential pair before
+// A URI with a password; the user may be empty. Requires a colon before
 // the @, so `git@github.com` (SSH, no secret) and a bare `https://host/path`
 // are both left alone.
+// A password holding `/` is bounded, and is not read from a port (`host:8080/a@b`),
+// a placeholder (`host:${PORT}/@vite`), an IPv6 literal or across quoted text.
+// shortcut: such a password passes if it opens with `/`, `$`, `{` or digits then `/`, holds a quote,
+// or runs past 256 characters.
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
 // the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
 const CREDENTIALED_URI_RE =
-  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)(?!\d*[/?#,;&]|port[/?#]|[$\{<]|%[sdv])[^\s@"'`<>]{0,256})@[^\s<>"')\]]+/gi;
+
+// scheme://token@host. With no colon, only userinfo that looks random counts.
+const BARE_USERINFO_URI_RE =
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[A-Za-z0-9_.~%+=\-]{24,}@[^\s<>"')\]]+/gi;
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
@@ -2526,13 +2534,18 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
 
 
   // The run may hold text before the scheme (`1.https://`), which stays.
-  apply(CREDENTIALED_URI_RE, "credentialed-uri", (match, scheme) =>
-    match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri"),
-  );
+  const redactUri = (match: string, scheme: string) =>
+    match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri");
+  apply(CREDENTIALED_URI_RE, "credentialed-uri", redactUri);
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 
   apply(VENDOR_KEY_RE, "vendor-key");
+
+  // After the two above, so a token they know keeps its class and its host.
+  apply(BARE_USERINFO_URI_RE, "credentialed-uri", (match, scheme) =>
+    isOpaqueSecretValue(match.slice(match.indexOf("//") + 2, match.indexOf("@"))) ? redactUri(match, scheme) : match,
+  );
 
   // PEN-5734: the expectation half of `--force-with-lease=<ref>:<oid>`, which
   // no other detector can reach. `:` is outside ASSIGNMENT_RE's value
