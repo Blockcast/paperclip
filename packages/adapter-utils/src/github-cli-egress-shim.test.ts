@@ -948,6 +948,26 @@ describe("scrubGitHubCliInvocation", () => {
     const token = `ghp_${"Ab1".repeat(12)}`;
 
     it.each([
+      ["alone", ["issue", "develop", "5", `-n${token}`]],
+      ["with =", ["issue", "develop", "5", `-n=${token}`]],
+      ["after a grouped switch", ["issue", "develop", "5", `-cn${token}`]],
+      ["after a listed switch", ["issue", "create", "-wz" + token]],
+    ])("refuses an unlisted short flag's attached value: %s (BLO-66869)", (_label, argv) => {
+      const result = scrubGitHubCliInvocation(argv, makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(token);
+    });
+
+    it.each([
+      ["run", "list", `-b${token}`],
+      ["repo", "clone", "o/r", `-u${token}`],
+      ["issue", "develop", "5", "-nfeature/release-notes-2026"],
+    ])("allows %s %s %s", (...argv) => {
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+    });
+
+    it.each([
       ["a gist rename", ["gist", "rename", "abc", "old.txt", `${token}.txt`]],
       // `gh` sends a rename target whole, so a leading segment counts too.
       ["a gist rename into a path", ["gist", "rename", "abc", "old.txt", `${token}/new.txt`]],
