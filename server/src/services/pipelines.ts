@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { restoreWithheldPipelineStageConfig } from "../redaction.js";
 import type { Db, DbTransaction } from "@paperclipai/db";
@@ -2581,6 +2581,34 @@ export function pipelineService(
       ));
   }
 
+  async function cancellableAutomationIssueIds(
+    dbOrTx: PipelineDb,
+    input: { companyId: string; caseId: string },
+    attemptFilter: SQL,
+  ) {
+    const rows = await dbOrTx
+      .select({ issueId: pipelineCaseIssueLinks.issueId })
+      .from(pipelineCaseIssueLinks)
+      .innerJoin(issues, eq(pipelineCaseIssueLinks.issueId, issues.id))
+      .where(and(
+        eq(pipelineCaseIssueLinks.companyId, input.companyId),
+        eq(pipelineCaseIssueLinks.caseId, input.caseId),
+        eq(pipelineCaseIssueLinks.role, "automation"),
+        isNull(pipelineCaseIssueLinks.retiredAt),
+        attemptFilter,
+        // Count only what the retry can cancel; retireStageAutomationLink leaves the rest open.
+        eq(issues.originKind, "routine_execution"),
+        notInArray(issues.status, ["done", "cancelled"]),
+        sql`not exists (
+          select 1 from ${pipelineCaseIssueLinks} other_link
+          where other_link.issue_id = ${issues.id}
+            and other_link.retired_at is null
+            and other_link.id <> ${pipelineCaseIssueLinks.id}
+        )`,
+      ));
+    return [...new Set(rows.map((row) => row.issueId))];
+  }
+
   async function collectRetryEffects(
     dbOrTx: PipelineDb,
     input: {
@@ -2621,32 +2649,16 @@ export function pipelineService(
       .map((row) => row.id);
     const descendantIds = await descendantCaseIds(dbOrTx, input.companyId, directCaseIds);
     const effectCaseIds = [...new Set([...directCaseIds, ...descendantIds])];
-    const linkRows = await dbOrTx
-      .select({ issueId: pipelineCaseIssueLinks.issueId })
-      .from(pipelineCaseIssueLinks)
-      .innerJoin(issues, eq(pipelineCaseIssueLinks.issueId, issues.id))
-      .where(and(
-        eq(pipelineCaseIssueLinks.companyId, input.companyId),
-        eq(pipelineCaseIssueLinks.caseId, input.caseId),
-        eq(pipelineCaseIssueLinks.role, "automation"),
-        isNull(pipelineCaseIssueLinks.retiredAt),
-        input.automationId && input.stageId
-          ? inArray(
-            pipelineCaseIssueLinks.automationAttemptId,
-            stageAttemptIds(dbOrTx, { ...input, automationId: input.automationId, stageId: input.stageId }),
-          )
-          : sql`false`,
-        // Count only what the retry can cancel; retireStageAutomationLink leaves the rest open.
-        eq(issues.originKind, "routine_execution"),
-        notInArray(issues.status, ["done", "cancelled"]),
-        sql`not exists (
-          select 1 from ${pipelineCaseIssueLinks} other_link
-          where other_link.issue_id = ${issues.id}
-            and other_link.retired_at is null
-            and other_link.id <> ${pipelineCaseIssueLinks.id}
-        )`,
-      ));
-    const linkedAutomationIssueIds = [...new Set(linkRows.map((row) => row.issueId))];
+    const linkedAutomationIssueIds = await cancellableAutomationIssueIds(
+      dbOrTx,
+      input,
+      input.automationId && input.stageId
+        ? inArray(
+          pipelineCaseIssueLinks.automationAttemptId,
+          stageAttemptIds(dbOrTx, { ...input, automationId: input.automationId, stageId: input.stageId }),
+        )
+        : sql`false`,
+    );
     const activeWorkRows = effectCaseIds.length === 0
       ? []
       : await dbOrTx
@@ -2744,6 +2756,25 @@ export function pipelineService(
       automationId: automation?.id ?? null,
       stageId: targetStage?.id ?? null,
     });
+    // Going back a step exits the current stage, which cancels its tasks whatever cleanup is selected.
+    const exitedStageIssueIds = targetStage && targetStage.id !== detail.stage.id
+      ? await cancellableAutomationIssueIds(
+        dbOrTx,
+        input,
+        inArray(
+          pipelineCaseIssueLinks.automationAttemptId,
+          dbOrTx
+            .select({ id: pipelineAutomationExecutions.id })
+            .from(pipelineAutomationExecutions)
+            .where(and(
+              eq(pipelineAutomationExecutions.companyId, input.companyId),
+              eq(pipelineAutomationExecutions.caseId, input.caseId),
+              eq(pipelineAutomationExecutions.stageId, detail.stage.id),
+              eq(pipelineAutomationExecutions.stageGeneration, detail.case.stageGeneration),
+            )),
+        ),
+      )
+      : [];
     const blockers: PipelineRetryPlanInternal["blockers"] = [];
     if (detail.case.terminalKind || detail.case.retiredAt) {
       blockers.push({ kind: "target_case_terminal", message: "Pipeline item is terminal or retired." });
@@ -2849,6 +2880,7 @@ export function pipelineService(
         directChildren: effects.directCaseIds.length,
         descendants: effects.descendantIds.length,
         linkedAutomationIssues: effects.linkedAutomationIssueIds.length,
+        exitedStageAutomationIssues: exitedStageIssueIds.length,
         activeDescendants: effects.activeWorkIssueIds.length,
         unresolvedBlockers: effects.unresolvedBlockerCaseIds.length,
       },
@@ -4222,6 +4254,21 @@ export function pipelineService(
     }
   }
 
+  // True while every direct child is retired and a retry of this stage visit retired at least one.
+  async function awaitsRetryChildren(tx: PipelineDb, companyId: string, caseRow: typeof pipelineCases.$inferSelect) {
+    const children = await tx
+      .select({ retiredAt: pipelineCases.retiredAt, retryId: pipelineAutomationExecutions.id })
+      .from(pipelineCases)
+      .leftJoin(pipelineAutomationExecutions, and(
+        eq(pipelineAutomationExecutions.id, pipelineCases.retiredByAttemptId),
+        eq(pipelineAutomationExecutions.caseId, caseRow.id),
+        eq(pipelineAutomationExecutions.stageId, caseRow.stageId),
+        eq(pipelineAutomationExecutions.stageGeneration, caseRow.stageGeneration),
+      ))
+      .where(and(eq(pipelineCases.companyId, companyId), eq(pipelineCases.parentCaseId, caseRow.id)));
+    return children.every((child) => child.retiredAt) && children.some((child) => child.retryId);
+  }
+
   async function handleChildrenTerminal(
     tx: PipelineDb,
     companyId: string,
@@ -4236,6 +4283,8 @@ export function pipelineService(
     const ancestors = await getAncestorCases(tx, companyId, parentCaseId);
     for (const ancestor of ancestors) {
       if (ancestor.case.id === options.holdCaseId) continue;
+      // A retried item waits for the new attempt's children, unless that attempt reported none.
+      if (!options.allowExplicitZeroChildrenPass && await awaitsRetryChildren(tx, companyId, ancestor.case)) continue;
       const rollup = await computeCaseRollup(tx, companyId, ancestor.case.id);
       const gate = childrenGateConfig(stageConfig(ancestor.stage), {
         explicitZeroChildrenPass: options.allowExplicitZeroChildrenPass,
@@ -5385,8 +5434,8 @@ export function pipelineService(
           eq(pipelineAutomationExecutions.stageId, detail.stage.id),
           eq(pipelineAutomationExecutions.stageGeneration, detail.case.stageGeneration),
         ))
+        // Newest only: an older failed attempt is superseded, and dispatching it opens a second issue.
         .orderBy(
-          sql`case when ${pipelineAutomationExecutions.status} = 'failed' then 0 else 1 end`,
           desc(pipelineAutomationExecutions.createdAt),
           desc(pipelineAutomationExecutions.generation),
         )
@@ -5554,7 +5603,7 @@ export function pipelineService(
           });
           // The retry re-runs this case's work, so retiring its children must not advance it.
           // Nothing re-runs the gate later: without new children the item needs an explicit move.
-          // The hold ends with this retry, so a kept grandchild finishing later can still advance it.
+          // After this retry, awaitsRetryChildren keeps it held until the new attempt has a child.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, automationLedgers, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,

@@ -116,6 +116,8 @@ export interface PipelineAutomationRetryEffectCounts {
   directChildren: number;
   descendants: number;
   linkedAutomationIssues: number;
+  /** Current-stage tasks a previous-stage retry cancels whatever cleanup is selected. */
+  exitedStageAutomationIssues: number;
   activeDescendants: number;
   unresolvedBlockers: number;
 }
