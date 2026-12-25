@@ -935,6 +935,21 @@ async function createPluginLinkForExistingPaperclipIssue(
     // A surviving forward link keeps its direction through a relink.
     syncDirection: (await sync.getLink(ctx, issue.id))?.syncDirection,
   });
+  // A relink can leave the issue's origin unchanged, so backfill-backlinks would never see it.
+  try {
+    await writePaperclipBackLink(
+      ctx,
+      await resolveToken(ctx),
+      linearIssue.id,
+      linearIssue.identifier,
+      issue.identifier ?? null,
+      issue.id,
+      issue.title,
+      companyId,
+    );
+  } catch (err) {
+    ctx.logger.warn(`Back-link write failed for relinked ${linearIssue.identifier}: ${err}`);
+  }
 }
 
 
@@ -3542,7 +3557,11 @@ async function handleWebhookEvent(
         const webhookAssignee = (data.assignee as { email?: string | null } | null | undefined) ?? null;
         const existingAssigneeUserId =
           (hostLinkedIssue as unknown as { assigneeUserId?: string | null }).assigneeUserId;
-        if (!existingAssigneeUserId && webhookAssignee?.email) {
+        if (
+          !existingAssigneeUserId
+          && webhookAssignee?.email
+          && (await sync.getLink(ctx, hostLinkedIssue.id))?.syncDirection !== "paperclip-to-linear"
+        ) {
           const userId = await resolvePaperclipUserIdForEmail(ctx, webhookAssignee.email);
           if (userId) {
             await ctx.issues.update(hostLinkedIssue.id, { assigneeUserId: userId }, companyId);
@@ -3632,7 +3651,11 @@ async function handleWebhookEvent(
           const existing = existingByOrigin[0]!;
           const webhookAssignee = (data.assignee as { email?: string | null } | null | undefined) ?? null;
           const existingAssigneeUserId = (existing as unknown as { assigneeUserId?: string | null }).assigneeUserId;
-          if (!existingAssigneeUserId && webhookAssignee?.email) {
+          if (
+            !existingAssigneeUserId
+            && webhookAssignee?.email
+            && (await sync.getLink(ctx, existing.id))?.syncDirection !== "paperclip-to-linear"
+          ) {
             const userId = await resolvePaperclipUserIdForEmail(ctx, webhookAssignee.email);
             if (userId) {
               await ctx.issues.update(existing.id, { assigneeUserId: userId }, companyId);
@@ -4391,6 +4414,9 @@ async function runImport(ctx: PluginContext): Promise<{
   };
 
   for (const lp of linearProjects) {
+    // A re-run must not duplicate a linked project (names can diverge) or the goal mirrors.
+    if (lp.name === GOALS_LINEAR_PROJECT_NAME || await sync.getProjectLinkByLinear(ctx, lp.id)) continue;
+
     if (fromLinear && !projectMap.has(lp.name)) {
       try {
         const status = linearStatusMap[lp.state?.toLowerCase() ?? ""] ?? "backlog";
@@ -4503,7 +4529,7 @@ async function runImport(ctx: PluginContext): Promise<{
     for (const linearIssue of page.issues) {
       // Skip if already linked
       const existing = await sync.getLinkByLinear(ctx, linearIssue.id);
-      if (existing) {
+      if (existing || await sync.getGoalLinkByLinear(ctx, linearIssue.id)) {
         skipped++;
         continue;
       }
