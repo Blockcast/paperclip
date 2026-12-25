@@ -289,6 +289,25 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(`${detached}.build.log`).text).toBe(`${marker}.build.log`);
     });
 
+    it("covers compact form C (BLO-66998)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const header = encode(JSON.stringify({ alg: "HS256" }));
+      const signature = encode("synthetic-signature");
+      const marker = redactionMarker("jwt");
+
+      for (const payload of ["", encode("{}"), encode("1")]) {
+        const token = `${header}.${payload}.${signature}`;
+        for (const [text, expected] of [
+          [token, marker],
+          [`dump_${token}.`, `dump_${marker}.`],
+        ]) {
+          const result = scrubGitHubEgressText(text!);
+          expect(result.classes).toEqual(["jwt"]);
+          expect(result.text).toBe(expected);
+        }
+      }
+    });
+
     it("finds a joined header whose JSON has nested objects and quoted braces", () => {
       const header = { alg: "ES256", jwk: { kty: "EC", note: 'one } and one " quote, then \\' }, crit: [{}] };
       for (const indent of [0, 2]) {
