@@ -3002,10 +3002,10 @@ describe("paperclip-plugin-linear", () => {
 
     function deliver(type: string, action: string, data: Record<string, unknown>) {
       const body = { type, action, data };
-      return plugin.definition.onWebhook!({
+      return deliverSigned({
         endpointKey: "linear-events",
         headers: {},
-        rawBody: JSON.stringify(body),
+        rawBody: "",
         parsedBody: body,
         requestId: `direction-${type}-${action}`,
       });
