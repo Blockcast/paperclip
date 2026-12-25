@@ -17,6 +17,8 @@ export interface RunLogHandle {
   lastSeq?: number;
   /** File size when the handle was opened. */
   bytes?: number;
+  /** Settles when the appends made so far have run. */
+  queue?: Promise<unknown>;
 }
 
 /** Where each line sits (hash -> positions, last first), and how far the replay has got. */
@@ -24,7 +26,7 @@ interface PersistedLines {
   positions: Map<string, number[]>;
   total: number;
   next: number;
-  /** Lines this attempt has added, which shift the positions of the ones after them. */
+  /** Lines this attempt has written, which shift the positions of the ones after them. */
   added: number;
 }
 
@@ -186,8 +188,26 @@ const isStatusLine = (line: string) => line.startsWith("[paperclip] ");
 const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
 const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
 
+/** Same result as `splice`ing each insert in turn, for rising positions, in one pass. */
+function mergeInserts(order: string[], inserts: [number, string][]) {
+  const merged: string[] = [];
+  let next = 0;
+  for (const [at, key] of inserts) {
+    while (merged.length < at && next < order.length) merged.push(order[next++]!);
+    merged.push(key);
+  }
+  while (next < order.length) merged.push(order[next++]!);
+  return merged;
+}
+
 async function readPersisted(absPath: string) {
-  const order: string[] = [];
+  let order: string[] = [];
+  // Positions rise within one attempt; they are merged when they stop rising.
+  let inserts: [number, string][] = [];
+  const merge = () => {
+    if (inserts.length) order = mergeInserts(order, inserts);
+    inserts = [];
+  };
   let lastSeq = 0;
   let tail = "";
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
@@ -206,10 +226,14 @@ async function readPersisted(absPath: string) {
       let index = 0;
       for (const line of splitLines(event.chunk)) {
         if (isStatusLine(line)) continue; // never matched, so it takes no position
-        order.splice(event.at?.[index++] ?? order.length, 0, lineKey(line));
+        const at = event.at?.[index++];
+        if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
+        if (at === undefined) order.push(lineKey(line));
+        else inserts.push([at, lineKey(line)]);
       }
     }
   }
+  merge();
   const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
   for (let position = order.length - 1; position >= 0; position--) {
     const at = persisted.positions.get(order[position]!);
@@ -235,10 +259,10 @@ function dropPersistedLines(persisted: PersistedLines, chunk: string) {
       return false;
     }
     outOfPlace ||= persisted.next < persisted.total;
-    at.push(persisted.next + persisted.added++);
+    at.push(persisted.next + persisted.added + at.length);
     return true;
   });
-  return { chunk: kept.join(""), at: outOfPlace ? at : undefined };
+  return { chunk: kept.join(""), at: outOfPlace ? at : undefined, added: at.length };
 }
 
 function normalizeKeyPrefix(prefix: string | undefined): string {
@@ -358,6 +382,36 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
     });
   }
 
+  async function write(
+    handle: RunLogHandle,
+    event: Parameters<RunLogStore["append"]>[1],
+    onWritten?: (chunk: string) => void,
+  ): Promise<number> {
+    if (handle.store !== "local_file") return 0;
+    const absPath = resolveWithin(basePath, handle.logRef);
+    const { chunk, at, added } =
+      event.stream === "stdout" && handle.persisted?.positions.size
+        ? dropPersistedLines(handle.persisted, event.chunk)
+        : { chunk: event.chunk, at: undefined, added: 0 };
+    if (!chunk && event.chunk) return 0;
+    const line = JSON.stringify({
+      ts: event.ts,
+      stream: event.stream,
+      chunk,
+      // Monotonic per-run sequence so readers can dedupe and order records
+      // even when several identical chunks share the same millisecond ts
+      // (common for ACP-style token deltas).
+      ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
+      ...(at ? { at } : {}),
+    });
+    const record = `${line}\n`;
+    await fs.appendFile(absPath, record, "utf8");
+    // Counted only now: a failed write must not shift the positions of later lines.
+    if (handle.persisted) handle.persisted.added += added;
+    onWritten?.(chunk);
+    return Buffer.byteLength(record, "utf8");
+  }
+
   return {
     async begin(input) {
       const [companyId, agentId] = safeSegments(input.companyId, input.agentId);
@@ -378,32 +432,16 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       return { store: "local_file", logRef: relPath, ...earlier };
     },
 
-    async append(handle, event, onWritten) {
-      if (handle.store !== "local_file") return 0;
-      const absPath = resolveWithin(basePath, handle.logRef);
-      const { chunk, at } =
-        event.stream === "stdout" && handle.persisted?.positions.size
-          ? dropPersistedLines(handle.persisted, event.chunk)
-          : { chunk: event.chunk, at: undefined };
-      if (!chunk && event.chunk) return 0;
-      const line = JSON.stringify({
-        ts: event.ts,
-        stream: event.stream,
-        chunk,
-        // Monotonic per-run sequence so readers can dedupe and order records
-        // even when several identical chunks share the same millisecond ts
-        // (common for ACP-style token deltas).
-        ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
-        ...(at ? { at } : {}),
-      });
-      const record = `${line}\n`;
-      await fs.appendFile(absPath, record, "utf8");
-      onWritten?.(chunk);
-      return Buffer.byteLength(record, "utf8");
+    append(handle, event, onWritten) {
+      // One at a time: `opencode_k8s` does not wait for `onLog`, and a line's position depends on the writes before it.
+      const result = (handle.queue ?? Promise.resolve()).then(() => write(handle, event, onWritten));
+      handle.queue = result.catch(() => {});
+      return result;
     },
 
     async finalize(handle) {
       if (handle.store !== "local_file") return { bytes: 0, compressed: false };
+      await handle.queue;
       const absPath = resolveWithin(basePath, handle.logRef);
       const stat = await fs.stat(absPath).catch(() => null);
       if (!stat) throw notFound("Run log not found");

@@ -72,6 +72,7 @@ beforeEach(async () => {
   baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "run-log-store-test-"));
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(baseDir, { recursive: true, force: true });
 });
 
@@ -591,6 +592,35 @@ describe("createDurableRunLogStore reattach", () => {
     const handle = await store.begin(begin);
     await store.append(handle, { stream: "stdout", chunk: "done\none\n", ts });
     expect(await chunksOf(handle.logRef)).toEqual(["one\ndone\n", "one\n"]);
+  });
+
+  it("does not count a line whose write failed", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    await store.append(first, { stream: "stdout", chunk: "one\nthree\n", ts });
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "one\n", ts });
+    vi.spyOn(fs, "appendFile").mockRejectedValueOnce(new Error("ENOSPC"));
+    await expect(store.append(handle, { stream: "stdout", chunk: "lost\n", ts })).rejects.toThrow("ENOSPC");
+    await store.append(handle, { stream: "stdout", chunk: "two\n", ts });
+    await store.append(handle, { stream: "stdout", chunk: "new\nthree\n", ts });
+    const again = await store.begin(begin);
+    await store.append(again, { stream: "stdout", chunk: "one\ntwo\nnew\nthree\n", ts });
+    expect(await chunksOf(handle.logRef)).toEqual(["one\nthree\n", "two\n", "new\n"]);
+  });
+
+  it("writes appends nobody waited for in call order, before finalizing", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const handle = await store.begin(begin);
+    const appendFile = fs.appendFile.bind(fs);
+    vi.spyOn(fs, "appendFile").mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return appendFile(...args);
+    });
+    const appends = ["one\n", "two\n"].map((chunk) => store.append(handle, { stream: "stdout", chunk, ts }));
+    await store.finalize(handle);
+    expect(await chunksOf(handle.logRef)).toEqual(["one\n", "two\n"]);
+    await Promise.all(appends);
   });
 
   it("starts a new record after one torn by a crash", async () => {
