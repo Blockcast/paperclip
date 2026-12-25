@@ -102,6 +102,42 @@ describe("scrubGitHubMcpClientFrame", () => {
     });
   });
 
+  describe("label names, which are stored as written", () => {
+    const call = (name: string, args: unknown) => frame("tools/call", { name, arguments: args });
+
+    it.each([
+      ["a labels list", "issue_write", { labels: ["bug", SYNTHETIC_VENDOR_KEY] }],
+      ["a list of label objects", "issue_write", { labels: [{ name: SYNTHETIC_VENDOR_KEY }] }],
+      ["a labels string", "update_issue", { labels: SYNTHETIC_VENDOR_KEY }],
+      ["a new label's name", "label_write", { method: "create", name: SYNTHETIC_VENDOR_KEY }],
+      ["a label's new name", "label_write", { method: "update", name: "bug", new_name: SYNTHETIC_VENDOR_KEY }],
+    ])("refuses a credential sent as %s", (_label, tool, args) => {
+      const single = call(tool, args);
+
+      for (const line of [single, `[${single}]`]) {
+        const result = scrubGitHubMcpClientFrame(line);
+        expect(result.refused).toBe(true);
+        expect(result.classes).toContain("vendor-key");
+        expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
+        expect([JSON.parse(result.line)].flat()).toEqual([
+          { jsonrpc: "2.0", id: 1, method: "paperclip/refused-credential-shaped-label-name" },
+        ]);
+      }
+    });
+
+    it.each([
+      ["a body beside clean labels", "issue_write", { body: SYNTHETIC_VENDOR_KEY, labels: ["bug"] }],
+      ["a label description", "label_write", { name: "bug", description: SYNTHETIC_VENDOR_KEY }],
+      ["a name on another tool", "create_repository", { name: SYNTHETIC_VENDOR_KEY }],
+    ])("still rewrites %s", (_label, tool, args) => {
+      const result = scrubGitHubMcpClientFrame(call(tool, args));
+
+      expect(result.refused).toBeUndefined();
+      expect(result.redacted).toBe(true);
+      expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
+    });
+  });
+
   describe("byte-exact pass-through", () => {
     it("returns the identical string when nothing matches", () => {
       const line = frame("tools/call", {
