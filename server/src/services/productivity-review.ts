@@ -3659,8 +3659,9 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     };
   }
 
-  // Exactly one pass counts a review as `created`: the one that records its wake,
-  // or, with no wake configured, the one that records its creation (BLO-66503).
+  // At most one pass counts a review as `created`: the one that records its wake,
+  // or, with no wake configured, the one that records its creation. A review
+  // whose wake is never recorded is not counted (BLO-66503).
   function countsAsCreated(finish: { createdActivityInserted: boolean; assignmentWakeProcessed: boolean }) {
     return deps?.enqueueWakeup ? finish.assignmentWakeProcessed : finish.createdActivityInserted;
   }
