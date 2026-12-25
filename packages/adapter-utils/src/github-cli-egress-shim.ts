@@ -207,6 +207,9 @@ const LONG_SWITCHES: Record<string, string> = {
     "--enable-squash-merge --enable-wiki --template",
 };
 
+/** The GraphQL mutations that take a label's name. GraphQL skips commas and `#` comments before `(`. */
+const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
+
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
 
@@ -455,6 +458,9 @@ export interface GitHubCliScrubIo {
   isRegularFile?(path: string): boolean;
 }
 
+/** `noteQuery` takes each text GitHub may run as a GraphQL document. */
+type QueryScrubIo = GitHubCliScrubIo & { noteQuery(text: string): void };
+
 /** Where inside a refused content value a detector fired. `key` is the JSON
  *  key the bytes sat under, so a body carrying several content fields stays
  *  unambiguous. */
@@ -589,8 +595,16 @@ function gistUploads({ command, flags, positionals }: GitHubCliArgv): string[] {
  */
 export function scrubGitHubCliInvocation(
   argv: readonly string[],
-  io: GitHubCliScrubIo,
+  files: GitHubCliScrubIo,
 ): GitHubCliScrubResult {
+  // Only GraphQL documents are searched, so prose quoting a label mutation is still rewritten.
+  let labelMutation = false;
+  const io: QueryScrubIo = {
+    ...files,
+    noteQuery: (text) => {
+      labelMutation ||= LABEL_MUTATION.test(text);
+    },
+  };
   const out = [...argv];
   const fired = new Set<GitHubEgressScrubClass>();
   const refusals: GitHubCliContentRefusal[] = [];
@@ -598,12 +612,16 @@ export function scrubGitHubCliInvocation(
 
   const parsed = parseGitHubCliArgv(argv);
   const { command, flags, positionals } = parsed;
+  io.noteQuery(positionals[0] ?? ""); // a `graphql?query=` endpoint
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const commandName = command.join(" ");
-  // A `gh api` label endpoint stores `name` / `new_name` as the label's name: refuse those too.
-  const labelEndpoint = commandName === "api" && /(^|\/)labels(\/|$)/.test(positionals[0]?.split(/[?#]/)[0] ?? "");
-  const isLabelName = (key: string | null) => labelEndpoint && /^(new_)?name$/.test(key ?? "");
+  // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
+  // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
+  const endpoint = commandName === "api" ? (positionals[0]?.split(/[?#]/)[0] ?? "") : "";
+  const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint);
+  const isLabelName = (key: string) =>
+    (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const record: RecordRewrite = (rewrite, bodyKeys = []) => {
     for (const cls of rewrite.classes) fired.add(cls);
     // A field is named by `field`; an `--input` body passes its keys, as some classes have no location.
@@ -716,6 +734,9 @@ export function scrubGitHubCliInvocation(
     if (REF_FLAGS.has(name)) checkSent(written, value, "high-entropy-assignment");
   }
 
+  // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
+  if (labelMutation && /(^|\/)graphql$/.test(endpoint)) refusals.push(...rewrites.splice(0));
+
   return {
     argv: out,
     redacted: fired.size > 0,
@@ -742,7 +763,7 @@ type RecordRewrite = (rewrite: GitHubCliRewrite, bodyKeys?: string[]) => void;
 function scrubTextFile(
   path: string,
   field: string,
-  io: GitHubCliScrubIo,
+  io: QueryScrubIo,
   record: RecordRewrite,
   refuse: (refusal: GitHubCliContentRefusal) => void,
   apiField = false,
@@ -753,8 +774,12 @@ function scrubTextFile(
   // Reading a pipe consumes it, so a clean one still has to be replayed.
   const unchanged = () => (io.isRegularFile?.(path) === false ? io.writeTempText(contents) : null);
 
+  if (field === "query") io.noteQuery(contents);
+
   if (field === "--input") {
     const split = splitRequestBody(contents);
+    // A body that is not JSON is searched whole; a string result is refused below.
+    if (typeof split !== "string") io.noteQuery(split ? split.query : contents);
     if (typeof split === "string") {
       const reason = {
         unreadable: split === "unreadable",
@@ -867,6 +892,8 @@ function splitRequestBody(body: string): {
   proseLocations: GitHubCliContentLocation[];
   proseKeys: string[];
   commented: boolean;
+  /** The root `query`, or "". */
+  query: string;
 } | "unreadable" | "split-key" | "inexact-number" | null {
   // GitHub accepts comments in a request body; JSON.parse does not, nor a leading BOM.
   const json = body.replace(/^\uFEFF/, "");
@@ -922,8 +949,13 @@ function splitRequestBody(body: string): {
     // are handled by key in the loop below, which is the only place a
     // content-role key can be recognised). An array element has no key, so it
     // is prose by construction and is always scrubbed.
-    if (typeof node === "string") return scrubProse(null, node);
-    if (Array.isArray(node)) return node.map((item) => walk(item));
+    if (typeof node === "string") {
+      const text = scrubProse(null, node);
+      // A list item has no key of its own: report the list's, or "" for a bare list.
+      if (text !== node) proseKeys.push(parent ?? "");
+      return text;
+    }
+    if (Array.isArray(node)) return node.map((item) => walk(item, parent));
     if (node === null || typeof node !== "object") return node;
 
     const out = new Map<string, unknown>();
@@ -946,6 +978,7 @@ function splitRequestBody(body: string): {
         // Only the root `query` is GraphQL text; `variables.query` is sent as written.
         const text = scrubProse(key, value, node === parsed && rawKey === "query");
         if (text !== value && FILE_NAME_KEYS.has(rawKey)) renamed.push([rawKey, value]);
+        if (text !== value && parent === "labels" && rawKey === "name") proseKeys.push(parent);
         out.set(key, text);
       }
     }
@@ -980,6 +1013,7 @@ function splitRequestBody(body: string): {
     proseLocations,
     proseKeys,
     commented: uncommented !== json,
+    query: String((parsed as { query?: unknown } | null)?.query ?? ""),
   };
 }
 
@@ -997,7 +1031,7 @@ function typedFieldUsesStdin(expression: string): boolean {
 function scrubField(
   expression: string,
   typed: boolean,
-  io: GitHubCliScrubIo,
+  io: QueryScrubIo,
   record: RecordRewrite,
   refuse: (refusal: GitHubCliContentRefusal) => void,
 ): string {
@@ -1012,6 +1046,7 @@ function scrubField(
   if (equals < 0) return expression;
 
   const value = expression.slice(equals + 1);
+  if (key === "query") io.noteQuery(value);
   // `gh` builds `files[a][content]` into nested objects, so any bracket part counts.
   const isContent = key.split(/[[\]]/).some((part) => CONTENT_FIELD_KEYS.has(part) || FILE_NAME_KEYS.has(part));
   const filePath = typed && value.startsWith("@") && value.length > 1 ? value.slice(1) : null;

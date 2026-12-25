@@ -74,23 +74,3 @@ export function resolveLinearTeam(
 
   return { team: null, reason: "ambiguous", visible };
 }
-
-/** Operator-facing message naming what to set so the next attempt resolves. */
-export function linearTeamResolutionError(
-  resolution: Extract<LinearTeamResolution, { team: null }>,
-): string {
-  if (resolution.reason === "no-teams") {
-    return (
-      "The Linear token can see no teams, so this connection cannot be bound to one. " +
-      "Check that the OAuth app has read access to at least one team, then reconnect."
-    );
-  }
-  const list = resolution.visible.map((team) => `${team.key} (${team.id})`).join(", ");
-  return (
-    "Could not determine which Linear team this connection is for, so it was refused " +
-    "rather than guessed — guessing would overwrite this company's issue prefix and " +
-    `issue counter. Visible teams: ${list}. Set the Linear plugin's "teamId" to one of ` +
-    "those ids (or, if no teamId is set, align the company's issue prefix with one of " +
-    "those keys), then reconnect."
-  );
-}

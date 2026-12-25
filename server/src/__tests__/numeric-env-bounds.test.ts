@@ -658,11 +658,7 @@ describe("the bare idiom cannot be reintroduced (BLO-27641)", () => {
       allowedEnvVars: [
         // Neither a bound nor a timer delay. An unusable port fails loudly at
         // listen() rather than silently disabling a guard or starting a hot
-        // loop. PORT is read twice in this file — at the `port` field and again
-        // to interpolate `linearOAuthRedirectUri` — but the second site is
-        // covered by the first: `PORT=Infinity` builds a nonsense redirect URI
-        // and then still dies at bind, so the failure stays loud rather than
-        // becoming a silent misconfig.
+        // loop.
         "PORT",
       ],
     },

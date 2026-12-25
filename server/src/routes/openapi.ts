@@ -6073,7 +6073,6 @@ for (const route of [
 }
 
 for (const route of [
-  ["get", "/api/auth/linear/start", "Start Linear OAuth"],
   ["get", "/api/auth/linear/callback", "Handle Linear OAuth callback"],
   ["get", "/api/auth/linear/status", "Get Linear connection status"],
   ["post", "/api/auth/linear/import", "Import Linear issues"],

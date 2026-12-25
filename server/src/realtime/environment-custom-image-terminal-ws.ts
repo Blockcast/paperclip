@@ -718,6 +718,13 @@ export function setupEnvironmentCustomImageTerminalWebSocketServer(
     const reqWithContext = req as IncomingMessageWithTerminalContext;
     if (!req.url) return;
 
+    if (!URL.canParse(req.url, "http://localhost")) {
+      reqWithContext.paperclipWebSocketHandled = true;
+      socket.on("error", () => closeUpgradeSocket(socket));
+      rejectUpgrade(socket, "400 Bad Request", "invalid url");
+      return;
+    }
+
     const url = new URL(req.url, "http://localhost");
     const path = parseTerminalPath(url.pathname);
     if (!path) return;

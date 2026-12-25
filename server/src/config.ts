@@ -227,8 +227,6 @@ export interface Config {
   paperclipWorkersInternalUrl: string | null;
   companyDeletionEnabled: boolean;
   linearOAuthClientId: string;
-  linearOAuthClientSecret: string;
-  linearOAuthRedirectUri: string;
   // Shared secret configured on the GitHub webhook ("Secret" field in
   // the repo / org / app webhook settings). Used to verify
   // x-hub-signature-256 on POST /api/webhooks/github. When unset the
@@ -1450,10 +1448,6 @@ export function loadConfig(): Config {
       process.env.PAPERCLIP_WORKERS_INTERNAL_URL?.trim().replace(/\/+$/, "") || null,
     companyDeletionEnabled,
     linearOAuthClientId: process.env.PAPERCLIP_LINEAR_CLIENT_ID ?? "",
-    linearOAuthClientSecret: process.env.PAPERCLIP_LINEAR_CLIENT_SECRET ?? "",
-    linearOAuthRedirectUri:
-      process.env.PAPERCLIP_LINEAR_REDIRECT_URI ??
-      `http://localhost:${Number(process.env.PORT) || fileConfig?.server.port || 3100}/api/auth/linear/callback`,
     githubWebhookSecret,
     // Agent IDs that receive additional wakes on `pull_request.opened`,
     // `pull_request.ready_for_review`, and `pull_request_review.submitted`

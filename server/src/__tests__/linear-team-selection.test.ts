@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  linearTeamResolutionError,
-  resolveLinearTeam,
-  type LinearTeam,
-} from "../lib/linear-team.js";
+import { resolveLinearTeam, type LinearTeam } from "../lib/linear-team.js";
 
 // BLO-31227: both the Linear OAuth callback and `/status` selected a team with
 // `teams.nodes[0]`. Linear's `teams` query returns every team the token can
@@ -92,26 +88,5 @@ describe("resolveLinearTeam", () => {
   it("ignores blank configuration rather than treating it as a match", () => {
     const resolution = resolveLinearTeam([EGY, BLO], { configuredTeamId: "  ", issuePrefix: "  " });
     expect(resolution.team).toBeNull();
-  });
-});
-
-describe("linearTeamResolutionError", () => {
-  it("names every visible team and id so the operator can set one", () => {
-    const resolution = resolveLinearTeam([EGY, BLO]);
-    expect(resolution.team).toBeNull();
-    if (resolution.team !== null) throw new Error("expected an unresolved team");
-
-    const message = linearTeamResolutionError(resolution);
-    expect(message).toContain("EGY");
-    expect(message).toContain(EGY.id);
-    expect(message).toContain("BLO");
-    expect(message).toContain(BLO.id);
-    expect(message).toContain("teamId");
-  });
-
-  it("explains the no-teams case separately", () => {
-    const resolution = resolveLinearTeam([]);
-    if (resolution.team !== null) throw new Error("expected an unresolved team");
-    expect(linearTeamResolutionError(resolution)).toContain("no teams");
   });
 });

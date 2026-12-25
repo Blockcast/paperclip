@@ -1,36 +1,28 @@
 /**
  * Linear OAuth routes for Paperclip.
  *
- * GET  /api/auth/linear/start    — Redirect to Linear OAuth authorize page
- * GET  /api/auth/linear/callback — Exchange code for token, store as company secret
  * GET  /api/auth/linear/status   — Check if Linear is connected for a company
  * POST /api/auth/linear/disconnect — Remove Linear connection
+ *
+ * Connecting runs through the Linear plugin's settings UI; app.ts serves the popup page below.
  */
 
 import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks } from "@paperclipai/db";
-import { eq, and, inArray, lt, sql } from "drizzle-orm";
-import { isUuidLike, type SecretProvider } from "@paperclipai/shared";
+import { eq, and, gt, inArray, lt, sql } from "drizzle-orm";
+import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
-import { logActivity, secretService } from "../services/index.js";
 import { logger } from "../middleware/logger.js";
+import { logActivity, secretService } from "../services/index.js";
 import { isDbError } from "../lib/db-retry.js";
 import { setCompanyIssueIdentity } from "../services/company-issue-identity.js";
-import {
-  linearTeamResolutionError,
-  resolveLinearTeam,
-  type LinearTeam,
-} from "../lib/linear-team.js";
+import { resolveLinearTeam, type LinearTeam } from "../lib/linear-team.js";
 
-const LINEAR_AUTHORIZE_URL = "https://linear.app/oauth/authorize";
-const LINEAR_TOKEN_URL = "https://api.linear.app/oauth/token";
 const LINEAR_REVOKE_URL = "https://api.linear.app/oauth/revoke";
 
 const LINEAR_SECRET_NAME = "linear-oauth-token";
-const SCOPES = ["read", "write", "initiative:read", "initiative:write"];
-const LINEAR_OAUTH_ACTOR = "app";
 // Longer than Linear's retry schedule (1m, 1h, 6h): it is not documented whether a retry is re-stamped.
 const LINEAR_WEBHOOK_MAX_AGE_MS = 8 * 60 * 60_000;
 // Clock error allowed between Linear and this server.
@@ -117,22 +109,8 @@ async function companiesSigningLinearWebhook(
     .map((row) => row.companyId);
 }
 
-// In-memory CSRF state store (short-lived, cleared on use)
-const pendingStates = new Map<string, { companyId: string; createdAt: number }>();
-
-// Clean expired states every 5 minutes
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, value] of pendingStates) {
-    if (now - value.createdAt > 600_000) pendingStates.delete(key);
-  }
-}, 300_000);
-
 export interface LinearAuthConfig {
   clientId: string;
-  clientSecret: string;
-  redirectUri: string;
-  secretsProvider: SecretProvider;
   /**
    * When provided, /import and /sync delegate to a plugin job (initial-import
    * and periodic-sync respectively) instead of running their own legacy
@@ -143,74 +121,6 @@ export interface LinearAuthConfig {
   triggerPluginJob?: (jobKey: "initial-import" | "periodic-sync") => Promise<
     { runId: string; jobId: string } | null
   >;
-}
-
-/**
- * Point the Linear plugin at the company's OAuth token secret and team, and
- * record the company id in plugin state for the import job.  Returns false
- * when the plugin is not installed.
- *
- * Shared by the connect path and the team-refusal path (BLO-31227): the plugin
- * reads its token only through `linearTokenRef`, so a stored token with no
- * config write is a connection `/status` reports and nothing can use.
- *
- * `claimInstanceCompany` also points the instance-wide `company-id` plugin
- * state at this company. That state is a singleton: the worker skips events
- * for every other company (`getConnectedCompanyIdForEvent`). So only a
- * completed connect claims it. The refusal path passes `false`, because a
- * refused connect for one company must not stop another company's sync. The
- * token binding does not need it: the plugin resolves its token through
- * `linearTokenRef`.
- */
-export async function persistLinearPluginConfig(
-  db: Db,
-  companyId: string,
-  secretId: string,
-  teamId: string,
-  { claimInstanceCompany = true }: { claimInstanceCompany?: boolean } = {},
-): Promise<boolean> {
-  const [plugin] = await db
-    .select()
-    .from(plugins)
-    .where(eq(plugins.pluginKey, "paperclip-plugin-linear"))
-    .limit(1);
-  if (!plugin) return false;
-
-  const configJson = {
-    linearTokenRef: secretId,
-    linearOAuthActor: LINEAR_OAUTH_ACTOR,
-    teamId,
-    syncComments: true,
-    syncDirection: "bidirectional",
-  };
-  const [existingConfig] = await db
-    .select()
-    .from(pluginConfig)
-    .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)))
-    .limit(1);
-  if (existingConfig) {
-    await db
-      .update(pluginConfig)
-      .set({ configJson, updatedAt: new Date() })
-      .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)));
-  } else {
-    await db.insert(pluginConfig).values({ pluginId: plugin.id, companyId, configJson });
-  }
-  if (!claimInstanceCompany) return true;
-  // Store company ID in plugin state so the import job can find it
-  const { pluginState } = await import("@paperclipai/db");
-  await db.insert(pluginState).values({
-    pluginId: plugin.id,
-    scopeKind: "instance",
-    scopeId: null,
-    namespace: "default",
-    stateKey: "company-id",
-    valueJson: JSON.stringify(companyId),
-  }).onConflictDoUpdate({
-    target: [pluginState.pluginId, pluginState.scopeKind, pluginState.scopeId, pluginState.namespace, pluginState.stateKey],
-    set: { valueJson: JSON.stringify(companyId), updatedAt: new Date() },
-  });
-  return true;
 }
 
 /**
@@ -241,35 +151,6 @@ export async function raiseIssueCounterAfterImport(
     actorType: "user",
     actorId,
     reason: "linear-import",
-  });
-}
-
-/**
- * OAuth callback: align the company's issue identity with the Linear team.
- *
- * BLO-31228: connecting is not confirmation to re-identify a company, so
- * `confirmPrefixChange` stays false — a company with nothing minted adopts the
- * team key, one that already has identifiers keeps its prefix and the refusal
- * is logged and audited. `highestLinearNumber` is only a sample (the most
- * recently *updated* issues, or 0 when that fetch failed), so it can only raise
- * the counter: on an ordinary reconnect Paperclip has minted past it, and that
- * is a silent no-op, not a counter-regression refusal.
- */
-export async function syncIssueIdentityFromLinearTeam(
-  db: Db,
-  companyId: string,
-  teamKey: string,
-  highestLinearNumber: number,
-) {
-  return setCompanyIssueIdentity(db, {
-    companyId,
-    prefix: teamKey,
-    counter: highestLinearNumber,
-    confirmPrefixChange: false,
-    raiseCounterOnly: true,
-    actorType: "system",
-    actorId: LINEAR_OAUTH_ACTOR,
-    reason: "linear-oauth-callback",
   });
 }
 
@@ -335,323 +216,6 @@ async function isLiveInLinear(db: Db, companyId: string, linearIssueId: string) 
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
-
-  // GET /api/auth/linear/start?companyId=xxx
-  router.get("/start", (req, res) => {
-    assertBoard(req);
-    const companyId = req.query.companyId as string;
-    if (!companyId) {
-      res.status(400).json({ error: "companyId query param required" });
-      return;
-    }
-    assertCompanyAccess(req, companyId);
-
-    if (!config.clientId) {
-      res.status(500).json({ error: "Linear OAuth not configured (PAPERCLIP_LINEAR_CLIENT_ID)" });
-      return;
-    }
-
-    const state = crypto.randomBytes(32).toString("hex");
-    pendingStates.set(state, { companyId, createdAt: Date.now() });
-
-    const params = new URLSearchParams({
-      client_id: config.clientId,
-      redirect_uri: config.redirectUri,
-      response_type: "code",
-      scope: SCOPES.join(","),
-      state,
-      actor: LINEAR_OAUTH_ACTOR,
-      prompt: "consent",
-    });
-
-    res.redirect(`${LINEAR_AUTHORIZE_URL}?${params.toString()}`);
-  });
-
-  // GET /api/auth/linear/callback?code=xxx&state=yyy
-  // No auth required — this is a redirect from Linear's OAuth server
-  router.get("/callback", async (req, res, next) => {
-    try {
-    const code = req.query.code as string;
-    const state = req.query.state as string;
-    const error = req.query.error as string;
-
-    if (error) {
-      res.status(400).send(callbackPage("error", `Linear OAuth error: ${error}`));
-      return;
-    }
-
-    if (!code || !state) {
-      res.status(400).send(callbackPage("error", "Missing code or state parameter"));
-      return;
-    }
-
-    const pending = pendingStates.get(state);
-    if (!pending) {
-      res.status(400).send(callbackPage("error", "Invalid or expired state. Please try again."));
-      return;
-    }
-    pendingStates.delete(state);
-
-    const { companyId } = pending;
-    console.log("[linear-auth] callback companyId:", companyId);
-
-    // Exchange code for access token
-    const tokenRes = await fetch(LINEAR_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: config.clientId,
-        client_secret: config.clientSecret,
-        redirect_uri: config.redirectUri,
-        code,
-      }),
-    });
-
-    if (!tokenRes.ok) {
-      const text = await tokenRes.text();
-      res.status(500).send(callbackPage("error", `Token exchange failed: ${tokenRes.status}`));
-      return;
-    }
-
-    const tokenData = (await tokenRes.json()) as {
-      access_token: string;
-      token_type: string;
-      expires_in?: number;
-      scope?: string;
-    };
-
-    // Store or rotate the token as a company secret
-    const existing = await svc.getByName(companyId, LINEAR_SECRET_NAME);
-    if (existing) {
-      await svc.rotate(
-        existing.id,
-        { value: tokenData.access_token, externalRef: null },
-        { userId: "oauth-callback", agentId: null },
-      );
-    } else {
-      await svc.create(
-        companyId,
-        {
-          name: LINEAR_SECRET_NAME,
-          provider: config.secretsProvider,
-          value: tokenData.access_token,
-          description: "Linear OAuth access token (auto-managed)",
-          externalRef: null,
-        },
-        { userId: "oauth-callback", agentId: null },
-      );
-    }
-
-    // Get the secret ID (either existing or freshly created)
-    const secret = await svc.getByName(companyId, LINEAR_SECRET_NAME);
-    const secretId = secret?.id;
-
-    // BLO-31227: read the configured expectation BEFORE the plugin config is
-    // rewritten below, so team selection is deterministic instead of taking
-    // the first element of an unordered list.
-    const configuredTeamId = await readLinearPluginSetting(db, companyId, "teamId");
-    const [companyBeforeSync] = await db
-      .select()
-      .from(companies)
-      .where(eq(companies.id, companyId))
-      .limit(1);
-    const existingIssuePrefix = companyBeforeSync?.issuePrefix ?? null;
-
-    // Fetch Linear teams so the connection can be bound to one
-    let teamId = "";
-    let teamKey = "";
-    let visibleTeams: LinearTeam[] | null = null;
-    try {
-      const teamsRes = await fetch("https://api.linear.app/graphql", {
-        method: "POST",
-        headers: {
-          Authorization: tokenData.access_token,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ query: "{ teams { nodes { id name key } } }" }),
-      });
-      if (teamsRes.ok) {
-        const teamsData = (await teamsRes.json()) as {
-          data?: { teams?: { nodes?: Array<{ id: string; name: string; key: string }> } };
-        };
-        visibleTeams = teamsData.data?.teams?.nodes ?? [];
-      }
-    } catch {
-      console.warn("[linear-auth] could not fetch Linear teams for auto-config");
-    }
-
-    if (visibleTeams) {
-      const resolution = resolveLinearTeam(visibleTeams, {
-        configuredTeamId,
-        issuePrefix: existingIssuePrefix,
-      });
-      if (resolution.team) {
-        teamId = resolution.team.id;
-        teamKey = resolution.team.key;
-        console.log(
-          `[linear-auth] resolved team ${teamKey} (${teamId}) by ${resolution.matchedBy}`,
-        );
-      } else {
-        // Fail closed on identity: guessing here would overwrite
-        // issuePrefix/issueCounter, so neither is touched.  Do NOT also fail
-        // closed on connectivity.  The token above is already stored, and the
-        // plugin can only reach it through `linearTokenRef`, so the config is
-        // written below before the 409.  Skipping it would leave `/status`
-        // reporting connected while the plugin's team picker (the remedy this
-        // message names) throws "Not connected to Linear".  The instance-wide
-        // `company-id` is NOT claimed: this connect did not complete, and
-        // claiming it would stop another company's sync.
-        const message = linearTeamResolutionError(resolution);
-        console.error(`[linear-auth] ${message}`);
-        if (secretId) {
-          try {
-            await persistLinearPluginConfig(db, companyId, secretId, configuredTeamId ?? "", {
-              claimInstanceCompany: false,
-            });
-          } catch (err) {
-            console.warn("[linear-auth] could not write plugin config on team refusal:", err);
-          }
-        }
-        res.status(409).send(callbackPage("error", message));
-        return;
-      }
-    }
-
-    // Sync company issue prefix to match Linear team key (e.g., LUC)
-    if (teamKey) {
-      try {
-        // Fetch the highest issue number so Paperclip starts numbering after it
-        const counterRes = await fetch("https://api.linear.app/graphql", {
-          method: "POST",
-          headers: {
-            Authorization: tokenData.access_token,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            query: `query($teamId: ID!) {
-              issues(
-                filter: { team: { id: { eq: $teamId } } }
-                orderBy: updatedAt
-                first: 100
-              ) { nodes { number } }
-            }`,
-            variables: { teamId },
-          }),
-        });
-        let issueCounter = 0;
-        if (counterRes.ok) {
-          const counterData = (await counterRes.json()) as {
-            data?: { issues?: { nodes?: Array<{ number: number }> } };
-            errors?: Array<{ message: string }>;
-          };
-          if (counterData.errors?.length) {
-            console.warn("[linear-auth] counter query errors:", counterData.errors);
-          }
-          const numbers = counterData.data?.issues?.nodes?.map((n) => n.number) ?? [];
-          issueCounter = numbers.length > 0 ? Math.max(...numbers) : 0;
-          console.log(`[linear-auth] highest issue number from Linear: ${issueCounter}`);
-        }
-
-        // BLO-31228: never a raw write on identity columns.
-        const identity = await syncIssueIdentityFromLinearTeam(db, companyId, teamKey, issueCounter);
-        console.log(
-          `[linear-auth] issue identity now prefix=${identity.issuePrefix} ` +
-            `counter=${identity.issueCounter}` +
-            (identity.refusals.length ? ` (refused: ${identity.refusals.join(", ")})` : ""),
-        );
-      } catch (err) {
-        console.warn("[linear-auth] could not sync issue prefix:", err);
-      }
-    }
-
-    // Auto-configure the Linear plugin if installed
-    if (secretId) {
-      try {
-        // A failed teams fetch leaves `teamId` blank. Keep the binding read
-        // above instead of erasing it, or the next reconnect has nothing to
-        // resolve against and can refuse (409) on every later attempt.
-        const configured = await persistLinearPluginConfig(
-          db,
-          companyId,
-          secretId,
-          teamId || configuredTeamId || "",
-        );
-
-        if (configured) {
-          console.log("[linear-auth] auto-configured Linear plugin");
-
-          // Start or update tunnel + webhook
-          try {
-            const { getTunnelUrl, startLinearTunnel, registerWebhookWithToken } = await import("../linear-tunnel.js");
-            const existingTunnel = getTunnelUrl();
-            const webhookSecret =
-              (await readLinearPluginSetting(db, companyId, "linearWebhookSigningSecret")) ?? undefined;
-            if (existingTunnel) {
-              // Tunnel already running — best-effort webhook registration with the new token
-              void registerWebhookWithToken(existingTunnel, tokenData.access_token, teamId, webhookSecret);
-            } else if (teamId) {
-              // Start tunnel + webhook
-              const port = process.env.PAPERCLIP_LISTEN_PORT || process.env.PORT || "3100";
-              void startLinearTunnel({
-                port: Number(port),
-                linearToken: tokenData.access_token,
-                teamId,
-                webhookSecret,
-              });
-            }
-          } catch {
-            // Tunnel module not critical
-          }
-
-          // Auto-trigger import then full sync after connect.
-          // Import pulls issues first, sync enriches with projects + labels.
-          try {
-            const port = process.env.PAPERCLIP_LISTEN_PORT || process.env.PORT || "3100";
-            const baseUrl = `http://127.0.0.1:${port}/api/auth/linear`;
-            void (async () => {
-              try {
-                // Step 1: Import all issues from Linear
-                const importRes = await fetch(`${baseUrl}/import?companyId=${companyId}`, { method: "POST" });
-                if (importRes.ok) {
-                  const importResult = await importRes.json() as { imported?: number };
-                  console.log(`[linear-auth] auto-import: ${importResult.imported} issues`);
-                }
-                // Step 2: Full sync to pull projects, labels, and update fields
-                const syncRes = await fetch(`${baseUrl}/sync?companyId=${companyId}`, { method: "POST" });
-                if (syncRes.ok) {
-                  const syncResult = await syncRes.json() as { synced?: number; projects?: number; labels?: number };
-                  console.log(`[linear-auth] auto-sync: ${syncResult.synced} issues, ${syncResult.projects} projects, ${syncResult.labels} labels`);
-                }
-              } catch (err) {
-                console.warn("[linear-auth] auto-import/sync failed:", err);
-              }
-            })();
-          } catch {
-            // Non-critical — user can trigger manually from settings
-          }
-        }
-      } catch (err) {
-        console.warn("[linear-auth] could not auto-configure plugin:", err);
-      }
-    }
-
-    await logActivity(db, {
-      companyId,
-      actorType: "user",
-      actorId: "oauth-callback",
-      action: "linear.connected",
-      entityType: "secret",
-      entityId: LINEAR_SECRET_NAME,
-      details: { method: "oauth", teamId },
-    });
-
-    res.send(callbackPage("success", "Linear connected! Plugin configured automatically."));
-    } catch (err) {
-      console.error("[linear-auth] callback error:", err);
-      res.status(500).send(callbackPage("error", `Server error: ${err instanceof Error ? err.message : "unknown"}`));
-    }
-  });
 
   // GET /api/auth/linear/status?companyId=xxx
   router.get("/status", async (req, res) => {
@@ -2017,11 +1581,90 @@ function escapeHtml(value: string): string {
 }
 
 // A raw "<" inside an inline script can end the script element.
-function scriptLiteral(value: string | null): string {
+function scriptLiteral(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
-export function linearOAuthPopupPage(query: Record<string, unknown>): string {
+/** True while the plugin holds a recent `state`: a cancelled flow never deletes it. */
+async function isPendingLinearOAuthState(db: Db, state: unknown): Promise<boolean> {
+  if (typeof state !== "string" || !state) return false;
+  const rows = await db
+    .select({ id: pluginState.id })
+    .from(pluginState)
+    .innerJoin(plugins, eq(plugins.id, pluginState.pluginId))
+    .where(and(
+      eq(plugins.pluginKey, "paperclip-plugin-linear"),
+      eq(pluginState.scopeKind, "instance"),
+      eq(pluginState.stateKey, `oauth-state:${state}`),
+      gt(pluginState.updatedAt, new Date(Date.now() - 10 * 60_000)),
+    ))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * The unauthenticated popup Linear redirects to. The opener may be on a private
+ * hostname, so `trustedOrigins` are named too, but only for a pending flow: the page
+ * must not list private hostnames to anyone else.
+ */
+export function linearOAuthPopupRoutes(db: Db, trustedOrigins: readonly string[], anyLoopbackPort: boolean) {
+  const origins = trustedOrigins
+    .map((value) => value.trim())
+    .flatMap((value) => {
+      // A Better Auth wildcard is a glob, not a URL, matched against a bare origin:
+      // one with a path other than repeated "/**" matches nothing. With no scheme it covers both.
+      const candidates = !WILDCARD.test(value)
+        ? [value]
+        : (value.includes("://") ? [value] : [`http://${value}`, `https://${value}`])
+            .flatMap((v) => v.toLowerCase().match(/^[^/#]*\/\/[^/#]+(?=(\/\*\*)*$)/)?.[0] ?? []);
+      return candidates.flatMap((v) => {
+        if (WILDCARD.test(v)) return [v];
+        // postMessage throws on a target it cannot parse, so drop those.
+        const origin = URL.canParse(v) ? new URL(v).origin : "null";
+        return origin === "null" ? [] : [origin];
+      });
+    });
+  const router = Router();
+  router.get("/callback", async (req, res) => {
+    const pending = await isPendingLinearOAuthState(db, req.query.state).catch((err) => {
+      logger.warn({ err }, "Linear OAuth popup: state lookup failed; posting to this origin only");
+      return false;
+    });
+    res
+      .status(200)
+      .set("Content-Type", "text/html")
+      .send(linearOAuthPopupPage(req.query, pending ? origins : [], anyLoopbackPort));
+  });
+  return router;
+}
+
+const WILDCARD = /[*?]/;
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+/** Matches `origin` on any port (the session cookie is not port-scoped), except a loopback opener without `anyLoopbackPort`. */
+function openerPattern(origin: string, anyLoopbackPort: boolean): string {
+  const portless = origin.replace(/:[\d*?]+$/, "");
+  // As in Better Auth, wildcards in a numeric host (`10.*`) match only an IP address.
+  const any = /\/\/(?=.*\d)[\d*?.]+$/.test(portless) ? "[\\d.]" : "[^/]";
+  const source = (glob: string) => glob.replace(/[.*+?^${}()|[\]\\]/g, (c) => (c === "*" ? `${any}*` : c === "?" ? any : `\\${c}`));
+  const onAnyPort = `${source(portless)}(:\\d+)?$`;
+  // A wildcarded scheme or host can match loopback too; there the listed port still applies.
+  return anyLoopbackPort
+    ? `^${onAnyPort}`
+    : `^(?:(?!https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:|$))${onAnyPort}|${source(origin)}$)`;
+}
+
+/**
+ * The message goes to this page's own origin and to `openerOrigins`, never to "*".
+ * An opener matching a wildcard or using another port cannot be named up front:
+ * it sends a hello, and the reply goes to the origin the browser reports for it.
+ * Without `anyLoopbackPort` (public deployments) a loopback opener's port must be listed.
+ */
+export function linearOAuthPopupPage(
+  query: Record<string, unknown>,
+  openerOrigins: readonly string[] = [],
+  anyLoopbackPort = true,
+): string {
   const [code, state, error] = [query.code, query.state, query.error].map((v) =>
     v === undefined ? null : String(v),
   );
@@ -2034,28 +1677,12 @@ export function linearOAuthPopupPage(query: Record<string, unknown>): string {
 <p>${error ? "Please try again." : "This window will close automatically."}</p>
 </div>
 <script>
-if(window.opener){window.opener.postMessage({type:"linear-oauth-callback",code:${scriptLiteral(code)},state:${scriptLiteral(state)},error:${scriptLiteral(error)}},"*")}
+if(window.opener){
+var message={type:"linear-oauth-callback",code:${scriptLiteral(code)},state:${scriptLiteral(state)},error:${scriptLiteral(error)}};
+new Set([window.location.origin,...${scriptLiteral(openerOrigins.filter((o) => !WILDCARD.test(o)))}]).forEach(function(origin){window.opener.postMessage(message,origin)});
+var allowed=${scriptLiteral(openerOrigins.filter((o) => anyLoopbackPort || !LOOPBACK_ORIGIN.test(o)).map((o) => openerPattern(o, anyLoopbackPort)))};
+window.addEventListener("message",function(e){if(e.data&&e.data.type==="linear-oauth-hello"&&allowed.some(function(p){return new RegExp(p).test(e.origin)}))window.opener.postMessage(message,e.origin)});
+}
 ${error ? "" : "setTimeout(function(){window.close()},2000)"}
 </script></body></html>`;
-}
-
-function callbackPage(status: "success" | "error", message: string): string {
-  const color = status === "success" ? "#22c55e" : "#ef4444";
-  const icon = status === "success" ? "&#10003;" : "&#10007;";
-  return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Linear — ${status}</title>
-<style>
-  body { background: #0a0a0a; color: #a1a1aa; font-family: ui-monospace, monospace; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
-  .card { text-align: center; padding: 2rem; }
-  .icon { font-size: 48px; color: ${color}; margin-bottom: 1rem; }
-  h1 { font-size: 14px; font-weight: 500; margin: 0 0 0.5rem; }
-  p { font-size: 12px; color: #52525b; margin: 0; }
-</style></head>
-<body><div class="card">
-  <div class="icon">${icon}</div>
-  <h1>${escapeHtml(message)}</h1>
-  <p>${status === "success" ? "Return to Paperclip to continue." : "Please try again."}</p>
-</div>
-<script>if("${status}"==="success")setTimeout(()=>window.close(),2000)</script>
-</body></html>`;
 }
