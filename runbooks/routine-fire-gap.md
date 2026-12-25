@@ -40,6 +40,14 @@ routine's latest return to `active` with an enabled schedule trigger, read from
 trigger (BLO-66073). So after a resume a routine that stays broken pages again
 only once 2x its cadence has passed.
 
+A slot the scheduler skipped on purpose restarts them too (BLO-66882): a paused
+**project** restarts both, so it does not page and neither does its unpause. A
+quiet activity gate (`activity_gate_policy = 'require_external_activity'`)
+restarts the firing age, and the completion age only up to the oldest fire since
+the last completion that has not completed. So a gated routine whose fire died
+still pages. A project paused while an alert is already firing clears it at the
+next cron slot, not before.
+
 These do **not** restart the ages, so a page after one of them may not be a real
 stall:
 
@@ -47,7 +55,6 @@ stall:
   revision, so the resume after them is not seen.
 - Disabling and re-enabling **one of several** schedule triggers, while another
   stays enabled.
-- Pausing and unpausing a **project**.
 
 ### Why there are two gauges at all
 
@@ -137,7 +144,7 @@ select status, count(*), max(triggered_at) as last_triggered, max(completed_at) 
 | what you see | cause | next step |
 |---|---|---|
 | no rows at all in the window | **not dispatching.** The scheduler never created a fire. | Check `paperclip_routine_dispatch_total` for this routine's gating outcome, and `routine_triggers.next_run_at` — a `next_run_at` in the past that never advances is a claimed-and-dropped tick. |
-| rows, but all `skipped` / `coalesced` | **dispatching and gating off.** Each fire found a live execution issue and stood down. Note the firing age gauge does **not** count these (PEN-4647): a stood-down fire produced no work, so it stays high — which is the correct reading. | Find the issue that is holding the lock. A fire whose predecessor never reached a terminal state suppresses every successor — that is [BLO-31996], and it costs two intervals per occurrence. |
+| rows, but all `skipped` / `coalesced` (with no `failure_reason` of `paused` or `no_external_activity`, which restart the ages) | **dispatching and gating off.** Each fire found a live execution issue and stood down. Note the firing age gauge does **not** count these (PEN-4647): a stood-down fire produced no work, so it stays high — which is the correct reading. | Find the issue that is holding the lock. A fire whose predecessor never reached a terminal state suppresses every successor — that is [BLO-31996], and it costs two intervals per occurrence. |
 | rows `failed`, or `received` with no terminal status | **dispatching and dying.** The fire created an execution issue whose run died before the issue reached `done`. | Read `routine_runs.failure_reason`, then the execution issue's own run history. |
 | rows `completed`, recently | the gauge disagrees with the table — **check the freshness gauge first**, then file a bug against the refresh. | |
 
