@@ -5682,15 +5682,67 @@ describe("realizeExecutionWorkspace", () => {
 
     it("keeps edited files in a populated submodule that has no index", async () => {
       const zlib = await zlibFixture();
+      await fs.writeFile(path.join(zlib.repo, "absent.txt"), "absent\n", "utf8");
+      await runGit(zlib.repo, ["add", "absent.txt"]);
+      await runGit(zlib.repo, ["commit", "-m", "Add absent"]);
+      zlib.pin = await readGit(zlib.repo, ["rev-parse", "HEAD"]);
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
       await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
       const submodule = path.join(repoRoot, "vendor/zlib");
+      await fs.writeFile(path.join(submodule, "README.md"), "my notes\n", "utf8");
       await fs.writeFile(path.join(submodule, "zlib.txt"), "edited by hand\n", "utf8");
 
-      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("partly written file: zlib.txt");
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("partly written files: README.md, zlib.txt");
 
+      await expect(fs.readFile(path.join(submodule, "README.md"), "utf8")).resolves.toBe("my notes\n");
       await expect(fs.readFile(path.join(submodule, "zlib.txt"), "utf8")).resolves.toBe("edited by hand\n");
-      await expect(fs.readFile(path.join(submodule, "README.md"), "utf8")).resolves.toBe("hello\n");
+      await expect(fs.readFile(path.join(submodule, "absent.txt"), "utf8")).resolves.toBe("absent\n");
+    }, 120_000);
+
+    it("keeps the sparse checkout of a submodule that has no index", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+      const submodule = path.join(repoRoot, "vendor/zlib");
+      await runGit(submodule, ["config", "core.sparseCheckout", "true"]);
+      await fs.writeFile(path.join(repoRoot, ".git/modules/vendor/zlib/info/sparse-checkout"), "/zlib.txt\n", "utf8");
+      // A file already there, or the empty directory is checked out by `checkout -f` instead.
+      await fs.writeFile(path.join(submodule, "zlib.txt"), "zlib fixture\n", "utf8");
+
+      await realizeSubmodules(repoRoot);
+
+      await expect(fs.readFile(path.join(submodule, "zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
+      await expect(fs.stat(path.join(submodule, "README.md"))).rejects.toThrow("ENOENT");
+    }, 120_000);
+
+    // With `update = merge`, a HEAD that already contains the pin makes `submodule update` do nothing,
+    // so a half-built index would be reported as repaired.
+    it("finishes a missing index that an earlier pass could not finish", async () => {
+      const { repoRoot, read } = await partialCheckoutFixture("exit 1");
+      await runGit(repoRoot, ["config", "submodule.vendor/zlib.update", "merge"]);
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-update-ref-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"update-ref --no-deref HEAD"*)`,
+          `    if [ ! -e "$0.failed" ]; then touch "$0.failed"; echo "fatal: interrupted" >&2; exit 128; fi ;;`,
+          "esac",
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      try {
+        await realizeSubmodules(repoRoot);
+        await expect(read("zlib.txt")).resolves.toBe("zlib fixture\n");
+        await expect(read("zz/last.txt")).resolves.toBe("last\n");
+      } finally {
+        vi.unstubAllEnvs();
+      }
     }, 120_000);
 
     it("leaves staged, unmerged and intent-to-add entries of a submodule alone", async () => {
