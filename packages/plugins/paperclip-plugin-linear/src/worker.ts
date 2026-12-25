@@ -61,7 +61,7 @@ function updateWakeSlots(ctx: PluginContext, issueId: string, update: (recent: n
 
 async function wakeForLinearComment(
   ctx: PluginContext,
-  link: Pick<sync.IssueLink, "paperclipIssueId" | "paperclipCompanyId" | "linearIdentifier" | "syncDirection">,
+  link: Pick<sync.IssueLink, "paperclipIssueId" | "paperclipCompanyId" | "linearIdentifier">,
   commentId: string,
   verified: boolean,
 ): Promise<void> {
@@ -72,7 +72,7 @@ async function wakeForLinearComment(
     return;
   }
   try {
-    if ((await ctx.config.get()).syncComments === false || link.syncDirection === "paperclip-to-linear") return;
+    if ((await ctx.config.get()).syncComments === false) return;
     const now = Date.now();
     // shortcut: over-cap wakes are skipped, not delayed (the mirror stays); add a delaying job if real threads hit this.
     const reserved = await updateWakeSlots(ctx, link.paperclipIssueId, (recent) =>
@@ -496,6 +496,15 @@ async function writePaperclipProjectBackLink(
     });
     return;
   } catch (err) {
+    // The fallback replaces the Linear description, so it needs a link that writes to Linear.
+    if (link.syncDirection === "linear-to-paperclip") {
+      ctx.logger.warn("Linear project link API unavailable; no Paperclip backlink written on a linear-to-paperclip link", {
+        linearProjectId: link.linearProjectId,
+        paperclipProjectId: link.paperclipProjectId,
+        error: String(err),
+      });
+      return;
+    }
     const { baseUrl, companyPrefix } = await paperclipLinkOptionsForCompany(ctx, link.paperclipCompanyId);
     const fallbackDescription = appendPaperclipProjectBacklink(
       absolutizePaperclipMarkdownLinks(
@@ -2906,6 +2915,8 @@ const plugin = definePlugin({
       const existing = await sync.getProjectLink(ctx, projectId);
       if (existing) return;
 
+      if ((await ctx.config.get()).syncDirection === "linear-to-paperclip") return;
+
       const companyId = await getConnectedCompanyIdForEvent(ctx, event, payload, "project.created");
       if (!companyId) return;
 
@@ -3349,7 +3360,7 @@ async function handleWebhookEvent(
       const extraPatch: Record<string, unknown> = {};
       if (data.estimate !== undefined) extraPatch.estimate = data.estimate;
       if (data.dueDate !== undefined) extraPatch.dueDate = data.dueDate;
-      if (Object.keys(extraPatch).length > 0) {
+      if (link.syncDirection !== "paperclip-to-linear" && Object.keys(extraPatch).length > 0) {
         await ctx.issues.update(link.paperclipIssueId, extraPatch as any, link.paperclipCompanyId);
       }
 
@@ -3653,7 +3664,7 @@ async function handleWebhookEvent(
     } else if (action === "remove") {
       // Issue deleted in Linear → cancel in Paperclip
       const link = await sync.getLinkByLinear(ctx, linearIssueId);
-      if (!link) return;
+      if (!link || link.syncDirection === "paperclip-to-linear") return;
 
       await ctx.issues.update(link.paperclipIssueId, {
         status: "cancelled" as any,
@@ -3670,7 +3681,7 @@ async function handleWebhookEvent(
     if (!issueLinearId) return;
 
     const link = await sync.getLinkByLinear(ctx, issueLinearId);
-    if (!link) return;
+    if (!link || link.syncDirection === "paperclip-to-linear") return;
 
     const commentBody = data.body as string;
     // An edit that *clears* the body exits here, leaving the mirror on its
@@ -3975,7 +3986,7 @@ async function handleWebhookEvent(
 
     } else if (action === "remove") {
       const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
-      if (!link) return;
+      if (!link || link.syncDirection === "paperclip-to-linear") return;
 
       await (ctx.projects as any).update(link.paperclipProjectId, { status: "cancelled" } as any, link.paperclipCompanyId);
       ctx.logger.info(`Webhook archived project (deleted in Linear): ${link.linearProjectName}`);
@@ -4311,7 +4322,8 @@ async function runImport(ctx: PluginContext): Promise<{
   }
 
   // Also push Paperclip-only projects to Linear
-  for (const ep of existingProjects) {
+  const pushProjects = (await ctx.config.get()).syncDirection !== "linear-to-paperclip";
+  for (const ep of pushProjects ? existingProjects : []) {
     if (!linearProjects.some((lp) => lp.name === ep.name)) {
       try {
         const linearState = sync.paperclipProjectStateToLinear(ep.status ?? "backlog");
@@ -5624,6 +5636,8 @@ async function runProjectSync(
           link,
           adoption.project,
         );
+
+        if (link.syncDirection === "paperclip-to-linear") continue;
 
         if (!supportsUpdate) {
           skippedDrift++;
