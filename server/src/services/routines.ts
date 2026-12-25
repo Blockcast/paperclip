@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, not, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, not, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -170,6 +170,9 @@ const ACTIVITY_GATE_EVALUATION_KEY = "__paperclipActivityGateEvaluation";
 // a row that newly enters scope there (e.g. an issue moved into the project) fires once extra.
 const ACTIVITY_GATE_SETTLE_MS = 60_000;
 type ActivityGateEvaluation = { at: string; settling: string[] };
+// For primary-key joins on a text id. A bare cast rejects values such as an issue identifier.
+const uuidOrNull = (text: SQLWrapper) =>
+  sql`case when ${text} ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' then (${text})::uuid end`;
 async function resolveCompanyDefaultResponsibleUserId(db: Db, companyId: string) {
   const company = await db
     .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
@@ -1569,24 +1572,25 @@ export function routineService(
         ? sql`(
           (${activityLog.entityType} = 'project' and ${activityLog.entityId} = ${routine.projectId})
           or (${activityLog.details} ->> 'projectId') = ${routine.projectId}
-          or exists (
-            select 1
-            from ${issues} activity_issue
-            where activity_issue.company_id = ${routine.companyId}
-              and activity_issue.project_id = ${routine.projectId}
-              and activity_issue.id::text = ${activityLog.entityId}
-              and ${activityLog.entityType} = 'issue'
+          -- Scalar subqueries, not exists: Postgres can hash the latter and read the whole project.
+          or (
+            ${activityLog.entityType} = 'issue'
+            and (
+              select activity_issue.project_id
+              from ${issues} activity_issue
+              where activity_issue.company_id = ${routine.companyId}
+                and activity_issue.id = ${uuidOrNull(activityLog.entityId)}
+            ) = ${routine.projectId}
           )
-          or exists (
-            select 1
+          or (
+            select run_issue.project_id
             from ${heartbeatRuns} activity_run
             inner join ${issues} run_issue
               on run_issue.company_id = ${routine.companyId}
-              and run_issue.id::text = activity_run.context_snapshot ->> 'issueId'
+              and run_issue.id = ${uuidOrNull(sql`activity_run.context_snapshot ->> 'issueId'`)}
             where activity_run.company_id = ${routine.companyId}
               and activity_run.id = ${activityLog.runId}
-              and run_issue.project_id = ${routine.projectId}
-          )
+          ) = ${routine.projectId}
           or exists (
             select 1
             from ${routines} activity_routine
@@ -1595,16 +1599,17 @@ export function routineService(
               and activity_routine.id::text = ${activityLog.entityId}
               and ${activityLog.entityType} = 'routine'
           )
-          or exists (
-            select 1
-            from ${routineRuns} activity_routine_run
-            inner join ${routines} activity_routine
-              on activity_routine.company_id = ${routine.companyId}
-              and activity_routine.id = activity_routine_run.routine_id
-            where activity_routine_run.company_id = ${routine.companyId}
-              and activity_routine_run.id::text = ${activityLog.entityId}
-              and activity_routine.project_id = ${routine.projectId}
-              and ${activityLog.entityType} = 'routine_run'
+          or (
+            ${activityLog.entityType} = 'routine_run'
+            and (
+              select activity_routine.project_id
+              from ${routineRuns} activity_routine_run
+              inner join ${routines} activity_routine
+                on activity_routine.company_id = ${routine.companyId}
+                and activity_routine.id = activity_routine_run.routine_id
+              where activity_routine_run.company_id = ${routine.companyId}
+                and activity_routine_run.id = ${uuidOrNull(activityLog.entityId)}
+            ) = ${routine.projectId}
           )
           )`
         : sql`false`
@@ -1636,11 +1641,7 @@ export function routineService(
           from ${heartbeatRuns} work_run
           inner join ${issues} work_issue
             on work_issue.company_id = ${routine.companyId}
-            -- Primary-key lookup. The guard: a snapshot may hold an identifier, which a bare cast rejects.
-            and work_issue.id = case
-              when work_run.context_snapshot ->> 'issueId' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
-              then (work_run.context_snapshot ->> 'issueId')::uuid
-            end
+            and work_issue.id = ${uuidOrNull(sql`work_run.context_snapshot ->> 'issueId'`)}
           inner join ${routines} work_routine
             on work_routine.company_id = ${routine.companyId}
             and (work_routine.id = ${routine.id} or work_routine.activity_gate_policy = 'require_external_activity')
@@ -2248,7 +2249,15 @@ export function routineService(
         .returning({ id: routineRuns.id });
       // The row survived, so that fire's outcome is already recorded on the
       // trigger; rewriting it here would clobber the successful fire's result.
-      if (!reinserted) return;
+      // The steps that follow a commit never ran, though, so run them off the stored row.
+      if (!reinserted) {
+        const [survivor] = await db.select().from(routineRuns).where(eq(routineRuns.id, input.run.id));
+        if (survivor) {
+          await postDispatchFailureHeartbeat(survivor);
+          await logAutomatedRun(survivor);
+        }
+        return;
+      }
       await logAutomatedRun({ ...input.run, status: reinsert.status ?? "failed" });
       await updateRoutineTouchedState({
         routineId: input.run.routineId,
