@@ -59,7 +59,10 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
         configure: (proxy) => {
-          const setOrigin = (proxyReq) => proxyReq.setHeader("origin", BACKEND);
+          // Only the QA UI's own pages get the backend Origin; any other reaches the server unchanged.
+          const setOrigin = (proxyReq, req) => {
+            if (req.headers.origin?.replace(/^https?:\/\//, "") === req.headers.host) proxyReq.setHeader("origin", BACKEND);
+          };
           proxy.on("proxyReq", setOrigin);
           proxy.on("proxyReqWs", setOrigin);
         },
