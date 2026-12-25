@@ -8,6 +8,7 @@ import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
 import { logger } from "../middleware/logger.js";
 import { findLinearTunnelTarget, linearAuthRoutes } from "../routes/linear-auth.js";
+import { secretService } from "../services/index.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -194,6 +195,36 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).status).toBe("todo");
   });
 
+  it("asks Linear before a retried removal hides an issue with a newer update", async () => {
+    const secrets = secretService(db);
+    const token = await secrets.create(signingCompany, { name: "linear-oauth-token", provider: "local_encrypted", value: "t" });
+    const answer = (issue: object) => Response.json({ data: { issue } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("", { status: 500 }))
+      .mockResolvedValueOnce(answer({ trashed: null, archivedAt: null }))
+      .mockResolvedValueOnce(answer({ trashed: true, archivedAt: "2026-01-01T00:00:00.000Z" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const retried = async () => {
+        const issue = await seedLinkedIssue(signingCompany);
+        const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
+        expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+        return { id: issue.id, remove };
+      };
+      const restored = await retried();
+      expect((await send(restored.remove, SECRET)).status).toBe(500);
+      expect((await send(restored.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(restored.id)).hiddenAt).toBeNull();
+      const stillRemoved = await retried();
+      expect((await send(stillRemoved.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(stillRemoved.id)).status).toBe("cancelled");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+      await secrets.remove(token.id);
+    }
+  });
+
   async function seedIssue(identifier: string) {
     const id = randomUUID();
     await db.insert(issues).values({ id, companyId: signingCompany, identifier, title: "linked", status: "todo" });
@@ -236,6 +267,12 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     const data = { id: issue.linearId, identifier: "LIN-999", number: 999, title: "from Linear" };
     expect((await send({ type: "Issue", action: "create", data }, SECRET)).status).toBe(200);
     expect((await db.select().from(issues)).length).toBe(before);
+
+    const linearId = randomUUID();
+    await seedIssue("SIG-904");
+    const event = { type: "Issue", action: "create", data: { id: linearId, identifier: "SIG-904" } };
+    expect((await send(event, SECRET)).status).toBe(200);
+    expect(await storedLink(linearId)).toEqual([]);
   });
 
   it("fails tunnel selection on a database error instead of reading it as unset", async () => {

@@ -309,6 +309,29 @@ async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string,
   return claimed.length > 0;
 }
 
+/** True only when Linear answers that the issue is neither trashed nor archived. Throws if it cannot be asked. */
+async function isLiveInLinear(db: Db, companyId: string, linearIssueId: string) {
+  const svc = secretService(db);
+  const secret = await svc.getByName(companyId, LINEAR_SECRET_NAME);
+  if (!secret) return false;
+  const response = await fetch("https://api.linear.app/graphql", {
+    method: "POST",
+    headers: {
+      Authorization: await svc.resolveSecretValue(companyId, secret.id, "latest"),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      query: "query($id: String!) { issue(id: $id) { trashed archivedAt } }",
+      variables: { id: linearIssueId },
+    }),
+    // Linear gives up on a delivery after 5s.
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (!response.ok) throw new Error(`Linear issue lookup answered ${response.status}`);
+  const { data } = (await response.json()) as { data?: { issue?: { trashed?: boolean; archivedAt?: string } } };
+  return !!data?.issue && !data.issue.trashed && !data.issue.archivedAt;
+}
+
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
@@ -1760,7 +1783,8 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           .from(linearIssueLinks)
           .where(and(eq(linearIssueLinks.linearIssueId, linearIssueId), inArray(linearIssueLinks.companyId, signedCompanyIds)))
           .limit(1);
-        if (!match && identifier) {
+        // A new Linear issue has no Paperclip counterpart yet; another issue may hold its identifier.
+        if (!match && identifier && action !== "create") {
           console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
           [match] = await db.select({ id: issuesTable.id })
             .from(issuesTable)
@@ -1814,14 +1838,17 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         let fresh = true;
         if (!Number.isNaN(eventAt)) {
           fresh = await claimLinearIssueEvent(tx, plugin.id, linearIssueId, eventAt);
+          const newerApplied = !fresh;
           // A removal has its own key, so a later update cannot turn its retry into a no-op.
           // It still advances the shared key above, so older updates stay skipped.
           if (action === "remove") {
             fresh = await claimLinearIssueEvent(tx, plugin.id, `remove:${linearIssueId}`, eventAt);
+            // The newer change can be a restore, so ask Linear before hiding the issue.
+            if (fresh && newerApplied && (await isLiveInLinear(db, companyId, linearIssueId))) fresh = false;
           }
         }
         if (!fresh) {
-          console.log(`[linear-webhook] skipped: ${issueIdentifier} already has this change or a newer one`);
+          console.log(`[linear-webhook] skipped: ${issueIdentifier} has this change or a newer one, or is live in Linear`);
           return;
         }
 
