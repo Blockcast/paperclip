@@ -1,4 +1,5 @@
 import { Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 import { POD_LOG_STREAM_MARKER } from "./job-manifest.js";
 
@@ -409,10 +410,12 @@ async function withDeadline<T>(promise: Promise<T>, ms: number, label: string, o
 export async function pumpPodLogRequest(input: PodLogPumpInput): Promise<void> {
   const deadlines = { ...DEFAULT_POD_LOG_PUMP_DEADLINES, ...(input.deadlines ?? {}) };
 
+  // One decoder per response: a chunk can end inside a multibyte character.
+  const decoder = new StringDecoder("utf8");
   const sink = new Writable({
     write(chunk, _encoding, callback) {
       try {
-        input.onData(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8"));
+        input.onData(typeof chunk === "string" ? chunk : decoder.write(chunk));
         callback();
       } catch (err) {
         callback(err instanceof Error ? err : new Error(String(err)));
