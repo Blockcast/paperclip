@@ -623,6 +623,26 @@ describe("paperclip-plugin-linear", () => {
       expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
     });
 
+    it("records the owner only once a listed team is configured", async () => {
+      const configure = (teamId: string) => harness.performAction(ACTION_KEYS.configure, { teamId }, asUser);
+      await expect(configure("team-1")).rejects.toThrow("Not connected to Linear");
+      await setInstanceState(STATE_KEYS.oauthToken, "lin_token_123");
+      await expect(configure("team-unknown")).rejects.toThrow("not available");
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+      expect(instanceState(STATE_KEYS.oauthTeamId)).toBeUndefined();
+
+      await configure("team-1");
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+    });
+
+    it("records the owner when it creates a team", async () => {
+      await setInstanceState(STATE_KEYS.oauthToken, "lin_token_123");
+      const { createTeam } = await import("../src/linear.js");
+      vi.mocked(createTeam).mockResolvedValueOnce({ id: "team-new", name: "New", key: "NEW" });
+      await harness.performAction(ACTION_KEYS.createTeam, { name: "New", key: "NEW" }, asUser);
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+    });
+
     it("rejects an expired state", async () => {
       await setInstanceState("oauth-state:old", { companyId: "comp-1", createdAt: Date.now() - 11 * 60_000 });
       expect((await redeem("old", asUser)).error).toContain("Invalid or expired OAuth state");

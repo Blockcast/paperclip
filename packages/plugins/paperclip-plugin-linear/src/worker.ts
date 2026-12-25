@@ -1211,8 +1211,8 @@ const plugin = definePlugin({
      * Create a new Linear team and bind the plugin instance to it.
      * Used by onboarding to give each Paperclip company its own isolated team.
      */
-    ctx.actions.register(ACTION_KEYS.createTeam, async (params: any, context) => {
-      await assertConnectionOwner(ctx, context);
+    ctx.actions.register(ACTION_KEYS.createTeam, (params: any, context) => withConnectionLock(async () => {
+      const companyId = await assertConnectionOwner(ctx, context);
       const { name, key, description } = params as {
         name: string;
         key: string;
@@ -1229,6 +1229,8 @@ const plugin = definePlugin({
         { name, key, description },
       );
 
+      await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, companyId);
+
       // Bind the new team to this plugin instance (same state the OAuth
       // callback populates when auto-detecting).
       await ctx.state.set(
@@ -1241,26 +1243,20 @@ const plugin = definePlugin({
       );
 
       return { team };
-    });
+    }));
 
     /** Configure prefix/counter */
-    ctx.actions.register(ACTION_KEYS.configure, async (params: any, context) => {
-      await assertConnectionOwner(ctx, context);
+    ctx.actions.register(ACTION_KEYS.configure, (params: any, context) => withConnectionLock(async () => {
+      const companyId = await assertConnectionOwner(ctx, context);
       const { teamId } = params as { teamId?: string };
       if (teamId) {
-        await ctx.state.set(
-          { scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId },
-          teamId,
-        );
         const token = await resolveToken(ctx);
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
         const team = teams.find((t) => t.id === teamId);
-        if (team) {
-          await ctx.state.set(
-            { scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey },
-            team.key,
-          );
-        }
+        if (!team) throw new Error("That team is not available to the connected Linear account.");
+        await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, companyId);
+        await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, teamId);
+        await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey }, team.key);
 
         // Refresh the `connected` state so oauth-status (which reads it as
         // the source of truth for displayed team) reflects the new selection.
@@ -1278,9 +1274,9 @@ const plugin = definePlugin({
           { scopeKind: "instance", stateKey: STATE_KEYS.connected },
           {
             ...connectedInfo,
-            teamId: team?.id ?? teamId,
-            teamKey: team?.key,
-            teamName: team?.name,
+            teamId,
+            teamKey: team.key,
+            teamName: team.name,
             updatedAt: new Date().toISOString(),
           },
         );
@@ -1295,7 +1291,7 @@ const plugin = definePlugin({
         }
       }
       return { ok: true };
-    });
+    }));
 
     /** Trigger import (called from settings UI after OAuth) */
     ctx.actions.register(ACTION_KEYS.triggerImport, async (_params, context) => {

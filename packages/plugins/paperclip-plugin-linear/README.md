@@ -35,7 +35,7 @@ In Paperclip Settings → Plugins → Linear Issue Sync:
 3. Set `teamId` to your Linear team ID
 4. Optionally enable comment sync and choose sync direction
 
-The Linear connection is shared by the whole instance. The first company to connect owns it, and only that company's board users can reconnect, change the team, run the bulk import or disconnect. Disconnecting releases it. If that company can no longer act, an instance admin can release the connection by calling the `oauth-disconnect` action without a `companyId`.
+The Linear connection is shared by the whole instance. The first company to connect, pick a team or run an import owns it, and only that company's board users can reconnect, change the team, run the bulk import or disconnect. Disconnecting releases it. If that company can no longer act, an instance admin can release the connection by calling the `oauth-disconnect` action without a `companyId`.
 
 ## Agent Tools
 

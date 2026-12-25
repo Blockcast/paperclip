@@ -3,6 +3,7 @@ import {
   attachmentLinkURL,
   createIssue,
   createIssueLabel,
+  createTeam,
   ensureProjectLink,
   getTeams,
   isRateLimitError,
@@ -240,6 +241,18 @@ describe("getTeams", () => {
 
     expect(teams.map((t) => t.id)).toEqual(["team-1", "team-2"]);
     expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]!.body as string).variables).toEqual({ after: "team-1" });
+  });
+});
+
+describe("createTeam", () => {
+  it("drops the cached team list so the new team is listed", async () => {
+    const team = { id: "team-9", name: "New", key: "NEW" };
+    const list = (nodes: unknown[]) => ({ data: { teams: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } });
+    const fetch = mockFetch([list([]), { data: { teamCreate: { success: true, team } } }, list([team])]);
+
+    expect(await getTeams(fetch, "tok-create")).toEqual([]);
+    await createTeam(fetch, "tok-create", { name: "New", key: "NEW" });
+    expect(await getTeams(fetch, "tok-create")).toEqual([team]);
   });
 });
 
