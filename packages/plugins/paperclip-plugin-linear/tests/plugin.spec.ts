@@ -3146,6 +3146,35 @@ describe("paperclip-plugin-linear", () => {
         expect(update).not.toHaveBeenCalled();
       });
 
+      it("importIssue keeps a surviving link's direction over the setting", async () => {
+        await connect();
+        setDirection("bidirectional");
+        // Matched by origin: title matching skips issues that still have a link.
+        vi.spyOn(harness.ctx.issues, "list").mockResolvedValue([await harness.ctx.issues.create({ companyId: "comp-1", title: "Test issue" })]);
+        syncModule.getLink.mockResolvedValue({ linearIssueId: "lin-iss-1", syncDirection: "paperclip-to-linear" });
+        const update = vi.spyOn(harness.ctx.issues, "update");
+
+        await harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" });
+
+        expect(update).not.toHaveBeenCalled();
+        expect(syncModule.createLink).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ syncDirection: "paperclip-to-linear" }),
+        );
+      });
+
+      it("a re-run import does not push an already linked project again", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        vi.spyOn(harness.ctx.projects, "list").mockResolvedValue([{ id: "proj-1", name: "Renamed in Linear" } as never]);
+        syncModule.getProjectLink.mockResolvedValue({ linearProjectId: "lin-proj-1" });
+        const { createProject } = await import("../src/linear.js");
+
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+
+        expect(createProject).not.toHaveBeenCalled();
+      });
+
       it("importIssue does not create an issue", async () => {
         await connect();
         setDirection("paperclip-to-linear");
