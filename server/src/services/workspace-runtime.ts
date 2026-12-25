@@ -5984,9 +5984,12 @@ export async function realizeExecutionWorkspace(input: {
     if (reusable.validation?.valid) {
       return await reuseExistingWorktree(registeredBranchWorktree, reusable.branchName, reusable.warnings);
     }
-    const validation = reusable.validation;
-    const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
-    throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);
+    // Removed between the list and the claim: no longer registered, so create it again below.
+    if (await findRegisteredGitWorktreeByBranch(repoRoot, branchName)) {
+      const validation = reusable.validation;
+      const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
+      throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);
+    }
   }
 
   let createdBaseRefSha = currentBaseRefSha;
@@ -6045,7 +6048,7 @@ export async function realizeExecutionWorkspace(input: {
       if (!reusablePath || !await isGitCheckout(reusablePath)) {
         throw attachError;
       }
-      await input.claimWorktree?.(reusablePath);
+      await input.claimWorktree?.(reusablePath, true);
       return await reuseExistingWorktree(reusablePath);
     }
   }
