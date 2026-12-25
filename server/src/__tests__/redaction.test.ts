@@ -72,6 +72,9 @@ describe("redaction", () => {
         expect(text).toContain(". done");
       }
     }
+    // Leading dotted segments must not be left behind.
+    const longer = ["a".repeat(10), "b".repeat(10), header, "", iv, part("ab"), tag].join(".");
+    expect(redactSensitiveText(`got ${longer}`)).toBe(`got ${REDACTED_EVENT_VALUE}`);
     const withKey = [header, part("synthetic-key"), iv, part("synthetic ciphertext"), tag].join(".");
     expect(redactEventPayload({ value: withKey })).toEqual({ value: REDACTED_EVENT_VALUE });
     const plain = { host: "api.eu.prod.example.net", range: "main..release.2026.12.25" };
