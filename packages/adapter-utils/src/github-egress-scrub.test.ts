@@ -138,6 +138,26 @@ describe("scrubGitHubEgressText", () => {
   });
 
   describe("detector: credentialed-uri", () => {
+    // Joined so this file does not itself hold a credentialed URI.
+    const rest = ["//user", "pass@db.internal/app"].join(":");
+    const marker = redactionMarker("credentialed-uri");
+
+    it.each([
+      [`1.x.https:${rest}`, `1.${marker}`],
+      [`_ab.cd:${rest}`, `_ab.${marker}`],
+      [`_1://a:b@https:${rest}`, `_1://a:b@${marker}`],
+      [`x.y-https:${rest}`, marker],
+    ])("redacts from the first scheme boundary: %s", (input, expected) => {
+      expect(scrubGitHubEgressText(input).text).toBe(expected);
+    });
+
+    it("scans a long dotted run once", () => {
+      const input = "eyeyeyey.".repeat(30_000);
+      const started = performance.now();
+      expect(scrubGitHubEgressText(input).text).toBe(input);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }, 60_000);
+
     it("redacts a URI carrying inline credentials", () => {
       const result = scrubGitHubEgressText(
         `Connect via postgres://dbuser:${SYNTHETIC_OPAQUE_VALUE}@db.internal:5432/app now.`,
