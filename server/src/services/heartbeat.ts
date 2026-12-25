@@ -38770,6 +38770,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     context[BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY] = retryAt.toISOString();
     context[RUN_STARTED_ANNOUNCED_CONTEXT_KEY] = run.id;
 
+    // A queued run must not hold an agent slot while the tree is busy. A reservation that names a Job stays.
+    const reservation = worktreePath ? await getActiveExternalRuntimeReservation(db, run.id) : null;
+    if (reservation && externalRuntimeReservationCanRelease(reservation, null)) {
+      delete context.paperclipExternalRuntimeReservation;
+      delete context.paperclipK8sIsolation;
+      await releaseExternalRuntimeReservation(db, { runId: run.id, reason: "worktree_claim_deferred", now });
+    }
+
     const deferredRun = await db
       .update(heartbeatRuns)
       .set({

@@ -5765,6 +5765,8 @@ export async function realizeExecutionWorkspace(input: {
   const rawStrategy = parseObject(input.config.workspaceStrategy);
   const strategyType = asString(rawStrategy.type, "project_primary");
   if (strategyType !== "git_worktree") {
+    // The base checkout can itself be, or sit inside, a worktree the collector removes.
+    await input.claimWorktree?.(input.base.baseCwd);
     const baseIsGitCheckout = await isGitCheckout(input.base.baseCwd);
     let warnings: string[] = [];
     if (input.base.source === "project_primary" && baseIsGitCheckout) {
