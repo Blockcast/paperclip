@@ -21,6 +21,9 @@ export interface RunLogHandle {
   queue?: Promise<unknown>;
 }
 
+/** The longest one write can hold back the ones behind it. */
+const QUEUE_WAIT_MS = 30_000;
+
 /** Where each line sits (hash -> positions, last first), and how far the replay has got. */
 interface PersistedLines {
   positions: Map<string, number[]>;
@@ -434,8 +437,21 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
 
     append(handle, event, onWritten) {
       // One at a time: `opencode_k8s` does not wait for `onLog`, and a line's position depends on the writes before it.
-      const result = (handle.queue ?? Promise.resolve()).then(() => write(handle, event, onWritten));
-      handle.queue = result.catch(() => {});
+      const previous = handle.queue ?? Promise.resolve();
+      const result = previous.then(() => write(handle, event, onWritten));
+      // shortcut: a write stuck past the wait is left behind, so later appends and `finalize` still run;
+      // if it lands after all, it lands out of order.
+      handle.queue = previous.then(
+        () =>
+          new Promise<void>((release) => {
+            const timer = setTimeout(release, QUEUE_WAIT_MS);
+            const done = () => {
+              clearTimeout(timer);
+              release();
+            };
+            result.then(done, done);
+          }),
+      );
       return result;
     },
 

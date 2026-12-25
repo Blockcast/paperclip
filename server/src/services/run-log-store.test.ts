@@ -623,6 +623,23 @@ describe("createDurableRunLogStore reattach", () => {
     await Promise.all(appends);
   });
 
+  it("does not let a write that never settles hold up later appends or finalize", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const handle = await store.begin(begin);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.spyOn(fs, "appendFile").mockImplementationOnce(() => new Promise<void>(() => {}));
+      void store.append(handle, { stream: "stdout", chunk: "stuck\n", ts });
+      const later = store.append(handle, { stream: "stdout", chunk: "two\n", ts });
+      const finalized = store.finalize(handle);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all([later, finalized]);
+      expect(await chunksOf(handle.logRef)).toEqual(["two\n"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts a new record after one torn by a crash", async () => {
     const { store, logRef } = await firstAttempt();
     await fs.appendFile(path.join(baseDir, logRef), '{"ts":"torn');
