@@ -264,18 +264,42 @@ describe("scrubGitHubEgressText", () => {
       }
     });
 
-    it("redacts a run it cannot finish checking", () => {
-      // Every `ey` could open a header, because the segment ends in an encoded `  }`.
-      const closing = Buffer.from("  }").toString("base64url");
-      const result = scrubGitHubEgressText(`x_${"eyAg".repeat(2000)}${closing}.synthetic1.synthetic2`);
-      expect(result.text).toBe(redactionMarker("jwt"));
+    it("takes the part count from the header (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const [key, iv, body, tag] = ["synthetic-key", "synthetic-iv", "synthetic-ciphertext", "synthetic-tag"].map(encode);
+      const jwe = `${encode(JSON.stringify({ alg: "A256KW", enc: "A256GCM" }))}.${key}.${iv}.${body}.${tag}`;
+      const detached = `${encode(JSON.stringify({ alg: "HS256" }))}..${encode("synthetic-signature")}`;
+      const marker = redactionMarker("jwt");
+
+      expect(scrubGitHubEgressText(`${jwe}.build.log`).text).toBe(`${marker}.build.log`);
+      expect(scrubGitHubEgressText(`${detached}.build.log`).text).toBe(`${marker}.build.log`);
     });
 
-    it("keeps a long `ey` run that cannot end a header", () => {
-      const text = `x_${"ey".repeat(2000)}.synthetic1.synthetic2`;
-      const result = scrubGitHubEgressText(text);
-      expect(result.text).toBe(text);
-      expect(result.redacted).toBe(false);
+    it("finds a joined header whose JSON has nested objects and quoted braces", () => {
+      const header = { alg: "ES256", jwk: { kty: "EC", note: 'one } and one " quote, then \\' }, crit: [{}] };
+      for (const indent of [0, 2]) {
+        const encoded = Buffer.from(JSON.stringify(header, null, indent)).toString("base64url");
+        for (const prefix of ["x", "xx", "xxx", "xxxx"]) {
+          const result = scrubGitHubEgressText(`${prefix}_${encoded}.synthetic1.synthetic2`);
+          expect(result.text).toBe(`${prefix}_${redactionMarker("jwt")}`);
+        }
+      }
+    });
+
+    it("keeps indented JSON that has no `alg`", () => {
+      const rows = Array.from({ length: 200 }, (_, id) => ({ id, tags: { name: "synthetic" } }));
+      const encoded = Buffer.from(JSON.stringify({ rows }, null, 4)).toString("base64url");
+      const text = `${encoded}.synthetic1.synthetic2`;
+      expect(scrubGitHubEgressText(text).text).toBe(text);
+    });
+
+    it("keeps long `ey` runs, whether or not they end like a header", () => {
+      for (const run of ["ey".repeat(2000), `${"eyAg".repeat(2000)}${Buffer.from("  }").toString("base64url")}`]) {
+        const text = `x_${run}.synthetic1.synthetic2`;
+        const result = scrubGitHubEgressText(text);
+        expect(result.text).toBe(text);
+        expect(result.redacted).toBe(false);
+      }
     });
 
     it("leaves a dotted identifier that is not a JWT alone", () => {
