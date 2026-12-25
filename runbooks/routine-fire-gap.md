@@ -31,7 +31,7 @@ paperclip_routine_last_done_fire_age_seconds{routine_id="<routine_id>"}
 | firing age | completion age | what it means | what to do |
 |---|---|---|---|
 | high | high | no fire is **producing work** | **Two causes, and §1 separates neither.** Either a scheduler/trigger fault (§2, **first** row — no `routine_runs` at all), **or** a live execution row eating the fires queued behind it under `skip_if_active` / `coalesce_if_active` (§2, **second** row — rows present but all `skipped` / `coalesced`). A stood-down fire is not counted, so the second cause drives the firing age up too. For that one: find the row holding the lock, inspect it, and **close it only if it is stale**. |
-| **low** | high | it **is** still dispatching and its runs **die or wedge** before reaching `done` — the original BLO-32638 condition | Read `routine_runs.failure_reason`, then the execution issue's own run history (§2, **third** row). If a row is still open it may be a legitimately long-running execution — inspect it and **close it only if it is stale**; do not close live work. Do **not** re-create the routine; the routine is fine. |
+| **low** | high | its runs **die or wedge** before reaching `done` — the original BLO-32638 condition. The dispatcher is alive, but on a quiet activity-gated routine nothing may have dispatched since the fire that died | Read `routine_runs.failure_reason`, then the execution issue's own run history (§2, **third** row). If a row is still open it may be a legitimately long-running execution — inspect it and **close it only if it is stale**; do not close live work. Do **not** re-create the routine; the routine is fine. |
 | high | low | a **stale row just completed**. No fire has occurred. | This is the PEN-4647 case. The alert is correct to stay firing — treat it as "still not firing", not as recovery. |
 
 A resume restarts both ages (BLO-65870): neither is counted from before the
@@ -43,8 +43,8 @@ only once 2x its cadence has passed.
 A slot the scheduler skipped on purpose restarts them too (BLO-66882): a paused
 **project** restarts both, so it does not page and neither does its unpause. A
 quiet activity gate (`activity_gate_policy = 'require_external_activity'`)
-restarts the firing age, and the completion age only up to the oldest fire since
-the last completion that has not completed. So a gated routine whose fire died
+restarts the firing age, and the completion age only up to the oldest unfinished
+fire newer than the last fire that completed. So a gated routine whose fire died
 still pages. A project paused while an alert is already firing clears it at the
 next cron slot, not before.
 
@@ -134,11 +134,11 @@ alert's vector match drops it.
 ### 2. Split the two causes — they are different faults
 
 ```sql
-select status, count(*), max(triggered_at) as last_triggered, max(completed_at) as last_completed
+select status, failure_reason, count(*), max(triggered_at) as last_triggered, max(completed_at) as last_completed
   from routine_runs
  where routine_id = '<routine_id>'
    and created_at > now() - interval '7 days'
- group by status order by 2 desc;
+ group by status, failure_reason order by 3 desc;
 ```
 
 | what you see | cause | next step |

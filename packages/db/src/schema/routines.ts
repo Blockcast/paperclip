@@ -192,5 +192,9 @@ export const routineRuns = pgTable(
       .where(
         sql`${table.linkedIssueId} is not null and ${table.status} <> 'skipped' and ${table.status} <> 'coalesced'`,
       ),
+    // BLO-66882 (migration 0284): backs the same gauge's "oldest unfinished fire" probe.
+    routineUnfinishedIdx: index("routine_runs_routine_unfinished_idx")
+      .on(table.companyId, table.routineId, table.createdAt)
+      .where(sql`${table.status} not in ('skipped', 'coalesced', 'completed')`),
   }),
 );
