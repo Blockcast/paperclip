@@ -3242,7 +3242,7 @@ describe("paperclip-plugin-linear", () => {
       (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
       const { createProject, listProjects } = await import("../src/linear.js");
 
-      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
       expect(listProjects).toHaveBeenCalled();
       expect(createProject).not.toHaveBeenCalled();
