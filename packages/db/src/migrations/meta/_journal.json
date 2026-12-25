@@ -1926,6 +1926,13 @@
       "when": 1798092000000,
       "tag": "0284_worktree_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1798239600000,
+      "tag": "0285_routine_runs_unfinished_partial_index",
+      "breakpoints": true
     }
   ]
 }

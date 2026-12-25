@@ -68,8 +68,8 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
 function selectScheduledRoutinesWithFireReceipts(db: Db) {
   // A slot the scheduler skipped on purpose (BLO-66882), read from the 10 newest runs so the probe
   // stays bounded on a routine that never had one.
-  // shortcut: 10 newer runs hide an older slot, so 10 manual runs during a project pause lose it.
-  // If that ever pages, index the skip reasons and drop the window.
+  // shortcut: 10 newer runs of any source hide an older slot, so 10 manual, API or webhook runs during
+  // a project pause lose it. If that ever pages, index the skip reasons and drop the window.
   const lastSkippedSlotAt = (reason: "paused" | "no_external_activity") => sql<Date | string | null>`(
     select max(recent.created_at) from (
       select ${routineRuns.createdAt}, ${routineRuns.source}, ${routineRuns.status}, ${routineRuns.failureReason}
@@ -122,14 +122,18 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       )`,
       pausedSlotAt: lastSkippedSlotAt("paused"),
       quietSlotAt: lastSkippedSlotAt("no_external_activity"),
-      // The oldest fire since the last completion that has not completed.
+      // The oldest unfinished fire newer than the last fire that completed. Bounded by that run's
+      // created_at, not its completed_at: a late completion must not hide a newer fire that died.
+      // Backed by `routine_runs_routine_unfinished_idx` (migration 0284).
       unfinishedSince: sql<Date | string | null>`(
         select ${routineRuns.createdAt} from ${routineRuns}
         where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
           and ${routineRuns.status} not in ('skipped', 'coalesced', 'completed')
           and ${routineRuns.createdAt} > coalesce((
-            select max(${routineRuns.completedAt}) from ${routineRuns}
+            select ${routineRuns.createdAt} from ${routineRuns}
             where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
+            order by ${routineRuns.completedAt} desc
+            limit 1
           ), '-infinity')
         order by ${routineRuns.createdAt}
         limit 1
