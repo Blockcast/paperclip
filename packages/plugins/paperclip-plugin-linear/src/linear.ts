@@ -147,14 +147,19 @@ export async function registerWebhook(
         team: { id: string } | null;
       }>;
     };
+    team?: { private: boolean };
   }>(fetch, token, `
-    query ExistingWebhooks {
+    query ExistingWebhooks($teamId: String!) {
       webhooks { nodes { id url label enabled allPublicTeams team { id } } }
+      team(id: $teamId) { private }
     }
-  `);
+  `, { teamId: params.teamId });
 
   // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
-  const covering = existing.webhooks.nodes.filter((w) => w.allPublicTeams || w.team?.id === params.teamId);
+  // An allPublicTeams webhook sends nothing for a private team.
+  const covering = existing.webhooks.nodes.filter(
+    (w) => w.team?.id === params.teamId || (w.allPublicTeams && !existing.team?.private),
+  );
   // Exact URL first (server/src/linear-tunnel.ts shares the label), labelled first so the kept hook is stable.
   const match =
     covering.find((w) => w.url === params.url && w.label === label) ??
