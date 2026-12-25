@@ -206,8 +206,17 @@ describe("scrubGitHubEgressText", () => {
     });
 
     it("redacts a run it cannot finish checking", () => {
-      const result = scrubGitHubEgressText(`x_${"ey".repeat(2000)}.synthetic1.synthetic2`);
+      // Every `ey` could open a header, because the segment ends in an encoded `  }`.
+      const closing = Buffer.from("  }").toString("base64url");
+      const result = scrubGitHubEgressText(`x_${"eyAg".repeat(2000)}${closing}.synthetic1.synthetic2`);
       expect(result.text).toBe(redactionMarker("jwt"));
+    });
+
+    it("keeps a long `ey` run that cannot end a header", () => {
+      const text = `x_${"ey".repeat(2000)}.synthetic1.synthetic2`;
+      const result = scrubGitHubEgressText(text);
+      expect(result.text).toBe(text);
+      expect(result.redacted).toBe(false);
     });
 
     it("leaves a dotted identifier that is not a JWT alone", () => {
