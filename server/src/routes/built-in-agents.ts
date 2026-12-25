@@ -184,7 +184,7 @@ export function builtInAgentRoutes(db: Db) {
     const key = req.params.key as string;
     await assertBuiltInAgentsEnabled();
     await assertCanProvisionBuiltInAgents(req, companyId);
-    const state = await svc.ensure(companyId, key);
+    const state = await svc.ensure(companyId, key, {}, { requestedByAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
     await logBuiltInAgentMutation(req, {
       companyId,
       action: "built_in_agent.reconcile",

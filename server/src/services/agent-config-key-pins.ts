@@ -62,6 +62,8 @@
  * moving `derivePaperclipPrReview` here. It belongs with the service.
  */
 
+import { isDeepStrictEqual } from "node:util";
+
 // PEN-5017. The same hazard withAgentScopedEnvProvenance closes for `env`
 // keys, one level up: TOP-LEVEL adapterConfig keys that gate a security
 // boundary of the rendered pod rather than express a preference.
@@ -367,6 +369,25 @@ export function agentActorUnwritableConfigKeys(
     ...agentScopeOnlyConfigKeysFor(baseConfig),
     ...AGENT_ACTOR_UNWRITABLE_EXTRA_CONFIG_KEYS,
   ]);
+}
+
+/** Where an agent's instructions are read and written. An external root is a directory on the server. */
+export const AGENT_INSTRUCTIONS_CONFIG_KEYS = [
+  "instructionsBundleMode",
+  "instructionsRootPath",
+  "instructionsEntryFile",
+  "instructionsFilePath",
+  "agentsMdPath",
+] as const;
+
+/** The keys above whose value differs between `stored` and `next`, for writers with no stored agent row. */
+export function changedAgentActorUnwritableConfigKeys(
+  stored: Record<string, unknown>,
+  next: Record<string, unknown>,
+): string[] {
+  return [...agentActorUnwritableConfigKeys(stored), ...AGENT_INSTRUCTIONS_CONFIG_KEYS].filter(
+    (key) => !isDeepStrictEqual(stored[key] ?? null, next[key] ?? null),
+  );
 }
 
 /**

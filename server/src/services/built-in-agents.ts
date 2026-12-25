@@ -9,8 +9,9 @@ import type { Db } from "@paperclipai/db";
 import { agents, builtInManagedResources, companies, issueThreadInteractions, issues, routines, routineTriggers } from "@paperclipai/db";
 import { syncRoutineVariablesWithTemplate } from "@paperclipai/shared";
 import type { Agent, Approval, CompanySkill, PermissionKey, Routine, RoutineTrigger, RoutineVariable } from "@paperclipai/shared";
-import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { agentService } from "./agents.js";
 import { approvalService } from "./approvals.js";
@@ -1561,7 +1562,18 @@ export function builtInAgentService(db: Db) {
     return state(definition, await findSingleAgent(companyId, definition));
   }
 
-  async function ensure(companyId: string, key: string, input: BuiltInAgentProvisionInput = {}) {
+  /** On the adapter that is about to be stored: a request may leave it to the definition or to another agent. */
+  function assertAgentMayStore(actor: BuiltInAgentProvisionActor, stored: Agent | null, next: AgentExecutionConfig) {
+    const refusal = actor.requestedByAgentId ? refuseHostExecutionChange("Agents", stored, next) : null;
+    if (refusal) throw forbidden(refusal);
+  }
+
+  async function ensure(
+    companyId: string,
+    key: string,
+    input: BuiltInAgentProvisionInput = {},
+    actor: BuiltInAgentProvisionActor = {},
+  ) {
     const definition = requireBuiltInAgentDefinition(key);
     await ensureCompany(companyId);
     const existing = await findSingleAgent(companyId, definition);
@@ -1603,6 +1615,7 @@ export function builtInAgentService(db: Db) {
         const reportsTo = await findSingleRootManager(companyId);
         if (reportsTo) patch.reportsTo = reportsTo;
       }
+      assertAgentMayStore(actor, existing, { ...existing, ...patch, adapterType: patch.adapterType ?? existing.adapterType });
       const updated = await agentSvc.update(existing.id, patch, {
         allowBuiltInAgentMetadata: true,
         recordRevision: { source: "built-in-agent:ensure" },
@@ -1619,6 +1632,7 @@ export function builtInAgentService(db: Db) {
     const reportsTo = definition.defaultManager === "single_root_agent"
       ? await findSingleRootManager(companyId)
       : null;
+    assertAgentMayStore(actor, null, definitionPatch(definition, resolvedInput));
     const created = await agentSvc.create(companyId, {
       ...definitionPatch(definition, resolvedInput),
       status: definition.defaultStatus ?? "idle",
@@ -1662,7 +1676,7 @@ export function builtInAgentService(db: Db) {
     const definition = requireBuiltInAgentDefinition(key);
     const company = await ensureCompany(companyId);
     if (!company.requireBoardApprovalForNewAgents) {
-      return { state: await ensure(companyId, key, input), approval: null };
+      return { state: await ensure(companyId, key, input, actor), approval: null };
     }
     await assertKnownBuiltInAgentModel(definition, input);
 
@@ -1697,6 +1711,7 @@ export function builtInAgentService(db: Db) {
     const reportsTo = definition.defaultManager === "single_root_agent"
       ? await findSingleRootManager(companyId)
       : null;
+    assertAgentMayStore(actor, null, definitionPatch(definition, input));
     const pending = await agentSvc.create(companyId, {
       ...definitionPatch(definition, input),
       status: "pending_approval",

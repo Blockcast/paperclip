@@ -215,6 +215,7 @@ Invariant: at least one root `company` level goal per company.
 Invariant:
 
 - project env is merged into run environment for issues in that project and overrides conflicting agent env keys before Paperclip runtime-owned keys are injected
+- for an adapter type that can run on the Paperclip server, whatever its environment, project and routine env can only set credentials and a few plain settings (`SERVER_ENV_NAME` in `server/src/services/agent-host-execution.ts`); other names, such as `PATH`, are left out and logged
 
 Routine execution issues add a routine-scoped env overlay after project env and before Paperclip runtime-owned keys. Routine env uses the same secret-aware binding format, is stored on `routines.env`, is snapshotted in routine revisions, and resolves secret refs against the routine binding target so routine-owned secrets do not require direct bindings on the executing agent.
 

@@ -945,7 +945,7 @@ export function useInstallTeamCatalogEntry({
 
   const steps = useMemo(() => computeSteps(team, simplified), [team, simplified]);
 
-  // Preview body — the preview schema is strict and does NOT accept adapterOverrides.
+  // Preview body, without adapterOverrides: only an agent’s preview depends on them.
   const buildPreviewOptions = useCallback(
     (form: TeamInstallFormState): CatalogTeamImportOptions => ({
       targetManagerAgentId: simplified || form.fullCompany ? null : form.targetManagerAgentId,
@@ -1101,7 +1101,7 @@ function TeamInstallerDialog({
 
   const currentStep = steps[stepIndex];
 
-  // Preview body — the preview schema is strict and does NOT accept adapterOverrides.
+  // Preview body, without adapterOverrides: only an agent’s preview depends on them.
   const buildPreviewOptions = () => ({
     targetManagerAgentId: fullCompany ? null : targetManagerAgentId,
     collisionStrategy,

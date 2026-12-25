@@ -86,10 +86,11 @@ describeEmbeddedPostgres("plugin host issues.create status default", () => {
         { executionWorkspaceSettings: { workspaceRuntime } },
         { executionWorkspaceSettings: { workspaceStrategy: { provisionCommand: "true" } } },
         { assigneeAdapterOverrides: { adapterConfig: { workspaceRuntime } } },
+        { assigneeAdapterOverrides: { adapterConfig: { command: "sh" } } },
       ]) {
-        await expect(create(patch)).rejects.toThrow(/Plugins cannot set commands/);
+        await expect(create(patch)).rejects.toThrow(/Plugins cannot set fields/);
         await expect(services.issues.update({ companyId, issueId: issue.id, patch } as any)).rejects.toThrow(
-          /Plugins cannot set commands/,
+          /Plugins cannot set fields/,
         );
       }
       const patch = { executionWorkspacePolicy: { enabled: true, workspaceRuntime } };

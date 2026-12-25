@@ -226,6 +226,7 @@ describe("teams catalog routes", () => {
       .send({
         targetManagerSlug: "engineering-lead",
         sourcePolicy: { allowExternalSources: true },
+        adapterOverrides: { cto: { adapterType: "claude_k8s" } },
       });
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -235,6 +236,7 @@ describe("teams catalog routes", () => {
       expect.objectContaining({
         targetManagerSlug: "engineering-lead",
         sourcePolicy: { allowExternalSources: true },
+        adapterOverrides: { cto: { adapterType: "claude_k8s" } },
         actor: expect.objectContaining({
           actorType: "user",
           actorId: "local-board",

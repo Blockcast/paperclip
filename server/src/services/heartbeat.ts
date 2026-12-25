@@ -188,6 +188,7 @@ import {
   agentScopeOnlyConfigKeyOverrides,
   agentScopeOnlyConfigKeysFor,
 } from "./agent-config-key-pins.js";
+import { mayRunOnServer, pickServerEnv } from "./agent-host-execution.js";
 import {
   matchesTaskKey,
   taskKeysMatch,
@@ -3453,8 +3454,19 @@ export async function resolveExecutionRunAdapterConfig(input: {
 }) {
   const executionRunConfig = stripPaperclipRuntimeEnvFromAdapterConfig(input.executionRunConfig);
   const environmentEnv = stripLowerScopeEnvBindings(input.environmentEnv);
-  const projectEnv = stripLowerScopeEnvBindings(input.projectEnv);
-  const routineEnv = stripLowerScopeEnvBindings(input.routineEnv);
+  // Project and routine env wins over the agent's own. An adapter that can run on the server takes only
+  // known names from it, whatever the environment: such an adapter prepares an ssh or sandbox run here.
+  const onServer = mayRunOnServer(input.adapterType ?? "process");
+  const lowerScopeEnv = (source: string, env: unknown) => {
+    if (!onServer) return stripLowerScopeEnvBindings(env);
+    const { env: kept, dropped } = pickServerEnv(parseObject(env));
+    if (dropped.length > 0) {
+      logger.warn({ agentId: input.agentId, runId: input.heartbeatRunId, source, dropped }, "env left out of an adapter that can run on the server");
+    }
+    return stripLowerScopeEnvBindings(kept);
+  };
+  const projectEnv = lowerScopeEnv("project", input.projectEnv);
+  const routineEnv = lowerScopeEnv("routine", input.routineEnv);
   const lowTrustAllowedBindingIds = input.trustPreset?.kind === "low_trust_review"
     ? input.trustPreset.boundary.allowedSecretBindingIds ?? []
     : undefined;

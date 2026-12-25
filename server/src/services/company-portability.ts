@@ -84,10 +84,8 @@ import {
 } from "./catalog-provenance.js";
 import { readBuiltInAgentMarker } from "./built-in-agent-metadata.js";
 import { agentActorUnwritableConfigKeys } from "./agent-config-key-pins.js";
-import {
-  collectAgentCommandPaths,
-  collectProjectWorkspaceCommandPaths,
-} from "../routes/workspace-command-authz.js";
+import { refuseHostExecutionChange } from "./agent-host-execution.js";
+import { collectProjectWorkspaceCommandPaths } from "../routes/workspace-command-authz.js";
 import { normalizePortablePath } from "./portable-path.js";
 import { redactAgentConfigPayload, REDACTED_EVENT_VALUE } from "../redaction.js";
 
@@ -4620,17 +4618,20 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
 
     // Refuse here, before apply writes anything: apply has no transaction.
     if (options?.agentActor) {
-      const overrides = (input as Partial<CompanyPortabilityImport>).adapterOverrides;
+      const overrides = input.adapterOverrides;
       for (const manifestAgent of selectedAgents) {
         if (agentPlans.some((plan) => plan.slug === manifestAgent.slug && plan.action === "skip")) continue;
         const adapterConfig = overrides?.[manifestAgent.slug]?.adapterConfig
           ?? (manifestAgent.adapterConfig as Record<string, unknown>);
         const pinned = pinnedImportKeys(adapterConfig);
         if (pinned.length > 0) errors.push(`Agent ${manifestAgent.slug}: ${pinnedImportMessage(pinned)}`);
-        const commands = collectAgentCommandPaths({ adapterConfig, runtimeConfig: manifestAgent.runtimeConfig });
-        if (commands.length > 0) {
-          errors.push(`Agent ${manifestAgent.slug}: agents cannot import commands the server runs (${commands.join(", ")})`);
-        }
+        const adapterType = overrides?.[manifestAgent.slug]?.adapterType ?? manifestAgent.adapterType;
+        const refusal = refuseHostExecutionChange("Agents", null, {
+          adapterType,
+          adapterConfig,
+          runtimeConfig: manifestAgent.runtimeConfig,
+        });
+        if (refusal) errors.push(`Agent ${manifestAgent.slug}: ${refusal}`);
       }
     }
 
@@ -5080,6 +5081,10 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               field: "metadata",
             }),
           };
+
+          // Backstop for what buildPreview checked, on the values that are written.
+          const refusal = options?.agentActor ? refuseHostExecutionChange("Agents", null, patch) : null;
+          if (refusal) throw forbidden(refusal);
 
           if (planAgent.action === "update" && planAgent.existingAgentId) {
             let updated = await agents.update(planAgent.existingAgentId, patch);

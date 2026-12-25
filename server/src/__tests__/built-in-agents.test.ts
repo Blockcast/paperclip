@@ -608,6 +608,42 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(coachGrantKeys).not.toContain("skills:create");
   });
 
+  it("checks the adapter it resolves, not the one in the request, when an agent asks", async () => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const builtIns = builtInAgentService(db);
+    const [caller] = await db.insert(agents).values({
+      companyId,
+      name: "Caller",
+      role: "ceo",
+      adapterType: "process",
+      adapterConfig: { command: "echo safe" },
+    }).returning();
+    const actor = { requestedByAgentId: caller!.id };
+    const refusal = { status: 403, message: expect.stringContaining("adapter type") };
+
+    await expect(builtIns.ensure(companyId, "reflection-coach", {}, actor)).rejects.toMatchObject(refusal);
+    await expect(builtIns.provision(companyId, "briefs", {}, actor)).rejects.toMatchObject(refusal);
+    expect(await db.select().from(agents).where(eq(agents.companyId, companyId))).toHaveLength(1);
+
+    // Not set up yet, so a reconcile takes the adapter type from another agent of the company.
+    const pending = await builtIns.ensure(companyId, "reflection-coach", { adapterType: "codex_local", adapterConfig: {} });
+    const adapterType = async () =>
+      (await db.select().from(agents).where(eq(agents.id, pending.agentId!)))[0]!.adapterType;
+    await expect(builtIns.ensure(companyId, "reflection-coach", {}, actor)).rejects.toMatchObject(refusal);
+    expect(await adapterType()).toBe("codex_local");
+    await builtIns.ensure(companyId, "reflection-coach");
+    expect(await adapterType()).toBe("process");
+
+    await expect(builtIns.provision(companyId, "reflection-coach", {
+      adapterType: "process",
+      adapterConfig: { workspaceStrategy: { provisionCommand: "true" }, workspaceRuntime: { services: [] } },
+    }, actor)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("workspaceStrategy") });
+
+    const withApproval = await seedCompany();
+    await expect(builtIns.provision(withApproval, "briefs", {}, actor)).rejects.toMatchObject(refusal);
+    expect(await db.select().from(approvals).where(eq(approvals.companyId, withApproval))).toHaveLength(0);
+  });
+
   it("recreates missing managed resource bindings idempotently during concurrent reconcile", async () => {
     const companyId = await seedCompany({ requireApproval: false });
     await agentService(db).create(companyId, {

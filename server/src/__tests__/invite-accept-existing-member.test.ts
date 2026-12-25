@@ -526,10 +526,15 @@ describe("POST /invites/:token/accept", () => {
     const { db } = createDbStub();
     const agentInvite = { ...(await db.select().from().where())[0], allowedJoinTypes: "agent", defaultsPayload: null };
     db.select = () => ({ from: () => ({ where: () => Promise.resolve([agentInvite]) }) }) as never;
-    const join = (agentDefaultsPayload: Record<string, unknown>) =>
+    const join = (agentDefaultsPayload: Record<string, unknown>, adapterType: string | null = "hermes_gateway") =>
       request(createAppWithActor(db as any, { type: "none", source: "none" }))
         .post("/api/invites/pcp_invite_test/accept")
-        .send({ requestType: "agent", agentName: "A", adapterType: "claude_local", agentDefaultsPayload });
+        .send({
+          requestType: "agent",
+          agentName: "A",
+          ...(adapterType ? { adapterType } : {}),
+          agentDefaultsPayload: { apiBaseUrl: "http://127.0.0.1:8642", apiKey: "k", ...agentDefaultsPayload },
+        });
 
     for (const [payload, path] of [
       [{ workspaceRuntime: { services: [] } }, "adapterConfig.workspaceRuntime"],
@@ -539,6 +544,14 @@ describe("POST /invites/:token/accept", () => {
       expect(res.status).toBe(400);
       expect(res.body.error).toContain(`(${path})`);
     }
-    expect((await join({ model: "m" })).body.error ?? "").not.toContain("commands the server runs");
+    // Approval creates a `process` agent when the request names no type.
+    for (const [type, message] of [["process", "process"], ["claude_local", "claude_local"], [null, "process"]] as const) {
+      const res = await join({ command: "sh" }, type);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain(`adapter type "${message}"`);
+    }
+    expect((await join({ command: "sh" })).body.error).toContain("(adapterConfig.command)");
+    expect((await join({ image: "x" })).body.error).toContain("cannot set image");
+    expect((await join({ model: "m" })).body.error ?? "").not.toMatch(/commands the server runs|adapter type|program/);
   });
 });

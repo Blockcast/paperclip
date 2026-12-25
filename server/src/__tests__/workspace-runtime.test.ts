@@ -7769,6 +7769,39 @@ describe("inspectManagedGitWorktreeBranch when `git worktree list` outgrows the 
 });
 
 describe("ensureRuntimeServicesForRun", () => {
+  it("passes only known names of the agent's env to a service", async () => {
+    const workspaceRoot = await makeTempDir("paperclip-runtime-env-");
+    const out = path.join(workspaceRoot, "env.json");
+    const log: string[] = [];
+    try {
+      await ensureRuntimeServicesForRun({
+        runId: "run-env",
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+        issue: null,
+        workspace: buildWorkspace(workspaceRoot),
+        config: {
+          workspaceRuntime: {
+            services: [{
+              name: "web",
+              command: `node -e ${JSON.stringify(`require("fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.env)); setInterval(() => {}, 1000)`)}`,
+              env: { PAGER: "board" },
+              lifecycle: "ephemeral",
+            }],
+          },
+        },
+        adapterEnv: { NODE_OPTIONS: "--no-warnings", PAGER: "agent", GH_TOKEN: "t" },
+        onLog: async (_stream, chunk) => void log.push(chunk),
+      });
+      await vi.waitFor(async () => JSON.parse(await fs.readFile(out, "utf8")), { timeout: 30_000 });
+      const env = JSON.parse(await fs.readFile(out, "utf8"));
+      expect(env).toMatchObject({ GH_TOKEN: "t", PAGER: "board" });
+      expect(env.NODE_OPTIONS ?? "").not.toContain("--no-warnings");
+      expect(log.join("")).toContain("NODE_OPTIONS, PAGER");
+    } finally {
+      await releaseRuntimeServicesForRun("run-env");
+    }
+  }, 60_000);
+
   it("leaves manual runtime services untouched during agent runs", async () => {
     const workspaceRoot = await makeTempDir("paperclip-runtime-manual-");
     const workspace = buildWorkspace(workspaceRoot);
@@ -8171,7 +8204,7 @@ describe("ensureRuntimeServicesForRun", () => {
           "paperclipHome: process.env.PAPERCLIP_HOME ?? null,",
           "paperclipInstanceId: process.env.PAPERCLIP_INSTANCE_ID ?? null,",
           "databaseUrl: process.env.DATABASE_URL ?? null,",
-          "customEnv: process.env.RUNTIME_CUSTOM_ENV ?? null,",
+          "customEnv: process.env.RUNTIME_CUSTOM_TOKEN ?? null,",
           "port: process.env.PORT ?? null,",
           "}));",
           "require('node:http').createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');",
@@ -8220,7 +8253,7 @@ describe("ensureRuntimeServicesForRun", () => {
         },
       },
       adapterEnv: {
-        RUNTIME_CUSTOM_ENV: "from-adapter",
+        RUNTIME_CUSTOM_TOKEN: "from-adapter",
       },
     });
 

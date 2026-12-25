@@ -1650,9 +1650,14 @@ describe("agent self-service secret binding guard", () => {
     const app = createApp(agentActor);
     const res = await request(app)
       .patch(`/api/agents/${agentId}`)
-      .send({ adapterConfig: { env: { OPENAI_API_KEY: "***" }, cwd: "/workspace" } });
+      .send({
+        adapterConfig: {
+          env: { ...baseAgent.adapterConfig.env, OPENAI_API_KEY: "***", ANTHROPIC_API_KEY: "***", DATABASE_URL: "***" },
+          timeoutSec: 60,
+        },
+      });
 
-    expect(res.status).toBe(200);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockAgentService.update).toHaveBeenCalled();
   });
 
@@ -1673,7 +1678,7 @@ describe("agent self-service secret binding guard", () => {
     const app = createApp(agentActor);
     const res = await request(app)
       .patch(`/api/agents/${agentId}`)
-      .send({ adapterConfig: { apiKey: secretRefBinding, cwd: "/workspace2" } });
+      .send({ adapterConfig: { apiKey: secretRefBinding, timeoutSec: 60 } });
 
     expect(res.status).toBe(200);
     expect(mockAgentService.update).toHaveBeenCalled();
@@ -1699,7 +1704,7 @@ describe("agent self-service secret binding guard", () => {
     const app = createApp(agentActor);
     const res = await request(app)
       .patch(`/api/agents/${agentId}`)
-      .send({ adapterConfig: { cwd: "/workspace3", env: { GITHUB_MERGE_TOKEN: secretRefBinding } } });
+      .send({ adapterConfig: { timeoutSec: 60, env: { GITHUB_MERGE_TOKEN: secretRefBinding } } });
 
     expect(res.status).toBe(422);
     expect(JSON.stringify(res.body)).not.toContain("cannot create, modify, or remove secret bindings");
@@ -1777,7 +1782,7 @@ describe("agent self-service secret binding guard", () => {
     const app = createApp(agentActor);
     const res = await request(app)
       .patch(`/api/agents/${agentId}`)
-      .send({ adapterConfig: { cwd: "/workspace4" } });
+      .send({ adapterConfig: { timeoutSec: 60 } });
 
     expect(res.status).toBe(200);
     expect(mockAgentService.update).toHaveBeenCalled();

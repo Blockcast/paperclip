@@ -400,6 +400,27 @@ describe("agent instructions bundle routes", () => {
     );
   });
 
+  it("lets only a board user choose the directory of an instructions bundle", async () => {
+    mockAccessService.decide.mockResolvedValue({ allowed: true, reason: "allow_grant", explanation: "Granted." });
+    mockAgentInstructionsService.updateBundle.mockResolvedValue({ bundle: { mode: "managed" }, adapterConfig: {} });
+    const patch = async (actor: Record<string, unknown> | undefined, body: Record<string, unknown>) =>
+      requestApp(await createApp(actor), (baseUrl) => request(baseUrl)
+        .patch("/api/agents/11111111-1111-4111-8111-111111111111/instructions-bundle?companyId=company-1")
+        .send(body));
+    const agent = { type: "agent", agentId: "agent-caller", companyId: "company-1", source: "agent_key", runId: "run-1" };
+    for (const body of [{ mode: "external", rootPath: "/srv/other" }, { mode: "external" }, { rootPath: "/srv/other" }]) {
+      const res = await patch(agent, body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect(res.body.error).toContain("instructions path or bundle configuration");
+    }
+    expect(mockAgentInstructionsService.updateBundle).not.toHaveBeenCalled();
+    expect((await patch(agent, { entryFile: "AGENTS.md" })).status).toBe(200);
+    // What GET shows may be sent back, also when the agent row holds only the path of a file.
+    mockAgentInstructionsService.getBundle.mockResolvedValueOnce({ mode: "external", rootPath: "/srv/agent" });
+    expect((await patch(agent, { mode: "external", rootPath: "/srv/agent" })).status).toBe(200);
+    expect((await patch(undefined, { mode: "external", rootPath: "/srv/other" })).status).toBe(200);
+  });
+
   it("writes a bundle file and persists compatibility config", async () => {
     const res = await requestApp(await createApp(), (baseUrl) => request(baseUrl)
       .put("/api/agents/11111111-1111-4111-8111-111111111111/instructions-bundle/file?companyId=company-1")
@@ -652,7 +673,7 @@ describe("agent instructions bundle routes", () => {
         .send({
           adapterConfig: {
             instructionsRootPath: "/tmp/agent-1",
-            command: "codex --profile engineer",
+            model: "gpt-5.5",
           },
         }));
 
@@ -673,11 +694,9 @@ describe("agent instructions bundle routes", () => {
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
 
-    // `cwd` is not an instructions key and has no agent-actor guard of its own,
-    // but the sync resolves a legacy relative `instructionsFilePath` against
-    // it — so naming only `cwd` relocates the whole bundle while every
-    // instructions value is still byte-identical to stored at the pre-sync
-    // check. Only a check on the post-sync result catches this.
+    // `cwd` is not an instructions key, but the sync resolves a legacy relative
+    // `instructionsFilePath` against it, so a write that names only `cwd` would
+    // relocate the whole bundle. Agents may not change `cwd` at all.
     describe("with a legacy relative instructionsFilePath", () => {
       const relativeConfig = {
         instructionsBundleMode: "external",
@@ -702,7 +721,7 @@ describe("agent instructions bundle routes", () => {
           .send({ adapterConfig: { cwd: "/tmp/attacker" } }));
 
         expect(res.status, JSON.stringify(res.body)).toBe(403);
-        expect(res.body.error).toContain("adapterConfig.instructionsRootPath");
+        expect(res.body.error).toContain("adapterConfig.cwd");
         expect(mockAgentService.update).not.toHaveBeenCalled();
       });
 

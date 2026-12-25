@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
+import { type AgentExecutionConfig, refuseHostExecutionChange } from "../services/agent-host-execution.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -59,8 +60,8 @@ export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: s
 }
 
 /**
- * `existing` is the stored config, when there is one. A `workspaceRuntime` equal to the stored value
- * is not a change: `PATCH /agents/:id` also checks the merged config, which carries every stored key.
+ * `existing` is the stored config, when there is one. A command equal to the stored one is not a
+ * change: `PATCH /agents/:id` also checks the merged config, which carries every stored key.
  */
 export function collectAgentAdapterWorkspaceCommandPaths(
   adapterConfig: unknown,
@@ -68,8 +69,13 @@ export function collectAgentAdapterWorkspaceCommandPaths(
   existing?: unknown,
 ): string[] {
   if (!isRecord(adapterConfig)) return [];
+  const stored = isRecord(existing) && isRecord(existing.workspaceStrategy) ? existing.workspaceStrategy : {};
   const paths = collectWorkspaceStrategyCommandPaths(
-    adapterConfig.workspaceStrategy,
+    isRecord(adapterConfig.workspaceStrategy)
+      ? Object.fromEntries(Object.entries(adapterConfig.workspaceStrategy).filter(
+          ([key, value]) => !hasOwn(stored, key) || value !== stored[key],
+        ))
+      : null,
     `${prefix}.workspaceStrategy`,
   );
   if (!isRecord(existing) || !isDeepStrictEqual(adapterConfig.workspaceRuntime, existing.workspaceRuntime)) {
@@ -515,22 +521,15 @@ export function assertNoAgentExecutionWorkspaceLocationMutation(
   );
 }
 
-/** Commands in an agent's `adapterConfig` and in the model profiles that overlay it. */
-export function collectAgentCommandPaths(
-  agent: { adapterConfig?: unknown; runtimeConfig?: unknown },
-  existing?: { adapterConfig?: unknown } | null,
-): string[] {
-  const profiles = isRecord(agent.runtimeConfig) && isRecord(agent.runtimeConfig.modelProfiles)
-    ? agent.runtimeConfig.modelProfiles
-    : {};
-  return [
-    ...collectAgentAdapterWorkspaceCommandPaths(agent.adapterConfig, "adapterConfig", existing?.adapterConfig),
-    ...Object.entries(profiles).flatMap(([key, profile]) =>
-      collectAgentAdapterWorkspaceCommandPaths(
-        isRecord(profile) ? profile.adapterConfig : null,
-        `runtimeConfig.modelProfiles.${key}.adapterConfig`,
-      )),
-  ];
+/** Refuse an agent actor's write of an agent's configuration that changes what runs on the server. */
+export function assertNoAgentHostExecutionChange(
+  req: Request,
+  stored: AgentExecutionConfig | null,
+  next: AgentExecutionConfig,
+) {
+  if (req.actor.type !== "agent") return;
+  const refusal = refuseHostExecutionChange("Agents", stored, next);
+  if (refusal) throw forbidden(refusal);
 }
 
 /**
@@ -589,10 +588,9 @@ export function collectIssueHostCommandPaths(input: {
   executionWorkspaceSettings?: unknown;
   assigneeAdapterOverrides?: unknown;
 }): string[] {
-  const overrides = isRecord(input.assigneeAdapterOverrides) ? input.assigneeAdapterOverrides.adapterConfig : null;
   return [
     ...collectIssueWorkspaceCommandPaths(input),
     ...collectAgentDisallowedIssueWorkspaceRuntimePaths(input),
-    ...collectWorkspaceRuntimePaths(overrides, "assigneeAdapterOverrides.adapterConfig"),
+    ...collectAgentDisallowedIssueAdapterConfigPaths(input),
   ];
 }

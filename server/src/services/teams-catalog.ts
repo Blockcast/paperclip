@@ -844,10 +844,18 @@ export function teamsCatalogService(db: Db) {
     options: CatalogTeamImportOptions = {},
   ): Promise<CatalogTeamImportPreviewResult> {
     const prepared = await prepareCatalogTeamSource(companyId, catalogRef, options);
-    const previewInput = buildPortabilityInput(companyId, prepared.source, options);
+    const previewInput = {
+      ...buildPortabilityInput(companyId, prepared.source, options),
+      adapterOverrides: withSafeCatalogAdapterDefaults(
+        prepared.team.agentSlugs,
+        options.adapterOverrides,
+        defaultSafeCatalogAdapterType(),
+      ),
+    };
     const portabilityPreview = await portability.previewImport(previewInput, {
       mode: "agent_safe",
       sourceCompanyId: companyId,
+      agentActor: options.actor?.actorType === "agent",
     });
     portabilityPreview.warnings.push(...prepared.warnings);
     portabilityPreview.errors.push(...prepared.errors);
@@ -922,6 +930,7 @@ export function teamsCatalogService(db: Db) {
     const importPreview = await portability.previewImport(importInput, {
       mode: "agent_safe",
       sourceCompanyId: companyId,
+      agentActor: options.actor?.actorType === "agent",
     });
     if (importPreview.errors.length > 0) {
       throw unprocessable(`Catalog team import preview has errors: ${importPreview.errors.join("; ")}`);

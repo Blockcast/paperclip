@@ -1557,7 +1557,7 @@ describe.sequential("agent permission routes", () => {
       .send({
         name: "Injected",
         role: "engineer",
-        adapterType: "codex_local",
+        adapterType: "openclaw_gateway",
         adapterConfig: {
           instructionsRootPath: "/etc",
           instructionsEntryFile: "passwd",
@@ -1595,7 +1595,7 @@ describe.sequential("agent permission routes", () => {
       .send({
         name: "Injected",
         role: "engineer",
-        adapterType: "codex_local",
+        adapterType: "openclaw_gateway",
         adapterConfig: { env: { API_TOKEN: "plain-secret" } },
       }));
 
@@ -1635,7 +1635,7 @@ describe.sequential("agent permission routes", () => {
       .send({
         name: "Injected",
         role: "engineer",
-        adapterType: "codex_local",
+        adapterType: "openclaw_gateway",
         adapterConfig: { env: { API_TOKEN: "plain-secret" } },
       }));
 

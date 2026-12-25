@@ -85,7 +85,8 @@ import {
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
 import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
-import { collectAgentCommandPaths } from "./workspace-command-authz.js";
+import { changedAgentActorUnwritableConfigKeys } from "../services/agent-config-key-pins.js";
+import { refuseHostExecutionChange } from "../services/agent-host-execution.js";
 import { redactInviteRecord, redactJoinRequestRecord } from "./invite-response.js";
 import {
   claimBoardOwnership,
@@ -4040,9 +4041,15 @@ export function accessRoutes(
         throw badRequest(joinDefaults.fatalErrors.join("; "));
       }
       // Approval copies these defaults to the new agent.
-      const joinCommands = collectAgentCommandPaths({ adapterConfig: joinDefaults.normalized });
-      if (joinCommands.length > 0) {
-        throw badRequest(`agentDefaultsPayload cannot set commands the server runs (${joinCommands.join(", ")})`);
+      if (requestType === "agent") {
+        const pinned = changedAgentActorUnwritableConfigKeys({}, joinDefaults.normalized ?? {});
+        if (pinned.length > 0) throw badRequest(`agentDefaultsPayload cannot set ${pinned.join(", ")}`);
+        // `process` is what approval falls back to.
+        const refusal = refuseHostExecutionChange("Join requests", null, {
+          adapterType: adapterType ?? "process",
+          adapterConfig: joinDefaults.normalized,
+        });
+        if (refusal) throw badRequest(refusal);
       }
 
       const persistedJoinDefaultsPayload =

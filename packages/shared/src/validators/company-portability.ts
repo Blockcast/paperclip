@@ -243,6 +243,11 @@ export const companyPortabilityExportSchema = z.object({
 
 export type CompanyPortabilityExport = z.infer<typeof companyPortabilityExportSchema>;
 
+export const portabilityAdapterOverrideSchema = z.object({
+  adapterType: z.string().min(1),
+  adapterConfig: z.record(z.string(), z.unknown()).optional(),
+});
+
 export const companyPortabilityPreviewSchema = z.object({
   source: portabilitySourceSchema,
   include: portabilityIncludeSchema.optional(),
@@ -251,17 +256,12 @@ export const companyPortabilityPreviewSchema = z.object({
   collisionStrategy: portabilityCollisionStrategySchema.optional(),
   nameOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
   selectedFiles: z.array(z.string().min(1)).optional(),
+  adapterOverrides: z.record(z.string().min(1), portabilityAdapterOverrideSchema).optional(),
 });
 
 export type CompanyPortabilityPreview = z.infer<typeof companyPortabilityPreviewSchema>;
 
-export const portabilityAdapterOverrideSchema = z.object({
-  adapterType: z.string().min(1),
-  adapterConfig: z.record(z.string(), z.unknown()).optional(),
-});
-
 export const companyPortabilityImportSchema = companyPortabilityPreviewSchema.extend({
-  adapterOverrides: z.record(z.string().min(1), portabilityAdapterOverrideSchema).optional(),
   secretValues: z.record(z.string().min(1), z.string()).optional(),
 });
 

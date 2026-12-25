@@ -101,7 +101,7 @@ describeEmbedded("PAP-9522 QA: routine secrets end-to-end", () => {
       name: "Executor",
       role: "engineer",
       status: "active",
-      adapterType: "codex_local",
+      adapterType: "cursor_cloud",
       adapterConfig: { env: {} },
       runtimeConfig: {},
       permissions: {},
@@ -161,6 +161,8 @@ describeEmbedded("PAP-9522 QA: routine secrets end-to-end", () => {
     // heartbeat_run rows just for FK validity. The routine consumer fields are
     // what this test cares about.
     const result = await resolveExecutionRunAdapterConfig({
+      // An adapter that can run on the server gets only known env names.
+      adapterType: "cursor_cloud",
       companyId,
       agentId: executorAgentId,
       issueId: null,
@@ -275,6 +277,7 @@ describeEmbedded("PAP-9522 QA: routine secrets end-to-end", () => {
     let caught: unknown = null;
     try {
       await resolveExecutionRunAdapterConfig({
+        adapterType: "cursor_cloud",
         companyId,
         agentId: executorAgentId,
         issueId: null,
@@ -408,6 +411,7 @@ describeEmbedded("PAP-9522 QA: routine secrets end-to-end", () => {
     });
 
     const result = await resolveExecutionRunAdapterConfig({
+      adapterType: "cursor_cloud",
       companyId,
       agentId: executorAgentId,
       issueId: null,
@@ -454,6 +458,7 @@ describeEmbedded("PAP-9522 QA: routine secrets end-to-end", () => {
     expect(bindings).toHaveLength(0);
 
     const result = await resolveExecutionRunAdapterConfig({
+      adapterType: "cursor_cloud",
       companyId,
       agentId: executorAgentId,
       issueId: null,

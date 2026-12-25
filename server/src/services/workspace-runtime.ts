@@ -28,6 +28,7 @@ import { asNumber, asString, parseObject, renderTemplate } from "../adapters/uti
 import { resolveHomeAwarePath, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
 import { logger } from "../middleware/logger.js";
 import { REPO_MANAGED_WORKTREES_SUBPATH } from "../worktree-config.js";
+import { pickServerEnv } from "./agent-host-execution.js";
 import { formatGitProbeRefusal } from "./workspace-reuse-refusal-class.js";
 import { compareProjectCheckoutOrigin, normalizeRepoIdentity } from "./project-checkout-origin.js";
 import {
@@ -8047,6 +8048,12 @@ export async function ensureRuntimeServicesForRun(input: {
   const held = (runtimeServiceLeasesByRun.get(input.runId) ?? []).flatMap(
     (id) => runtimeServicesById.get(id) ?? [],
   );
+  // Services run on the server, whatever the agent runs on. A board user can set other names in the
+  // service's own `env`.
+  const { env: adapterEnv, dropped } = pickServerEnv(input.adapterEnv);
+  if (rawServices.length > 0 && dropped.length > 0) {
+    await input.onLog?.("stderr", `[paperclip] Workspace services do not get these variables of the agent: ${dropped.join(", ")}\n`);
+  }
   const refs: RuntimeServiceRef[] = [];
 
   try {
@@ -8064,7 +8071,7 @@ export async function ensureRuntimeServicesForRun(input: {
         workspace: input.workspace,
         agent: input.agent,
         issue: input.issue,
-        adapterEnv: input.adapterEnv,
+        adapterEnv,
         scopeType,
         scopeId,
       });
@@ -8112,7 +8119,7 @@ export async function ensureRuntimeServicesForRun(input: {
         issue: input.issue,
         workspace: input.workspace,
         executionWorkspaceId: input.executionWorkspaceId,
-        adapterEnv: input.adapterEnv,
+        adapterEnv,
         service,
         onLog: input.onLog,
         reuseKey,
