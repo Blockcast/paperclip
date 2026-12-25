@@ -911,6 +911,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["a comment before the arguments", [...graphql, "-F", "query=@/tmp/q", "-f", `n=${redactable}`], makeIo({ "/tmp/q": create.replace("createLabel(", "createLabel # ( \n# two\r\n (") })],
       ["a commented mutation in a request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replace("createLabel(", "createLabel#x\n("), variables: { n: redactable } })],
       ["a mutation in the endpoint", ["api", `graphql?query=${create}`, "-f", `n=${redactable}`], makeIo()],
+      ["an encoded mutation in the endpoint", ["api", `graphql?query=${encodeURIComponent(create).replace("createLabel", "createLabel%28")}`, "-f", `n=${redactable}`], makeIo()],
       ["a mutation in a request body that is not JSON", [...graphql, "--input", "/tmp/b.json"], makeIo({ "/tmp/b.json": `${create} ${redactable}` })],
       ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],
     ])("refuses a credential sent as %s", (_label, argv, io) => {

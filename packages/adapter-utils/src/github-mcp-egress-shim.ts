@@ -30,6 +30,7 @@
 // a hole with a release cadence. So this module scrubs EVERY string in the
 // frame's payload members and keys on nothing at all — a tool added upstream
 // tomorrow is covered on the day it ships, with no change here.
+// Refusal does key on names: see `labelNames`.
 //
 // ## Direction
 //
@@ -67,6 +68,7 @@ const MAX_DEPTH = 200;
 
 /** Sent in place of a refused frame: the server answers its id with "method not found". */
 const SPLIT_KEY_METHOD = "paperclip/refused-private-key-header-without-end-line";
+const LABEL_NAME_METHOD = "paperclip/refused-credential-shaped-label-name";
 
 class SplitPrivateKey extends Error {}
 
@@ -133,22 +135,14 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
     scrubbed = scrubMessage(parsed, fired, 0);
   } catch (error) {
     if (!(error instanceof SplitPrivateKey)) throw error;
-    // Refuse the one call, not the session. Nothing from the payload is forwarded.
-    const refuse = (message: unknown) => {
-      const { id, method } = (message ?? {}) as { id?: unknown; method?: unknown };
-      // A response answers a server request, so it must stay a response.
-      return method === undefined
-        ? { jsonrpc: "2.0", id, error: { code: -32603, message: SPLIT_KEY_METHOD } }
-        : { jsonrpc: "2.0", id, method: SPLIT_KEY_METHOD };
-    };
-    return {
-      line: JSON.stringify(Array.isArray(parsed) ? parsed.map(refuse) : refuse(parsed)),
-      redacted: true,
-      refused: true,
-      classes: ["private-key-block"],
-    };
+    return refuseFrame(parsed, SPLIT_KEY_METHOD, ["private-key-block"]);
   }
   if (fired.size === 0) return clean;
+  const classes = CLASS_ORDER.filter((cls) => fired.has(cls));
+  // A label name is stored as written, so a rewrite would save the marker: refuse instead.
+  if (JSON.stringify(labelNames(parsed)) !== JSON.stringify(labelNames(scrubbed))) {
+    return refuseFrame(parsed, LABEL_NAME_METHOD, classes);
+  }
 
   return {
     // JSON.stringify escapes any newline inside a value, so the framing
@@ -156,8 +150,39 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
     // multi-line redaction.
     line: JSON.stringify(scrubbed),
     redacted: true,
-    classes: CLASS_ORDER.filter((cls) => fired.has(cls)),
+    classes,
   };
+}
+
+/** Refuse the one call, not the session. Nothing from the payload is forwarded. */
+function refuseFrame(
+  parsed: object,
+  reason: string,
+  classes: GitHubEgressScrubClass[],
+): GitHubMcpFrameScrubResult {
+  const refuse = (message: unknown) => {
+    const { id, method } = (message ?? {}) as { id?: unknown; method?: unknown };
+    // A response answers a server request, so it must stay a response.
+    return method === undefined
+      ? { jsonrpc: "2.0", id, error: { code: -32603, message: reason } }
+      : { jsonrpc: "2.0", id, method: reason };
+  };
+  return {
+    line: JSON.stringify(Array.isArray(parsed) ? parsed.map(refuse) : refuse(parsed)),
+    redacted: true,
+    refused: true,
+    classes,
+  };
+}
+
+/** The label names in a frame's tool calls: any `labels`, plus `name`/`new_name` on a label tool. */
+function labelNames(frame: unknown): unknown[] {
+  return [frame].flat().map((message) => {
+    const { params } = (message ?? {}) as { params?: { name?: unknown; arguments?: Record<string, unknown> } };
+    const args = params?.arguments;
+    const isLabelTool = /label/i.test(String(params?.name));
+    return [args?.labels, ...(isLabelTool ? [args?.name, args?.new_name] : [])];
+  });
 }
 
 /**

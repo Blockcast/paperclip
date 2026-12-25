@@ -767,7 +767,10 @@ export function scrubGitHubCliInvocation(
 
   const parsed = parseGitHubCliArgv(argv);
   const { command, flags, positionals } = parsed;
-  io.noteQuery(positionals[0] ?? ""); // a `graphql?query=` endpoint
+  const target = positionals[0] ?? "";
+  io.noteQuery(target); // a `graphql?query=` endpoint
+  // The same query may be percent-encoded, so test it decoded too.
+  for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const commandName = command.join(" ");
