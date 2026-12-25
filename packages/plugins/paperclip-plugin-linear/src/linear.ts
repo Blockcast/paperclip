@@ -240,9 +240,10 @@ export async function registerWebhook(
   }
 
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
+  // A failed all-public refresh keeps the other all-public copies, which may be the ones delivering.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
   for (const w of team ? ours : []) {
-    if (w.url !== params.url || refresh.includes(w)) continue;
+    if (w.url !== params.url || refresh.includes(w) || (failed.length && w.allPublicTeams)) continue;
     await deleteWebhook(fetch, token, w.id).then(
       () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
