@@ -426,7 +426,12 @@ describe("sandbox adapter execution targets", () => {
     }
   }, 30_000);
 
-  async function startEofBridge(input: { rootDir: string; runner?: AdapterSandboxExecutionTarget["runner"] }) {
+  async function startEofBridge(input: {
+    rootDir: string;
+    runner?: AdapterSandboxExecutionTarget["runner"];
+    timeoutSec?: number;
+    onLog?: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
+  }) {
     const childPath = path.join(input.rootDir, "eof-acp-child.mjs");
     const savedPath = path.join(input.rootDir, "saved");
     await writeFile(
@@ -455,8 +460,8 @@ describe("sandbox adapter execution targets", () => {
       args: [childPath],
       cwd: input.rootDir,
       env: {},
-      timeoutSec: 15,
-      onLog: async () => {},
+      timeoutSec: input.timeoutSec ?? 15,
+      onLog: input.onLog ?? (async () => {}),
     });
     const sessions = async () =>
       (await readdir(path.join(runtimeRootDir, "process-sessions"), { withFileTypes: true }))
@@ -479,18 +484,28 @@ describe("sandbox adapter execution targets", () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-nokill-"));
     cleanupDirs.push(rootDir);
     const local = createLocalSandboxRunner();
+    let exitCheckTimeoutMs: number | undefined;
     const { start, sessions, savedPath } = await startEofBridge({
       rootDir,
+      timeoutSec: 10,
       runner: {
-        execute: (request) =>
-          request.args?.some((arg) => arg.includes("kill -0"))
-            ? Promise.reject(new Error("exec unavailable"))
-            : local.execute(request),
+        execute: (request) => {
+          if (!request.args?.some((arg) => arg.includes("kill -0"))) return local.execute(request);
+          exitCheckTimeoutMs = request.timeoutMs;
+          return Promise.reject(new Error("exec unavailable"));
+        },
+      },
+      // The "did not confirm exit" log failing must not fail stop().
+      onLog: async (_stream, chunk) => {
+        if (chunk.includes("did not confirm exit")) throw new Error("run log unavailable");
       },
     });
 
-    await (await start())!.stop();
+    const bridge = await start();
+    await bridge!.stop();
 
+    expect(exitCheckTimeoutMs).toBe(15_000);
+    await expect(readFile(bridge!.agentCommand, "utf8")).rejects.toThrow("ENOENT");
     await expect(sessions()).resolves.toHaveLength(1);
     await vi.waitFor(async () => expect(await readFile(savedPath, "utf8")).toBe("ok"), { timeout: 10_000 });
   }, 30_000);

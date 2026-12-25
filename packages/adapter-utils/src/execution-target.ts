@@ -1606,14 +1606,16 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
         env: {
           PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
         },
-        timeoutMs,
+        // The script alone can take 7s; a short run timeout must not cut it off.
+        timeoutMs: timeoutMs === undefined ? undefined : Math.max(timeoutMs, 15_000),
       }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
     }
     if (ended) {
       await client.remove(sessionDir).catch(() => undefined);
     } else {
       // Keep the directory: its stdinEnd file is what still ends the wrapper.
-      await onLog("stderr", `[paperclip] ACP process session bridge did not confirm exit; kept ${sessionDir}.\n`);
+      await onLog("stderr", `[paperclip] ACP process session bridge did not confirm exit; kept ${sessionDir}.\n`)
+        .catch(() => undefined);
     }
     await fs.rm(proxyDir, { recursive: true, force: true }).catch(() => undefined);
   };
