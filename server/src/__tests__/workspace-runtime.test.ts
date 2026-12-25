@@ -5761,6 +5761,30 @@ describe("realizeExecutionWorkspace", () => {
       }
     }, 120_000);
 
+    it("does not fail a populated submodule with a stale index lock and nothing to repair", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await realizeSubmodules(repoRoot);
+      // A changed mtime gives the refresh something to write, which the lock refuses.
+      await fs.utimes(path.join(repoRoot, "vendor/zlib/zlib.txt"), new Date(0), new Date(0));
+      await fs.writeFile(path.join(repoRoot, ".git/modules/vendor/zlib/index.lock"), "held\n", "utf8");
+      const marker = path.join(repoRoot, ".git/paperclip-submodule-repair");
+      await fs.writeFile(marker, "vendor/zlib", "utf8");
+
+      await realizeSubmodules(repoRoot);
+
+      await expect(fs.stat(marker)).rejects.toThrow("ENOENT");
+    }, 120_000);
+
+    it("warns when the repair marker cannot be read", async () => {
+      const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: false });
+      await fs.mkdir(path.join(repoRoot, ".git/paperclip-submodule-repair"));
+
+      await expect(realizeSubmodules(repoRoot)).resolves.toMatchObject({
+        warnings: [expect.stringContaining("could not check for an unfinished submodule repair")],
+      });
+    }, 120_000);
+
     // With `update = merge`, a HEAD that already contains the pin makes `submodule update` do nothing,
     // so a half-built index would be reported as repaired.
     it("finishes a missing index that an earlier pass could not finish", async () => {

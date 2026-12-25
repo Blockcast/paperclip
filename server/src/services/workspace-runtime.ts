@@ -4431,9 +4431,15 @@ async function checkOutEmptySubmodules(input: {
       }
       // Every pass: one that fails here leaves an index, so the next does not rebuild it. The refresh
       // records present files' mtime, and `read-tree` sets no skip-worktree bits.
-      await checkOut(["update-index", "-q", "--unmerged", "--refresh"]);
-      if ((await git(["config", "--type=bool", "--default=false", "core.sparseCheckout"])) === "true") {
-        await checkOut(["sparse-checkout", "reapply"]);
+      let refreshError: unknown;
+      try {
+        await checkOut(["update-index", "-q", "--unmerged", "--refresh"]);
+        if ((await git(["config", "--type=bool", "--default=false", "core.sparseCheckout"])) === "true") {
+          await checkOut(["sparse-checkout", "reapply"]);
+        }
+      } catch (error) {
+        if (error instanceof GitCommandTimeoutError) throw error;
+        refreshError = error;
       }
       const list = (args: string[]) =>
         runGit(args, cwd, {
@@ -4452,13 +4458,16 @@ async function checkOutEmptySubmodules(input: {
           .map((entry) => entry[1]!);
       };
       const unwritten = await neverRecorded("--deleted");
+      const unfinished = await neverRecorded("--modified");
+      // A failed refresh (a stale `index.lock`, say) must not fail a submodule with nothing to repair.
+      if (refreshError && (unwritten.length || unfinished.length)) throw refreshError;
       // `-u` records their mtime; without `-f` a file that appeared meanwhile is left alone.
       for (let i = 0; i < unwritten.length; i += 500) {
         await checkOut(["checkout-index", "-u", "--", ...unwritten.slice(i, i + 500)]);
       }
       // A write that failed part way leaves a short file. It may also be someone's edit, so keep it.
       const short: string[] = [];
-      for (const file of await neverRecorded("--modified")) {
+      for (const file of unfinished) {
         if (await fs.lstat(path.join(cwd, file)).then((entry) => !entry.isDirectory(), () => false)) short.push(file);
       }
       if (short.length) {
@@ -4478,7 +4487,11 @@ async function readSubmoduleRepairMarker(cwd: string, env: NodeJS.ProcessEnv) {
     cwd,
     await runGit(["rev-parse", "--git-path", "paperclip-submodule-repair"], cwd, { env, timeoutMs: 60_000 }),
   );
-  const unfinished = (await fs.readFile(marker, "utf8").catch(() => "")).split("\0").filter(Boolean);
+  const listed = await fs.readFile(marker, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  const unfinished = listed.split("\0").filter(Boolean);
   return { marker, unfinished };
 }
 
@@ -4670,7 +4683,7 @@ async function ensureGitSubmodulesReady(input: {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
-      `Execution workspace "${input.cwd}" has uninitialized git submodules (${missingPaths.join(", ")}), and Paperclip could not restore them before starting the agent: ${reason}`,
+      `Execution workspace "${input.cwd}" has uninitialized or partly restored git submodules (${missingPaths.join(", ")}), and Paperclip could not restore them before starting the agent: ${reason}`,
     );
   }
 
