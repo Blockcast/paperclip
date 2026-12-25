@@ -15,6 +15,10 @@ export interface DirectorySnapshot {
   entries: Map<string, SnapshotEntry>;
 }
 
+// Run on the remote before it is archived: `tar` fails on what the run left unreadable, and
+// skipping those paths would read as the run deleting them.
+export const MAKE_OWNER_READABLE_COMMAND = "{ chmod -R u+rX . || true; }";
+
 async function hashFile(filePath: string): Promise<string> {
   return await new Promise((resolve, reject) => {
     const hash = createHash("sha256");
