@@ -1618,7 +1618,7 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
 describe("redactSensitiveText cost on long runs of name characters (BLO-66856)", () => {
   it.each(["a-", "-", "x--", "token", "TOKEN_"])("is linear over 1 MiB of %j", (unit) => {
     const started = performance.now();
-    redactSensitiveText(`token ${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
+    redactSensitiveText(`token\n${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
     expect(performance.now() - started).toBeLessThan(5_000);
   }, 600_000);
 });
