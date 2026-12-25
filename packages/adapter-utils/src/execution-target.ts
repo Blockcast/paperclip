@@ -1440,7 +1440,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     message?: string;
   }> = [];
   const token = createSandboxCallbackBridgeToken(18);
-  const proxyDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-proxy-"));
+  let proxyDir = "";
 
   const writeRemoteEventToSocket = (event: (typeof pendingRemoteEvents)[number]) => {
     if (!socket) return false;
@@ -1578,39 +1578,57 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     }
   };
 
-  const port = await waitForLocalServerListen(server);
-  const agentCommand = await writeProcessSessionProxyScript(proxyDir, port, token);
-  pollTimer = setTimeout(() => void poll(), 100);
-  pollTimer.unref?.();
-
-  return {
-    agentCommand,
-    stop: async () => {
-      stopping = true;
-      if (pollTimer) clearTimeout(pollTimer);
-      for (const liveSocket of liveSockets) liveSocket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve())).catch(() => undefined);
-      await stdinWriteChain.catch(() => undefined);
-      // The detached wrapper must be gone before its directory is: a slow one
-      // recreates it, and a running one never sees stdinEnd and polls forever.
-      if (Number.isInteger(remotePid) && remotePid > 0) {
-        await runner.execute({
-          command: shellCommand,
-          args: shellCommandArgs(
-            `kill ${remotePid} 2>/dev/null; i=0; ` +
-              `while kill -0 ${remotePid} 2>/dev/null && [ "$i" -lt 40 ]; do i=$((i + 1)); sleep 0.05; done`,
-          ),
-          cwd: target.remoteCwd,
-          env: {
-            PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
-          },
-          timeoutMs,
-        }).catch(() => undefined);
-      }
+  const stop = async () => {
+    stopping = true;
+    if (pollTimer) clearTimeout(pollTimer);
+    for (const liveSocket of liveSockets) liveSocket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve())).catch(() => undefined);
+    await stdinWriteChain.catch(() => undefined);
+    await client.writeTextFile(
+      path.posix.join(stdinDir, `${String(stdinSeq + 1).padStart(12, "0")}.json`),
+      jsonLine({ type: "stdinEnd" }),
+    ).catch(() => undefined);
+    // The detached wrapper must be gone before its directory is: a slow one
+    // recreates it, and one that never reads stdinEnd polls forever. The agent
+    // gets 5s after EOF to save its state before it is signalled.
+    let ended = false;
+    if (Number.isInteger(remotePid) && remotePid > 0) {
+      // A zombie still answers kill -0 where the sandbox's PID 1 does not reap.
+      const alive = `kill -0 ${remotePid} 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' /proc/${remotePid}/status`;
+      const waitFor = (ticks: number) =>
+        `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
+      ended = await runner.execute({
+        command: shellCommand,
+        args: shellCommandArgs(
+          `${waitFor(100)}; kill ${remotePid} 2>/dev/null; ${waitFor(40)}; if ${alive}; then exit 1; fi`,
+        ),
+        cwd: target.remoteCwd,
+        env: {
+          PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
+        },
+        timeoutMs,
+      }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
+    }
+    if (ended) {
       await client.remove(sessionDir).catch(() => undefined);
-      await fs.rm(proxyDir, { recursive: true, force: true }).catch(() => undefined);
-    },
+    } else {
+      // Keep the directory: its stdinEnd file is what still ends the wrapper.
+      await onLog("stderr", `[paperclip] ACP process session bridge did not confirm exit; kept ${sessionDir}.\n`);
+    }
+    await fs.rm(proxyDir, { recursive: true, force: true }).catch(() => undefined);
   };
+
+  try {
+    proxyDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-proxy-"));
+    const port = await waitForLocalServerListen(server);
+    const agentCommand = await writeProcessSessionProxyScript(proxyDir, port, token);
+    pollTimer = setTimeout(() => void poll(), 100);
+    pollTimer.unref?.();
+    return { agentCommand, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }
 
 function getProcessSessionProxySource(input: { port: number; token: string }): string {
@@ -1691,22 +1709,36 @@ function writeEvent(event) {
   return write;
 }
 
-const child = spawn(config.command, Array.isArray(config.args) ? config.args : [], {
-  cwd: config.cwd || process.cwd(),
-  env: { ...process.env, ...(config.env || {}) },
-  stdio: ["pipe", "pipe", "pipe"],
-});
+// Registered before spawn so a signal cannot land between the two.
 process.on("SIGTERM", () => {
   stdinClosed = true;
-  child.kill("SIGTERM");
+  signalGroup("SIGTERM");
   setTimeout(() => {
-    child.kill("SIGKILL");
-    // A grandchild can hold the pipes open after the child is gone.
+    signalGroup("SIGKILL");
+    // A process outside the group can still hold the pipes open.
     child.stdout.destroy();
     child.stderr.destroy();
   }, 1000).unref();
 });
 
+// detached: the agent leads its own process group, so its subprocesses end with it.
+const child = spawn(config.command, Array.isArray(config.args) ? config.args : [], {
+  cwd: config.cwd || process.cwd(),
+  env: { ...process.env, ...(config.env || {}) },
+  stdio: ["pipe", "pipe", "pipe"],
+  detached: true,
+});
+
+function signalGroup(signal) {
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // The group is already empty.
+  }
+}
+
+child.on("exit", () => signalGroup("SIGKILL"));
 child.stdout.on("data", (chunk) => void writeEvent({ type: "data", stream: "stdout", data: Buffer.from(chunk).toString("base64") }));
 child.stderr.on("data", (chunk) => void writeEvent({ type: "data", stream: "stderr", data: Buffer.from(chunk).toString("base64") }));
 child.on("error", (error) => void writeEvent({ type: "error", message: error.message }));
