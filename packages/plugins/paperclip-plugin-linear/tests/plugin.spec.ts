@@ -239,6 +239,12 @@ describe("paperclip-plugin-linear", () => {
     await plugin.definition.onWebhook!({ ...input, rawBody, headers: { "linear-signature": signature } });
   }
 
+  it("warns on the periodic sync when the webhook signing secret is not set", async () => {
+    const warn = vi.spyOn(harness.ctx.logger, "warn");
+    await harness.runJob(JOB_KEYS.periodicSync);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("linearWebhookSigningSecret is not set"));
+  });
+
   // -----------------------------------------------------------------------
   // Setup & health
   // -----------------------------------------------------------------------

@@ -633,7 +633,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
   }
 
   async function handleRemoveSecret() {
-    if (!window.confirm("Remove the stored signing secret? The plugin webhook route will then accept unsigned deliveries, and the server webhook route will refuse every delivery.")) return;
+    if (!window.confirm("Remove the stored signing secret? Both Linear webhook routes will then refuse every delivery.")) return;
     try {
       await removeSecret();
     } catch {}

@@ -3180,6 +3180,11 @@ const plugin = definePlugin({
 
     ctx.jobs.register(JOB_KEYS.periodicSync, async () => {
       ctx.logger.info("Running periodic Linear sync");
+      // setup() only sees the empty bootstrap config, so the first signal after a restart is here.
+      const config = await ctx.config.get().catch(() => null);
+      if (config && !(config.linearWebhookSigningSecret as string | undefined)?.trim()) {
+        ctx.logger.warn(MISSING_SIGNING_SECRET_WARNING);
+      }
       try {
         const result = await runFullSync(ctx);
         ctx.logger.info(`Periodic sync complete: ${JSON.stringify(result)}`);
