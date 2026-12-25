@@ -3745,6 +3745,25 @@ function summarizeIssueRelationRow(row: IssueRelationSummaryRow): IssueRelationI
   };
 }
 
+export function collectTerminalBlockers<T extends { status: string }>(
+  rootId: string,
+  nodesById: ReadonlyMap<string, T>,
+  edgesByIssueId: ReadonlyMap<string, readonly string[]>,
+): T[] {
+  // `seen` is shared, never copied: a copy re-walks a shared blocker once per path (BLO-66844).
+  const seen = new Set<string>();
+  const walk = (issueId: string): T[] => {
+    if (seen.has(issueId)) return [];
+    const node = nodesById.get(issueId);
+    if (!node || node.status === "done") return [];
+    seen.add(issueId);
+    const downstreamIds = edgesByIssueId.get(issueId) ?? [];
+    if (downstreamIds.length === 0) return [node];
+    return downstreamIds.flatMap(walk);
+  };
+  return walk(rootId);
+}
+
 async function terminalExplicitBlockersByRoot(
   companyId: string,
   roots: IssueRelationIssueSummary[],
@@ -3803,20 +3822,9 @@ async function terminalExplicitBlockersByRoot(
     frontier = [...nextFrontier];
   }
 
-  const collectTerminal = (issueId: string, seen: Set<string>): IssueRelationIssueSummary[] => {
-    if (seen.has(issueId)) return [];
-    const node = nodesById.get(issueId);
-    if (!node || node.status === "done") return [];
-    const nextSeen = new Set(seen);
-    nextSeen.add(issueId);
-    const downstreamIds = edgesByIssueId.get(issueId) ?? [];
-    if (downstreamIds.length === 0) return [node];
-    return downstreamIds.flatMap((downstreamId) => collectTerminal(downstreamId, nextSeen));
-  };
-
   for (const rootId of rootIds) {
     const deduped = new Map<string, IssueRelationIssueSummary>();
-    for (const blocker of collectTerminal(rootId, new Set())) {
+    for (const blocker of collectTerminalBlockers(rootId, nodesById, edgesByIssueId)) {
       if (blocker.id !== rootId) deduped.set(blocker.id, blocker);
     }
     if (deduped.size > 0) {
@@ -4431,6 +4439,7 @@ async function listIssueBlockerAttentionMap(
   const classifyPath = (
     nodeId: string,
     seen: Set<string>,
+    results: Map<string, PathClassification>,
     rootNodeIds: Set<string>,
     rootTraversalTruncated: boolean,
   ): PathClassification => {
@@ -4438,6 +4447,24 @@ async function listIssueBlockerAttentionMap(
     if (rootTraversalTruncated || !rootNodeIds.has(nodeId) || seen.has(nodeId)) {
       return { covered: false, stalled: false, sampleBlockerIdentifier: sample, sampleStalledBlockerIdentifier: null };
     }
+    // Once per row per root, not once per dependency path (BLO-66844). A memoized hard verdict may
+    // carry another path's two samples. Neither reaches the output: the blocker sample comes from
+    // the first hard edge, before which every memoized row is path-independent, and the stalled
+    // sample is the first stalled leaf in depth-first order, which skipping a revisit keeps.
+    let result = results.get(nodeId);
+    if (!result) {
+      result = classifyRow(nodeId, seen, results, rootNodeIds, rootTraversalTruncated);
+      results.set(nodeId, result);
+    }
+    return result;
+  };
+  const classifyRow = (
+    nodeId: string,
+    seen: Set<string>,
+    results: Map<string, PathClassification>,
+    rootNodeIds: Set<string>,
+    rootTraversalTruncated: boolean,
+  ): PathClassification => {
     const node = nodesById.get(nodeId);
     if (!node || node.companyId !== companyId) {
       return { covered: false, stalled: false, sampleBlockerIdentifier: nodeId, sampleStalledBlockerIdentifier: null };
@@ -4552,11 +4579,12 @@ async function listIssueBlockerAttentionMap(
 
     const downstream = (edgesByIssueId.get(node.id) ?? []).filter((edge) => nodesById.get(edge.blockerIssueId)?.status !== "done");
     if (downstream.length > 0) {
-      const nextSeen = new Set(seen);
-      nextSeen.add(nodeId);
+      // `seen` is the current path, shared and unwound rather than copied.
+      seen.add(nodeId);
       const classified = downstream.map((edge) =>
-        classifyPath(edge.blockerIssueId, nextSeen, rootNodeIds, rootTraversalTruncated),
+        classifyPath(edge.blockerIssueId, seen, results, rootNodeIds, rootTraversalTruncated),
       );
+      seen.delete(nodeId);
       const stalledChild = classified.find((result) => result.stalled || result.sampleStalledBlockerIdentifier);
       const sampleStalled = stalledChild?.sampleStalledBlockerIdentifier ?? null;
       const hardAttention = classified.find((result) => !result.covered && !result.stalled);
@@ -4654,9 +4682,11 @@ async function listIssueBlockerAttentionMap(
       continue;
     }
 
+    const seen = new Set([root.id]);
+    const results = new Map<string, PathClassification>();
     const classified = topLevelEdges.map((edge) => ({
       edge,
-      result: classifyPath(edge.blockerIssueId, new Set([root.id]), rootNodeIds, rootTraversalTruncated),
+      result: classifyPath(edge.blockerIssueId, seen, results, rootNodeIds, rootTraversalTruncated),
     }));
     const classifiedCoveredBlockerCount = classified.filter((entry) => entry.result.covered).length;
     const coveredBlockerCount = classifiedCoveredBlockerCount + pendingFinalizeBlockerCount;
