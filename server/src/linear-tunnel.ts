@@ -176,6 +176,7 @@ async function registerLinearWebhook(
   // Find existing Paperclip webhook to update
   try {
     let existing: ListedWebhook | undefined;
+    let fallback: ListedWebhook | undefined;
     let after: string | null = null;
     do {
       const listRes: Response = await fetchLinearWithRetry(isCurrent, {
@@ -211,11 +212,12 @@ async function registerLinearWebhook(
       // The plugin's webhook shares the label, so only this route's path marks a hook as the tunnel's.
       const ours = nodes.filter((w) => w.url?.includes("/api/auth/linear/webhook"));
       existing = ours.find((w) => w.team?.id === teamId);
-      const allPublic = existing ? undefined : ours.find((w) => w.allPublicTeams);
-      if (allPublic && (await allPublicCovers(token, teamId, isCurrent))) existing = allPublic;
+      fallback ??= ours.find((w) => w.allPublicTeams);
       const page = listData?.data?.webhooks?.pageInfo;
       after = !existing && page?.hasNextPage ? page.endCursor : null;
     } while (after);
+    // Decided after the last page: a team hook on a later one wins over an all-public hook.
+    if (!existing && fallback && (await allPublicCovers(token, teamId, isCurrent))) existing = fallback;
 
     if (existing) {
       const updateRes = await fetchLinearWithRetry(isCurrent, {
@@ -292,7 +294,7 @@ export async function stopLinearTunnel(linearToken?: string): Promise<void> {
   if (linearToken) {
     for (const id of linearWebhookIds) {
       try {
-        await fetch("https://api.linear.app/graphql", {
+        const res = await fetch("https://api.linear.app/graphql", {
           method: "POST",
           headers: { Authorization: linearToken, "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -302,7 +304,12 @@ export async function stopLinearTunnel(linearToken?: string): Promise<void> {
             variables: { id },
           }),
         });
-        logger.info({ id }, "[linear-tunnel] Linear webhook deleted");
+        const body = (await res.json().catch(() => null)) as { errors?: Array<{ message: string }> } | null;
+        if (!res.ok || !body || body.errors?.length) {
+          warnLinearRefusal("[linear-tunnel] webhook delete failed", res.status, body?.errors);
+        } else {
+          logger.info({ id }, "[linear-tunnel] Linear webhook deleted");
+        }
       } catch {
         // Best effort
       }

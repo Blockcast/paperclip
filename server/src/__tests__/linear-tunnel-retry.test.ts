@@ -82,6 +82,39 @@ describe("Linear tunnel webhook registration", () => {
     expect(JSON.parse(fetchMock.mock.calls[1]![1].body).query).toContain("webhookCreate");
   });
 
+  it("prefers a team hook on a later page over an all-public one", async () => {
+    const own = (id: string, allPublicTeams: boolean) => ({
+      id,
+      label: "Paperclip Sync (auto)",
+      url: "https://old.trycloudflare.com/api/auth/linear/webhook",
+      allPublicTeams,
+      team: allPublicTeams ? null : { id: "team" },
+    });
+    const page = (node: object, hasNextPage: boolean) =>
+      Response.json({ data: { webhooks: { pageInfo: { hasNextPage, endCursor: "c1" }, nodes: [node] } } });
+    fetchMock
+      .mockResolvedValueOnce(page(own("all-public", true), true))
+      .mockResolvedValueOnce(page(own("team-hook", false), false))
+      .mockResolvedValueOnce(Response.json({ data: {} }));
+    await start();
+    await vi.runAllTimersAsync();
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body).variables.id).toBe("team-hook");
+  });
+
+  it("does not report a refused delete as deleted", async () => {
+    fetchMock
+      .mockResolvedValueOnce(found())
+      .mockResolvedValueOnce(Response.json({ data: {} }))
+      .mockResolvedValueOnce(Response.json({ errors: [{ message: "nope" }] }));
+    const info = vi.spyOn(logger, "info");
+    const warn = vi.spyOn(logger, "warn");
+    await start();
+    await vi.runAllTimersAsync();
+    await stopLinearTunnel("token");
+    expect(warn).toHaveBeenCalledWith(expect.anything(), "[linear-tunnel] webhook delete failed");
+    expect(info).not.toHaveBeenCalledWith({ id: "w1" }, "[linear-tunnel] Linear webhook deleted");
+  });
+
   it("skips a webhook with no URL while looking for its own", async () => {
     fetchMock
       .mockResolvedValueOnce(
