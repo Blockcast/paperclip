@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { shouldExcludePath } from "./exclude-patterns.js";
 
 type SnapshotEntry =
@@ -18,6 +20,12 @@ export interface DirectorySnapshot {
 // Run on the remote before it is archived: `tar` fails on what the run left unreadable, and
 // skipping those paths would read as the run deleting them.
 export const MAKE_OWNER_READABLE_COMMAND = "{ chmod -R u+rX . || true; }";
+
+// Staging trees keep the run's directory modes, and entries of a read-only directory cannot be unlinked.
+export async function removeStagingDir(dir: string): Promise<void> {
+  await promisify(execFile)("chmod", ["-R", "u+rwX", dir]).catch(() => undefined);
+  await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+}
 
 async function hashFile(filePath: string): Promise<string> {
   return await new Promise((resolve, reject) => {

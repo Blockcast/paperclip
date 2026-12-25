@@ -112,9 +112,9 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
   });
 
   it.each([
-    ["the host HEAD cannot be read", ["rev-parse --abbrev-ref HEAD"], "git-sync/conflict"],
+    ["the host HEAD cannot be read", ["branch --show-current"], "git-sync/conflict"],
     ["the imported ref cannot be read", ["rev-parse refs/paperclip/ssh-sync/imported/"], "ssh-sync/imported"],
-    ["the conflict ref cannot be written", ["rev-parse --abbrev-ref HEAD", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
+    ["the conflict ref cannot be written", ["branch --show-current", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
     const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     root = await mkdtemp(path.join(os.tmpdir(), "ssh-unread-"));

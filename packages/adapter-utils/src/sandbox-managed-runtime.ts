@@ -23,7 +23,12 @@ import {
   restoreFailure,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
-import { captureDirectorySnapshot, MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
+import {
+  captureDirectorySnapshot,
+  MAKE_OWNER_READABLE_COMMAND,
+  mergeDirectoryWithBaseline,
+  removeStagingDir,
+} from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
@@ -234,7 +239,7 @@ async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): 
   try {
     return await fn(dir);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await removeStagingDir(dir);
   }
 }
 

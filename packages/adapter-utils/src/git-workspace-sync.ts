@@ -71,7 +71,7 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
-      runLocalGit(localDir, ["rev-parse", "--abbrev-ref", "HEAD"], {
+      runLocalGit(localDir, ["branch", "--show-current"], {
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
@@ -97,7 +97,7 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
     const splitNul = (value: string) => value.split("\0").map((entry) => entry.trim()).filter(Boolean);
     return {
       headCommit: headCommitResult.stdout.trim(),
-      branchName: branchName && branchName !== "HEAD" ? branchName : null,
+      branchName: branchName || null,
       overlayPaths: [...new Set([...splitNul(overlayDiffResult.stdout), ...splitNul(untrackedResult.stdout)])]
         .sort((left, right) => left.localeCompare(right)),
       deletedPaths: [...new Set(splitNul(deletedResult.stdout))]
@@ -117,12 +117,13 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
 export async function readGitHead(
   localDir: string,
 ): Promise<{ headCommit: string; branchName: string | null } | null> {
-  const revParse = async (args: string[]) =>
-    (await runLocalGit(localDir, ["rev-parse", ...args], { timeout: 10_000, maxBuffer: 16 * 1024 })).stdout.trim();
+  const read = async (args: string[]) =>
+    (await runLocalGit(localDir, args, { timeout: 10_000, maxBuffer: 16 * 1024 })).stdout.trim();
   try {
-    const headCommit = await revParse(["HEAD"]);
-    const branchName = await revParse(["--abbrev-ref", "HEAD"]);
-    return { headCommit, branchName: branchName === "HEAD" ? null : branchName };
+    const headCommit = await read(["rev-parse", "HEAD"]);
+    // `rev-parse --abbrev-ref` prints `heads/<name>` when a tag shares the branch name.
+    const branchName = await read(["branch", "--show-current"]);
+    return { headCommit, branchName: branchName || null };
   } catch {
     return null;
   }

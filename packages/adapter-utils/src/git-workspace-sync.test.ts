@@ -71,6 +71,21 @@ describe("git workspace sync", () => {
     expect(await git(repo, ["rev-parse", "refs/heads/main"])).toBe(importedHead);
   });
 
+  it("reads the branch name when a tag has the same name (BLO-66721)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-tag-"));
+    cleanupDirs.push(rootDir);
+    const repo = await createRepo(rootDir);
+    const baseCommit = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["commit", "--allow-empty", "-m", "run commit"]);
+    const importedHead = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["reset", "--hard", baseCommit]);
+    await git(repo, ["tag", "main"]);
+
+    expect((await readGitWorkspaceSnapshot(repo))?.branchName).toBe("main");
+    await expect(integrateImportedGitHead({ localDir: repo, importedHead, baseCommit })).resolves.toBeUndefined();
+    expect(await git(repo, ["rev-parse", "refs/heads/main"])).toBe(importedHead);
+  });
+
   it("creates a shallow standalone clone from the local HEAD snapshot", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-"));
     cleanupDirs.push(rootDir);

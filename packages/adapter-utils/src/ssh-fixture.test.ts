@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,6 +17,7 @@ import {
   stopSshEnvLabFixture,
   WorkspaceImportConflictError,
 } from "./ssh.js";
+import { captureDirectorySnapshot } from "./workspace-restore-merge.js";
 import { prepareRemoteManagedRuntime } from "./remote-managed-runtime.js";
 
 const SSH_FIXTURE_TEST_TIMEOUT_MS = 30_000;
@@ -176,6 +177,68 @@ describe("ssh env-lab fixture", () => {
 
     await stopSshEnvLabFixture(statePath);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it("uploads the branch under its own name when a tag shares it (BLO-66721)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
+    cleanupDirs.push(rootDir);
+    const statePath = path.join(rootDir, "state.json");
+    const localDir = path.join(rootDir, "local");
+    await mkdir(localDir);
+    await git(localDir, ["init", "-b", "main"]);
+    await git(localDir, ["-c", "user.name=t", "-c", "user.email=t@t.dev", "commit", "--allow-empty", "-m", "base"]);
+    await git(localDir, ["tag", "main"]);
+
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH same-named tag test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    const spec = { ...config, remoteCwd: started.workspaceDir } as const;
+
+    await prepareWorkspaceForSshExecution({ spec, localDir });
+
+    const result = await runSshCommand(config, `git -C ${JSON.stringify(started.workspaceDir)} branch --show-current`);
+    expect(result.stdout.trim()).toBe("main");
+    await stopSshEnvLabFixture(statePath);
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  // Root can unlink inside a read-only directory, so it cannot show the leak.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "removes the restore's temporary copy when copying into it fails partway (BLO-66721)",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
+      cleanupDirs.push(rootDir);
+      const statePath = path.join(rootDir, "state.json");
+      const localDir = path.join(rootDir, "local");
+      const tmpDir = path.join(rootDir, "tmp");
+      await mkdir(localDir);
+      await mkdir(tmpDir);
+
+      const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH staging cleanup test");
+      if (!started) return;
+      const config = await buildSshEnvLabFixtureConfig(started);
+      const spec = { ...config, remoteCwd: started.workspaceDir } as const;
+      const remoteDir = JSON.stringify(started.workspaceDir);
+      const baselineSnapshot = await captureDirectorySnapshot(localDir, { exclude: [] });
+      // `fs.cp` rejects the FIFO; it is nested so the read-only directory is fully copied first.
+      const deep = "d/".repeat(40);
+      await runSshCommand(
+        config,
+        `cd ${remoteDir} && mkdir locked && echo hi > locked/file && chmod 555 locked && mkdir -p ${deep} && mkfifo ${deep}pipe`,
+      );
+
+      const originalTmpDir = process.env.TMPDIR;
+      process.env.TMPDIR = tmpDir;
+      try {
+        await expect(restoreWorkspaceFromSshExecution({ spec, localDir, baselineSnapshot })).rejects.toThrow(/FIFO/i);
+        expect(await readdir(tmpDir)).toEqual([]);
+      } finally {
+        if (originalTmpDir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = originalTmpDir;
+        await runSshCommand(config, `chmod u+w ${remoteDir}/locked`);
+        await stopSshEnvLabFixture(statePath);
+      }
+    },
+    SSH_FIXTURE_TEST_TIMEOUT_MS,
+  );
 
   it("rejects invalid environment variable keys when constructing SSH spawn targets", async () => {
     await expect(
