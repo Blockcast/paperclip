@@ -820,7 +820,7 @@ function routineRevisionSnapshotTrigger(trigger: RoutineTriggerRow): RoutineRevi
   };
 }
 
-async function buildRoutineRevisionSnapshot(
+export async function buildRoutineRevisionSnapshot(
   executor: Db,
   routine: RoutineRow,
 ): Promise<RoutineRevisionSnapshotV1> {

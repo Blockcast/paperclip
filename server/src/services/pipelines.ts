@@ -46,7 +46,7 @@ import {
 } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
-import { routineService } from "./routines.js";
+import { buildRoutineRevisionSnapshot, routineService } from "./routines.js";
 import { secretService } from "./secrets.js";
 import type { IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { heartbeatService, PIPELINE_STAGE_EXIT_CANCELLATION_REASON } from "./heartbeat.js";
@@ -2878,7 +2878,8 @@ export function pipelineService(
         snapshot: {
           version: 1,
           routine: routineRevisionSnapshotRoutine(routine),
-          triggers: [],
+          // An empty list reads as "schedule disabled" to the fire-gap gauges (BLO-66073).
+          triggers: (await buildRoutineRevisionSnapshot(dbOrTx as Db, routine)).triggers,
         },
         changeSummary,
         createdByAgentId: actorPatch.agentId,
