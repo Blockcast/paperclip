@@ -19,6 +19,7 @@ import { logActivity, secretService } from "../services/index.js";
 import { isDbError } from "../lib/db-retry.js";
 import { setCompanyIssueIdentity } from "../services/company-issue-identity.js";
 import { resolveLinearTeam, type LinearTeam } from "../lib/linear-team.js";
+import { readInstanceState } from "../services/identifier-allocator.js";
 
 const LINEAR_REVOKE_URL = "https://api.linear.app/oauth/revoke";
 
@@ -190,18 +191,32 @@ async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string,
   return claimed.length > 0;
 }
 
-/** This company's Linear token: the plugin's `linearTokenRef`, else the OAuth secret. Null when neither exists. */
-async function linearApiToken(db: Db, companyId: string) {
+/**
+ * This company's Linear token: the plugin's `linearTokenRef`, else the OAuth secret, else the token
+ * from the plugin's own OAuth connect (instance-wide, so maybe another workspace's). Null when none exists.
+ */
+async function linearApiToken(db: Db, pluginId: string, companyId: string) {
   const svc = secretService(db);
   const ref = await queryLinearPluginSetting(db, companyId, "linearTokenRef");
+  // Also keeps a mispasted API key out of the logged query parameters.
+  if (ref && !isUuidLike(ref)) throw new Error("Linear plugin setting linearTokenRef is not a secret ID");
   // A disconnect removes the secret but leaves the ref behind.
-  const secret = (ref && (await svc.getById(ref))) || (await svc.getByName(companyId, LINEAR_SECRET_NAME));
-  return secret ? svc.resolveSecretValue(companyId, secret.id, "latest") : null;
+  const configured = ref ? await svc.getById(ref) : null;
+  if (configured) {
+    return svc.resolveSecretValue(companyId, configured.id, "latest").catch((cause: unknown) => {
+      throw new Error("Linear plugin setting linearTokenRef names a secret that could not be resolved", { cause });
+    });
+  }
+  const oauth = await svc.getByName(companyId, LINEAR_SECRET_NAME);
+  if (oauth) return svc.resolveSecretValue(companyId, oauth.id, "latest");
+  const stored = await readInstanceState(db, pluginId, "oauth-token");
+  return typeof stored === "string" && stored ? stored : null;
 }
 
 /**
- * True only when Linear itself says the issue is trashed, archived or unknown.
- * False when there is no token to ask with, so nothing is hidden on a guess.
+ * True only when Linear itself says the issue is trashed or archived.
+ * False when there is no token to ask with, or the token finds no such issue (it may belong to
+ * another workspace or lack the team), so nothing is hidden on a guess.
  * Throws on any other answer, so Linear retries the delivery.
  */
 async function isGoneInLinear(token: string | Error | null, linearIssueId: string) {
@@ -225,7 +240,10 @@ async function isGoneInLinear(token: string | Error | null, linearIssueId: strin
     errors?: Array<{ message?: string }>;
   };
   // Read before the status: "Entity not found" is an answer whatever status carries it.
-  if (errors?.length && errors.every((e) => /entity not found/i.test(e.message ?? ""))) return true;
+  if (errors?.length && errors.every((e) => /entity not found/i.test(e.message ?? ""))) {
+    logger.warn({ linearIssueId }, "[linear-webhook] Linear token finds no such issue; not hiding it");
+    return false;
+  }
   if (!response.ok || errors?.length || !data?.issue) {
     throw new Error(`Linear issue lookup answered ${response.status} without an issue`);
   }
@@ -1419,7 +1437,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Resolved here: a second pooled connection taken inside the transaction can exhaust the pool.
       // A failure is held, so it only fails a removal that turns out to need the lookup.
       const linearToken = type === "Issue" && action === "remove"
-        ? await linearApiToken(db, companyId).catch((err: unknown) => err as Error)
+        ? await linearApiToken(db, plugin.id, companyId).catch((err: unknown) => err as Error)
         : null;
       await db.transaction(async (transaction) => {
         const tx = transaction as unknown as Db;

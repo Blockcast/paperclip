@@ -227,9 +227,10 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
       const restored = await seedLateRemoval();
       expect((await send(restored.remove, SECRET)).status).toBe(200);
       expect((await issueRow(restored.id)).hiddenAt).toBeNull();
-      const deleted = await seedLateRemoval();
-      expect((await send(deleted.remove, SECRET)).status).toBe(200);
-      expect((await issueRow(deleted.id)).status).toBe("cancelled");
+      // "Entity not found" can also mean the token cannot see the issue.
+      const unseen = await seedLateRemoval();
+      expect((await send(unseen.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(unseen.id)).hiddenAt).toBeNull();
     });
   });
 
@@ -251,6 +252,21 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     const { id, remove } = await seedLateRemoval();
     expect((await send(remove, SECRET)).status).toBe(200);
     expect((await issueRow(id)).hiddenAt).toBeNull();
+  });
+
+  it("asks with the token from the plugin's own OAuth connect when no secret holds one", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => gone());
+    vi.stubGlobal("fetch", fetchMock);
+    await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: "oauth-token", valueJson: "plugin-oauth" });
+    try {
+      const { id, remove } = await seedLateRemoval();
+      expect((await send(remove, SECRET)).status).toBe(200);
+      expect((await issueRow(id)).status).toBe("cancelled");
+      expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe("plugin-oauth");
+    } finally {
+      vi.unstubAllGlobals();
+      await db.delete(pluginState).where(eq(pluginState.stateKey, "oauth-token"));
+    }
   });
 
   const setTokenRef = (linearTokenRef?: string) =>
@@ -282,7 +298,15 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
       expect((await sendRemove(issue.linearId, SECRET)).status).toBe(200);
       expect(await statusOf(issue.id)).toBe("cancelled");
       const late = await seedLateRemoval();
+      const logged = vi.spyOn(console, "error");
       expect((await send(late.remove, SECRET)).status).toBe(500);
+      expect(String(logged.mock.calls[0]?.[1])).toContain("linearTokenRef");
+      logged.mockClear();
+      await setTokenRef("lin_api_pasted_by_mistake");
+      expect((await send(late.remove, SECRET)).status).toBe(500);
+      expect(String(logged.mock.calls[0]?.[1])).toContain("linearTokenRef");
+      expect(String(logged.mock.calls[0]?.[1])).not.toContain("lin_api");
+      logged.mockRestore();
     } finally {
       await setTokenRef();
       await secretService(db).remove(foreign.id);

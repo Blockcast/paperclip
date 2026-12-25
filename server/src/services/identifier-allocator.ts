@@ -346,7 +346,7 @@ async function getLinearConfigForCompany(
   );
 }
 
-async function readInstanceState(
+export async function readInstanceState(
   db: IdentifierAllocatorDb,
   pluginId: string,
   stateKey: string,
