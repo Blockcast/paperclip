@@ -1061,7 +1061,7 @@ const plugin = definePlugin({
           highestNumber,
           warning:
             !team && configuredTeamId
-              ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID.`
+              ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID. If issue identifiers come from Linear, new issues cannot be created until a team is picked, or the setting is fixed and Linear is reconnected.`
               : undefined,
         };
       } catch (err) {

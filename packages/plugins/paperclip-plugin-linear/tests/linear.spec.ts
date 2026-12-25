@@ -57,6 +57,22 @@ describe("registerWebhook", () => {
     expect(calls[2].variables).toEqual({ id: "plugin-hook" });
   });
 
+  it("does not count an allPublicTeams webhook as covering a private team", async () => {
+    const fetch = mockFetch([
+      { data: {
+        webhooks: { nodes: [{ ...hook("all-public", url, "x"), allPublicTeams: true, team: null }] },
+        team: { private: true },
+      } },
+      { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
+      { data: { webhookDelete: { success: true } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-private" })).resolves.toMatchObject({ id: "new-hook" });
+
+    expect(bodies(fetch)[0].variables).toEqual({ teamId: "team-private" });
+    expect(bodies(fetch)[1].variables.input.teamId).toBe("team-private");
+  });
+
   it("updates a webhook that already covers the team", async () => {
     const fetch = mockFetch([
       { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
