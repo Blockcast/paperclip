@@ -31,7 +31,7 @@ const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 // Per Linear issue: the time of the newest event applied.
 const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
 
-type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret";
+type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret" | "linearTokenRef";
 
 /** A trimmed string from this company's Linear plugin config. Throws on a database error. */
 async function queryLinearPluginSetting(
@@ -190,17 +190,29 @@ async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string,
   return claimed.length > 0;
 }
 
-/** True only when Linear answers that the issue is neither trashed nor archived. Throws if it cannot be asked. */
-async function isLiveInLinear(db: Db, companyId: string, linearIssueId: string) {
+/** This company's Linear token: the plugin's `linearTokenRef`, else the OAuth secret. Null when neither exists. */
+async function linearApiToken(db: Db, companyId: string) {
   const svc = secretService(db);
-  const secret = await svc.getByName(companyId, LINEAR_SECRET_NAME);
-  if (!secret) return false;
+  const ref = await queryLinearPluginSetting(db, companyId, "linearTokenRef");
+  // A disconnect removes the secret but leaves the ref behind.
+  const secret = (ref && (await svc.getById(ref))) || (await svc.getByName(companyId, LINEAR_SECRET_NAME));
+  return secret ? svc.resolveSecretValue(companyId, secret.id, "latest") : null;
+}
+
+/**
+ * True only when Linear itself says the issue is trashed, archived or unknown.
+ * False when there is no token to ask with, so nothing is hidden on a guess.
+ * Throws on any other answer, so Linear retries the delivery.
+ */
+async function isGoneInLinear(token: string | Error | null, linearIssueId: string) {
+  if (token instanceof Error) throw token;
+  if (!token) {
+    logger.warn({ linearIssueId }, "[linear-webhook] no Linear token to check a late removal with; not hiding the issue");
+    return false;
+  }
   const response = await fetch("https://api.linear.app/graphql", {
     method: "POST",
-    headers: {
-      Authorization: await svc.resolveSecretValue(companyId, secret.id, "latest"),
-      "Content-Type": "application/json",
-    },
+    headers: { Authorization: token, "Content-Type": "application/json" },
     body: JSON.stringify({
       query: "query($id: String!) { issue(id: $id) { trashed archivedAt } }",
       variables: { id: linearIssueId },
@@ -208,9 +220,16 @@ async function isLiveInLinear(db: Db, companyId: string, linearIssueId: string) 
     // Linear gives up on a delivery after 5s.
     signal: AbortSignal.timeout(3_000),
   });
-  if (!response.ok) throw new Error(`Linear issue lookup answered ${response.status}`);
-  const { data } = (await response.json()) as { data?: { issue?: { trashed?: boolean; archivedAt?: string } } };
-  return !!data?.issue && !data.issue.trashed && !data.issue.archivedAt;
+  const { data, errors } = (await response.json().catch(() => ({}))) as {
+    data?: { issue?: { trashed?: boolean; archivedAt?: string } };
+    errors?: Array<{ message?: string }>;
+  };
+  // Read before the status: "Entity not found" is an answer whatever status carries it.
+  if (errors?.length && errors.every((e) => /entity not found/i.test(e.message ?? ""))) return true;
+  if (!response.ok || errors?.length || !data?.issue) {
+    throw new Error(`Linear issue lookup answered ${response.status} without an issue`);
+  }
+  return !!(data.issue.trashed || data.issue.archivedAt);
 }
 
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
@@ -1397,22 +1416,30 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Linear's time of the change. A retried delivery can arrive after newer ones.
       const eventAt = Date.parse(String(payload.createdAt));
       let publishActivity: (() => Promise<void>) | undefined;
+      // Resolved here: a second pooled connection taken inside the transaction can exhaust the pool.
+      // A failure is held, so it only fails a removal that turns out to need the lookup.
+      const linearToken = type === "Issue" && action === "remove"
+        ? await linearApiToken(db, companyId).catch((err: unknown) => err as Error)
+        : null;
       await db.transaction(async (transaction) => {
         const tx = transaction as unknown as Db;
         let fresh = true;
         if (!Number.isNaN(eventAt)) {
-          fresh = await claimLinearIssueEvent(tx, plugin.id, linearIssueId, eventAt);
+          // Only what is applied below takes the shared key, or a failed update would be skipped on
+          // retry. Anything else takes the removal key, so a restore still stops an older removal.
+          const applied = type === "Issue" && (action === "update" || action === "remove");
+          fresh = await claimLinearIssueEvent(tx, plugin.id, applied ? linearIssueId : `remove:${linearIssueId}`, eventAt);
           const newerApplied = !fresh;
           // A removal has its own key, so a later update cannot turn its retry into a no-op.
           // It still advances the shared key above, so older updates stay skipped.
-          if (action === "remove") {
+          if (applied && action === "remove") {
             fresh = await claimLinearIssueEvent(tx, plugin.id, `remove:${linearIssueId}`, eventAt);
             // The newer change can be a restore, so ask Linear before hiding the issue.
-            if (fresh && newerApplied && (await isLiveInLinear(db, companyId, linearIssueId))) fresh = false;
+            if (fresh && newerApplied && !(await isGoneInLinear(linearToken, linearIssueId))) fresh = false;
           }
         }
         if (!fresh) {
-          console.log(`[linear-webhook] skipped: ${issueIdentifier} has this change or a newer one, or is live in Linear`);
+          console.log(`[linear-webhook] skipped: ${issueIdentifier} has this change or a newer one, or Linear does not say it is gone`);
           return;
         }
 
