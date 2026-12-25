@@ -13,6 +13,7 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   rmSync,
   fstatSync,
   statSync,
@@ -32,7 +33,7 @@ import {
   hasGitHubCliStdinTextFile,
   scrubGitHubCliInvocation,
 } from "./github-cli-egress-shim.js";
-import { GITHUB_EGRESS_REGION_CLASSES } from "./github-egress-scrub.js";
+import { GITHUB_EGRESS_REGION_CLASSES, scrubGitHubEgressText } from "./github-egress-scrub.js";
 import {
   brokerSocketPath,
   callerGhRepo,
@@ -140,6 +141,75 @@ function createBodyReader(): (filePath: string) => string {
   };
 }
 
+/** UTF-16 text has NULs too. It starts with a BOM, or reads in either byte order with no unpaired
+ *  surrogate and no control character, NUL included bar a terminator; binary headers fail on one of those.
+ *  shortcut: BOM-less UTF-16 with any other NUL or control character in the first 8000 bytes reads as
+ *  binary; allowing them would have binaries read whole, and large uploads would fail. */
+function isUtf16(head: Buffer): boolean {
+  const mark = head.toString("hex", 0, 2);
+  if (mark === "fffe" || mark === "feff") return true;
+  const units = head.subarray(0, head.length - (head.length % 2));
+  return [units, Buffer.from(units).swap16()].some(
+    // The end may be a one or two NUL terminator, or half a pair that the 8000-byte cut split.
+    (bytes) => !/[\0-\x08\x0e-\x1f]|\p{Cs}/u.test(bytes.toString("utf16le").replace(/\0{1,2}$|[\ud800-\udbff]$/, "")),
+  );
+}
+
+/**
+ * The aliases in gh's config.yml. `co: pr checkout` is gh's default and
+ * publishes nothing.
+ * shortcut: reads the block style gh writes; a top-level line or alias entry written any other way is refused.
+ */
+function configuredGhAliases(): string[] {
+  const directory =
+    process.env.GH_CONFIG_DIR ||
+    path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "gh");
+  let config: string;
+  try {
+    config = readFileSync(path.join(directory, "config.yml"), "utf8");
+  } catch {
+    return [];
+  }
+  const unread = () =>
+    new GitHubCliInputRefusal("cannot read the aliases in the gh config.yml; write `aliases:` in block style");
+  const aliases: string[] = [];
+  let key: string | undefined; // the top-level key this line sits under
+  let indent: string | undefined; // the indent of the alias entries
+  let hasValue = false; // the last entry has a value on its own line
+  // gh's parser also breaks lines at U+0085, U+2028 and U+2029, and only space and tab are blank to it.
+  for (const line of config.replace(/^\uFEFF/, "").split(/\r\n?|[\n\u0085\u2028\u2029]/)) {
+    if (/^[ \t]*(#|$)/.test(line)) continue;
+    const top = /^([\w-]+):(?=[ \t]|$)(.*)$/.exec(line);
+    if (top) {
+      key = top[1];
+      indent = undefined;
+      // `{}` is what gh writes for no aliases.
+      if (key === "aliases" && !/^[ \t]*(\{\}[ \t]*)?(#.*)?$/.test(top[2]!)) throw unread();
+      continue;
+    }
+    // A flow map, document marker, quoted or tagged key, or indented document could hide `aliases`.
+    if (!key || !/^[ \t]/.test(line)) throw unread();
+    if (key !== "aliases") continue;
+    indent ??= /^[ \t]*/.exec(line)![0];
+    if (!line.startsWith(indent)) throw unread();
+    const rest = line.slice(indent.length);
+    if (/^[ \t]/.test(rest)) {
+      if (!hasValue) throw unread(); // a value starting on a later line is not checked below
+      continue;
+    }
+    // A name is plain, or quoted with no escapes. `- ` starts a sequence item, not a name.
+    const entry = /^(?:"([^"\\]*)"|'([^']*)'|((?!-[ \t])[^\s#"'!&*?{}[\]|>%@`].*?))[ \t]*:(?:[ \t]+(.*?))?[ \t]*$/.exec(rest);
+    if (!entry) throw unread();
+    const value = entry[4] ?? "";
+    // A quoted or flow value left open would run on into lines read here as top-level keys.
+    const closed = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\{\}|\[\])(?:[ \t]+#.*)?$/;
+    if (/^["'[{&!*]/.test(value) && !closed.test(value)) throw unread();
+    hasValue = value !== "" && !value.startsWith("#");
+    if (value !== "pr checkout") aliases.push((entry[1] ?? entry[2] ?? entry[3])!);
+  }
+  return aliases;
+}
+
 export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOptions): {
   argv: string[];
   temporaryDirectory: string | null;
@@ -170,15 +240,39 @@ export function prepareGitHubCliInvocation(options: GitHubCliEgressRuntimeOption
   }
 
   let temporaryDirectory: string | null = null;
-  const result = scrubGitHubCliInvocation(argv, {
+  // A refusal can throw after a redacted copy is already on disk.
+  const scrub: typeof scrubGitHubCliInvocation = (...args) => {
+    try {
+      return scrubGitHubCliInvocation(...args);
+    } catch (error) {
+      if (temporaryDirectory) rmSync(temporaryDirectory, { recursive: true, force: true });
+      throw error;
+    }
+  };
+  const result = scrub(argv, {
     readText: options.readText ?? createBodyReader(),
     isRegularFile: isReopenableFile,
-    writeTempText: (contents) => {
+    isBinaryFile: (filePath) => {
+      const fd = openSync(filePath, "r");
+      try {
+        const head = Buffer.alloc(8000);
+        const start = head.subarray(0, readSync(fd, head, 0, head.length, 0));
+        return start.includes(0) && !isUtf16(start);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    aliases: configuredGhAliases,
+    writeTempText: (contents, source) => {
       if (!temporaryDirectory) {
         const tempRoot = process.env.TMPDIR || os.tmpdir();
         temporaryDirectory = mkdtempSync(path.join(tempRoot, "paperclip-gh-egress-"));
       }
-      const filePath = path.join(temporaryDirectory, `body-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+      // gh names and types an artifact after its file, so the copy keeps the name.
+      const filePath = path.join(
+        mkdtempSync(path.join(temporaryDirectory, "body-")),
+        source ? path.basename(source) : "body",
+      );
       writeFileSync(filePath, contents, { encoding: "utf8", mode: 0o600 });
       return filePath;
     },
@@ -305,7 +399,8 @@ export const REWRITE_NOTICE_PREFIX = "paperclip-github-egress: REWROTE outbound 
  * neither message can carry the material it removed.
  */
 function describeSpan(span: GitHubCliContentRefusal | GitHubCliRewrite): string {
-  const where = span.path ? ` (${span.path})` : "";
+  // An upload is refused for its contents even when its name also holds the secret.
+  const where = span.path ? ` (${scrubGitHubEgressText(span.path).text})` : "";
   const lines = span.locations
     .map((location) => {
       const key = location.key ? `${location.key}:` : "";
@@ -579,7 +674,8 @@ export async function runGitHubCliEgressRuntime(
     ? null
     : await evaluateReviewSubmission(
         options.argv,
-        options.guardIo ?? createReviewAttestationGuardIo(options.target, readText),
+        // Without the NULs the guard can read a UTF-16 body.
+        options.guardIo ?? createReviewAttestationGuardIo(options.target, (file) => readText(file).replaceAll("\0", "")),
       );
   if (refusal) {
     throw new GitHubCliEgressRuntimeError(`${refusal.message} [${refusal.reason}]`, 65);
@@ -716,7 +812,8 @@ function reportRuntimeError(error: unknown): void {
   const message = error instanceof Error ? error.message : "unexpected preparation failure";
   const exitCode =
     error instanceof GitHubCliEgressRuntimeError ? error.exitCode : error instanceof GitHubCliInputRefusal ? 64 : 1;
-  console.error(`paperclip-github-egress: ${message}`);
+  // Refusals and fs errors quote arguments and paths as typed, which can be secret-shaped.
+  console.error(`paperclip-github-egress: ${scrubGitHubEgressText(message).text}`);
   process.exitCode = exitCode;
 }
 

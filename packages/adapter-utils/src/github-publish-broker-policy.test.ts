@@ -379,6 +379,18 @@ describe("file-argument confinement", () => {
     expect(filePathCandidates(`-${"a".repeat(100_000)}`).length).toBeLessThan(5000);
   });
 
+  it("bounds the candidates of a whole request, not only of one argument", () => {
+    // One prebuilt ENOENT: a new Error per path component timed this out on a loaded runner.
+    const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    const readlink = () => {
+      throw missing;
+    };
+    const hashes = (length: number) => () =>
+      admitCallerFilePaths(Array.from({ length }, () => "#".repeat(4_000)), { ...confinement, readlink });
+    expect(hashes(4)).not.toThrow();
+    expectRefusal(hashes(6), /request with too many possible file paths/);
+  });
+
   it("refuses an absolute path to the credential, which cwd confinement does not reach", () => {
     // The hazard Ally's review named: `cwd` is confined to the workspace, and
     // an absolute path does not care what the working directory is.
@@ -406,6 +418,7 @@ describe("file-argument confinement", () => {
     // /tmp is an allowed root and the agent can write it. Comparing the
     // spelling rather than the target would admit this.
     expectRefusal(admit(["pr", "comment", "--body-file", "/tmp/innocent.md"]), /outside the shared workspace/);
+    expectRefusal(admit(["release", "upload", "v1", "/tmp/innocent.md#a"]), /outside the shared workspace/);
   });
 
   it("admits an absolute argument that names nothing on disk", () => {
@@ -438,6 +451,19 @@ describe("file-argument confinement", () => {
     expect(filePathCandidates("-F/tmp/b.md")).toContain("/tmp/b.md");
     expect(filePathCandidates("-cF/tmp/b.md")).toContain("/tmp/b.md");
     expect(filePathCandidates("-Fsecrets/token")).toContain("secrets/token");
+    // Uploads name a file as `path#label`.
+    expect(filePathCandidates("/tmp/b.md#a#b")).toEqual(expect.arrayContaining(["/tmp/b.md", "/tmp/b.md#a"]));
+    expect(filePathCandidates("/#/settings")).not.toContain("/");
+    // A long spelling can collapse to a short path, so it stays a candidate.
+    const long = `/tmp/${"./".repeat(3_000)}b.md`;
+    expect(filePathCandidates(`${long}#label`)).toContain(long);
+    expect(filePathCandidates(`${long}#a#b`)).toEqual(expect.arrayContaining([long, `${long}#a`]));
+    // Each candidate is a `realpath`, so their number is bounded.
+    expect(filePathCandidates(`/tmp/b.md#${"x".repeat(5000)}`)).toContain("/tmp/b.md");
+    expect(filePathCandidates("#".repeat(1_000))).toHaveLength(1_000);
+    // A long Markdown body after an `@` yields several forms, each with every `#` prefix.
+    expect(() => filePathCandidates(`body=@team ${"#".repeat(8_000)}`)).not.toThrow();
+    expect(() => filePathCandidates(`-${"a".repeat(100)}${"#".repeat(300)}`)).toThrow(/too many/);
   });
 });
 

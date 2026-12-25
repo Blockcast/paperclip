@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
   writeSync,
@@ -950,6 +951,13 @@ describe("PEN-6243: the counted notice reaches the LOG COLLECTOR, not just the c
     );
   });
 
+  it("refuses a key beside file content that only matches with its NULs removed", async () => {
+    const split = `${syntheticCredential.slice(0, 10)}\\u0000${syntheticCredential.slice(10)}`;
+    await expect(runInput(`/* c */{"files":{"${split}":{"content":"aGk="}}}`)).rejects.toThrow(
+      "refusing to rewrite GitHub repository content",
+    );
+  });
+
   const clean = { homepage: "http://localhost:3000", email: "dev@example.com" };
   // Built at runtime so no digest literal sits in the repository.
   const digest = "0123456789abcdef".repeat(4);
@@ -1208,6 +1216,370 @@ describe("gh argv spellings (BLO-64621)", () => {
 
     expect(result.stderr).toMatch(message);
     expect(result.status).toBe(64);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["release upload", (d) => ["release", "upload", "v1", body(d)]],
+    ["release upload, labelled", (d) => ["release", "upload", "v1", `${body(d)}#Notes`]],
+    ["release create, after --target", (d) => ["release", "create", "v1", "--target", "main", body(d)]],
+    ["release new", (d) => ["release", "new", "v1", body(d)]],
+    ["issue artifact create", (d) => ["issue", "artifact", "create", "1", body(d)]],
+    ["issue artifact new, named", (d) => ["issue", "-R", "o/r", "artifact", "new", "1", `${body(d)}#Plan#2`]],
+  ])("refuses a credential in an uploaded file: %s", (_name, args) => {
+    const result = run(args, { file: `text ${syntheticCredential}` });
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["release label", (d) => ["release", "upload", "v1", `${body(d)}#${syntheticCredential}`]],
+    ["artifact name", (d) => ["issue", "artifact", "create", "1", `${body(d)}#${syntheticCredential}`]],
+    ["artifact link", () => ["issue", "artifact", "create", "1", `https://example.com/?t=${syntheticCredential}`]],
+  ])("refuses a credential published from an upload argument: %s", (_name, args) => {
+    const result = run(args, { file: "clean" });
+
+    expect(result.stderr).toContain("refusing to send a GitHub name or URL");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it("scrubs gh issue artifact --name", () => {
+    const result = run((d) => ["issue", "artifact", "create", "1", body(d), "--name", syntheticCredential], {
+      file: "clean",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each<[string, string, (directory: string) => string[]]>([
+    ["release create", "clean", (d) => ["release", "create", "v1", "--target", "main", `${body(d)}#Linux build`]],
+    ["binary release asset", `\0\0${syntheticCredential}`, (d) => ["release", "upload", "v1", body(d), "--clobber"]],
+    ["artifact with --type", "clean", (d) => ["issue", "artifact", "create", "1", body(d), "--type", "plan"]],
+  ])("passes an upload through: %s", (_name, file, args) => {
+    const result = run(args, { file });
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("body.md");
+  });
+
+  const utf16 = (bom: string) => (d: string) => {
+    const file = path.join(d, "u.env");
+    writeFileSync(file, Buffer.from(`${bom}API_TOKEN=${syntheticCredential}\n`, "utf16le"));
+    return ["release", "upload", "v1", file];
+  };
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["UTF-16 release asset with a BOM", utf16("\uFEFF")],
+    ["UTF-16 release asset without one", utf16("")],
+    [
+      "file name",
+      (d) => {
+        const file = path.join(d, `${syntheticCredential}.txt`);
+        writeFileSync(file, "clean");
+        return ["release", "upload", "v1", file];
+      },
+    ],
+    [
+      "file name and contents, without printing the name",
+      (d) => {
+        const file = path.join(d, `${syntheticCredential}.txt`);
+        writeFileSync(file, `text ${syntheticCredential}`);
+        return ["release", "upload", "v1", file];
+      },
+    ],
+  ])("refuses a credential published by %s", (_name, args) => {
+    const result = run(args, { file: `text ${syntheticCredential}` });
+
+    expect(result.stderr).toMatch(/refusing to (send a GitHub name or URL|rewrite GitHub repository content)/);
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  const nulSeparated = (contents: string) => (command: string) => (d: string) => {
+    const file = path.join(d, "n.txt");
+    writeFileSync(file, contents);
+    return command.split(" ").map((arg) => arg.replace("FILE", file));
+  };
+  const joinable = nulSeparated(`x\0${syntheticCredential}`);
+  const nulSeparatedUtf16 = (text: string) => (d: string) => {
+    const file = path.join(d, "u.env");
+    writeFileSync(file, Buffer.from(text, "utf16le"));
+    return ["release", "upload", "v1", file];
+  };
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["an artifact file", joinable("issue artifact create 1 FILE")],
+    ["a content field", joinable("api repos/o/r/contents/a -F content=@FILE")],
+    ["a late-NUL release asset", nulSeparated(`${"a".repeat(8_000)}\nx\0${syntheticCredential}`)("release upload v1 FILE")],
+  ])("refuses a credential a NUL separates from other text in %s", (_name, args) => {
+    const result = run(args);
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each(["issue comment 1 --body-file FILE", "api repos/o/r/issues/1/comments -F body=@FILE"])(
+    "redacts a credential a NUL separates from other text: gh %s",
+    (command) => {
+      const result = run(joinable(command));
+
+      expect(result.stderr).not.toContain(syntheticCredential);
+      expect(result.seen).toContain(redactionMarker("vendor-key"));
+      expect(result.seen).not.toContain(syntheticCredential);
+    },
+  );
+
+  it("redacts both encodings from one file, and names neither in the notice", () => {
+    const result = run((d) => {
+      const file = path.join(d, "m.txt");
+      writeFileSync(
+        file,
+        Buffer.concat([
+          Buffer.from(`x\0${syntheticCredential} `),
+          Buffer.from(`API_TOKEN=${syntheticCredential}`, "utf16le"),
+        ]),
+      );
+      return ["pr", "comment", "1", "--body-file", file];
+    });
+
+    expect(result.stderr).toContain("REWROTE");
+    expect(result.stderr.replaceAll("\0", "")).not.toContain(syntheticCredential);
+    expect(result.seen!.replaceAll("\0", "")).not.toContain(syntheticCredential);
+  });
+
+  it.each<[string, (directory: string) => string[]]>([
+    ["a trailing NUL", nulSeparated(`${JSON.stringify({ tree: [{ content: syntheticCredential }] })}\0`)("api r --input FILE")],
+    ["a NUL in prose", nulSeparated(`{"content":"${syntheticCredential}"}\n\0`)("api r --input=FILE")],
+  ])("refuses rather than rewrites a request body with %s", (_name, args) => {
+    const result = run(args);
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
+  });
+
+  const split = `${syntheticCredential.slice(0, 2)}\0${syntheticCredential.slice(2)}`;
+
+  it("redacts a request-body value that an escaped NUL splits", () => {
+    const result = run(nulSeparated(JSON.stringify({ body: split }))("api r --input FILE"));
+
+    expect(result.stderr).toContain("REWROTE");
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential.slice(2));
+  });
+
+  it("refuses request-body content that an escaped NUL splits", () => {
+    const result = run(nulSeparated(JSON.stringify({ content: split }))("api r --input FILE"));
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([
+    ["a vendor key", `${syntheticCredential.slice(0, 28)}\0${syntheticCredential.slice(28)}`],
+    ["a secret-named value", `API_TOKEN=${syntheticCredential.slice(4, 32)}\0${syntheticCredential.slice(32)}`],
+  ])("redacts the whole of %s that a NUL splits", (_name, contents) => {
+    const result = run(nulSeparated(contents)("pr comment 1 --body-file FILE"));
+
+    expect(result.seen).toContain("redacted:");
+    expect(result.seen).not.toContain(syntheticCredential.slice(32));
+    expect(result.stderr).not.toContain(syntheticCredential.slice(32));
+  });
+
+  it("does not let a marker already in the text hide a split secret after it", () => {
+    const contents = `${redactionMarker("jwt")}\0${syntheticCredential.slice(0, 2)}\0${syntheticCredential.slice(2)}`;
+    const result = run(nulSeparated(contents)("pr comment 1 --body-file FILE"));
+
+    expect(result.stderr).toContain("REWROTE");
+    expect(result.seen).not.toContain(syntheticCredential.slice(2));
+  });
+
+  it("passes a binary asset that holds early UTF-16 strings", () => {
+    const file = `\0\0${Buffer.from("Version 1.0.0", "utf16le").toString()} ${syntheticCredential}`;
+    const result = run((d) => ["release", "upload", "v1", body(d)], { file });
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it("reads a UTF-16 release asset without a BOM that has no ASCII run", () => {
+    const text = `${"中文\n".repeat(2_000)}API_TOKEN=${syntheticCredential}\n`;
+    const result = run(nulSeparatedUtf16(text));
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([
+    ["gist edit --add", ["gist", "edit", "abc", "--add", `${syntheticCredential}.txt`, "FILE"]],
+    ["gist rename", ["gist", "rename", "abc", "old.txt", `${syntheticCredential}.txt`]],
+  ])("refuses a credential in the name given to %s", (_name, args) => {
+    const result = run((d) => args.map((arg) => (arg === "FILE" ? body(d) : arg)), { file: "clean" });
+
+    expect(result.stderr).toContain("refusing to send a GitHub name or URL");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it("reads BOM-less UTF-16 piped as a body", () => {
+    const result = run(() => ["pr", "comment", "1", "--body-file", "/dev/stdin"], {
+      // NULs cannot travel in argv, so `printf` writes them.
+      piped: [...`API_TOKEN=${syntheticCredential}`].map((c) => `${c}\\000`).join(""),
+    });
+
+    expect(result.stderr).toContain("REWROTE");
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each([
+    ["with a zero in both byte positions", `\u2500\u3000\nAPI_TOKEN=${syntheticCredential}\n`],
+    ["mostly non-Latin", `${"\u4e2d".repeat(500)}\nAPI_TOKEN=${syntheticCredential}\n`],
+    ["NUL-terminated", `API_TOKEN=${syntheticCredential}\n\0`],
+  ])("reads a UTF-16 release asset without a BOM, %s", (_name, text) => {
+    const result = run((d) => {
+      const file = path.join(d, "u.env");
+      writeFileSync(file, Buffer.from(text, "utf16le"));
+      return ["release", "upload", "v1", file];
+    });
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([
+    ["gist", "create"],
+    ["gist", "edit", "abc"],
+  ])("refuses a credential in a %s %s file name", (...command) => {
+    const result = run((d) => {
+      const file = path.join(d, `${syntheticCredential}.txt`);
+      writeFileSync(file, "clean");
+      return [...command, file];
+    });
+
+    expect(result.stderr).toContain("refusing to send a GitHub name or URL");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it.each([["positional"], ["-F"]])("checks an artifact's file name as gh publishes it: %s", (form) => {
+    const result = run((d) => {
+      // `gh` drops the parentheses, which would publish the credential whole.
+      const file = path.join(d, `${syntheticCredential.slice(0, 8)}()${syntheticCredential.slice(8)}`);
+      writeFileSync(file, "clean");
+      return ["issue", "artifact", "create", "1", ...(form === "-F" ? [form] : []), file];
+    });
+
+    expect(result.stderr).toContain("refusing to send a GitHub name or URL");
+    expect(result.seen).toBeNull();
+  });
+
+  it("keeps the file name on a rewritten artifact body", () => {
+    const result = run((d) => ["issue", "artifact", "create", "1", "-F", body(d)], {
+      file: `text ${syntheticCredential}`,
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).toMatch(/paperclip-gh-egress-.*\/body\.md/);
+  });
+
+  it("does not print a secret-shaped path it refuses", () => {
+    const { stderr, status } = run(() => ["release", "upload", "v1", `${syntheticCredential}*`]);
+    expect(status).toBe(64);
+    expect(stderr).toContain("release asset patterns cannot be checked");
+    expect(stderr).not.toContain(syntheticCredential);
+  });
+
+  it("removes the redacted copy when a later argument is refused", () => {
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "gh-tmp-"));
+    temporaryDirectories.push(scratch);
+    vi.stubEnv("TMPDIR", scratch);
+
+    const result = run((d) => ["release", "create", "v1", "--notes-file", path.join(d, "body.md"), "dist/*"], {
+      file: `text ${syntheticCredential}`,
+    });
+    vi.unstubAllEnvs();
+
+    expect(result.stderr).toContain("release asset patterns cannot be checked");
+    expect(readdirSync(scratch).filter((name) => name.startsWith("paperclip-gh-egress-"))).toEqual([]);
+  });
+
+  it.each(["aliases:", "aliases: # mine"])("refuses an alias under %s, but not the default co", (header) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "gh-config-"));
+    writeFileSync(
+      path.join(directory, "config.yml"),
+      `version: 1\n${header}\n    co: pr checkout\n    'pr up': release upload\n    issue artifact up: issue artifact create\n    run new: api\n    codespace zz: api\n    rs yy: api\n    q: 'pr comment' # mine\n    note: |-\n        pr comment\n# end\neditor:\n`,
+    );
+    vi.stubEnv("GH_CONFIG_DIR", directory);
+
+    for (const command of ["pr up v1 a", "note 1", "q 1", "-R o/r note 1", "issue artifact up 1 a", "issue -R o/r artifact up", "issue artifact EMPTY up 1 a", "run new x", "cs zz", "ruleset yy"]) {
+      expect(run(() => command.split(" ").map((word) => (word === "EMPTY" ? "" : word))).stderr).toMatch(/aliases are disabled/);
+    }
+    expect(run(() => ["co", "1"]).status).toBe(0);
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it.each(["aliases : # mine", '"aliases":', "aliases: &a", "aliases: !!map", "!!str aliases:", "aliases: {up: release upload}", "aliases:\n    {up: release upload}", "aliases: # mine\n  # more\n{up: release upload}", "aliases:\r\n  !!map", "{aliases: {up: release upload}}", "aliases: {}\r", "# no aliases here"])(
+    "refuses a config whose aliases it cannot read: %j",
+    (header) => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "gh-config-"));
+      temporaryDirectories.push(directory);
+      writeFileSync(path.join(directory, "config.yml"), `version: 1\n${header}\n    up: release upload\n`);
+      vi.stubEnv("GH_CONFIG_DIR", directory);
+      const result = run(() => ["pr", "view", "1"]);
+      vi.unstubAllEnvs();
+
+      // `{}` with a CRLF ending is gh's own empty map, so that one must still run.
+      if (header.startsWith("aliases: {}") || header.startsWith("#")) expect(result.status).toBe(0);
+      else expect(result.stderr).toMatch(/cannot read the aliases/);
+    },
+  );
+
+  it.each([
+    ["  version: 1\n  aliases:\n    up: release upload\n", /cannot read the aliases/],
+    ['{"al\\x69ases": {up: release upload}}\n', /cannot read the aliases/],
+    ["{aliases: {up: release upload}}\n---\naliases: {}\n", /cannot read the aliases/],
+    ["aliases:\n    !!str up: release upload\n", /cannot read the aliases/],
+    ["aliases:\n    &a up: release upload\n", /cannot read the aliases/],
+    ["aliases:\n    up : release upload\n", /aliases are disabled/],
+    ['aliases:\n    "up" : release upload\n', /aliases are disabled/],
+    ["# mine\u0085aliases: {up: release upload}\n", /cannot read the aliases/],
+    ["# mine\u2028aliases: {up: release upload}\n", /cannot read the aliases/],
+    ["# mine\u2029aliases: {up: release upload}\n", /cannot read the aliases/],
+    ["version: 1\u0085aliases:\u0085    up: release upload\n", /aliases are disabled/],
+    ["editor: vim\n\uFEFFaliases: {up: release upload}\n", /cannot read the aliases/],
+    ['aliases:\n    co: "pr\neditor: x"\n    up: release upload\n', /cannot read the aliases/],
+    ['aliases:\n    co:\n        "pr\neditor: x"\n    up: release upload\n', /cannot read the aliases/],
+    ['aliases:\n    co:\n    - "a: b\neditor: x"\n    up: release upload\n', /cannot read the aliases/],
+    ['aliases:\n    co:\n    - a: b\n      c: "x\neditor: y"\n    up: release upload\n', /cannot read the aliases/],
+  ])("does not miss a hand-written alias: %j", (config, message) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "gh-config-"));
+    temporaryDirectories.push(directory);
+    writeFileSync(path.join(directory, "config.yml"), config);
+    vi.stubEnv("GH_CONFIG_DIR", directory);
+    const result = run(() => ["up", "v1", "a"]);
+    vi.unstubAllEnvs();
+
+    expect(result.stderr).toMatch(message);
+  });
+
+  it.each([
+    ["release upload v1 dist/*.tgz", /patterns cannot be checked/],
+    ["release upload v1 /dev/stdin", /regular files/],
+    ["alias set x pr-comment", /alias set and import are disabled/],
+    ["alias import aliases.yml", /alias set and import are disabled/],
+  ])("refuses what it cannot check: gh %s", (command, message) => {
+    const result = run(() => command.split(" "), { piped: "clean" });
+
+    expect(result.stderr).toMatch(message);
+    expect(result.status).not.toBe(0);
     expect(result.seen).toBeNull();
   });
 

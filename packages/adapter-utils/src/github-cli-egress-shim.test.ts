@@ -80,6 +80,11 @@ describe("scrubGitHubCliInvocation", () => {
     expect(parseGitHubCliArgv(argv).flags.map((flag) => [flag.name, flag.value])).toEqual([["--body", argv.at(-1)]]);
   });
 
+  it("reads a file name starting with - after `release upload --clobber --`", () => {
+    const { positionals } = parseGitHubCliArgv(["release", "upload", "v1", "--clobber", "--", "-prod.env"]);
+    expect(positionals).toEqual(["v1", "-prod.env"]);
+  });
+
   it.each([
     ["rest", "repos/o/r/issues", "-f", `body=${redactable}`],
     ["rest", "repos/o/r/issues", `-fbody=${redactable}`],
@@ -555,6 +560,120 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.refusals).toEqual([]);
     });
 
+    it("scrubs object keys when a NUL sends a --input body down the per-value path", () => {
+      const other = `${VENDOR_TOKEN}x`;
+      // Read as one document, `link` through `user` looks like a credentialed URI.
+      const clean = { link: "http://example.test:8080", user: "someone@me" };
+      const body = JSON.stringify({
+        body: `a\0 ${SYNTHETIC_PEM}`,
+        ...clean,
+        meta: { [VENDOR_TOKEN]: VENDOR_TOKEN, [other]: 1 },
+      });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(io.written).toHaveLength(1);
+      const sent = JSON.parse(io.written[0] as string);
+      expect(sent).toMatchObject(clean);
+      expect(Object.values(sent.meta)).toEqual([redactionMarker("vendor-key"), 1]);
+      expect(JSON.stringify([io.written, result])).not.toContain(VENDOR_TOKEN);
+      expect(result.classes).toEqual(["private-key-block", "vendor-key"]);
+    });
+
+    it("refuses a NUL-bearing --input body with a private key split across strings", () => {
+      const body = JSON.stringify({ a: "x\0", lines: SYNTHETIC_PEM.split("\n") });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toHaveLength(0);
+    });
+
+    it("refuses, not renames, a secret-shaped key beside file bytes in a --input body", () => {
+      const body = JSON.stringify({ files: { [VENDOR_TOKEN]: { content: "clean" } } });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(["api", "gists/abc", "-X", "PATCH", "--input", "/tmp/c.json"], io);
+
+      expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
+      expect(io.written).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(VENDOR_TOKEN);
+    });
+
+    it("refuses a split private key whose header a NUL breaks", () => {
+      const [header, ...lines] = SYNTHETIC_PEM.split("\n");
+      const body = JSON.stringify({ a: `${header!.slice(0, 7)}\0${header!.slice(7)}`, lines });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toEqual([]);
+    });
+
+    it("does not let a certificate END line close a split private key", () => {
+      const [header, ...rest] = SYNTHETIC_PEM.split("\n");
+      const body = JSON.stringify({ a: `x\0\n${header}\n-----END CERTIFICATE-----`, lines: rest });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toEqual([]);
+    });
+
+    // Built from the fixture: each pair shares five dashes.
+    const [pemHeader, ...pemRest] = SYNTHETIC_PEM.split("\n");
+    const pemFooter = pemRest.at(-1)!;
+
+    it.each([
+      ["an END line's dashes open the next header", pemFooter + pemHeader!.slice(5)],
+      ["a header's dashes open the END line", pemHeader + pemFooter.slice(5)],
+    ])("refuses a split key when %s", (_name, markers) => {
+      const body = JSON.stringify({ a: `x\0\n${markers}`, lines: pemRest });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([expect.objectContaining({ splitKey: true })]);
+      expect(io.written).toEqual([]);
+    });
+
+    it("drops the value when a redacted token takes part of a NUL-broken key header", () => {
+      const [header, ...rest] = SYNTHETIC_PEM.split("\n");
+      const broken = `${header!.slice(0, 7)}\0${header!.slice(7)}`;
+      const result = scrubGitHubCliInvocation(
+        ["pr", "comment", "1", "--body-file", "/tmp/b.md"],
+        makeIo({ "/tmp/b.md": `${VENDOR_TOKEN}${[broken, ...rest].join("\n")}` }),
+      );
+
+      expect(result.classes).toContain("private-key-block");
+      expect(result.classes).toContain("vendor-key");
+    });
+
+    it("rewrites a whole private key that NULs interleave, not refusing it as split", () => {
+      const body = JSON.stringify({ body: [...SYNTHETIC_PEM].join("\0") });
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals).toEqual([]);
+      expect(JSON.parse(io.written[0] as string).body).toBe(redactionMarker("private-key-block"));
+    });
+
     it("does not refuse prose that merely mentions a content key", () => {
       // Name-shaped text inside a PROSE value must not trip the content rule —
       // this is why the --input predicate parses JSON instead of grepping.
@@ -820,7 +939,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["a --match-head-commit value", ["pr", "merge", "--match-head-commit", token, "5"]],
       ["a --match-head-commit= value", ["pr", "merge", "5", `--match-head-commit=${token}`]],
     ])("refuses %s carrying a token, without echoing it (BLO-65644)", (_label, argv) => {
-      const result = scrubGitHubCliInvocation(argv, makeIo());
+      // Asset contents are read too, so the fake needs the files.
+      const result = scrubGitHubCliInvocation(argv, makeIo({ [`dist/build_${token}.zip`]: "hi", "a.zip": "hi" }));
 
       expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
       expect(JSON.stringify(result.refusals)).not.toContain(token);
@@ -842,7 +962,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["release", "download", "--dir", token],
       ["label", "edit", token, "--name", "new"],
     ])("allows %s %s %s", (...argv) => {
-      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+      expect(scrubGitHubCliInvocation(argv, makeIo({ [`${token}/build.zip`]: "hi" })).refusals).toEqual([]);
     });
 
     it("does not rewrite a field value made of words that start like a key (BLO-65644)", () => {
