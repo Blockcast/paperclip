@@ -137,6 +137,7 @@ function tokenHashesMatch(left: string, right: string) {
   );
 }
 
+// Forwarded headers from any peer on purpose: the URLs go only to the sender, and Host-rewriting proxies without TRUST_PROXY need them.
 function requestBaseUrl(req: Request) {
   const forwardedProto = req.header("x-forwarded-proto");
   const proto = forwardedProto?.split(",")[0]?.trim() || req.protocol || "http";
@@ -3755,6 +3756,8 @@ export function accessRoutes(
 
     const companyBranding = await getInviteCompanyBranding(invite.companyId);
     res
+      // The body echoes the forwarded host, and CDNs cache .txt by default.
+      .set("Cache-Control", "no-store")
       .type("text/plain; charset=utf-8")
       .send(
         buildInviteOnboardingTextDocument(req, token, invite, {

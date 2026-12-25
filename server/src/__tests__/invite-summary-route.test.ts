@@ -285,3 +285,32 @@ describe("GET /invites/:token", () => {
     expect(res.body.joinRequestType).toBe("human");
   });
 });
+
+describe("GET /invites/:token/onboarding.txt", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    registerModuleMocks();
+  });
+
+  it("forbids caching the document that echoes the forwarded host", async () => {
+    const invite = {
+      id: "invite-1",
+      companyId: "company-1",
+      inviteType: "company_join",
+      allowedJoinTypes: "agent",
+      tokenHash: "hash",
+      defaultsPayload: null,
+      expiresAt: ACTIVE_INVITE_EXPIRES_AT,
+      revokedAt: null,
+    };
+    const app = await createApp(createDbStub([invite], []));
+
+    const res = await request(app)
+      .get("/api/invites/pcp_invite_test/onboarding.txt")
+      .set("X-Forwarded-Host", "paperclip.example.test");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("http://paperclip.example.test/api/invites/pcp_invite_test/accept");
+    expect(res.headers["cache-control"]).toBe("no-store");
+  });
+});
