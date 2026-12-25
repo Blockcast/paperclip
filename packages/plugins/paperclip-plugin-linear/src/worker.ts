@@ -937,6 +937,8 @@ async function createPluginLinkForExistingPaperclipIssue(
   });
   // A relink can leave the issue's origin unchanged, so backfill-backlinks would never see it.
   try {
+    // Re-read: the caller may have renamed the issue from Linear after fetching it.
+    const current = await ctx.issues.get(issue.id, companyId);
     await writePaperclipBackLink(
       ctx,
       await resolveToken(ctx),
@@ -944,7 +946,7 @@ async function createPluginLinkForExistingPaperclipIssue(
       linearIssue.identifier,
       issue.identifier ?? null,
       issue.id,
-      issue.title,
+      current?.title ?? issue.title,
       companyId,
     );
   } catch (err) {
@@ -4415,7 +4417,13 @@ async function runImport(ctx: PluginContext): Promise<{
 
   for (const lp of linearProjects) {
     // A re-run must not duplicate a linked project (names can diverge) or the goal mirrors.
-    if (lp.name === GOALS_LINEAR_PROJECT_NAME || await sync.getProjectLinkByLinear(ctx, lp.id)) continue;
+    if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
+    const linked = await sync.getProjectLinkByLinear(ctx, lp.id);
+    if (linked) {
+      // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
+      if (await ctx.projects.get(linked.paperclipProjectId, linked.paperclipCompanyId)) continue;
+      await sync.removeProjectLink(ctx, linked.paperclipProjectId);
+    }
 
     if (fromLinear && !projectMap.has(lp.name)) {
       try {
