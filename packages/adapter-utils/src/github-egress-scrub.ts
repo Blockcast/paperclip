@@ -141,8 +141,8 @@ export function hasSplitPrivateKey(text: string): boolean {
 const CREDENTIALED_URI_RE =
   /\b[a-z][a-z0-9+.\-]*:\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
 
-// Three base64url segments. Candidate only — confirmed by decoding the header.
-const JWT_CANDIDATE_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+// A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2398,11 +2398,10 @@ function decodeBase64Url(segment: string): string | null {
   }
 }
 
-/** True when the first segment decodes to a JSON object carrying `alg`. This
- *  is what separates a JWT from a dotted version string or a filename. */
-function isJwt(candidate: string): boolean {
-  const header = candidate.split(".")[0];
-  const decoded = decodeBase64Url(header);
+/** True when the segment decodes to a JSON object carrying `alg`. This is
+ *  what separates a JWT from a dotted version string or a filename. */
+function isJwtHeader(segment: string): boolean {
+  const decoded = decodeBase64Url(segment);
   if (!decoded) return false;
   try {
     const parsed = JSON.parse(decoded) as unknown;
@@ -2410,6 +2409,39 @@ function isJwt(candidate: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Where in `segment` a JWT header starts, or -1. Text joined on by `_` or `-`
+ *  lands in the same segment, so the header need not start it. */
+function jwtHeaderStart(segment: string): number {
+  if (segment.length < 8) return -1;
+  if (isJwtHeader(segment)) return 0;
+  // `{` plus a quote or JSON whitespace always encodes as `ey` or `ew`.
+  // shortcut: a joined-on header over 8192 characters passes; the bound keeps a run of `ey` from stalling the check.
+  for (let at = Math.max(1, segment.length - 8192); at <= segment.length - 8; at++) {
+    if (segment[at] !== "e" || (segment[at + 1] !== "y" && segment[at + 1] !== "w")) continue;
+    if (isJwtHeader(segment.slice(at))) return at;
+  }
+  return -1;
+}
+
+/** Replaces each JWT in a dotted run, keeping what is around it. */
+function redactJwtRun(run: string): string {
+  const parts = run.split(".");
+  let out = "";
+  let done = 0; // characters of `run` already copied or redacted
+  let offset = 0; // where parts[i] starts
+  for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
+    const [header, payload, signature] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
+    if (payload.length < 8 || signature.length < 8) continue;
+    const headerStart = jwtHeaderStart(header);
+    if (headerStart < 0) continue;
+    const start = offset + headerStart;
+    // A token starting inside the previous one's signature shares its marker.
+    if (start >= done) out += run.slice(done, start) + redactionMarker("jwt");
+    done = offset + header.length + payload.length + signature.length + 2;
+  }
+  return out + run.slice(done);
 }
 
 /**
@@ -2460,9 +2492,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
 
   apply(CREDENTIALED_URI_RE, "credentialed-uri");
 
-  apply(JWT_CANDIDATE_RE, "jwt", (match) =>
-    isJwt(match) ? redactionMarker("jwt") : match,
-  );
+  apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 
   apply(VENDOR_KEY_RE, "vendor-key");
 

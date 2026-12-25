@@ -165,6 +165,28 @@ describe("scrubGitHubEgressText", () => {
       expect(result.text).not.toContain(SYNTHETIC_JWT);
     });
 
+    it("redacts a token joined to other text, keeping that text", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const jwt = [
+        encode(JSON.stringify({ alg: "HS256", typ: "JWT" })),
+        encode("synthetic-payload-not-real"),
+        encode("synthetic-signature"),
+      ].join(".");
+      const marker = redactionMarker("jwt");
+
+      for (const [text, expected] of [
+        [`dump_${jwt}.txt`, `dump_${marker}.txt`],
+        [`dump-${jwt}.txt`, `dump-${marker}.txt`],
+        [`filename.${jwt}`, `filename.${marker}`],
+        [`dump_${jwt}_${jwt}.txt`, `dump_${marker}.txt`],
+        [`${jwt}.${jwt}`, `${marker}.${marker}`],
+      ]) {
+        const result = scrubGitHubEgressText(text!);
+        expect(result.classes).toEqual(["jwt"]);
+        expect(result.text).toBe(expected);
+      }
+    });
+
     it("leaves a dotted identifier that is not a JWT alone", () => {
       // Matches the three-segment shape but the header does not decode to JSON.
       const text = "See mymodule.submodule.functions for the helper.";
