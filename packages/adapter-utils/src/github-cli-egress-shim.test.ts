@@ -679,6 +679,13 @@ describe("scrubGitHubCliInvocation", () => {
       expect(prose.refusals).toEqual([]);
     });
 
+    it("refuses when the plain match runs past an escape", () => {
+      const url = ["https://admin", "synthetic-pass@example.com/"].join(":");
+      const result = scrubGitHubCliInvocation([...api, "-f", `query={ x(a: "${url}\\nnext") }`], makeIo());
+
+      expect(result.refusals).toHaveLength(1);
+    });
+
     it("leaves escapes in a variable named query as written", () => {
       const query = [1, 2, 3, 4, 5].map((n) => `VAR_${n}=${n}`).join("\\n");
       const result = scrubGitHubCliInvocation(input, body({ query: "q", variables: { query } }));

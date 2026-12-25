@@ -404,7 +404,8 @@ const FILE_NAME_KEYS = new Set(["path", "filename"]);
  *  or a string literal inside `query`. */
 function scanEncoded(key: string | null, value: string, isQuery = false) {
   // GraphQL string literals take escapes, so a query is also read as GitHub reads it. What the plain
-  // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses.
+  // scan redacts is dropped first, so that stays a rewrite and only what it missed refuses. A plain
+  // match that runs past an escape refuses too, since the decoded scan then redacts less.
   const read = isQuery && value.includes("\\") ? unescapeLiterals(scrubGitHubEgressText(value).text) : null;
   let found = scanBase64(key, value) ?? (read === null ? null : scanContent(key, read));
   if (read !== null) {
