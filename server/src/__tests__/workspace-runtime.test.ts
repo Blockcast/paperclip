@@ -57,6 +57,7 @@ import {
   setSubmoduleInspectSettingsForTests,
   resolveServerGitInvocation,
   setSubmoduleRepairTimeoutForTests,
+  setWorktreeInitWaitForTests,
   startRuntimeServicesForWorkspaceControl,
   stopRuntimeServicesForExecutionWorkspace,
   type RealizedExecutionWorkspace,
@@ -765,6 +766,7 @@ afterEach(async () => {
   // cases. Clearing unconditionally is idempotent.
   setSubmoduleInspectSettingsForTests(null);
   setSubmoduleRepairTimeoutForTests(null);
+  setWorktreeInitWaitForTests(null);
   setProcessGroupLivenessProbeForTests(null);
   setLockHolderScanForTests(null);
   // Same backstop, for the `git` shim tests. They prepend a temp dir to PATH and
@@ -2170,6 +2172,85 @@ describe("realizeExecutionWorkspace", () => {
       reused: true,
       worktreePath: expectedWorktreePath,
     });
+  });
+
+  // A `git` shim that adds the other run's worktree just before our `worktree add -b`,
+  // so the branch is taken after the worktree list and before the attach.
+  async function realizeAfterLosingBranch(afterOtherAdd = "") {
+    const repoRoot = await createTempRepo();
+    const branchName = "PAP-1356-lost-branch";
+    const otherWorktree = path.join(repoRoot, ".paperclip", "other-run", branchName);
+    const shimDir = await makeTempDir("paperclip-git-shim-");
+    const shimPath = path.join(shimDir, "git");
+    const realGit = JSON.stringify(resolveServerGitInvocation([]).command);
+    await fs.writeFile(
+      shimPath,
+      [
+        "#!/bin/sh",
+        `GIT=${realGit} OTHER=${JSON.stringify(otherWorktree)}`,
+        `if [ "$1 $2 $3" = "worktree add -b" ]; then`,
+        `  "$GIT" worktree add -b "$4" "$OTHER" "$6" >/dev/null 2>&1 || exit 99`,
+        `  ${afterOtherAdd}`,
+        "fi",
+        `exec "$GIT" "$@"`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await fs.chmod(shimPath, 0o755);
+    process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+    const realized = realizeExecutionWorkspace({
+      base: {
+        baseCwd: repoRoot,
+        source: "project_primary",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "HEAD",
+      },
+      config: {
+        workspaceStrategy: { type: "git_worktree", branchTemplate: branchName },
+      },
+      issue: { id: "issue-1", identifier: "PAP-1356", title: "lost branch" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+    return { realized, otherWorktree };
+  }
+
+  it("reuses the other worktree when the branch is taken between the list and the add", async () => {
+    const { realized, otherWorktree } = await realizeAfterLosingBranch();
+
+    const result = await realized;
+    expect(result.created).toBe(false);
+    await expect(fs.realpath(result.cwd)).resolves.toBe(await fs.realpath(otherWorktree));
+  });
+
+  it("waits for the other worktree to finish checking out before reusing it", async () => {
+    // The lock git holds during `worktree add`, released once a stand-in checkout finishes.
+    const { realized } = await realizeAfterLosingBranch(
+      `"$GIT" worktree lock --reason initializing "$OTHER"
+       (sleep 3; touch "$OTHER/checked-out"; "$GIT" worktree unlock "$OTHER") >/dev/null 2>&1 &`,
+    );
+
+    const result = await realized;
+    await expect(fs.stat(path.join(result.cwd, "checked-out"))).resolves.toBeDefined();
+  });
+
+  it.each([
+    // Registered for our branch, but the directory now holds a repository on another one.
+    [
+      "was replaced",
+      `rm "$OTHER/.git" && "$GIT" init -q -b someone-else "$OTHER"`,
+      /expected branch "PAP-1356-lost-branch" but found "someone-else"/,
+    ],
+    ["was deleted", `rm -rf "$OTHER"`, /already (checked out|used by worktree)/],
+    ["never finishes checking out", `"$GIT" worktree lock --reason initializing "$OTHER"`, /already (checked out|used by worktree)/],
+  ])("refuses the other worktree after losing the branch when it %s", async (_case, afterOtherAdd, error) => {
+    setWorktreeInitWaitForTests(0);
+    const { realized } = await realizeAfterLosingBranch(afterOtherAdd);
+
+    await expect(realized).rejects.toThrow(error);
   });
 
   it("slugifies unsafe issue titles for branch names and worktree folders", async () => {
