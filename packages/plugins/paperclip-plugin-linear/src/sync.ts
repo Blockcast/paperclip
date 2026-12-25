@@ -568,6 +568,12 @@ export async function syncToLinear(
     return;
   }
 
+  // Workflow states and labels belong to a team; the other fields go without one.
+  if (!teamId && (changes.status || changes.labelIds !== undefined)) {
+    ctx.logger.warn(`Not syncing status or labels to Linear for ${link.linearIdentifier}: no team is bound`);
+    changes = { ...changes, status: undefined, labelIds: undefined };
+  }
+
   const linearUpdate: Record<string, unknown> = {};
   const synced: string[] = [];
 
