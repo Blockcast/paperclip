@@ -286,13 +286,13 @@ describe("GET /invites/:token", () => {
   });
 });
 
-describe("GET /invites/:token/onboarding.txt", () => {
+describe("GET /invites/:token responses that echo the forwarded host", () => {
   beforeEach(() => {
     vi.resetModules();
     registerModuleMocks();
   });
 
-  it("forbids caching the document that echoes the forwarded host", async () => {
+  it.each(["", "/onboarding", "/onboarding.txt"])("forbids caching /invites/:token%s", async (suffix) => {
     const invite = {
       id: "invite-1",
       companyId: "company-1",
@@ -306,11 +306,11 @@ describe("GET /invites/:token/onboarding.txt", () => {
     const app = await createApp(createDbStub([invite], []));
 
     const res = await request(app)
-      .get("/api/invites/pcp_invite_test/onboarding.txt")
+      .get(`/api/invites/pcp_invite_test${suffix}`)
       .set("X-Forwarded-Host", "paperclip.example.test");
 
     expect(res.status).toBe(200);
-    expect(res.text).toContain("http://paperclip.example.test/api/invites/pcp_invite_test/accept");
+    if (suffix) expect(res.text).toContain("http://paperclip.example.test/api/invites/pcp_invite_test/accept");
     expect(res.headers["cache-control"]).toBe("no-store");
   });
 });

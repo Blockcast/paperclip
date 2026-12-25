@@ -2739,6 +2739,8 @@ export function accessRoutes(
   // operator explicitly trusts a proxy — an unforgeable key either way.
   const inviteRateLimiter = opts.inviteRateLimiter ?? createInviteRateLimiter();
   router.use("/invites/:token", (req, res, next) => {
+    // Bodies echo the forwarded host, so no cache may hand one caller's to another.
+    res.setHeader("Cache-Control", "no-store");
     const result = inviteRateLimiter.consume(
       req.ip || req.socket?.remoteAddress || "unknown",
     );
@@ -3756,8 +3758,6 @@ export function accessRoutes(
 
     const companyBranding = await getInviteCompanyBranding(invite.companyId);
     res
-      // The body echoes the forwarded host, and CDNs cache .txt by default.
-      .set("Cache-Control", "no-store")
       .type("text/plain; charset=utf-8")
       .send(
         buildInviteOnboardingTextDocument(req, token, invite, {
