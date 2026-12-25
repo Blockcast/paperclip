@@ -2,8 +2,8 @@ import { createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DrizzleQueryError, eq } from "drizzle-orm";
-import { companies, createDb, issueComments, issues, labels, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
+import { DrizzleQueryError, eq, sql } from "drizzle-orm";
+import { activityLog, companies, createDb, issueComments, issues, labels, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
 import { logger } from "../middleware/logger.js";
@@ -127,6 +127,67 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await db.select().from(issueComments)).toEqual([]);
     expect(await db.select().from(projects)).toEqual([]);
     expect(await db.select().from(labels)).toEqual([]);
+  });
+
+  const update = (linearId: string, createdAt: string, title: string) =>
+    ({ type: "Issue", action: "update", createdAt, data: { id: linearId, title } });
+
+  const issueRow = async (id: string) => (await db.select().from(issues).where(eq(issues.id, id)))[0]!;
+
+  const activityCount = async (id: string) =>
+    (await db.select().from(activityLog).where(eq(activityLog.entityId, id))).length;
+
+  it("answers 500 when processing fails and applies the retried delivery once", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const event = update(issue.linearId, "2026-01-01T00:00:00.000Z", "from Linear");
+    const sentAt = Date.now();
+    // Fails after the issue row is written, so the whole change has to roll back.
+    await db.execute(sql.raw(`
+      create function fail_activity() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
+      create trigger fail_activity before insert on activity_log for each row execute function fail_activity();
+    `));
+    try {
+      expect((await send(event, SECRET, sentAt)).status).toBe(500);
+      expect((await issueRow(issue.id)).title).toBe("linked");
+    } finally {
+      await db.execute(sql.raw("drop function fail_activity cascade"));
+    }
+
+    expect((await send(event, SECRET, sentAt)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("from Linear");
+    // A retry re-stamped by Linear has a new body, so only the event time identifies it.
+    expect((await send(event, SECRET, sentAt + 1)).status).toBe(200);
+    expect(await activityCount(issue.id)).toBe(1);
+  });
+
+  it("does not apply an update older than one already applied", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+    expect((await send(update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("newer");
+    expect(await activityCount(issue.id)).toBe(1);
+    expect((await send(update(issue.linearId, "2026-01-03T00:00:00.000Z", "newest"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("newest");
+  });
+
+  it("does not reopen a removed issue with an older update", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-02T00:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(remove, SECRET)).status).toBe(200);
+    const late = {
+      ...update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"),
+      data: { id: issue.linearId, state: { type: "started" } },
+    };
+    expect((await send(late, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("cancelled");
+  });
+
+  it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const before = (await db.select().from(issues)).length;
+    const data = { id: issue.linearId, identifier: "LIN-999", number: 999, title: "from Linear" };
+    expect((await send({ type: "Issue", action: "create", data }, SECRET)).status).toBe(200);
+    expect((await db.select().from(issues)).length).toBe(before);
   });
 
   it("fails tunnel selection on a database error instead of reading it as unset", async () => {
