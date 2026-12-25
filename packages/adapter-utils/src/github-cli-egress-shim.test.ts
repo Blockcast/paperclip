@@ -768,6 +768,47 @@ describe("scrubGitHubCliInvocation", () => {
     });
   });
 
+  // BLO-66529: label names also travel in `labels` lists and GraphQL label mutations.
+  describe("label names in lists and GraphQL", () => {
+    const issue = ["api", "repos/o/r/issues/1"];
+    const input = [...issue, "--input", "/tmp/b.json"];
+    const graphql = ["api", "graphql"];
+    const body = (value: unknown) => makeIo({ "/tmp/b.json": JSON.stringify(value) });
+    const create = "mutation($n:String!){createLabel(input:{repositoryId:1,name:$n}){label{id}}}";
+    const update = `mutation { updateLabel(input: { id: 1, name: "${redactable}" }) { label { id } } }`;
+
+    it.each([
+      ["a labels[] field", [...issue, "-f", `labels[]=${redactable}`], makeIo()],
+      ["a labels[] field file", [...issue, "-F", "labels[]=@/tmp/n"], makeIo({ "/tmp/n": redactable })],
+      ["a labels[][name] field", [...issue, "-f", `labels[][name]=${redactable}`], makeIo()],
+      ["a request body list", input, body({ labels: ["bug", redactable] })],
+      ["a request body list of objects", input, body({ labels: [{ name: redactable }] })],
+      ["a bare list on a label endpoint", ["api", "repos/o/r/issues/1/labels", "--input", "/tmp/b.json"], body([redactable])],
+      ["a createLabel variable", [...graphql, "-f", `query=${create}`, "-f", `n=${redactable}`], makeIo()],
+      ["a variable ahead of its query file", [...graphql, "-f", `n=${redactable}`, "-F", "query=@/tmp/q"], makeIo({ "/tmp/q": create })],
+      ["an updateLabel literal", [...graphql, "-f", `query=${update}`], makeIo()],
+      ["a createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create, variables: { n: redactable } })],
+    ])("refuses a credential sent as %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(SYNTHETIC_OPAQUE_VALUE);
+    });
+
+    it.each([
+      ["an issue body beside clean labels", input, body({ body: redactable, labels: ["bug"] })],
+      ["another list", input, body({ assignees: [redactable] })],
+      ["another GraphQL mutation", [...graphql, "-f", "query=mutation { addComment { id } }", "-f", `n=${redactable}`], makeIo()],
+      ["a workflow input called labels", ["workflow", "run", "w.yml", "-f", `labels=${redactable}`], makeIo()],
+    ])("still rewrites %s", (_label, argv, io) => {
+      const result = scrubGitHubCliInvocation(argv, io);
+
+      expect(result.refusals).toEqual([]);
+      expect(result.rewrites).toHaveLength(1);
+    });
+  });
+
   it("does not write refused piped content to a temp copy", () => {
     const io = { ...makeIo({ "/dev/stdin": `key ${SYNTHETIC_PEM}` }), isRegularFile: () => false };
     const result = scrubGitHubCliInvocation(["api", "repos/o/r/contents/a", "-F", "content=@/dev/stdin"], io);
