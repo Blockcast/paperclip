@@ -227,23 +227,31 @@ export async function registerWebhook(
   // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
   const allPublic = allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams);
   // One copy is kept; a second would deliver each public-team event twice.
-  const refresh = allPublic.filter((w) => w.url === params.url).slice(0, 1);
+  const copies = allPublic.filter((w) => w.url === params.url);
   // One on another URL may be this instance's old address or another instance's, so it is named, not moved.
-  if (!refresh.length) {
+  if (!copies.length) {
     for (const w of allPublic) {
       params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
     }
   }
   const failed: string[] = [];
-  for (const w of refresh) {
-    await update(w.id).catch((err) => failed.push(`${w.id} at ${w.url}: ${err}`));
+  let kept: (typeof copies)[number] | undefined;
+  // A failed update moves on to the next copy, so one of them gets the current secret.
+  for (const w of copies) {
+    try {
+      await update(w.id);
+      kept = w;
+      break;
+    } catch (err) {
+      failed.push(`${w.id} at ${w.url}: ${err}`);
+    }
   }
 
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
   // A failed all-public refresh keeps the other all-public copies, which may be the ones delivering.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
   for (const w of team ? ours : []) {
-    if (w.url !== params.url || refresh.includes(w) || (failed.length && w.allPublicTeams)) continue;
+    if (w.url !== params.url || w === kept || (failed.length && w.allPublicTeams)) continue;
     await deleteWebhook(fetch, token, w.id).then(
       () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
