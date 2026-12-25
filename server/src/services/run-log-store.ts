@@ -23,6 +23,8 @@ export interface RunLogHandle {
 interface PersistedLines {
   positions: Map<string, number[]>;
   next: number;
+  /** Position of the previous match. */
+  last: number;
 }
 
 export interface RunLogReadOptions {
@@ -177,11 +179,12 @@ function describeRunLogWriteFailure(
 // BLO-66516: a k8s reattach calls `begin` again for the same run, and the adapter then
 // re-sends the pod log from its first line. So the file is kept, and `append` skips each
 // stdout line already in it once. `[paperclip] ` lines are the new attempt's own status.
+const isStatusLine = (line: string) => line.startsWith("[paperclip] ");
 const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
 const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
 
 async function readPersisted(absPath: string) {
-  const persisted: PersistedLines = { positions: new Map(), next: 0 };
+  const persisted: PersistedLines = { positions: new Map(), next: 0, last: -1 };
   let lines = 0;
   let lastSeq = 0;
   let tail = "";
@@ -199,6 +202,7 @@ async function readPersisted(absPath: string) {
       if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
       if (event.stream !== "stdout" || !event.chunk) continue;
       for (const line of splitLines(event.chunk)) {
+        if (isStatusLine(line)) continue; // never matched, so it takes no position
         const key = lineKey(line);
         const at = persisted.positions.get(key);
         if (at) at.push(lines++);
@@ -215,13 +219,17 @@ async function readPersisted(absPath: string) {
 function dropPersistedLines(persisted: PersistedLines, chunk: string): string {
   return splitLines(chunk)
     .filter((line) => {
-      if (line.startsWith("[paperclip] ")) return true;
+      if (isStatusLine(line)) return true;
       const at = persisted.positions.get(lineKey(line));
       // Matched in order: a line the replay has gone past cannot swallow new output.
       while (at?.length && at[at.length - 1]! < persisted.next) at.pop();
       const position = at?.pop();
       if (position === undefined) return true;
-      persisted.next = position + 1;
+      // A lone jump ahead can be a copy an earlier reattach appended out of order, so move
+      // on only when two matches run together.
+      // shortcut: two adjacent lines stored differently still jump; require a longer run if seen.
+      if (position === persisted.next || position === persisted.last + 1) persisted.next = position + 1;
+      persisted.last = position;
       return false;
     })
     .join("");
