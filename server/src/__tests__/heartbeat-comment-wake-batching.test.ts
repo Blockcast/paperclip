@@ -295,6 +295,88 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     expect(runs[0]?.id).toBe(runId);
   });
 
+  it("keeps a queued answer through deferred promotion when a comment merges into it (BLO-66323)", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const holderId = randomUUID();
+    const issueId = randomUUID();
+    const runId = randomUUID();
+    const commentId = randomUUID();
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    const heartbeat = heartbeatService(db);
+    const answer = { interactionId: randomUUID(), interactionKind: "ask_user_questions", interactionStatus: "answered" };
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    // Another agent's run holds the issue, so both wakes park on one deferred row.
+    await db.insert(agents).values(
+      [agentId, holderId].map((id) => ({
+        id,
+        companyId,
+        name: id === agentId ? "Engineer" : "Reviewer",
+        role: "engineer",
+        status: "idle",
+        adapterType: "process",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      })),
+    );
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId: holderId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "running",
+      contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_assigned" },
+    });
+    runningProcesses.set(runId, { child: {} as never, graceSec: 0, processGroupId: null });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Answer then comment",
+      status: "in_progress",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+      executionRunId: runId,
+      executionAgentNameKey: "reviewer",
+      executionLockedAt: new Date(),
+      issueNumber: 1,
+      identifier: `${issuePrefix}-1`,
+    });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId, authorUserId: "user-1", body: "Also" });
+
+    const wake = (payload: Record<string, unknown>, context: Record<string, unknown>) =>
+      heartbeat.wakeup(agentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_commented",
+        payload: { issueId, ...payload },
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented", ...context },
+        requestedByActorType: "user",
+        requestedByActorId: "user-1",
+      });
+    await wake({ ...answer, mutation: "interaction" }, answer);
+    await wake({ commentId, mutation: "comment" }, { commentId });
+
+    runningProcesses.delete(runId);
+    await heartbeat.cancelRun(runId);
+
+    const promoted = () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    await waitFor(async () => {
+      const runs = await promoted();
+      return runs.length > 0 && runs.every((run) => !["queued", "running"].includes(run.status));
+    });
+    expect((await promoted())[0]?.contextSnapshot).toMatchObject({ ...answer, wakeCommentId: commentId });
+  });
+
   it("retains deferred comment identity while forwarding only the newest comment", async () => {
     const gateway = await createControlledGatewayServer();
     const companyId = randomUUID();

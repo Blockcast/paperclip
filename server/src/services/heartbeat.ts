@@ -11496,8 +11496,8 @@ export function mergeCoalescedContextSnapshot(
     delete merged.wakeCommentId;
     delete merged[PAPERCLIP_WAKE_PAYLOAD_KEY];
   }
-  // BLO-66323: a comment keeps the queued human answer beside it. An accepted
-  // request_confirmation (the plan-approval shape) is superseded by the comment.
+  // BLO-66323: a comment keeps the queued human answer beside it. Every accepted request_confirmation,
+  // plan approval or not, is deliberately superseded: producers do not mark which one approves a plan.
   const commentKeepsResolution =
     mergeWakeCommentIds(incoming).length > 0 &&
     !(
@@ -46565,6 +46565,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               const mergedDeferredPayload = {
                 ...existingDeferredPayload,
                 ...(payload ?? {}),
+                // BLO-66323: promotion strips the kept resolution unless the payload still says "interaction".
+                ...(isInteractionResolutionWakePayload(existingDeferredPayload) &&
+                hasInteractionContinuationWakeContext(mergedDeferredContext)
+                  ? { mutation: "interaction" }
+                  : {}),
                 issueId,
                 [DEFERRED_WAKE_CONTEXT_KEY]: mergedDeferredContext,
               };
