@@ -561,8 +561,16 @@ function handleConnection(ctx: {
   };
   const refuse = (message: string, code = 64) => {
     if (finished) return;
-    socket.write(encodeFrame(ServerFrameKind.STDERR, `${message}\n`));
-    // The agent's copy is written above, unscrubbed and unwrapped. The log copy
+    // A refusal can quote a file argument, whose name may be credential-shaped. No `try` above this
+    // call, so a scrub that throws must not take the broker down.
+    let shown = "paperclip-github-broker: refused; the reason could not be scrubbed";
+    try {
+      shown = scrubGitHubEgressText(message).text;
+    } catch {
+      // Keep the fixed text.
+    }
+    socket.write(encodeFrame(ServerFrameKind.STDERR, `${shown}\n`));
+    // The agent's copy is written above, scrubbed and unwrapped. The log copy
     // goes through `sendExit` so a refusal cannot be counted twice, and so the
     // four protocol refusals that never touched the policy module are observable
     // for the first time.
