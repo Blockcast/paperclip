@@ -145,6 +145,9 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     ...["PRIVATE_KEY=", "--private-key ", "Authorization: Bearer "].map(
       (prefix) => `${prefix}-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\n-----END ${"PRIVATE"} KEY-----`,
     ),
+    ...["PRIVATE_KEY=", "--private-key ", "Authorization: Bearer "].map(
+      (prefix) => `${prefix}-----BEGIN PGP ${"PRIVATE"} KEY BLOCK-----\n${"A1".repeat(32)}\n-----END PGP ${"PRIVATE"} KEY BLOCK-----`,
+    ),
     `-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\nPASSWORD=Sup3rSecret99!Extra`,
     // Benign controls that must survive byte-identical. These are dotted, so
     // they reach the value-shape rules rather than short-circuiting the hint

@@ -24,6 +24,11 @@ describe("sensitive env detection", () => {
     expect(isSensitiveEnvKey("TOKENIZED_OUTPUT")).toBe(false);
   });
 
+  it("recognizes a PGP armored private key", () => {
+    const label = ["PGP PRIVATE", "KEY BLOCK"].join(" ");
+    expect(isPlausiblySensitiveEnvValue(`-----BEGIN ${label}-----\n\nabc\n-----END ${label}-----`)).toBe(true);
+  });
+
   it("recognizes credential-shaped values without exposing their contents", () => {
     expect(isPlausiblySensitiveEnvValue("ghp_0123456789abcdef0123456789abcdef")).toBe(true);
     expect(isPlausiblySensitiveEnvValue("  ghp_0123456789abcdef0123456789abcdef\n")).toBe(true);

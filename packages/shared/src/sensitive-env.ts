@@ -39,7 +39,7 @@ export const CREDENTIAL_VALUE_RES: readonly RegExp[] = [
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   /^AKIA[0-9A-Z]{16}$/,
   /^AIza[0-9A-Za-z\-_]{20,}$/,
-  /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/,
+  /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY(?: BLOCK)?-----/,
   /^eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$/,
 ];
 

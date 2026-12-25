@@ -579,9 +579,9 @@ const DISTILLATION_JWT_RE =
 const DISTILLATION_CONNECTION_STRING_RE =
   /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
 const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY-----/gi;
+  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/gi;
 const DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY-----/i;
+  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/i;
 
 type DistillationSourceProtectionResult = {
   body: string;

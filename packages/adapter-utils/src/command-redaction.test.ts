@@ -27,10 +27,39 @@ describe("redactCommandText private keys", () => {
     );
   });
 
+  it.each([
+    ["a whole block", true, "\n"],
+    ["a block cut before its END line", false, "\n"],
+    ["a cut block with escaped newlines", false, "\\n"],
+  ])("redacts PGP armor: %s", (_name, whole, newline) => {
+    const label = ["PGP PRIVATE", "KEY BLOCK"].join(" ");
+    const body = "c3ludGhldGljLW5vdC1hLXJlYWwta2V5LWJvZHktbGluZQ".repeat(2);
+    const lines = [`-----BEGIN ${label}-----`, "Version: synthetic 1.0", "", body, "=ab12"];
+    if (whole) lines.push(`-----END ${label}-----`);
+
+    expect(redactCommandText(lines.join(newline))).toBe(REDACTED_COMMAND_TEXT_VALUE);
+  });
+
+  it.each([
+    ["a short final line and checksum", ["c2hvcnQ=", "=ab12"], "\n"],
+    ["a short final line and a cut END line", ["c2hvcnQ=", "-----END PGP PRIV"], "\n"],
+    ["a cut END line with escaped newlines", ["=ab12", "-----E"], "\\n"],
+    ["a header value holding a backslash", [], "\n", "Comment: C:\\keys \\u003c"],
+    ["encrypted PEM headers", [], "\n", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00FF"],
+  ])("redacts all of a cut block with %s", (_name, tail, newline, header = "Version: synthetic") => {
+    const label = ["PGP PRIVATE", "KEY BLOCK"].join(" ");
+    const body = "c3ludGhldGljLW5vdC1hLXJlYWwta2V5LWJvZHktbGluZQ".repeat(2);
+    const block = [`-----BEGIN ${label}-----`, header, "", body, ...tail].join(newline);
+
+    expect(redactCommandText(block)).toBe(REDACTED_COMMAND_TEXT_VALUE);
+  });
+
   it.each(["PRIVATE_KEY=", "--private-key ", "TOKEN=", "TOKEN=glued", "Authorization: Bearer "])(
     "redacts a key block that follows %s (BLO-65644)",
     (prefix) => {
       expect(redactCommandText(`${prefix}${begin}\n${first}\n${end}`)).not.toContain(first);
+      const armor = ["PGP PRIVATE", "KEY BLOCK-----"].join(" ");
+      expect(redactCommandText(`${prefix}-----BEGIN ${armor}\n${first}\n-----END ${armor}`)).not.toContain(first);
     },
   );
 

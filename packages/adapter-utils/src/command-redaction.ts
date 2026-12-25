@@ -5,7 +5,7 @@ const SECRET_NAME_PATTERN =
 
 // An unquoted value stops at a private-key header, which COMMAND_PEM_PRIVATE_KEY_RE must see whole.
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
-const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----";
+const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
 const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
@@ -109,8 +109,8 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  *    required `-----END` literal, so it cannot run past the block it belongs to.
  * 2. Footer absent (truncated mid-block): fall back to walking 16+ base64
  *    segments, so the scan stops at ordinary prose instead of swallowing it —
- *    plus at most one shorter trailing fragment, and only at end of chunk,
- *    which is where truncation puts it.
+ *    plus up to three shorter trailing pieces (short line, checksum, partial
+ *    `-----END`), and only at end of chunk, which is where truncation puts them.
  *
  * Branch 1 exists because requiring 16+ chars of *every* segment left the final
  * line of a real key in the clear: PEM bodies wrap at 64 characters, so the last
@@ -119,16 +119,16 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * where there is no footer to bound the scan — it is only wrong when applied to
  * a block whose end is already known, or to the final fragment of a cut key.
  *
- * The end-anchored fragment does mean a short ordinary word ending a chunk that
- * opened with a PEM header is redacted too. That is deliberate: over-redacting
- * <=15 characters of prose inside a chunk already carrying a private-key header
+ * The end-anchored pieces do mean short ordinary words ending a chunk that
+ * opened with a PEM header are redacted too. That is deliberate: over-redacting
+ * <=45 characters of prose inside a chunk already carrying a private-key header
  * is strictly preferable to emitting that many characters of real key material.
  *
  * A BEGIN may share some or all of its dashes with the END of the block before
  * it, which that END's match has already consumed, hence the lookbehind.
  */
 const COMMAND_PEM_PRIVATE_KEY_RE =
-  /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{1,15}(?:\s|\\[rn])*$)?)/g;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn])+(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:[^\r\n\\]|\\\\|\\(?![rn\\]))*)*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s|\\[rn])*$)?)/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token

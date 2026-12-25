@@ -92,7 +92,7 @@ const SECRET_NAME_PATTERN =
 
 // An unquoted value stops at a private-key header, which the key-block rule must see whole.
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
-const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----";
+const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
 const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
@@ -115,7 +115,7 @@ const COMMAND_AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const COMMAND_GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{20,}/g;
 const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
 const COMMAND_PEM_PRIVATE_KEY_RE =
-  /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{1,15}(?:\s|\\[rn])*$)?)/g;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn])+(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:[^\r\n\\]|\\\\|\\(?![rn\\]))*)*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s|\\[rn])*$)?)/g;
 const COMMAND_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
 
