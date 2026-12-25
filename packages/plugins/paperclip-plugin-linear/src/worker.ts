@@ -63,14 +63,8 @@ async function wakeForLinearComment(
   ctx: PluginContext,
   link: Pick<sync.IssueLink, "paperclipIssueId" | "paperclipCompanyId" | "linearIdentifier">,
   commentId: string,
-  verified: boolean,
 ): Promise<void> {
   const skipped = `No wake for comment on ${link.linearIdentifier}`;
-  // An unsigned delivery can come from anyone, so it must not start a paid run.
-  if (!verified) {
-    ctx.logger.warn(`${skipped}: linearWebhookSigningSecret is not configured`);
-    return;
-  }
   try {
     if ((await ctx.config.get()).syncComments === false) return;
     const now = Date.now();
@@ -3250,14 +3244,15 @@ const plugin = definePlugin({
     if (!ctx) return;
 
     const config = await ctx.config.get();
-    const signingSecret = config.linearWebhookSigningSecret as string | undefined;
-    if (signingSecret) {
-      if (!verifyLinearSignature(signingSecret, input.rawBody, input.headers["linear-signature"])) {
-        ctx.logger.warn("Rejected Linear webhook: signature mismatch");
-        throw new Error("Invalid Linear webhook signature");
-      }
-    } else {
-      ctx.logger.warn("Linear webhook signature check skipped — linearWebhookSigningSecret not configured");
+    const signingSecret = (config.linearWebhookSigningSecret as string | undefined)?.trim();
+    // The endpoint is public, so without a secret to check against nothing is processed.
+    if (!signingSecret) {
+      ctx.logger.warn("Rejected Linear webhook: linearWebhookSigningSecret is not configured");
+      throw new Error("Linear webhook signing secret is not configured");
+    }
+    if (!verifyLinearSignature(signingSecret, input.rawBody, input.headers["linear-signature"])) {
+      ctx.logger.warn("Rejected Linear webhook: signature mismatch");
+      throw new Error("Invalid Linear webhook signature");
     }
 
     const body = input.parsedBody as Record<string, unknown> | undefined;
@@ -3272,7 +3267,7 @@ const plugin = definePlugin({
     ctx.logger.info(`Webhook: type=${type} action=${action} id=${data.id}`);
 
     try {
-      await handleWebhookEvent(ctx, type, action, data, Boolean(signingSecret));
+      await handleWebhookEvent(ctx, type, action, data);
     } catch (err) {
       ctx.logger.error("Webhook handler error", { error: String(err) });
     }
@@ -3324,7 +3319,6 @@ async function handleWebhookEvent(
   type: string,
   action: string,
   data: Record<string, unknown>,
-  verified: boolean,
 ): Promise<void> {
   const linearIssueId = data.id as string;
 
@@ -3901,7 +3895,7 @@ async function handleWebhookEvent(
 
       // BLO-65785: only a new Linear comment wakes; an `update` that fell through to here is an edit.
       if (action === "create") {
-        await wakeForLinearComment(ctx, link, created.id, verified);
+        await wakeForLinearComment(ctx, link, created.id);
       }
 
       await ctx.activity.log({
