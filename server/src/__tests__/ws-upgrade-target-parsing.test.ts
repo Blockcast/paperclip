@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -6,7 +7,7 @@ import { setupLiveEventsWebSocketServer } from "../realtime/live-events-ws.js";
 
 function liveEvents(server: Server) {
   const wss = setupLiveEventsWebSocketServer(server, {} as never, { deploymentMode: "local_trusted" });
-  server.on("close", () => wss.emit("close" as never));
+  server.on("close", () => (wss as unknown as EventEmitter).emit("close"));
 }
 
 function terminal(server: Server) {
