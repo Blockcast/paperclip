@@ -4254,7 +4254,8 @@ export function pipelineService(
     }
   }
 
-  // True while every direct child is retired and a retry of this stage visit retired at least one.
+  // True while every direct child is retired and a retry of this stage visit retired at least one,
+  // until the case reports an empty breakdown newer than the visit's latest attempt.
   async function awaitsRetryChildren(tx: PipelineDb, companyId: string, caseRow: typeof pipelineCases.$inferSelect) {
     const children = await tx
       .select({ retiredAt: pipelineCases.retiredAt, retryId: pipelineAutomationExecutions.id })
@@ -4266,7 +4267,24 @@ export function pipelineService(
         eq(pipelineAutomationExecutions.stageGeneration, caseRow.stageGeneration),
       ))
       .where(and(eq(pipelineCases.companyId, companyId), eq(pipelineCases.parentCaseId, caseRow.id)));
-    return children.every((child) => child.retiredAt) && children.some((child) => child.retryId);
+    if (!children.every((child) => child.retiredAt) || !children.some((child) => child.retryId)) return false;
+    const reportedNone = await tx
+      .select({ id: pipelineCaseEvents.id })
+      .from(pipelineCaseEvents)
+      .where(and(
+        eq(pipelineCaseEvents.companyId, companyId),
+        eq(pipelineCaseEvents.caseId, caseRow.id),
+        eq(pipelineCaseEvents.type, "updated"),
+        sql`${pipelineCaseEvents.payload}->>'kind' = 'breakdown_created'`,
+        sql`${pipelineCaseEvents.payload}->>'itemCount' = '0'`,
+        sql`${pipelineCaseEvents.createdAt} > (
+          select max(attempt.created_at) from ${pipelineAutomationExecutions} attempt
+          where attempt.case_id = ${caseRow.id} and attempt.stage_id = ${caseRow.stageId}
+            and attempt.stage_generation = ${caseRow.stageGeneration}
+        )`,
+      ))
+      .limit(1);
+    return reportedNone.length === 0;
   }
 
   async function handleChildrenTerminal(
@@ -4284,7 +4302,7 @@ export function pipelineService(
     for (const ancestor of ancestors) {
       if (ancestor.case.id === options.holdCaseId) continue;
       // A retried item waits for the new attempt's children, unless that attempt reported none.
-      if (!options.allowExplicitZeroChildrenPass && await awaitsRetryChildren(tx, companyId, ancestor.case)) continue;
+      if (await awaitsRetryChildren(tx, companyId, ancestor.case)) continue;
       const rollup = await computeCaseRollup(tx, companyId, ancestor.case.id);
       const gate = childrenGateConfig(stageConfig(ancestor.stage), {
         explicitZeroChildrenPass: options.allowExplicitZeroChildrenPass,
@@ -5603,7 +5621,7 @@ export function pipelineService(
           });
           // The retry re-runs this case's work, so retiring its children must not advance it.
           // Nothing re-runs the gate later: without new children the item needs an explicit move.
-          // After this retry, awaitsRetryChildren keeps it held until the new attempt has a child.
+          // After this retry, awaitsRetryChildren keeps it held until the new attempt has a child or reports none.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, automationLedgers, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,
