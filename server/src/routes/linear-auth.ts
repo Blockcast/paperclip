@@ -1694,7 +1694,9 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       return;
     }
 
-    console.log(`[linear-webhook] received: type=${type} action=${action} id=${data.id}`);
+    // Field names only: they show which delivery a Linear restore sends, without logging content.
+    const changed = Object.keys((payload.updatedFrom as object | undefined) ?? {}).join(",");
+    console.log(`[linear-webhook] received: type=${type} action=${action} id=${data.id} changed=${changed}`);
 
     try {
       const { issues: issuesTable, pluginState: pluginStateTable } = await import("@paperclipai/db");
