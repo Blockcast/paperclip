@@ -39972,8 +39972,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           sessionCodec.deserialize(taskSessionForRun?.sessionParamsJson ?? null),
         ),
       );
-    const claimWorktree = (worktreePath: string) =>
-      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath }).catch((error) => {
+    const claimWorktree = (worktreePath: string, mustExist?: boolean) =>
+      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath, mustExist }).catch((error) => {
         const failedReads = asNumber(context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY], 0) + 1;
         const giveUp = error instanceof WorktreeClaimConflictError && error.unreadable
           && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;

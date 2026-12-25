@@ -431,6 +431,28 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     await vi.waitFor(() => expect(adapterExecute).toHaveBeenCalled(), { timeout: 10_000 });
   }, 120_000);
 
+  it("defers a run whose directory was removed before its base checkout claim", async () => {
+    const { sessionDir, wake } = await seedResumedSession();
+    const realpath = fs.realpath;
+    let claims = 0;
+    const removal = vi.spyOn(fs, "realpath").mockImplementation((async (target: string) => {
+      // The second claim of the directory is the base checkout's, after the run resolved it.
+      if (target === sessionDir && ++claims === 2) await rm(sessionDir, { recursive: true });
+      return realpath(target);
+    }) as typeof fs.realpath);
+    let runId: string;
+    try {
+      runId = (await wake())!.id;
+      await expectDeferred(runId);
+      expect(adapterExecute).not.toHaveBeenCalled();
+    } finally {
+      removal.mockRestore();
+    }
+    // The retry resolves a directory that exists.
+    await retryDeferred(runId);
+    await vi.waitFor(() => expect(adapterExecute).toHaveBeenCalled(), { timeout: 10_000 });
+  }, 120_000);
+
   it("claims the base checkout of a run that gets no worktree of its own", async () => {
     const baseCwd = await mkdtemp(path.join(os.tmpdir(), "paperclip-claim-base-"));
     tempRoots.push(baseCwd);
@@ -452,7 +474,7 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       agent: { id: "agent", name: "Coder", companyId: "company" },
       claimWorktree,
     })).rejects.toThrow("held");
-    expect(claimWorktree).toHaveBeenCalledWith(baseCwd);
+    expect(claimWorktree).toHaveBeenCalledWith(baseCwd, true);
   });
 
   function failReadsOf(dir: string) {

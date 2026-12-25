@@ -5760,13 +5760,13 @@ export async function realizeExecutionWorkspace(input: {
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
   /** Called before an existing or new worktree path is touched. Throws to defer the run. */
-  claimWorktree?: (worktreePath: string) => Promise<void>;
+  claimWorktree?: (worktreePath: string, mustExist?: boolean) => Promise<void>;
 }): Promise<RealizedExecutionWorkspace> {
   const rawStrategy = parseObject(input.config.workspaceStrategy);
   const strategyType = asString(rawStrategy.type, "project_primary");
   if (strategyType !== "git_worktree") {
     // The base checkout can itself be, or sit inside, a worktree the collector removes.
-    await input.claimWorktree?.(input.base.baseCwd);
+    await input.claimWorktree?.(input.base.baseCwd, true);
     const baseIsGitCheckout = await isGitCheckout(input.base.baseCwd);
     let warnings: string[] = [];
     if (input.base.source === "project_primary" && baseIsGitCheckout) {
