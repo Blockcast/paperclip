@@ -130,6 +130,10 @@ vi.mock("../src/linear.js", () => ({
   getWorkflowStates: vi.fn().mockResolvedValue([]),
   markDuplicate: vi.fn().mockResolvedValue({ success: true, issueRelationId: null, alreadyRelated: false }),
   listProjectMilestones: vi.fn().mockResolvedValue([]),
+  updateProjectMilestone: vi.fn().mockResolvedValue({ id: "lin-ms-1", name: "M1" }),
+  deleteProjectMilestone: vi.fn().mockResolvedValue(undefined),
+  createInitiative: vi.fn().mockResolvedValue({ id: "init-1", name: "Goal" }),
+  updateInitiative: vi.fn().mockResolvedValue({}),
   listProjectIssuesWithMilestone: vi.fn().mockResolvedValue({ issues: [], hasNextPage: false, endCursor: null }),
   listIssuesByMilestone: vi.fn().mockResolvedValue({ issues: [], hasNextPage: false, endCursor: null }),
   createProjectMilestone: vi.fn().mockResolvedValue({ id: "lin-ms-new", name: "New Milestone", description: null, targetDate: null }),
@@ -165,6 +169,14 @@ const syncModule = vi.hoisted(() => ({
   getMilestoneLinkByLinear: vi.fn().mockResolvedValue(null),
   createMilestoneLink: vi.fn().mockImplementation((_ctx: unknown, params: Record<string, unknown>) => ({ ...params })),
   repairReverseLink: vi.fn().mockResolvedValue(undefined),
+  updateMilestoneLink: vi.fn().mockResolvedValue(undefined),
+  removeMilestoneLink: vi.fn().mockResolvedValue(true),
+  getGoalLink: vi.fn().mockResolvedValue(null),
+  getGoalLinkByLinear: vi.fn().mockResolvedValue(null),
+  createGoalLink: vi.fn().mockResolvedValue(undefined),
+  updateGoalLink: vi.fn().mockResolvedValue(undefined),
+  linearInitiativeStatusToPaperclip: vi.fn().mockReturnValue("active"),
+  paperclipGoalStatusToLinearStateType: vi.fn().mockReturnValue("started"),
 }));
 
 vi.mock("../src/sync.js", () => syncModule);
@@ -229,6 +241,14 @@ describe("paperclip-plugin-linear", () => {
     syncModule.getMilestoneLinkByLinear.mockResolvedValue(null);
     syncModule.createMilestoneLink.mockImplementation((_ctx: unknown, params: Record<string, unknown>) => ({ ...params }));
     syncModule.repairReverseLink.mockResolvedValue(undefined);
+    syncModule.updateMilestoneLink.mockResolvedValue(undefined);
+    syncModule.removeMilestoneLink.mockResolvedValue(true);
+    syncModule.getGoalLink.mockResolvedValue(null);
+    syncModule.getGoalLinkByLinear.mockResolvedValue(null);
+    syncModule.createGoalLink.mockResolvedValue(undefined);
+    syncModule.updateGoalLink.mockResolvedValue(undefined);
+    syncModule.linearInitiativeStatusToPaperclip.mockReturnValue("active");
+    syncModule.paperclipGoalStatusToLinearStateType.mockReturnValue("started");
   }
 
   beforeEach(async () => {
@@ -3431,6 +3451,240 @@ describe("paperclip-plugin-linear", () => {
 
       expect(ensureProjectLink).toHaveBeenCalled();
       expect(updateProject).not.toHaveBeenCalled();
+    });
+
+    describe("BLO-66707: import, goals, attachments and milestones", () => {
+      function setDirection(syncDirection: string) {
+        harness.setConfig({ teamId: "team-1", syncDirection, disableLinearOriginatedCreates: false });
+      }
+
+      function openIssue(id: string, title: string) {
+        return {
+          id,
+          identifier: id.toUpperCase(),
+          title,
+          description: null,
+          state: { name: "Backlog", type: "backlog" },
+          priority: 2,
+          url: `https://linear.app/lucitra/issue/${id}`,
+          assignee: null,
+          labels: { nodes: [{ name: "bug", color: "#000000" }] },
+          project: null,
+          createdAt: "",
+          updatedAt: "",
+        } as never;
+      }
+
+      it("importIssue relinks a matched issue without overwriting it", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        await harness.ctx.issues.create({ companyId: "comp-1", title: "Test issue" });
+        const update = vi.spyOn(harness.ctx.issues, "update");
+
+        const result = await harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" });
+
+        expect(result).toMatchObject({ ok: true, relinked: true });
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it("importIssue does not create an issue", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        const result = await harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" });
+
+        expect(result).toMatchObject({ ok: false });
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it("bulk import writes no project, label or issue into Paperclip", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        await harness.ctx.issues.create({ companyId: "comp-1", title: "Matched" });
+        const { listProjects, listOpenIssues } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Linear only", state: "planned" } as never]);
+        vi.mocked(listOpenIssues).mockResolvedValueOnce({
+          issues: [openIssue("lin-a", "Matched"), openIssue("lin-b", "Linear only")],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        const createProject = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).create = createProject;
+        const createLabel = vi.fn().mockResolvedValue({ id: "label-1" });
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: createLabel };
+        const create = vi.spyOn(harness.ctx.issues, "create");
+        const update = vi.spyOn(harness.ctx.issues, "update");
+
+        const result = await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+
+        expect(result).toMatchObject({ imported: 0, skipped: 2 });
+        expect(createProject).not.toHaveBeenCalled();
+        expect(createLabel).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(syncModule.createLink).toHaveBeenCalledOnce();
+        expect(harness.getState({ scopeKind: "instance", stateKey: "initial-import-done" })).toBeUndefined();
+      });
+
+      it("Issue create webhook does not create an issue", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        await deliver("Issue", "create", { id: "lin-new", identifier: "LUC-9", title: "From Linear" });
+
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it("Project create webhook and project sync do not create a project", async () => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        const create = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).create = create;
+        const { listProjects } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-9", name: "From Linear", state: "planned" } as never]);
+
+        await deliver("Project", "create", { id: "lin-proj-9", name: "From Linear", state: "planned" });
+        expect(create).not.toHaveBeenCalled();
+
+        await harness.runJob("periodic-sync");
+        expect(listProjects).toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it("Attachment webhook does not comment on a paperclip-to-linear issue", async () => {
+        const issue = await outboundIssue();
+
+        await deliver("Attachment", "create", { issue: { id: "lin-iss-1" }, title: "log", url: "https://example.test/log" });
+
+        expect(await harness.ctx.issues.listComments(issue.id, "comp-1")).toHaveLength(0);
+      });
+
+      it.each(["create", "update", "remove"])("Initiative %s webhook does not write a goal", async (action) => {
+        await connect();
+        setDirection("paperclip-to-linear");
+        if (action !== "create") {
+          syncModule.getGoalLinkByLinear.mockResolvedValue({
+            paperclipGoalId: "goal-1",
+            paperclipCompanyId: "comp-1",
+            lastTitle: "Old",
+            lastStatus: "planned",
+          });
+        }
+        const create = vi.spyOn(harness.ctx.goals, "create");
+        const update = vi.spyOn(harness.ctx.goals, "update");
+
+        await deliver("Initiative", action, { id: "init-1", name: "New name" });
+
+        expect(create).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it("goal events and the goal sweep do not write to Linear under linear-to-paperclip", async () => {
+        await connect();
+        setDirection("linear-to-paperclip");
+        const goal = { id: "goal-1", companyId: "comp-1", title: "Goal", description: null, level: "team", status: "active" } as never;
+        vi.spyOn(harness.ctx.goals, "get").mockResolvedValue(goal);
+        const list = vi.spyOn(harness.ctx.goals, "list").mockResolvedValue([goal]);
+        const { createInitiative, createIssue } = await import("../src/linear.js");
+
+        await harness.emit("goal.created", {}, { entityId: "goal-1", companyId: "comp-1" });
+        await harness.emit("goal.updated", {}, { entityId: "goal-1", companyId: "comp-1" });
+        await harness.runJob("periodic-sync");
+
+        expect(list).toHaveBeenCalled();
+        expect(createInitiative).not.toHaveBeenCalled();
+        expect(createIssue).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["milestone.created", "a linear-to-paperclip project link"],
+        ["milestone.updated", "a linear-to-paperclip project link"],
+        ["milestone.deleted", "a linear-to-paperclip project link"],
+        ["milestone.updated", "no project link"],
+      ] as const)("%s does not write to Linear with %s", async (eventName, projectLink) => {
+        await connect();
+        setDirection(projectLink === "no project link" ? "linear-to-paperclip" : "bidirectional");
+        if (projectLink !== "no project link") {
+          syncModule.getProjectLink.mockResolvedValue({ linearProjectId: "lin-proj-1", syncDirection: "linear-to-paperclip" });
+        }
+        if (eventName !== "milestone.created") {
+          syncModule.getMilestoneLink.mockResolvedValue({
+            paperclipMilestoneId: "ms-1",
+            paperclipCompanyId: "comp-1",
+            paperclipProjectId: "proj-1",
+            linearMilestoneId: "lin-ms-1",
+          });
+        }
+        const linearModule = await import("../src/linear.js");
+
+        await harness.emit(eventName, { id: "ms-1", projectId: "proj-1", name: "M1" }, { entityId: "ms-1", companyId: "comp-1" });
+
+        expect(linearModule.createProjectMilestone).not.toHaveBeenCalled();
+        expect(linearModule.updateProjectMilestone).not.toHaveBeenCalled();
+        expect(linearModule.deleteProjectMilestone).not.toHaveBeenCalled();
+        expect(syncModule.removeMilestoneLink).toHaveBeenCalledTimes(eventName === "milestone.deleted" ? 1 : 0);
+      });
+
+      async function seedLink(prefix: string, id: string, value: Record<string, unknown>) {
+        await harness.ctx.state.set(
+          { scopeKind: "instance", stateKey: `${prefix}${id}` },
+          { paperclipCompanyId: "comp-1", paperclipProjectId: "proj-1", lastSyncAt: "", ...value },
+        );
+      }
+
+      it("milestone reconcile does not create a Paperclip milestone for a paperclip-to-linear project", async () => {
+        await connect();
+        await seedLink(STATE_KEYS.projectLinkPrefix, "proj-1", {
+          linearProjectId: "lin-proj-1",
+          linearProjectName: "Roadmap",
+          syncDirection: "paperclip-to-linear",
+        });
+        const { listProjectMilestones } = await import("../src/linear.js");
+        vi.mocked(listProjectMilestones).mockResolvedValueOnce([{ id: "lin-ms-1", name: "M1" } as never]);
+        const create = vi.spyOn(harness.ctx.milestones, "create");
+
+        await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
+
+        expect(listProjectMilestones).toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it("milestone reconcile does not stamp a paperclip-to-linear issue", async () => {
+        await connect();
+        await seedLink(STATE_KEYS.milestoneLinkPrefix, "ms-1", {
+          paperclipMilestoneId: "ms-1",
+          linearMilestoneId: "lin-ms-1",
+          linearMilestoneName: "M1",
+        });
+        const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Linked", projectId: "proj-1" });
+        syncModule.getLinkByLinear.mockResolvedValue({ paperclipIssueId: issue.id, syncDirection: "paperclip-to-linear" });
+        const { listIssuesByMilestone } = await import("../src/linear.js");
+        vi.mocked(listIssuesByMilestone).mockResolvedValueOnce({
+          issues: [{ id: "lin-iss-1", identifier: "LUC-1" } as never],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        const update = vi.spyOn(harness.ctx.issues, "update");
+
+        await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
+
+        expect(listIssuesByMilestone).toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it("milestone reconcile does not create a Linear milestone for a linear-to-paperclip project", async () => {
+        await connect();
+        harness.seed({ milestones: [{ id: "ms-1", companyId: "comp-1", projectId: "proj-1", name: "M1" } as never] });
+        syncModule.getProjectLink.mockResolvedValue({ linearProjectId: "lin-proj-1", syncDirection: "linear-to-paperclip" });
+        const { createProjectMilestone, listProjectMilestones } = await import("../src/linear.js");
+
+        await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
+
+        expect(listProjectMilestones).toHaveBeenCalled();
+        expect(createProjectMilestone).not.toHaveBeenCalled();
+      });
     });
   });
 
