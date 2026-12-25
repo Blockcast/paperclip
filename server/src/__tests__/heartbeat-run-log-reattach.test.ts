@@ -5,10 +5,10 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
-import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.ts";
-import { heartbeatService } from "../services/heartbeat.ts";
-import { subscribeCompanyLiveEvents } from "../services/live-events.ts";
-import { getRunLogStore } from "../services/run-log-store.ts";
+import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
+import { heartbeatService } from "../services/heartbeat.js";
+import { subscribeCompanyLiveEvents } from "../services/live-events.js";
+import { getRunLogStore } from "../services/run-log-store.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
 import {
   getEmbeddedPostgresTestSupport,
