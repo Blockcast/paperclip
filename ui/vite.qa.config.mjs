@@ -1,3 +1,4 @@
+import { isIP } from "net";
 import path from "path";
 import { fileURLToPath } from "url";
 import { defineConfig } from "vite";
@@ -6,6 +7,14 @@ import tailwindcss from "@tailwindcss/vite";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND = "http://paperclip-dev:3100";
+const EXTRA_HOST = process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS;
+
+// The hosts Vite itself accepts, so HTTP and WebSocket follow one rule.
+function isOwnHost(host = "") {
+  const name = host.replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1");
+  if (isIP(name) || name === "localhost" || name.endsWith(".localhost")) return true;
+  return Boolean(EXTRA_HOST) && (name === EXTRA_HOST || (EXTRA_HOST.startsWith(".") && `.${name}`.endsWith(EXTRA_HOST)));
+}
 
 // Mock the /tools/gallery endpoint (which only exists on PAP-10341 branch)
 // so we can visually test the "recognized domain" shortcut against a populated gallery.
@@ -59,9 +68,13 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
         configure: (proxy) => {
-          // Only the QA UI's own pages get the backend Origin; any other reaches the server unchanged.
+          // The QA UI's own pages, and clients that send no Origin, get the backend Origin.
+          // A front proxy that rewrites `Host` needs PAPERCLIP_PUBLIC_URL set on the backend.
           const setOrigin = (proxyReq, req) => {
-            if (req.headers.origin?.replace(/^https?:\/\//, "") === req.headers.host) proxyReq.setHeader("origin", BACKEND);
+            const { host, origin } = req.headers;
+            if (isOwnHost(host) && (!origin || origin.replace(/^https?:\/\//, "") === host)) {
+              proxyReq.setHeader("origin", BACKEND);
+            }
           };
           proxy.on("proxyReq", setOrigin);
           proxy.on("proxyReqWs", setOrigin);
