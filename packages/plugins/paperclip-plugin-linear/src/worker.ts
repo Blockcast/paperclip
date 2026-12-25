@@ -59,6 +59,9 @@ function updateWakeSlots(ctx: PluginContext, issueId: string, update: (recent: n
   return result;
 }
 
+const MISSING_SIGNING_SECRET_WARNING =
+  "linearWebhookSigningSecret is not set: every Linear webhook delivery will be refused until it is.";
+
 async function wakeForLinearComment(
   ctx: PluginContext,
   link: Pick<sync.IssueLink, "paperclipIssueId" | "paperclipCompanyId" | "linearIdentifier">,
@@ -616,10 +619,13 @@ async function refreshLinearWebhookRegistration(
     return { registered: false, reason: String(err) };
   }
 
+  const secret = (config.linearWebhookSigningSecret as string | undefined)?.trim();
+  if (!secret) ctx.logger.warn(MISSING_SIGNING_SECRET_WARNING);
+
   const webhook = await linear.registerWebhook(ctx.http.fetch.bind(ctx.http), token, {
     teamId,
     url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
-    secret: (config.linearWebhookSigningSecret as string | undefined)?.trim(),
+    secret,
     logger: ctx.logger,
   });
   return { registered: true, webhookId: webhook.id };
@@ -3305,6 +3311,9 @@ const plugin = definePlugin({
       warnings.push(
         "Configure either OAuth credentials (linearClientId) or a linearTokenRef to connect to Linear.",
       );
+    }
+    if (!(config.linearWebhookSigningSecret as string | undefined)?.trim()) {
+      warnings.push(MISSING_SIGNING_SECRET_WARNING);
     }
     return { ok: errors.length === 0, errors, warnings };
   },
