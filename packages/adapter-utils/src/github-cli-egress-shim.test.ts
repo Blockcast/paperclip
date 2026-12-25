@@ -718,6 +718,9 @@ describe("scrubGitHubCliInvocation", () => {
       ["a typed field file", [...labels, "-F", "name=@/tmp/n"], makeIo({ "/tmp/n": redactable })],
       ["a request body name", input, body({ name: redactable, color: "ff0000" })],
       ["a request body new_name", input, body({ new_name: redactable })],
+      ["a request body name with no located line", input, body({ name: SYNTHETIC_PEM })],
+      ["a request body behind a BOM", input, makeIo({ "/tmp/b.json": `\uFEFF${JSON.stringify({ name: redactable })}` })],
+      ["an endpoint with a fragment", ["api", "repos/o/r/labels#x", "-f", `name=${redactable}`], makeIo()],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
 
