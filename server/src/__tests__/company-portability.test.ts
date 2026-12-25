@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompanyPortabilityFileEntry } from "@paperclipai/shared";
+import { HttpError } from "../errors.js";
 
 const companySvc = {
   getById: vi.fn(),
@@ -3287,6 +3288,13 @@ describe("company portability", () => {
 
     await portability.importBundle(request, "user-1", options);
     expect(agentSvc.create).toHaveBeenCalled();
+  });
+
+  it("names the agent whose instructions cannot be exported", async () => {
+    agentInstructionsSvc.exportFiles.mockRejectedValueOnce(new HttpError(422, "outside the bundle: AGENTS.md"));
+    await expect(companyPortabilityService({} as any).exportBundle("company-1", {
+      include: { company: true, agents: true, projects: false, issues: false },
+    })).rejects.toMatchObject({ status: 422, message: "Agent claudecoder: outside the bundle: AGENTS.md" });
   });
 
   it("refuses commands the server runs when an agent imports them", async () => {

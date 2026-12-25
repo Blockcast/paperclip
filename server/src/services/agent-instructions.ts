@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { notFound, unprocessable } from "../errors.js";
-import { resolveHomeAwarePath, resolvePaperclipInstanceRoot } from "../home-paths.js";
+import { resolveHomeAwarePath, resolvePaperclipInstanceRoot, resolvePlannedRealPath } from "../home-paths.js";
 
 const ENTRY_FILE_DEFAULT = "AGENTS.md";
 const MODE_KEY = "instructionsBundleMode";
@@ -119,13 +119,28 @@ function normalizeRelativeFilePath(candidatePath: string): string {
   return normalized;
 }
 
-function resolvePathWithinRoot(rootPath: string, relativePath: string): string {
+/**
+ * The path of a bundle file that the server is about to read, write or delete. A link may point inside
+ * the bundle but not out of it.
+ */
+async function resolvePathWithinRoot(rootPath: string, relativePath: string): Promise<string> {
   const normalizedRelativePath = normalizeRelativeFilePath(relativePath);
   const absoluteRoot = path.resolve(rootPath);
   const absolutePath = path.resolve(absoluteRoot, normalizedRelativePath);
   const relativeToRoot = path.relative(absoluteRoot, absolutePath);
   if (relativeToRoot === ".." || relativeToRoot.startsWith(`..${path.sep}`)) {
     throw unprocessable("Instructions file path must stay within the bundle root");
+  }
+  const contained = async () => {
+    const realRoot = await resolvePlannedRealPath(absoluteRoot);
+    // Below the instance root, the bundle's directory itself may not be a link either.
+    const inInstance = path.relative(resolvePaperclipInstanceRoot(), absoluteRoot).split(path.sep)[0] !== "..";
+    const parent = await resolvePlannedRealPath(path.dirname(absoluteRoot));
+    if (inInstance && realRoot !== path.join(parent, path.basename(absoluteRoot))) return false;
+    return (await resolvePlannedRealPath(absolutePath)).startsWith(path.join(realRoot, path.sep));
+  };
+  if (!(await contained().catch(() => false))) {
+    throw unprocessable(`Instructions file path must stay within the bundle root, also after following links: ${relativePath}`);
   }
   return absolutePath;
 }
@@ -195,7 +210,7 @@ async function listFilesRecursive(rootPath: string): Promise<string[]> {
 }
 
 async function readFileSummary(rootPath: string, relativePath: string, entryFile: string): Promise<AgentInstructionsFileSummary> {
-  const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
+  const absolutePath = await resolvePathWithinRoot(rootPath, relativePath);
   const stat = await fs.stat(absolutePath);
   return {
     path: relativePath,
@@ -211,10 +226,19 @@ async function readFileSummary(rootPath: string, relativePath: string, entryFile
 
 async function readLegacyInstructions(agent: AgentLike, config: Record<string, unknown>): Promise<string> {
   const instructionsFilePath = asString(config[FILE_KEY]);
-  if (instructionsFilePath) {
+  let filePath: string | null = null;
+  try {
+    filePath = instructionsFilePath && resolveLegacyInstructionsPath(instructionsFilePath, config);
+  } catch {
+    // Fall back to promptTemplate below.
+  }
+  if (filePath) {
+    const bundleRoot = path.resolve(deriveBundleState(agent).rootPath ?? "/");
+    const root = filePath.startsWith(path.join(bundleRoot, path.sep)) ? bundleRoot : path.dirname(filePath);
+    // Not in the `try`: a refused path is an error, or a move to another bundle would lose the text.
+    const checkedPath = await resolvePathWithinRoot(root, path.relative(root, filePath));
     try {
-      const resolvedPath = resolveLegacyInstructionsPath(instructionsFilePath, config);
-      return await fs.readFile(resolvedPath, "utf8");
+      return await fs.readFile(checkedPath, "utf8");
     } catch {
       // Fall back to promptTemplate below.
     }
@@ -421,7 +445,7 @@ async function writeBundleFiles(
 ) {
   for (const [relativePath, content] of Object.entries(files)) {
     const normalizedPath = normalizeRelativeFilePath(relativePath);
-    const absolutePath = resolvePathWithinRoot(rootPath, normalizedPath);
+    const absolutePath = await resolvePathWithinRoot(rootPath, normalizedPath);
     const existingStat = await statIfExists(absolutePath);
     if (existingStat?.isFile() && !options?.overwriteExisting) continue;
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
@@ -485,7 +509,7 @@ export function agentInstructionsService() {
       };
     }
     if (!state.rootPath) throw notFound("Agent instructions bundle is not configured");
-    const absolutePath = resolvePathWithinRoot(state.rootPath, relativePath);
+    const absolutePath = await resolvePathWithinRoot(state.rootPath, relativePath);
     const [content, stat] = await Promise.all([
       fs.readFile(absolutePath, "utf8").catch(() => null),
       fs.stat(absolutePath).catch(() => null),
@@ -529,7 +553,7 @@ export function agentInstructionsService() {
     });
     await fs.mkdir(managedRoot, { recursive: true });
 
-    const entryPath = resolvePathWithinRoot(managedRoot, entryFile);
+    const entryPath = await resolvePathWithinRoot(managedRoot, entryFile);
     const entryStat = await statIfExists(entryPath);
     if (!entryStat?.isFile()) {
       const legacyInstructions = await readLegacyInstructions(agent, current.config);
@@ -623,7 +647,7 @@ export function agentInstructionsService() {
     const prepared = await ensureWritableBundle(agent, options);
     const rootPath = prepared.state.rootPath!;
     const normalizedPath = normalizeRelativeFilePath(relativePath);
-    const absolutePath = resolvePathWithinRoot(rootPath, normalizedPath);
+    const absolutePath = await resolvePathWithinRoot(rootPath, normalizedPath);
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
     await fs.writeFile(absolutePath, content, "utf8");
     const nextAgent = { ...agent, adapterConfig: prepared.adapterConfig };
@@ -662,7 +686,7 @@ export function agentInstructionsService() {
     if (normalizedPath === state.entryFile) {
       throw unprocessable("Cannot delete the bundle entry file");
     }
-    const absolutePath = resolvePathWithinRoot(state.rootPath, normalizedPath);
+    const absolutePath = await resolvePathWithinRoot(state.rootPath, normalizedPath);
     await fs.rm(absolutePath, { force: true });
     const adapterConfig = buildPersistedBundleConfig(derived, state);
     const bundle = await getBundle({ ...agent, adapterConfig });
@@ -680,7 +704,7 @@ export function agentInstructionsService() {
       if (stat?.isDirectory()) {
         const relativePaths = await listFilesRecursive(state.rootPath);
         const files = Object.fromEntries(await Promise.all(relativePaths.map(async (relativePath) => {
-          const absolutePath = resolvePathWithinRoot(state.rootPath!, relativePath);
+          const absolutePath = await resolvePathWithinRoot(state.rootPath!, relativePath);
           const content = await fs.readFile(absolutePath, "utf8");
           return [relativePath, content] as const;
         })));
@@ -720,12 +744,12 @@ export function agentInstructionsService() {
       content,
     ] as const);
     for (const [relativePath, content] of normalizedEntries) {
-      const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
+      const absolutePath = await resolvePathWithinRoot(rootPath, relativePath);
       await fs.mkdir(path.dirname(absolutePath), { recursive: true });
       await fs.writeFile(absolutePath, content, "utf8");
     }
     if (!normalizedEntries.some(([relativePath]) => relativePath === entryFile)) {
-      await fs.writeFile(resolvePathWithinRoot(rootPath, entryFile), "", "utf8");
+      await fs.writeFile(await resolvePathWithinRoot(rootPath, entryFile), "", "utf8");
     }
 
     const adapterConfig = applyBundleConfig(asRecord(agent.adapterConfig), {
