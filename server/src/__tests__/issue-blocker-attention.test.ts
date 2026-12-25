@@ -22,9 +22,16 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { issueService } from "../services/issues.js";
+import { collectTerminalBlockers, issueService } from "../services/issues.js";
+import { isDeliberateParkActive } from "../services/issue-park-expiry.js";
 import type { IssueBlockerAttention } from "@paperclipai/shared";
 import { buildIssueGraphLivenessIncidentKey, RECOVERY_ORIGIN_KINDS } from "../services/recovery/origins.js";
+
+// Passthrough spy: the walk calls it once per visit to a stale human-assigned blocker.
+vi.mock("../services/issue-park-expiry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/issue-park-expiry.js")>();
+  return { ...actual, isDeliberateParkActive: vi.fn(actual.isDeliberateParkActive) };
+});
 
 type IssueListItem = Awaited<ReturnType<ReturnType<typeof issueService>["list"]>>[number] & {
   blockerAttention?: IssueBlockerAttention;
@@ -38,6 +45,26 @@ if (!embeddedPostgresSupport.supported) {
     `Skipping embedded Postgres issue blocker attention tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
   );
 }
+
+describe("collectTerminalBlockers", () => {
+  it("reads each row once, not once per dependency path (BLO-66844)", () => {
+    // Every rung is blocked by both rows of the rung below: 2^layers paths from the root to the leaf.
+    const layers = 7;
+    const nodes = new Map([["root", { id: "root", status: "blocked" }]]);
+    const edges = new Map<string, string[]>();
+    let above = ["root"];
+    for (let layer = 0; layer <= layers; layer++) {
+      const rung = layer === layers ? ["leaf"] : [`rung-${layer}-a`, `rung-${layer}-b`];
+      for (const id of rung) nodes.set(id, { id, status: "todo" });
+      for (const id of above) edges.set(id, rung);
+      above = rung;
+    }
+    const get = vi.spyOn(nodes, "get");
+
+    expect(collectTerminalBlockers("root", nodes, edges).map((node) => node.id)).toEqual(["leaf"]);
+    expect(get).toHaveBeenCalledTimes(nodes.size);
+  });
+});
 
 describeEmbeddedPostgres("issue blocker attention", () => {
   let db!: ReturnType<typeof createDb>;
@@ -2000,6 +2027,63 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     expect(parent?.blockerAttention).toMatchObject({ state: "covered", coveredBlockerCount: 1 });
     expect(parent?.blockerAttention?.humanAssignedCoveredBlockerCount).toBe(1);
     expect(parent?.blockerAttention?.oldestHumanAssignedCoveredIdleHours).toBeGreaterThanOrEqual(47.9);
+  });
+
+  it("classifies a shared blocker once per root, not once per dependency path (BLO-66844)", async () => {
+    const { companyId } = await createCompany("PSH");
+    const rootId = await insertIssue({ companyId, identifier: "PSH-1", title: "Root", status: "blocked" });
+    // Six rungs of two keeps the leaf inside the traversal depth, with 2^6 paths to it.
+    let above = [rootId];
+    for (let layer = 0; layer < 6; layer++) {
+      const rung: string[] = [];
+      for (const side of ["a", "b"]) {
+        rung.push(await insertIssue({ companyId, identifier: `PSH-${layer}${side}`, title: "Rung", status: "todo" }));
+      }
+      for (const blockedIssueId of above) {
+        for (const blockerIssueId of rung) await block({ companyId, blockerIssueId, blockedIssueId });
+      }
+      above = rung;
+    }
+    const lapsed = new Date(Date.now() - 1000 * HOUR_MS);
+    const leafId = await insertIssue({
+      companyId,
+      identifier: "PSH-9",
+      title: "Stale human leaf",
+      status: "todo",
+      assigneeUserId: "user-psh",
+      lastActivityAt: lapsed,
+      parkedUntil: lapsed,
+    });
+    for (const blockedIssueId of above) await block({ companyId, blockerIssueId: leafId, blockedIssueId });
+    vi.mocked(isDeliberateParkActive).mockClear();
+
+    const attention = await svc.listBlockerAttention(companyId, [
+      { id: rootId, companyId, parentId: null, identifier: "PSH-1", title: "Root", status: "blocked" } as never,
+    ]);
+
+    expect(attention.get(rootId)).toMatchObject({ state: "stalled", sampleStalledBlockerIdentifier: "PSH-9" });
+    expect(isDeliberateParkActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("still finds the stalled leaf when two blockers form a cycle (BLO-66844)", async () => {
+    const { companyId } = await createCompany("PCY");
+    const rootId = await insertIssue({ companyId, identifier: "PCY-1", title: "Root", status: "blocked" });
+    const aId = await insertIssue({ companyId, identifier: "PCY-2", title: "A", status: "blocked" });
+    const bId = await insertIssue({ companyId, identifier: "PCY-3", title: "B", status: "blocked" });
+    const stalledId = await insertIssue({ companyId, identifier: "PCY-4", title: "Stalled", status: "in_review" });
+    await block({ companyId, blockerIssueId: aId, blockedIssueId: rootId });
+    await block({ companyId, blockerIssueId: bId, blockedIssueId: rootId });
+    await block({ companyId, blockerIssueId: bId, blockedIssueId: aId });
+    await block({ companyId, blockerIssueId: stalledId, blockedIssueId: aId });
+    await block({ companyId, blockerIssueId: aId, blockedIssueId: bId });
+
+    const root = ((await svc.list(companyId, { status: "blocked" })) as IssueListItem[]).find((issue) => issue.id === rootId);
+
+    expect(root?.blockerAttention).toMatchObject({
+      state: "needs_attention",
+      attentionBlockerCount: 2,
+      sampleStalledBlockerIdentifier: "PCY-4",
+    });
   });
 
   // Reducer control: `max`, not `min` and not first-wins. A path's covered verdict collapses
