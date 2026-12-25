@@ -210,7 +210,7 @@ describe("Better Auth cookie scoping", () => {
       deploymentMode: "authenticated",
       authBaseUrlMode: "auto",
       authPublicBaseUrl: undefined,
-      allowedHostnames: ["Board.Example.Test"],
+      allowedHostnames: ["Board.Example.Test", "::1"],
       port: 3101,
     } as Parameters<typeof deriveAuthTrustedOrigins>[0]);
 
@@ -219,6 +219,7 @@ describe("Better Auth cookie scoping", () => {
       "http://board.example.test",
       "https://board.example.test:3101",
       "http://board.example.test:3101",
+      "http://[::1]:3101",
     ]));
   });
 

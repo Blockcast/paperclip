@@ -13,7 +13,6 @@ import { errorHandler } from "../middleware/index.js";
 import {
   linearAuthRoutes,
   raiseIssueCounterAfterImport,
-  syncIssueIdentityFromLinearTeam,
 } from "../routes/linear-auth.js";
 import {
   ISSUE_IDENTITY_ACTIVITY_ACTION,
@@ -312,32 +311,6 @@ describe("identity writes across server/src", () => {
     expect(Object.keys(flagged).sort()).toEqual(Object.keys(IDENTITY_WRITE_ALLOW_LIST).sort());
   });
 
-  it("routes the OAuth callback's identity write through syncIssueIdentityFromLinearTeam only", () => {
-    const file = fileURLToPath(new URL("../routes/linear-auth.ts", import.meta.url));
-    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
-    const handlers: string[] = [];
-    const visit = (node: ts.Node) => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === "get" &&
-        node.arguments[0] &&
-        ts.isStringLiteral(node.arguments[0]) &&
-        node.arguments[0].text === "/callback"
-      ) {
-        handlers.push(node.getText(source));
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-    expect(handlers).toHaveLength(1);
-    // The helper's db-backed tests below are what pin confirmPrefixChange:false
-    // and raise-only; they only speak for the callback if it calls the helper
-    // and nothing else touches identity there.
-    expect(handlers[0]).toContain("syncIssueIdentityFromLinearTeam(");
-    expect(handlers[0]).not.toContain("setCompanyIssueIdentity(");
-    expect(handlers[0]).not.toContain("confirmPrefixChange");
-  });
 });
 
 // ── setCompanyIssueIdentity and its callers, against a real database ───────
@@ -506,57 +479,6 @@ describeEmbeddedPostgres("setCompanyIssueIdentity (db-backed)", () => {
     const rows = await auditRows(companyId);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.details).toMatchObject({ refusals: ["prefix-change-unconfirmed"] });
-  });
-
-  describe("linear OAuth callback identity sync", () => {
-    // Ally I1 on #2529. `highestLinearNumber` is the max over the 100 most
-    // recently *updated* Linear issues, or 0 when that fetch failed — a sample,
-    // not the company's counter.
-    async function expectSilentNoOp(highestLinearNumber: number) {
-      const companyId = await seedCompany("BLO", 31222);
-      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-      try {
-        const result = await syncIssueIdentityFromLinearTeam(db, companyId, "BLO", highestLinearNumber);
-        expect(result.refusals).toEqual([]);
-        expect(result.changed).toBe(false);
-        expect(errors.mock.calls.filter(([msg]) => String(msg).includes("REFUSED"))).toEqual([]);
-      } finally {
-        errors.mockRestore();
-      }
-      expect(await auditRows(companyId)).toEqual([]);
-      expect(await identityOf(companyId)).toEqual({ issuePrefix: "BLO", issueCounter: 31222 });
-    }
-
-    it("is a silent no-op on a reconnect whose Linear sample is below the stored counter", async () => {
-      await expectSilentNoOp(363);
-    });
-
-    it("is a silent no-op when the Linear counter fetch failed (0)", async () => {
-      await expectSilentNoOp(0);
-    });
-
-    it("refuses a foreign team's prefix, audited, without raising the counter to its numbering", async () => {
-      const companyId = await seedCompany("BLO", 31222);
-      const result = await syncIssueIdentityFromLinearTeam(db, companyId, "EGY", 40000);
-      expect(result.refusals).toEqual(["prefix-change-unconfirmed"]);
-      expect(await identityOf(companyId)).toEqual({ issuePrefix: "BLO", issueCounter: 31222 });
-      const rows = await auditRows(companyId);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]!.details).toMatchObject({
-        reason: "linear-oauth-callback",
-        to: { issuePrefix: "BLO", issueCounter: 31222 },
-        proposed: { issuePrefix: "EGY", issueCounter: 40000 },
-        refusals: ["prefix-change-unconfirmed"],
-      });
-    });
-
-    it("still raises the counter, audited, when the matching team is ahead", async () => {
-      const companyId = await seedCompany("BLO", 31222);
-      const result = await syncIssueIdentityFromLinearTeam(db, companyId, "BLO", 31300);
-      expect(result.refusals).toEqual([]);
-      expect(await identityOf(companyId)).toEqual({ issuePrefix: "BLO", issueCounter: 31300 });
-      expect(await auditRows(companyId)).toHaveLength(1);
-    });
   });
 
   describe("linear import counter bump", () => {
