@@ -680,6 +680,21 @@ describe("syncToLinear", () => {
     expect(updateIssue).toHaveBeenCalledWith(expect.any(Function), "lin-token", "lin-1", { title: "New title" });
   });
 
+  it("still clears every label when no team is bound", async () => {
+    const harness = createTestHarness({ manifest });
+    const updateIssue = vi.spyOn(linearApi, "updateIssue").mockClear().mockResolvedValue(makeLinearIssue());
+
+    await syncToLinear(
+      harness.ctx,
+      makeLink({ lastSyncAt: "2020-01-01T00:00:00.000Z" }),
+      { status: "done", labelIds: [] },
+      "lin-token",
+      "",
+    );
+
+    expect(updateIssue).toHaveBeenCalledWith(expect.any(Function), "lin-token", "lin-1", { labelIds: [] });
+  });
+
   it("maps Paperclip backlog status to the Linear Backlog state", async () => {
     const harness = createTestHarness({ manifest });
     vi.spyOn(linearApi, "getWorkflowStates").mockResolvedValue([
