@@ -241,7 +241,7 @@ export async function registerWebhook(
       params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
     }
   }
-  const failed: string[] = [];
+  const failed = new Map<string, string>();
   let kept: (typeof copies)[number] | undefined;
   // A failed update moves on to the next copy, so one of them gets the current secret.
   for (const w of copies) {
@@ -250,7 +250,7 @@ export async function registerWebhook(
       kept = w;
       break;
     } catch (err) {
-      failed.push(`${w.id} at ${w.url}: ${err}`);
+      failed.set(w.id, `${w.id} at ${w.url}: ${err}`);
     }
   }
 
@@ -258,14 +258,18 @@ export async function registerWebhook(
   // If no all-public copy could be updated, all are kept: any of them may be the one delivering.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
   for (const w of team ? ours : []) {
-    if (w.url !== params.url || w === kept || (failed.length && !kept && w.allPublicTeams)) continue;
+    if (w.url !== params.url || w === kept || (failed.size && !kept && w.allPublicTeams)) continue;
     await deleteWebhook(fetch, token, w.id).then(
-      () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
+      () => {
+        params.logger?.info(`Deleted stale Linear webhook ${w.id}`);
+        const reason = failed.get(w.id);
+        if (reason) failed.set(w.id, `${reason} (since deleted)`);
+      },
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
     );
   }
-  if (failed.length) {
-    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${failed.join("; ")}`);
+  if (failed.size) {
+    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${[...failed.values()].join("; ")}`);
   }
   return webhook;
 }
