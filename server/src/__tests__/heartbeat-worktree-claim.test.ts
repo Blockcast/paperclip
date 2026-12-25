@@ -96,6 +96,8 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
   });
 
   async function retryDeferred(runId: string) {
+    // The deferring executeRun still owns the run until its cleanup ends; a retry before then does nothing.
+    await heartbeat.drainInFlightExecutions();
     const deferred = await heartbeat.getRun(runId);
     await db.update(heartbeatRuns)
       .set({
