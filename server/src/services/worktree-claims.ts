@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
 import { externalRuntimeReservations, heartbeatRuns, worktreeClaims } from "@paperclipai/db";
@@ -12,7 +13,7 @@ export class WorktreeClaimConflictError extends BranchClaimConflictError {
   /** `unreadable`: no lease ends this one, so the caller has to stop retrying at some point. */
   constructor(runId: string, readonly worktreePath: string, readonly unreadable = false) {
     super(runId, worktreePath, null, null);
-    const reason = unreadable ? "its real path cannot be read" : "the collector is removing it";
+    const reason = unreadable ? "its real path cannot be read" : "the collector is removing or has removed it";
     this.message = `Run ${runId} cannot use worktree "${worktreePath}" yet: ${reason}`;
     this.name = "WorktreeClaimConflictError";
   }
@@ -44,7 +45,7 @@ const noLiveRuntime = (db: Db | DbTransaction) => notExists(
 /** A run takes this before it touches a directory. Runs do not exclude each other. */
 export async function claimWorktreeForRun(
   db: Db,
-  input: { companyId: string; runId: string; worktreePath: string },
+  input: { companyId: string; runId: string; worktreePath: string; mustExist?: boolean },
 ): Promise<void> {
   const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch(() => {
     throw new WorktreeClaimConflictError(input.runId, input.worktreePath, true);
@@ -67,6 +68,10 @@ export async function claimWorktreeForRun(
       heartbeatRunId: input.runId,
     });
   });
+  // The collector can have removed it since the run resolved it. Checked under the claim, so it stays.
+  if (input.mustExist && !(await fs.stat(realPath).then((stats) => stats.isDirectory(), () => false))) {
+    throw new WorktreeClaimConflictError(input.runId, realPath);
+  }
 }
 
 /** Returns the claim id, or null when the worktree has to be kept: in use, or its real path cannot be read. */
