@@ -2176,7 +2176,7 @@ describe("realizeExecutionWorkspace", () => {
 
   // A `git` shim that adds the other run's worktree just before our `worktree add -b`,
   // so the branch is taken after the worktree list and before the attach.
-  async function realizeAfterLosingBranch(afterOtherAdd = "") {
+  async function realizeAfterLosingBranch(afterOtherAdd = "", { samePath = false } = {}) {
     const repoRoot = await createTempRepo();
     const branchName = "PAP-1356-lost-branch";
     const otherWorktree = path.join(repoRoot, ".paperclip", "other-run", branchName);
@@ -2187,7 +2187,7 @@ describe("realizeExecutionWorkspace", () => {
       shimPath,
       [
         "#!/bin/sh",
-        `GIT=${realGit} OTHER=${JSON.stringify(otherWorktree)}`,
+        `GIT=${realGit} OTHER=${samePath ? '"$5"' : JSON.stringify(otherWorktree)}`,
         `if [ "$1 $2 $3" = "worktree add -b" ]; then`,
         `  "$GIT" worktree add -b "$4" "$OTHER" "$6" >/dev/null 2>&1 || exit 99`,
         `  ${afterOtherAdd}`,
@@ -2226,12 +2226,18 @@ describe("realizeExecutionWorkspace", () => {
     await expect(fs.realpath(result.cwd)).resolves.toBe(await fs.realpath(otherWorktree));
   });
 
-  it("waits for the other worktree to finish checking out before reusing it", async () => {
-    // The lock git holds during `worktree add`, released once a stand-in checkout finishes.
-    const { realized } = await realizeAfterLosingBranch(
-      `"$GIT" worktree lock --reason initializing "$OTHER"
-       (sleep 3; touch "$OTHER/checked-out"; "$GIT" worktree unlock "$OTHER") >/dev/null 2>&1 &`,
-    );
+  // The lock git holds during `worktree add`, released once a stand-in checkout finishes.
+  const finishCheckoutLater = (now: string, later: string) => `${now}
+    "$GIT" worktree lock --reason initializing "$OTHER"
+    (sleep 3; ${later}; touch "$OTHER/checked-out"; "$GIT" worktree unlock "$OTHER") >/dev/null 2>&1 &`;
+
+  it.each([
+    ["at another path", false],
+    ["at this run's path", true],
+    // git registers the worktree before it puts HEAD on the branch, so the list cannot find it by branch.
+    ["at this run's path, not yet on the branch", true, `"$GIT" -C "$OTHER" checkout -q --detach`, `"$GIT" -C "$OTHER" checkout -q "$4"`],
+  ])("waits for the other worktree %s to finish checking out before reusing it", async (_case, samePath, detach = ":", attach = ":") => {
+    const { realized } = await realizeAfterLosingBranch(finishCheckoutLater(detach, attach), { samePath });
 
     const result = await realized;
     await expect(fs.stat(path.join(result.cwd, "checked-out"))).resolves.toBeDefined();
@@ -2245,12 +2251,101 @@ describe("realizeExecutionWorkspace", () => {
       /expected branch "PAP-1356-lost-branch" but found "someone-else"/,
     ],
     ["was deleted", `rm -rf "$OTHER"`, /already (checked out|used by worktree)/],
-    ["never finishes checking out", `"$GIT" worktree lock --reason initializing "$OTHER"`, /already (checked out|used by worktree)/],
+    ["never finishes checking out", `"$GIT" worktree lock --reason initializing "$OTHER"`, /still locked as "initializing"/],
   ])("refuses the other worktree after losing the branch when it %s", async (_case, afterOtherAdd, error) => {
     setWorktreeInitWaitForTests(0);
     const { realized } = await realizeAfterLosingBranch(afterOtherAdd);
 
     await expect(realized).rejects.toThrow(error);
+  });
+
+  it("reuses the other worktree when it is added between our branch creation and registration", async () => {
+    const repoRoot = await createTempRepo();
+    const branchName = "PAP-1357-taken-branch";
+    const otherWorktree = path.join(repoRoot, ".paperclip", "other-run", branchName);
+    // Wins over an inherited global `core.hooksPath`, which would keep the hook below from running.
+    await runGit(repoRoot, ["config", "core.hooksPath", path.join(repoRoot, ".git", "hooks")]);
+    // git runs this as soon as our `add -b` has created the branch, before it registers the worktree.
+    await fs.writeFile(
+      path.join(repoRoot, ".git", "hooks", "reference-transaction"),
+      [
+        "#!/bin/sh",
+        `[ "$1" = committed ] && grep -q " refs/heads/${branchName}$" || exit 0`,
+        `[ -e ${JSON.stringify(otherWorktree)} ] && exit 0`,
+        "unset GIT_DIR GIT_WORK_TREE",
+        `git -C ${JSON.stringify(repoRoot)} worktree add ${JSON.stringify(otherWorktree)} ${branchName} >/dev/null 2>&1`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const result = await realizeExecutionWorkspace({
+      base: {
+        baseCwd: repoRoot,
+        source: "project_primary",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "HEAD",
+      },
+      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: branchName } },
+      issue: { id: "issue-1", identifier: "PAP-1357", title: "taken branch" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+
+    expect(result.created).toBe(false);
+    await expect(fs.realpath(result.cwd)).resolves.toBe(await fs.realpath(otherWorktree));
+  });
+
+  // What `git worktree add` leaves when killed mid-checkout: registered, on the branch, `initializing`.
+  it.each([
+    ["at the configured path", null],
+    ["registered for the branch elsewhere", "other-run"],
+  ])("does not reuse a half-checked-out worktree %s", async (_case, parent) => {
+    const repoRoot = await createTempRepo();
+    const branchName = "PAP-1358-half-made";
+    const worktree = path.join(repoRoot, ".paperclip", parent ?? "worktrees", branchName);
+    await runGit(repoRoot, ["worktree", "add", "--no-checkout", "-b", branchName, worktree]);
+    await runGit(repoRoot, ["worktree", "lock", "--reason", "initializing", worktree]);
+    setWorktreeInitWaitForTests(0);
+
+    await expect(realizeExecutionWorkspace({
+      base: {
+        baseCwd: repoRoot,
+        source: "project_primary",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "HEAD",
+      },
+      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: branchName } },
+      issue: { id: "issue-1", identifier: "PAP-1358", title: "half made" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    })).rejects.toThrow(/still locked as "initializing"/);
+
+    await expect(ensurePersistedExecutionWorkspaceAvailable({
+      base: {
+        baseCwd: repoRoot,
+        source: "task_session",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "HEAD",
+      },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktree,
+        providerRef: worktree,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "HEAD",
+        branchName,
+      },
+      issue: { id: "issue-1", identifier: "PAP-1358", title: "half made" },
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    })).rejects.toThrow(/still locked as "initializing"/);
   });
 
   it("slugifies unsafe issue titles for branch names and worktree folders", async () => {

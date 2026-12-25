@@ -45,7 +45,6 @@ import {
 import type { WorkspaceOperationRecorder } from "./workspace-operations.js";
 import {
   authorizeOwnedGitWorktreeCleanup,
-  findGitWorktreeRegistration,
   lockGitWorktreeForOwner,
   pruneOwnStaleGitWorktree,
 } from "./git-worktree-ownership.js";
@@ -4788,6 +4787,34 @@ async function stampGitWorktreeOwnership(input: {
 }
 
 /**
+ * `git worktree add` registers its worktree before checking the files out, and holds an `initializing`
+ * lock until then. Waits for that lock to go; one left by a killed add never does. Read from the lock
+ * file, not `git worktree list`, so a path not yet on a branch counts and every reuse stays cheap.
+ */
+async function waitForGitWorktreeInit(worktreePath: string): Promise<void> {
+  const readIfPresent = (file: string) => fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    // Absent, or `.git` is a directory (a main checkout): nothing to wait for.
+    if (["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code ?? "")) return "";
+    throw error;
+  });
+  const deadline = Date.now() + (worktreeInitWaitOverrideForTests ?? WORKTREE_INIT_WAIT_MS);
+  for (;;) {
+    const adminRef = /^gitdir:\s*(.+)$/m.exec(await readIfPresent(path.join(worktreePath, ".git")))?.[1]?.trim();
+    if (!adminRef) return;
+    const lockReason = await readIfPresent(path.join(path.resolve(worktreePath, adminRef), "locked"));
+    if (lockReason.trim() !== "initializing") return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Git worktree "${worktreePath}" is still locked as "initializing": its \`git worktree add\` is still `
+          + "running, or was killed and left a partial checkout. If no add is running, save any work in it, "
+          + `then \`git worktree remove --force --force ${worktreePath}\`.`,
+      );
+    }
+    await delay(500);
+  }
+}
+
+/**
  * Whether `worktreePath` is a linked worktree registered with `repoRoot`, read
  * from the registration itself rather than from `git worktree list`: the
  * worktree's `.git` file names an admin dir under `<repoRoot>/.git/worktrees/`,
@@ -5872,6 +5899,8 @@ export async function realizeExecutionWorkspace(input: {
   }
 
   async function validateReusableWorktree(reusablePath: string) {
+    // Before validating: a half-made tree passes, or gets "repaired" for not being on its branch yet.
+    await waitForGitWorktreeInit(reusablePath);
     const validate = () => validateLinkedGitWorktree({
       repoRoot,
       worktreePath: reusablePath,
@@ -5966,7 +5995,11 @@ export async function realizeExecutionWorkspace(input: {
           `Set the project's workspaceStrategy.baseRef or the workspace's repoRef to a branch that exists in this repository.`,
       );
     }
-    if (!gitErrorIncludes(error, "already exists")) {
+    // Another run can win this branch or path at any step. git 2.42 reworded "already checked out".
+    const lostToAnotherRun = (failure: unknown) =>
+      ["already exists", "already checked out", "already used by worktree"]
+        .some((needle) => gitErrorIncludes(failure, needle));
+    if (!lostToAnotherRun(error)) {
       throw error;
     }
     try {
@@ -5987,26 +6020,11 @@ export async function realizeExecutionWorkspace(input: {
         failureLabel: `git worktree add ${worktreePath}`,
       });
     } catch (attachError) {
-      // git 2.42 reworded "already checked out at" to "already used by worktree at".
-      if (
-        !gitErrorIncludes(attachError, "already checked out")
-        && !gitErrorIncludes(attachError, "already used by worktree")
-      ) {
+      if (!lostToAnotherRun(attachError)) {
         throw attachError;
       }
-      const reusablePath = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
-      if (!reusablePath) {
-        throw attachError;
-      }
-      // The other `worktree add` lists the branch before its files are checked out, and holds this lock until then.
-      const deadline = Date.now() + (worktreeInitWaitOverrideForTests ?? WORKTREE_INIT_WAIT_MS);
-      while ((await findGitWorktreeRegistration({
-        ...gitWorktreeOwnershipContext(repoRoot),
-        worktreePath: reusablePath,
-      }))?.lockReason === "initializing") {
-        if (Date.now() >= deadline) throw attachError;
-        await delay(500);
-      }
+      // Our path may hold the other run's tree before it is on the branch, so the list alone can miss it.
+      const reusablePath = await findRegisteredGitWorktreeByBranch(repoRoot, branchName) ?? worktreePath;
       const reusable = await validateReusableWorktree(reusablePath);
       if (!reusable.validation?.valid) {
         throw attachError;
@@ -6182,6 +6200,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       : input.workspace.baseRef ?? input.base.repoRef ?? null;
     const reuseWorktreePath = realized.worktreePath ?? cwd;
     const repairWarnings: string[] = [];
+    await waitForGitWorktreeInit(reuseWorktreePath);
     if (await isGitCheckout(reuseWorktreePath)) {
       const coherence = await ensureGitWorktreeBranchCoherent({
         db: input.db ?? null,
