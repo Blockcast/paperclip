@@ -1087,7 +1087,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               onChange={(e) => setField("linearWebhookSigningSecret", e.target.value || (hasStoredSecret ? SECRET_MASK : ""))}
             />
             <div style={{ fontSize: "11px", color: "var(--muted-foreground, #71717a)" }}>
-              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified and rejected on mismatch when set. The server webhook (/api/auth/linear/webhook, used by the tunnel) refuses every delivery until this is set.
+              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified, and every delivery is refused until this is set.
             </div>
           </div>
 

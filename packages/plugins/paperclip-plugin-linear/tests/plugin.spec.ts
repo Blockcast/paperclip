@@ -230,6 +230,15 @@ describe("paperclip-plugin-linear", () => {
     await plugin.definition.setup(harness.ctx);
   });
 
+  /** Deliver as Linear does: a configured secret and a signed body. */
+  async function deliverSigned(input: Parameters<NonNullable<typeof plugin.definition.onWebhook>>[0]) {
+    const secret = "lin_wh_test";
+    harness.setConfig({ ...(await harness.ctx.config.get()), linearWebhookSigningSecret: secret });
+    const rawBody = JSON.stringify(input.parsedBody);
+    const signature = createHmac("sha256", secret).update(rawBody).digest("hex");
+    await plugin.definition.onWebhook!({ ...input, rawBody, headers: { "linear-signature": signature } });
+  }
+
   // -----------------------------------------------------------------------
   // Setup & health
   // -----------------------------------------------------------------------
@@ -3144,7 +3153,7 @@ describe("paperclip-plugin-linear", () => {
         },
       };
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         headers: {},
         rawBody: JSON.stringify(body),
         parsedBody: body,
@@ -3190,7 +3199,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3227,7 +3236,7 @@ describe("paperclip-plugin-linear", () => {
         "comp-1",
       );
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3282,7 +3291,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3325,7 +3334,7 @@ describe("paperclip-plugin-linear", () => {
         lastLinearStateType: "backlog",
       });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3360,7 +3369,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
       });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -3422,7 +3431,7 @@ describe("paperclip-plugin-linear", () => {
       const { attachmentLinkURL } = await import("../src/linear.js");
       (attachmentLinkURL as ReturnType<typeof vi.fn>).mockClear();
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3472,7 +3481,7 @@ describe("paperclip-plugin-linear", () => {
 
       // First call creates the link
       syncModule.getLinkByLinear.mockResolvedValueOnce(null);
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3498,7 +3507,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createLinkCallsBefore = syncModule.createLink.mock.calls.length;
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3577,7 +3586,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createLinkCallsBefore = syncModule.createLink.mock.calls.length;
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -3655,15 +3664,13 @@ describe("paperclip-plugin-linear", () => {
       expect(harness.logs.some((l) => l.message.includes("No wake for comment on LUC-100"))).toBe(true);
     });
 
-    it("mirrors but does not wake for an unverified delivery", async () => {
-      await linkedIssue("agent-1");
+    it("refuses a delivery and mirrors nothing when no secret is configured", async () => {
+      const issue = await linkedIssue("agent-1");
       harness.setConfig({ linearWebhookSigningSecret: "" });
-      const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
 
-      await deliver("create", "c-3");
+      await expect(deliver("create", "c-3")).rejects.toThrow("signing secret is not configured");
 
-      expect(wake).not.toHaveBeenCalled();
-      expect(harness.logs.some((l) => l.message.includes("linearWebhookSigningSecret is not configured"))).toBe(true);
+      expect(await harness.ctx.issues.listComments(issue.id, "comp-1")).toHaveLength(0);
     });
 
     it("caps comment wakes per issue per hour", async () => {
@@ -3763,7 +3770,7 @@ describe("paperclip-plugin-linear", () => {
       };
 
       // First webhook delivery — should create the bridged comment.
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -3775,7 +3782,7 @@ describe("paperclip-plugin-linear", () => {
       // Should be detected as a duplicate via the embedded sentinel and skipped.
       // Distinct requestId so this test still exercises the comment-id
       // sentinel dedup path even if requestId-based idempotency lands later.
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -3833,14 +3840,14 @@ describe("paperclip-plugin-linear", () => {
       // Both deliveries in flight at once — neither awaited before the other
       // starts, so the sentinel check alone cannot separate them.
       await Promise.all([
-        plugin.definition.onWebhook!({
+        deliverSigned({
           endpointKey: "linear-events",
           parsedBody: commentPayload,
           headers: {},
           rawBody: "",
           requestId: "concurrent-a",
         }),
-        plugin.definition.onWebhook!({
+        deliverSigned({
           endpointKey: "linear-events",
           parsedBody: commentPayload,
           headers: {},
@@ -3883,7 +3890,7 @@ describe("paperclip-plugin-linear", () => {
       // every outcome assertion would still pass.
       const listSpy = vi.spyOn(harness.ctx.issues, "listComments");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -3945,7 +3952,7 @@ describe("paperclip-plugin-linear", () => {
         "comp-1",
       );
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -3988,7 +3995,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
       });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -4051,8 +4058,8 @@ describe("paperclip-plugin-linear", () => {
         requestId,
       });
 
-      await plugin.definition.onWebhook!(delivery("create", "Original text", "edit-create"));
-      await plugin.definition.onWebhook!(delivery("update", "Edited text", "edit-update"));
+      await deliverSigned(delivery("create", "Original text", "edit-create"));
+      await deliverSigned(delivery("update", "Edited text", "edit-update"));
 
       const comments = await harness.ctx.issues.listComments(paperclipIssue.id, "comp-1");
       const bridged = comments.filter((c) => c.body.includes("(from Linear)"));
@@ -4069,7 +4076,7 @@ describe("paperclip-plugin-linear", () => {
       // AC control — `create` is unchanged by this work. A `create` redelivery
       // carrying the *stale* body must still skip rather than write, so it can
       // neither duplicate the comment nor roll the edit back.
-      await plugin.definition.onWebhook!(delivery("create", "Original text", "edit-create-redelivery"));
+      await deliverSigned(delivery("create", "Original text", "edit-create-redelivery"));
       const afterRedelivery = (await harness.ctx.issues.listComments(paperclipIssue.id, "comp-1"))
         .filter((c) => c.body.includes("(from Linear)"));
       expect(afterRedelivery).toHaveLength(1);
@@ -4106,7 +4113,7 @@ describe("paperclip-plugin-linear", () => {
         },
       };
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           ...updatePayload,
@@ -4119,14 +4126,14 @@ describe("paperclip-plugin-linear", () => {
       });
 
       await Promise.all([
-        plugin.definition.onWebhook!({
+        deliverSigned({
           endpointKey: "linear-events",
           parsedBody: updatePayload,
           headers: {},
           rawBody: "",
           requestId: "concurrent-edit-a",
         }),
-        plugin.definition.onWebhook!({
+        deliverSigned({
           endpointKey: "linear-events",
           parsedBody: updatePayload,
           headers: {},
@@ -4163,7 +4170,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
       });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -4184,7 +4191,7 @@ describe("paperclip-plugin-linear", () => {
       const listSpy = vi.spyOn(harness.ctx.issues, "listComments");
       const createSpy = vi.spyOn(harness.ctx.issues, "createComment");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -4241,7 +4248,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
       });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -4264,7 +4271,7 @@ describe("paperclip-plugin-linear", () => {
       const listSpy = vi.spyOn(harness.ctx.issues, "listComments");
       const createSpy = vi.spyOn(harness.ctx.issues, "createComment");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Comment",
@@ -4333,7 +4340,7 @@ describe("paperclip-plugin-linear", () => {
       const activitySpy = vi.spyOn(harness.ctx.activity, "log");
 
       for (const requestId of ["activity-first", "activity-retry"]) {
-        await plugin.definition.onWebhook!({
+        await deliverSigned({
           endpointKey: "linear-events",
           parsedBody: commentPayload,
           headers: {},
@@ -4384,7 +4391,7 @@ describe("paperclip-plugin-linear", () => {
         .spyOn(harness.ctx.issues, "createComment")
         .mockRejectedValueOnce(new Error("transient host failure"));
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -4396,7 +4403,7 @@ describe("paperclip-plugin-linear", () => {
       expect(harness.ctx.issues.createComment).toBe(createComment);
 
       // The retry must still be able to bridge the comment.
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -4453,7 +4460,7 @@ describe("paperclip-plugin-linear", () => {
           return realStateGet(scope);
         });
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -4469,7 +4476,7 @@ describe("paperclip-plugin-linear", () => {
       const afterFailure = await harness.ctx.issues.listComments(paperclipIssue.id, "comp-1");
       expect(afterFailure.filter((c) => c.body.includes("(from Linear)"))).toHaveLength(0);
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: commentPayload,
         headers: {},
@@ -5395,7 +5402,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -5439,7 +5446,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -5470,7 +5477,7 @@ describe("paperclip-plugin-linear", () => {
 
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
@@ -5669,7 +5676,7 @@ describe("paperclip-plugin-linear", () => {
       const { attachmentLinkURL } = await import("../src/linear.js");
       (attachmentLinkURL as ReturnType<typeof vi.fn>).mockClear();
 
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         parsedBody: {
           type: "Issue",
