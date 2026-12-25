@@ -17,6 +17,7 @@ const accessServiceMock = vi.hoisted(() => ({
   isInstanceAdmin: vi.fn(),
   canUser: vi.fn(),
   hasPermission: vi.fn(),
+  getMembership: vi.fn(),
   ensureMembership: vi.fn(),
   setPrincipalGrants: vi.fn(),
 }));
@@ -322,6 +323,54 @@ describe("POST /invites/:token/accept", () => {
     expect(res.status).toBe(409);
     expect(res.body.error).toBe("You already belong to this company");
     expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unused invite for a suspended member without writing anything", async () => {
+    accessServiceMock.getMembership.mockResolvedValueOnce({ status: "suspended", membershipRole: "viewer" });
+    const { db, insertedValues, updateValues } = createDirectHumanInviteDbStub();
+    const app = createAppWithActor(db, {
+      type: "board",
+      source: "session",
+      userId: "invitee-user",
+      companyIds: [],
+      memberships: [],
+    });
+
+    const res = await request(app)
+      .post("/api/invites/pcp_invite_test/accept")
+      .send({ requestType: "human" });
+
+    expect(res.status).toBe(403);
+    expect(accessServiceMock.getMembership).toHaveBeenCalledWith("company-1", "user", "invitee-user");
+    expect(accessServiceMock.ensureMembership).not.toHaveBeenCalled();
+    expect(accessServiceMock.setPrincipalGrants).not.toHaveBeenCalled();
+    expect(insertedValues).toEqual([]);
+    expect(updateValues).toEqual([]);
+  });
+
+  it("lets an archived member rejoin with an unused invite", async () => {
+    accessServiceMock.getMembership.mockResolvedValueOnce({ status: "archived", membershipRole: "viewer" });
+    const { db } = createDirectHumanInviteDbStub();
+    const app = createAppWithActor(db, {
+      type: "board",
+      source: "session",
+      userId: "invitee-user",
+      companyIds: [],
+      memberships: [],
+    });
+
+    const res = await request(app)
+      .post("/api/invites/pcp_invite_test/accept")
+      .send({ requestType: "human" });
+
+    expect(res.status).toBe(202);
+    expect(accessServiceMock.ensureMembership).toHaveBeenCalledWith(
+      "company-1",
+      "user",
+      "invitee-user",
+      "owner",
+      "active",
+    );
   });
 
   it("grants company access immediately for a human invite", async () => {

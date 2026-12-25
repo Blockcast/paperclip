@@ -4091,6 +4091,17 @@ export function accessRoutes(
               }
             )
           : null;
+      // Only a company admin lifts a suspension. Archived members may rejoin by invite.
+      if (requestType === "human" && !inviteAlreadyAccepted) {
+        const membership = await access.getMembership(
+          companyId,
+          "user",
+          existingHumanJoinRequest?.requestingUserId ?? actorRequestingUserId!,
+        );
+        if (membership?.status === "suspended") {
+          throw forbidden("Your membership in this company is suspended");
+        }
+      }
       let created = !inviteAlreadyAccepted
         ? existingHumanJoinRequest
           ? await db.transaction(async (tx) => {
