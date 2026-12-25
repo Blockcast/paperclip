@@ -1072,13 +1072,16 @@ export function classifyIssueGraphLiveness(input: IssueGraphLivenessInput): Issu
     return null;
   }
 
+  // Rows whose whole blocker subtree produced no finding, shared by every source in this pass.
+  const barren = new Set<string>();
+
   function firstBlockedChainFinding(
     source: IssueLivenessIssueInput,
     current: IssueLivenessIssueInput,
     dependencyPath: IssueLivenessIssueInput[],
     seen: Set<string>,
   ): IssueLivenessFinding | null {
-    if (seen.has(current.id)) return null;
+    if (seen.has(current.id) || barren.has(current.id)) return null;
     seen.add(current.id);
 
     const relations = blockersByBlockedIssueId.get(current.id) ?? [];
@@ -1089,7 +1092,8 @@ export function classifyIssueGraphLiveness(input: IssueGraphLivenessInput): Issu
       const path = [...dependencyPath, blocker];
 
       if (blocker.status === "blocked") {
-        const nested = firstBlockedChainFinding(source, blocker, path, new Set(seen));
+        // `seen` is shared, never copied: a copy re-walks a shared blocker once per path (BLO-66808).
+        const nested = firstBlockedChainFinding(source, blocker, path, seen);
         if (nested) return nested;
         if (hasExplicitWaitingPath(blocker)) continue;
       }
@@ -1112,7 +1116,9 @@ export function classifyIssueGraphLiveness(input: IssueGraphLivenessInput): Issu
     let chainFinding: IssueLivenessFinding | null = null;
     if (shouldInspectBlockedChain) {
       if (unresolvedBlockers.has(issue.id)) continue;
-      chainFinding = firstBlockedChainFinding(issue, issue, [issue], new Set());
+      const seen = new Set<string>();
+      chainFinding = firstBlockedChainFinding(issue, issue, [issue], seen);
+      if (!chainFinding) for (const id of seen) barren.add(id);
 
       // The dead-end shape has no blocker edge to walk, so the chain search above cannot
       // reach it — `firstBlockedChainFinding` iterates relations and this issue has none

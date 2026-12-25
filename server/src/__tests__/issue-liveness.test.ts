@@ -45,6 +45,31 @@ const manager = agent({
 const blocks = [{ companyId, blockerIssueId: blockerId, blockedIssueId: blockedId }];
 
 describe("issue graph liveness classifier", () => {
+  it("walks a shared blocker once per pass, not once per dependency path (BLO-66808)", () => {
+    // Every rung is blocked by both rows of the rung below: 2^layers paths from a source to the leaf.
+    const layers = 12;
+    const rung = (layer: number) => [`rung-${layer}-a`, `rung-${layer}-b`];
+    let leafReads = 0;
+    const leaf = issue({ id: "leaf", status: "todo" });
+    Object.defineProperty(leaf, "assigneeUserId", { get: () => (leafReads++, "user-1") });
+    const sources = ["source-a", "source-b"];
+    const issues = [...sources.map((id) => issue({ id })), leaf];
+    const relations: typeof blocks = [];
+    let above = sources;
+    for (let layer = 0; layer < layers; layer++) {
+      for (const blockedIssueId of above) {
+        for (const blockerIssueId of rung(layer)) relations.push({ companyId, blockerIssueId, blockedIssueId });
+      }
+      above = rung(layer);
+      issues.push(...above.map((id) => issue({ id })));
+    }
+    for (const blockedIssueId of above) relations.push({ companyId, blockerIssueId: "leaf", blockedIssueId });
+
+    expect(classifyIssueGraphLiveness({ issues, relations, agents: [agent(), manager] })).toEqual([]);
+    // One read per edge into the leaf.
+    expect(leafReads).toBe(2);
+  });
+
   it("detects a PAP-1703-style blocked chain with an unassigned blocker and stable incident key", () => {
     const findings = classifyIssueGraphLiveness({
       issues: [
