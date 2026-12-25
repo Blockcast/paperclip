@@ -32,6 +32,8 @@ export const acceptInviteSchema = z.object({
   adapterType: optionalAgentAdapterTypeSchema,
   capabilities: z.string().max(4000).optional().nullable(),
   agentDefaultsPayload: z.record(z.string(), z.unknown()).optional().nullable(),
+  // Required to re-accept an already accepted agent invite.
+  claimSecret: z.string().min(16).max(256).optional(),
   // OpenClaw join compatibility fields accepted at top level.
   responsesWebhookUrl: z.string().max(4000).optional().nullable(),
   responsesWebhookMethod: z.string().max(32).optional().nullable(),
