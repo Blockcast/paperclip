@@ -1840,13 +1840,27 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
           // Status
           const state = data.state as Record<string, unknown> | undefined;
-          if (state?.type) {
-            const newStatus = statusMap[state.type as string];
-            if (newStatus) {
+          const newStatus = state?.type ? statusMap[state.type as string] : undefined;
+          if (newStatus) {
+            const [current] = await tx
+              .select({
+                status: issuesTable.status,
+                startedAt: issuesTable.startedAt,
+                completedAt: issuesTable.completedAt,
+                cancelledAt: issuesTable.cancelledAt,
+                assigneeAgentId: issuesTable.assigneeAgentId,
+                assigneeUserId: issuesTable.assigneeUserId,
+              })
+              .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1).for("update");
+            const starting = newStatus === "in_progress" && current?.status !== "in_progress";
+            // Same rule as the issue service: nothing moves to in_progress without an assignee.
+            if (starting && !current?.assigneeAgentId && !current?.assigneeUserId) {
+              console.log(`[linear-webhook] status skipped: ${issueIdentifier} has no assignee for in_progress`);
+            } else {
               patch.status = newStatus;
               changedFields.push(`status → ${newStatus}`);
-              // Track timestamps for status transitions
-              if (newStatus === "in_progress") patch.startedAt = new Date();
+              if (starting) patch.startedAt = new Date();
+              Object.assign(patch, closeTimes(newStatus, current));
             }
           }
 
@@ -1877,17 +1891,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             changedFields.push(`estimate → ${data.estimate ?? "none"}`);
           }
 
-          // Due date
-          if (data.dueDate !== undefined) {
-            patch.dueDate = data.dueDate as string | null;
+          // Due date. Clearing needs `updatedFrom`: a bare null must not erase a date Linear never had.
+          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
+          if (data.dueDate || (updatedFrom && "dueDate" in updatedFrom)) {
+            patch.targetDate = (data.dueDate as string | undefined) ?? null;
             changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
-          }
-
-          if (typeof patch.status === "string") {
-            const current = (await tx
-              .select({ status: issuesTable.status, completedAt: issuesTable.completedAt, cancelledAt: issuesTable.cancelledAt })
-              .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
-            Object.assign(patch, closeTimes(patch.status, current));
           }
 
           if (Object.keys(patch).length > 0) {

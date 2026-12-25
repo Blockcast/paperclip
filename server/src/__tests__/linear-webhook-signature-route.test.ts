@@ -194,6 +194,50 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).status).toBe("todo");
   });
 
+  const stateUpdate = (linearId: string, type: string, day: number) =>
+    send({ type: "Issue", action: "update", createdAt: `2026-02-0${day}T00:00:00.000Z`, data: { id: linearId, state: { type } } }, SECRET);
+
+  it("stamps startedAt only when the issue enters in_progress", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await db.update(issues).set({ assigneeUserId: "user-1" }).where(eq(issues.id, issue.id));
+    await stateUpdate(issue.linearId, "started", 1);
+    expect((await issueRow(issue.id)).startedAt).not.toBeNull();
+    const startedAt = new Date("2026-01-01T00:00:00.000Z");
+    await db.update(issues).set({ startedAt }).where(eq(issues.id, issue.id));
+    await stateUpdate(issue.linearId, "started", 2);
+    expect((await issueRow(issue.id)).startedAt).toEqual(startedAt);
+  });
+
+  it("sets and clears the close times when Linear cancels and reopens", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await stateUpdate(issue.linearId, "canceled", 1);
+    expect((await issueRow(issue.id)).cancelledAt).not.toBeNull();
+    await stateUpdate(issue.linearId, "unstarted", 2);
+    expect(await issueRow(issue.id)).toMatchObject({ status: "todo", cancelledAt: null, completedAt: null });
+  });
+
+  it("does not move an unassigned issue to in_progress, but applies the rest of the update", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const data = { id: issue.linearId, title: "from Linear", state: { type: "started" } };
+    expect((await send({ type: "Issue", action: "update", data }, SECRET)).status).toBe(200);
+    expect(await issueRow(issue.id)).toMatchObject({ status: "todo", startedAt: null, title: "from Linear" });
+  });
+
+  it("stores Linear's due date as targetDate and clears it only when Linear says it changed", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const due = (day: number, dueDate: string | null, updatedFrom?: object) =>
+      send({
+        type: "Issue", action: "update", createdAt: `2026-02-0${day}T00:00:00.000Z`,
+        data: { id: issue.linearId, dueDate }, updatedFrom,
+      }, SECRET);
+    await due(1, "2026-03-01");
+    expect((await issueRow(issue.id)).targetDate).toBe("2026-03-01");
+    await due(2, null, { title: "old" });
+    expect((await issueRow(issue.id)).targetDate).toBe("2026-03-01");
+    await due(3, null, { dueDate: "2026-03-01" });
+    expect((await issueRow(issue.id)).targetDate).toBeNull();
+  });
+
   async function seedIssue(identifier: string) {
     const id = randomUUID();
     await db.insert(issues).values({ id, companyId: signingCompany, identifier, title: "linked", status: "todo" });
