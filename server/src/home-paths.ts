@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 const PATH_SEGMENT_RE = /^[a-zA-Z0-9_-]+$/;
 const FRIENDLY_PATH_SEGMENT_RE = /[^a-zA-Z0-9._-]+/g;
@@ -193,4 +194,18 @@ export function resolveManagedProjectWorkspaceDir(input: {
     sanitizeFriendlyPathSegment(projectId, "project"),
     sanitizeFriendlyPathSegment(input.repoName, "_default"),
   );
+}
+
+/** Where `target` is, or would be created. Throws when that cannot be told, as below a link to nowhere. */
+export async function resolvePlannedRealPath(target: string): Promise<string> {
+  try {
+    return await fs.realpath(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const found = await fs.lstat(target).catch(() => null);
+    if (found?.isSymbolicLink()) throw error;
+    // Another run created it in the meantime.
+    if (found) return resolvePlannedRealPath(target);
+    return path.join(await resolvePlannedRealPath(path.dirname(target)), path.basename(target));
+  }
 }

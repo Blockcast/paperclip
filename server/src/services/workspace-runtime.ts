@@ -25,7 +25,12 @@ import {
 } from "@paperclipai/shared";
 import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { asNumber, asString, parseObject, renderTemplate } from "../adapters/utils.js";
-import { resolveHomeAwarePath, resolveManagedProjectWorkspaceDir, resolvePaperclipInstanceRoot } from "../home-paths.js";
+import {
+  resolveHomeAwarePath,
+  resolveManagedProjectWorkspaceDir,
+  resolvePaperclipInstanceRoot,
+  resolvePlannedRealPath,
+} from "../home-paths.js";
 import { logger } from "../middleware/logger.js";
 import { REPO_MANAGED_WORKTREES_SUBPATH } from "../worktree-config.js";
 import { pickServerEnv } from "./agent-host-execution.js";
@@ -795,20 +800,6 @@ function resolveConfiguredPath(value: string, baseDir: string): string {
     return resolveHomeAwarePath(value);
   }
   return path.resolve(baseDir, value);
-}
-
-/** Where `target` is, or would be created. Throws when that cannot be told, as below a link to nowhere. */
-async function resolvePlannedRealPath(target: string): Promise<string> {
-  try {
-    return await fs.realpath(target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const found = await fs.lstat(target).catch(() => null);
-    if (found?.isSymbolicLink()) throw error;
-    // Another run created it in the meantime.
-    if (found) return resolvePlannedRealPath(target);
-    return path.join(await resolvePlannedRealPath(path.dirname(target)), path.basename(target));
-  }
 }
 
 /**

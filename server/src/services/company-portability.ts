@@ -60,7 +60,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import { requireOpenCodeModelId } from "@paperclipai/adapter-opencode-local/server";
 import { findServerAdapter } from "../adapters/index.js";
-import { forbidden, notFound, unprocessable } from "../errors.js";
+import { HttpError, forbidden, notFound, unprocessable } from "../errors.js";
 import { ghFetch, ghReadBody, gitHubApiBase, resolveRawGitHubUrl } from "./github-fetch.js";
 import type { StorageService } from "../storage/types.js";
 import { accessService } from "./access.js";
@@ -3964,7 +3964,9 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     if (include.agents) {
       for (const agent of agentRows) {
         const slug = idToSlug.get(agent.id)!;
-        const exportedInstructions = await instructions.exportFiles(agent);
+        const exportedInstructions = await instructions.exportFiles(agent).catch((error: unknown) => {
+          throw error instanceof HttpError ? unprocessable(`Agent ${slug}: ${error.message}`) : error;
+        });
         warnings.push(...exportedInstructions.warnings);
 
         const envInputsStart = envInputs.length;

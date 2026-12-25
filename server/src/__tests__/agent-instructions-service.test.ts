@@ -41,6 +41,60 @@ describe("agent instructions service", () => {
     }));
   });
 
+  it("does not follow a link out of the bundle", async () => {
+    const paperclipHome = await makeTempDir("paperclip-agent-instructions-home-");
+    const outside = await makeTempDir("paperclip-agent-instructions-outside-");
+    cleanupDirs.add(paperclipHome);
+    cleanupDirs.add(outside);
+    process.env.PAPERCLIP_HOME = paperclipHome;
+    process.env.PAPERCLIP_INSTANCE_ID = "test-instance";
+    // The operator may keep the companies on another disk.
+    const instance = path.join(paperclipHome, "instances/test-instance");
+    await fs.mkdir(path.join(paperclipHome, "disk"));
+    await fs.mkdir(instance, { recursive: true });
+    await fs.symlink(path.join(paperclipHome, "disk"), path.join(instance, "companies"));
+    const agentDir = path.join(instance, "companies/company-1/agents/agent-1");
+    const root = path.join(agentDir, "instructions");
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, "AGENTS.md"), "# Agent\n");
+    await fs.writeFile(path.join(outside, "shared"), "shared");
+    await fs.symlink("AGENTS.md", path.join(root, "CLAUDE.md"));
+    await fs.symlink(path.join(outside, "shared"), path.join(root, "file"));
+    await fs.symlink(path.join(outside, "new"), path.join(root, "dangling"));
+    await fs.symlink(outside, path.join(root, "dir"));
+    const svc = agentInstructionsService();
+    const agent = makeAgent({
+      instructionsBundleMode: "managed",
+      instructionsRootPath: root,
+      instructionsEntryFile: "AGENTS.md",
+      instructionsFilePath: path.join(root, "AGENTS.md"),
+    });
+
+    for (const name of ["file", "dir/shared"]) {
+      await expect(svc.readFile(agent, name)).rejects.toThrow(/within the bundle root/);
+    }
+    for (const name of ["file", "dangling", "dir/new", "dir/sub/new"]) {
+      await expect(svc.writeFile(agent, name, "x")).rejects.toThrow(/within the bundle root/);
+    }
+    await expect(svc.deleteFile(agent, "dir/shared")).rejects.toThrow(/within the bundle root/);
+    await svc.writeFile(agent, "CLAUDE.md", "# Changed\n");
+    expect((await svc.readFile(agent, "AGENTS.md")).content).toBe("# Changed\n");
+
+    // The bundle's directory itself.
+    await fs.rename(root, path.join(agentDir, "moved"));
+    await fs.symlink(outside, root);
+    await expect(svc.writeFile(agent, "AGENTS.md", "x")).rejects.toThrow(/within the bundle root/);
+
+    // An export falls back to the entry file when the bundle lists no file.
+    await fs.rm(root);
+    await fs.mkdir(root);
+    await fs.symlink(path.join(outside, "shared"), path.join(root, "AGENTS.md"));
+    await expect(svc.exportFiles(agent)).rejects.toThrow(/within the bundle root.*AGENTS\.md/);
+
+    expect(await fs.readdir(outside)).toEqual(["shared"]);
+    expect(await fs.readFile(path.join(outside, "shared"), "utf8")).toBe("shared");
+  });
+
   it("copies the existing bundle into the managed root when switching to managed mode", async () => {
     const paperclipHome = await makeTempDir("paperclip-agent-instructions-home-");
     const externalRoot = await makeTempDir("paperclip-agent-instructions-external-");
