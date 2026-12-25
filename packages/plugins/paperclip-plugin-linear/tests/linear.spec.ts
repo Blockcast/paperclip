@@ -159,7 +159,7 @@ describe("registerWebhook", () => {
       { data: { webhookDelete: { success: true } } },
     ]);
 
-    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden" })).rejects.toThrow(/first at .*boom/);
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden" })).rejects.toThrow(/first at .*boom.*since deleted/);
 
     expect(fetch).toHaveBeenCalledTimes(6);
     expect(bodies(fetch)[4].variables.id).toBe("second");
