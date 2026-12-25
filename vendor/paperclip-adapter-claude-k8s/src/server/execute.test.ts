@@ -1850,6 +1850,9 @@ describe("execute: job creation", () => {
 
     expect(result.errorCode).toBe("k8s_env_secret_create_failed");
     expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(deletes);
+    // A kept Secret is owned by the live Job, so GC collects it if that Job is gone.
+    expect(mockCorePatchSecret.mock.calls.map(([arg]) => arg.body[0].value[0].uid))
+      .toEqual(externalRuntime ? ["live-uid"] : []);
   });
 
   // ── BLO-27155: a worker restart must reattach, not recreate ──────────────
