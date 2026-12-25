@@ -38,6 +38,8 @@ const LINEAR_WEBHOOK_MAX_SKEW_MS = 5 * 60_000;
 const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 // Per Linear issue: the time of the newest event applied.
 const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
+// State names whose Paperclip status the state type cannot express, as in the plugin's mapping.
+const LINEAR_STATE_NAME_STATUS: Record<string, string> = { "in review": "in_review", review: "in_review", blocked: "blocked" };
 
 type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret";
 
@@ -1840,10 +1842,27 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           const patch: Record<string, unknown> = {};
           const changedFields: string[] = [];
 
-          // Status
-          const state = data.state as Record<string, unknown> | undefined;
-          const newStatus = state?.type ? statusMap[state.type as string] : undefined;
-          if (newStatus) {
+          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
+
+          // Status. Only a state change moves it, or any other edit would undo in_review and blocked.
+          const state = data.state as { id?: string; name?: string; type?: string } | undefined;
+          const stateName = (state?.name ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+          const newStatus = LINEAR_STATE_NAME_STATUS[stateName] ?? statusMap[state?.type ?? ""];
+          // The state id seen last also catches a change whose own delivery failed and is now stale.
+          // shortcut: that needs an earlier update on record; track per-field event times if a first change gets lost.
+          const seenKey = `state:${linearIssueId}`;
+          const [seen] = await tx
+            .select({ stateId: pluginStateTable.valueJson })
+            .from(pluginStateTable)
+            .where(and(
+              eq(pluginStateTable.pluginId, plugin.id),
+              eq(pluginStateTable.namespace, LINEAR_APPLIED_NAMESPACE),
+              eq(pluginStateTable.stateKey, seenKey),
+            ))
+            .limit(1);
+          const stateChanged = (!!updatedFrom && "stateId" in updatedFrom) || (!!seen && !!state?.id && seen.stateId !== state.id);
+          let skipped = false;
+          if (stateChanged && newStatus) {
             const [current] = await tx
               .select({
                 status: issuesTable.status,
@@ -1858,12 +1877,27 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             // Same rule as the issue service: nothing moves to in_progress without an assignee.
             if (starting && !current?.assigneeAgentId && !current?.assigneeUserId) {
               console.log(`[linear-webhook] status skipped: ${issueIdentifier} has no assignee for in_progress`);
+              skipped = true;
             } else {
               patch.status = newStatus;
               changedFields.push(`status → ${newStatus}`);
               if (starting) patch.startedAt = new Date();
               Object.assign(patch, closeTimes(newStatus, current));
             }
+          }
+          // A skipped change keeps the previous state on record, so a later edit tries it again.
+          const seenStateId = skipped ? updatedFrom?.stateId : state?.id;
+          if (typeof seenStateId === "string") {
+            await tx.insert(pluginStateTable).values({
+              pluginId: plugin.id,
+              scopeKind: "instance",
+              namespace: LINEAR_APPLIED_NAMESPACE,
+              stateKey: seenKey,
+              valueJson: seenStateId,
+            }).onConflictDoUpdate({
+              target: [pluginStateTable.pluginId, pluginStateTable.scopeKind, pluginStateTable.scopeId, pluginStateTable.namespace, pluginStateTable.stateKey],
+              set: { valueJson: seenStateId, updatedAt: new Date() },
+            });
           }
 
           // Priority
@@ -1894,7 +1928,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           }
 
           // Due date. Clearing needs `updatedFrom`: a bare null must not erase a date Linear never had.
-          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
           if (data.dueDate || (updatedFrom && "dueDate" in updatedFrom)) {
             patch.targetDate = (data.dueDate as string | undefined) ?? null;
             changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);

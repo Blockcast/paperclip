@@ -178,6 +178,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     const late = {
       ...update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"),
       data: { id: issue.linearId, state: { type: "started" } },
+      updatedFrom: { stateId: "old" },
     };
     expect((await send(late, SECRET)).status).toBe(200);
     expect((await issueRow(issue.id)).status).toBe("cancelled");
@@ -195,7 +196,10 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   });
 
   const stateUpdate = (linearId: string, type: string, day: number) =>
-    send({ type: "Issue", action: "update", createdAt: `2026-02-0${day}T00:00:00.000Z`, data: { id: linearId, state: { type } } }, SECRET);
+    send({
+      type: "Issue", action: "update", createdAt: `2026-02-0${day}T00:00:00.000Z`,
+      data: { id: linearId, state: { type } }, updatedFrom: { stateId: "old" },
+    }, SECRET);
 
   it("stamps startedAt only when the issue enters in_progress", async () => {
     const issue = await seedLinkedIssue(signingCompany);
@@ -219,7 +223,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   it("does not move an unassigned issue to in_progress, but applies the rest of the update", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const data = { id: issue.linearId, title: "from Linear", state: { type: "started" } };
-    expect((await send({ type: "Issue", action: "update", data }, SECRET)).status).toBe(200);
+    expect((await send({ type: "Issue", action: "update", data, updatedFrom: { stateId: "old" } }, SECRET)).status).toBe(200);
     expect(await issueRow(issue.id)).toMatchObject({ status: "todo", startedAt: null, title: "from Linear" });
   });
 
@@ -236,6 +240,52 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).targetDate).toBe("2026-03-01");
     await due(3, null, { dueDate: "2026-03-01" });
     expect((await issueRow(issue.id)).targetDate).toBeNull();
+  });
+
+  const edit = (linearId: string, day: number, state: object, updatedFrom: object = { title: "old" }) =>
+    send({
+      type: "Issue", action: "update", createdAt: `2026-03-0${day}T00:00:00.000Z`,
+      data: { id: linearId, title: `day ${day}`, state }, updatedFrom,
+    }, SECRET);
+  const todo = { id: "state-todo", name: "Todo", type: "unstarted" };
+  const done = { id: "state-done", name: "Done", type: "completed" };
+
+  it.each(["in_review", "blocked"])("keeps %s through edits that do not change the Linear state", async (status) => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await db.update(issues).set({ status }).where(eq(issues.id, issue.id));
+    await edit(issue.linearId, 1, todo);
+    await edit(issue.linearId, 2, todo);
+    expect(await issueRow(issue.id)).toMatchObject({ status, title: "day 2" });
+  });
+
+  it.each([["In Review", "in_review"], ["Blocked", "blocked"]])("reads the Linear state name %s before its type", async (name, status) => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await edit(issue.linearId, 1, { id: "state-x", name, type: "started" }, { stateId: "state-todo" });
+    expect(await statusOf(issue.id)).toBe(status);
+  });
+
+  it("applies a state change that a newer edit overtook", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await edit(issue.linearId, 1, todo);
+    // The day 2 change to Done is still being retried when the day 3 title edit arrives.
+    await edit(issue.linearId, 3, done);
+    expect(await statusOf(issue.id)).toBe("done");
+    await edit(issue.linearId, 2, todo, { stateId: "state-done" });
+    expect(await statusOf(issue.id)).toBe("done");
+  });
+
+  it.each([
+    ["with a state already on record", true],
+    ["on the first delivery", false],
+  ])("retries a change skipped for want of an assignee, %s", async (_name, seen) => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const started = { id: "state-doing", name: "In Progress", type: "started" };
+    if (seen) await edit(issue.linearId, 1, todo);
+    await edit(issue.linearId, 2, started, { stateId: "state-todo" });
+    expect(await statusOf(issue.id)).toBe("todo");
+    await db.update(issues).set({ assigneeUserId: "user-1" }).where(eq(issues.id, issue.id));
+    await edit(issue.linearId, 3, started);
+    expect(await statusOf(issue.id)).toBe("in_progress");
   });
 
   async function seedIssue(identifier: string) {

@@ -44,16 +44,16 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
   async function seedLinked(values: { status: string; completedAt?: Date | null; cancelledAt?: Date | null }) {
     const id = randomUUID();
     const linearId = randomUUID();
-    await db.insert(issues).values({ id, companyId, title: "linked", ...values });
+    await db.insert(issues).values({ id, companyId, title: "linked", assigneeUserId: "user-1", ...values });
     await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `linear:${linearId}`, valueJson: id });
     return { id, linearId };
   }
 
-  async function deliver(action: "update" | "remove", data: Record<string, unknown>) {
+  async function deliver(action: "update" | "remove", data: Record<string, unknown>, updatedFrom?: object) {
     const app = express();
     registerBodyParsers(app);
     app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
-    const body = JSON.stringify({ type: "Issue", action, data, webhookTimestamp: Date.now() });
+    const body = JSON.stringify({ type: "Issue", action, data, updatedFrom, webhookTimestamp: Date.now() });
 
     const res = await request(app)
       .post("/api/auth/linear/webhook")
@@ -99,7 +99,7 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     });
     const startedAt = Date.now();
 
-    await deliver("update", { id: linearId, state: { type: state } });
+    await deliver("update", { id: linearId, state: { type: state } }, { stateId: "old" });
 
     const [issue] = await db.select().from(issues).where(eq(issues.id, id));
     expect(issue!.status).toBe(after);
