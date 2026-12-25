@@ -59,6 +59,8 @@ async function walkDirectory(
     }
 
     if (stats.isDirectory()) {
+      // Our temporary copy must stay removable: entries of a read-only directory cannot be unlinked.
+      if (stagedCopy && (stats.mode & 0o700) !== 0o700) await fs.chmod(fullPath, 0o700);
       out.set(nextRelative, { kind: "dir" });
       await walkDirectory(root, exclude, stagedCopy, nextRelative, out);
       continue;

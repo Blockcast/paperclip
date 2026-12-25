@@ -185,6 +185,26 @@ describe("workspace restore merge", () => {
     },
   );
 
+  // root can unlink under any directory, so it cannot show the failure.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "leaves a staged copy with read-only directories removable (BLO-66234)",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-readonly-"));
+      cleanupDirs.push(rootDir);
+      const targetDir = path.join(rootDir, "target");
+      const sourceDir = path.join(rootDir, "source");
+      await mkdir(targetDir);
+      const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+      await mkdir(path.join(sourceDir, "d"), { recursive: true });
+      await writeFile(path.join(sourceDir, "d", "new.txt"), "from run\n", "utf8");
+      await chmod(path.join(sourceDir, "d"), 0o500);
+
+      await mergeDirectoryWithBaseline({ baseline, sourceDir, targetDir });
+      await expect(rm(sourceDir, { recursive: true })).resolves.toBeUndefined();
+      await expect(readFile(path.join(targetDir, "d", "new.txt"), "utf8")).resolves.toBe("from run\n");
+    },
+  );
+
   it("uses one backup directory for every path it saves", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
     cleanupDirs.push(rootDir);

@@ -500,9 +500,11 @@ describe("sandbox managed runtime", () => {
   });
 
   it.each([
-    ["the git snapshot reads as null", "status --ignored", "git-sync/conflict"],
-    ["the imported ref cannot be read", "rev-parse refs/paperclip/git-sync/imported/", "git-sync/imported"],
+    ["the git snapshot reads as null", ["status --ignored"], "git-sync/conflict"],
+    ["the imported ref cannot be read", ["rev-parse refs/paperclip/git-sync/imported/"], "git-sync/imported"],
+    ["the conflict ref cannot be written", ["status --ignored", "update-ref refs/paperclip/git-sync/conflict/"], "git-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
+    const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unread-"));
     cleanupDirs.push(rootDir);
     const localWorkspaceDir = path.join(rootDir, "local");
@@ -555,13 +557,15 @@ describe("sandbox managed runtime", () => {
     const { stdout: realGit } = await execFile("sh", ["-c", "command -v git"]);
     await writeFile(
       path.join(rootDir, "git"),
-      `#!/bin/sh\ncase "$*" in *"${failingGitArgs}"*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
+      `#!/bin/sh\ncase "$*" in ${patterns}) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
       { mode: 0o755 },
     );
     const originalPath = process.env.PATH;
     process.env.PATH = `${rootDir}${path.delimiter}${originalPath}`;
     try {
-      await expect(prepared.restoreWorkspace()).rejects.toThrow(`refs/paperclip/${keptUnder}/`);
+      await expect(prepared.restoreWorkspace()).rejects.toThrow(
+      failingGitArgs.length > 1 ? "git state could not be read" : `refs/paperclip/${keptUnder}/`,
+    );
     } finally {
       process.env.PATH = originalPath;
     }

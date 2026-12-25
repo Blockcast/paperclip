@@ -362,6 +362,23 @@ export async function keepUnintegratedRunCommits(input: {
   return integrated ? error : await keepRunCommits(localDir, importedHead, message, error);
 }
 
+// The imported ref goes only once something else holds the run's commits: writing the conflict ref can fail too.
+export async function deleteImportedGitRef(input: {
+  localDir: string;
+  ref: string;
+  importedHead: string;
+  baseCommit: string | undefined;
+}): Promise<void> {
+  const { localDir, ref, importedHead, baseCommit } = input;
+  const holds = (args: string[]) => runLocalGit(localDir, args).then(() => true, () => false);
+  if (
+    importedHead !== baseCommit &&
+    !(await holds(["merge-base", "--is-ancestor", importedHead, "HEAD"])) &&
+    !(await holds(["rev-parse", "--verify", "--quiet", `refs/paperclip/git-sync/conflict/${importedHead}`]))
+  ) return;
+  await deleteLocalGitRef({ localDir, ref });
+}
+
 // Inside the git directory, so it is never synced to a run and outlives a removed worktree.
 export async function overwrittenHostFilesDir(localDir: string): Promise<string> {
   const { stdout } = await runLocalGit(localDir, ["rev-parse", "--git-common-dir"]);

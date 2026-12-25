@@ -9,7 +9,7 @@ import {
   buildRemoteShallowBoundariesScript,
   createImportedGitRef,
   createRemoteGitExportRef,
-  deleteLocalGitRef,
+  deleteImportedGitRef,
   keepUnintegratedRunCommits,
   fetchGitBundleIntoLocalRef,
   GIT_ARCHIVE_EXCLUDES,
@@ -849,7 +849,12 @@ export async function prepareSandboxManagedRuntime(input: {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
           // A ref we could not read was never integrated, so it may be all that holds the run's commits.
           if (importedRef && importedHead) {
-            await deleteLocalGitRef({ localDir: input.workspaceLocalDir, ref: importedRef });
+            await deleteImportedGitRef({
+              localDir: input.workspaceLocalDir,
+              ref: importedRef,
+              importedHead,
+              baseCommit: gitSnapshot?.headCommit,
+            });
           }
         }
       });

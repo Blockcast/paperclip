@@ -112,9 +112,11 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
   });
 
   it.each([
-    ["the git snapshot reads as null", "ls-files --deleted", "git-sync/conflict"],
-    ["the imported ref cannot be read", "rev-parse refs/paperclip/ssh-sync/imported/", "ssh-sync/imported"],
+    ["the git snapshot reads as null", ["ls-files --deleted"], "git-sync/conflict"],
+    ["the imported ref cannot be read", ["rev-parse refs/paperclip/ssh-sync/imported/"], "ssh-sync/imported"],
+    ["the conflict ref cannot be written", ["ls-files --deleted", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
+    const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     root = await mkdtemp(path.join(os.tmpdir(), "ssh-unread-"));
     const local = path.join(root, "local");
     const remote = path.join(root, "remote");
@@ -127,7 +129,7 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
     await writeFile(
       path.join(root, "git"),
-      `#!/bin/sh\ncase "$*" in *"${failingGitArgs}"*) [ -e "$0.down" ] && exit 1 ;; esac\nexec ${realGit} "$@"\n`,
+      `#!/bin/sh\ncase "$*" in ${patterns}) [ -e "$0.down" ] && exit 1 ;; esac\nexec ${realGit} "$@"\n`,
     );
     await chmod(path.join(root, "ssh"), 0o755);
     await chmod(path.join(root, "git"), 0o755);
@@ -157,7 +159,9 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
         restoreGitHistory: true,
         baseHeadCommit,
       }),
-    ).rejects.toThrow(`refs/paperclip/${keptUnder}/`);
+    ).rejects.toThrow(
+      failingGitArgs.length > 1 ? "git state could not be read" : `refs/paperclip/${keptUnder}/`,
+    );
     await rm(path.join(root, "git.down"));
     expect(git(local, "for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`)).toBe(runHead);
   });
