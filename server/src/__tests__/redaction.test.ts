@@ -57,6 +57,28 @@ describe("redaction", () => {
     });
   });
 
+  it("redacts another compact token form (BLO-66992)", () => {
+    const part = (value: string) => Buffer.from(value).toString("base64url");
+    const header = part(JSON.stringify({ alg: "dir", enc: "A256GCM" }));
+    const iv = part("synthetic-iv");
+    const tag = part("synthetic-tag-16");
+    for (const body of [part("synthetic ciphertext"), part("ab"), ""]) {
+      const token = [header, "", iv, body, tag].join(".");
+      expect(redactEventPayload({ value: token })).toEqual({ value: REDACTED_EVENT_VALUE });
+      // `\n` covers a token that follows an escaped new line in serialized output.
+      for (const before of ["got ", "session=", "line\\n"]) {
+        const text = redactSensitiveText(`${before}${token}. done`);
+        for (const piece of [header, iv, tag]) expect(text).not.toContain(piece);
+        expect(text).toContain(". done");
+      }
+    }
+    const withKey = [header, part("synthetic-key"), iv, part("synthetic ciphertext"), tag].join(".");
+    expect(redactEventPayload({ value: withKey })).toEqual({ value: REDACTED_EVENT_VALUE });
+    const plain = { host: "api.eu.prod.example.net", range: "main..release.2026.12.25" };
+    expect(redactEventPayload(plain)).toEqual(plain);
+    expect(redactSensitiveText(plain.range)).toBe(plain.range);
+  });
+
   it("redacts jwt-looking values even when key name is not sensitive", () => {
     const input = {
       session: "aaa.bbb.ccc",
