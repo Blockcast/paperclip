@@ -623,6 +623,14 @@ describe("paperclip-plugin-linear", () => {
       expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
     });
 
+    it("does not record an owner when Linear rejects the token at import", async () => {
+      await setInstanceState(STATE_KEYS.oauthToken, "lin_token_revoked");
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockRejectedValueOnce(new Error("token revoked"));
+      await expect(harness.performAction(ACTION_KEYS.triggerImport, {}, asUser)).rejects.toThrow("token revoked");
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+    });
+
     it("records the owner only once a listed team is configured", async () => {
       const configure = (teamId: string) => harness.performAction(ACTION_KEYS.configure, { teamId }, asUser);
       await expect(configure("team-1")).rejects.toThrow("Not connected to Linear");
