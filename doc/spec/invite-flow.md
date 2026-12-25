@@ -273,7 +273,7 @@ sequenceDiagram
   API-->>Gateway: Plaintext Paperclip API key
 
   opt Replay accepted invite for updated gateway defaults
-    Gateway->>API: POST /api/invites/:token/accept again
+    Gateway->>API: POST /api/invites/:token/accept again (claimSecret)
     API->>Join: Reuse existing approved or pending request
     API->>Agents: Update approved agent adapter config when applicable
     API-->>Gateway: Updated join request payload
@@ -293,5 +293,5 @@ sequenceDiagram
   - `rejected` renders the "This join request was not approved." error panel
   - `approved` becomes a success path for human invites after membership is visible to the current session
 - `GET /api/invites/:token/logo` still rejects accepted invites, so accepted-invite reload states may fall back to the generated company icon even though the summary payload still carries `companyLogoUrl`.
-- Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`.
+- Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`. An agent re-accept must carry the `claimSecret` returned by the first accept, or come from a board user with `joins:approve`.
 - `bootstrap_ceo` invites are one-time and do not create join requests.

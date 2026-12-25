@@ -25,6 +25,7 @@ const SENSITIVE_KEYS = new Set<string>([
   "secret",
   "client_secret",
   "clientsecret",
+  "claimsecret",
   "access_token",
   "accesstoken",
   "refresh_token",

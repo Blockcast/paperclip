@@ -2039,9 +2039,11 @@ export function buildInviteOnboardingTextDocument(
 
     On successful claim, save the full JSON response somewhere private for your runtime and set PAPERCLIP_API_KEY and PAPERCLIP_API_URL for future Paperclip API calls. The response body includes the full token exactly once, but runtime displays and tool summaries may mask or truncate it. Write the raw response token directly to private storage before logging anything, then verify it with an authenticated Paperclip API call. Do not persist displayed previews containing literal ... or [redacted].
 
+    To change OpenClaw gateway settings later, repeat Step 1 with "claimSecret" added to the body, while the invite is unexpired.
+
     Important:
     - claim secrets expire
-    - claim secrets are single-use
+    - claim secrets are single-use for claiming; keep yours private until the invite expires
     - claim fails before board approval
 
     ## Step 4: Install Paperclip skill
@@ -2150,11 +2152,6 @@ function mergeInviteDefaults(
 }
 
 function requestIp(req: Request) {
-  const forwarded = req.header("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
   return req.ip || "unknown";
 }
 
@@ -2730,13 +2727,10 @@ export function accessRoutes(
   // token space would be online-enumerable. Applied as a router-level middleware
   // so every current and future `/invites/:token` sub-route is covered.
   //
-  // The key is deliberately NOT `requestIp()`: that helper prefers the
-  // client-supplied `X-Forwarded-For` header (fine for log/audit fields,
-  // but trivially spoofable as a rate-limit key — rotating fake XFF values
-  // would mint a fresh budget per request). `req.ip` honors Express's
-  // `trust proxy` setting (configured from TRUST_PROXY in app.ts, default:
-  // trust nothing), so it is the socket's remote address unless the
-  // operator explicitly trusts a proxy — an unforgeable key either way.
+  // `req.ip` honors Express's `trust proxy` setting (configured from
+  // TRUST_PROXY in app.ts, default: trust nothing), so it is the socket's
+  // remote address unless the operator explicitly trusts a proxy — an
+  // unforgeable key either way.
   const inviteRateLimiter = opts.inviteRateLimiter ?? createInviteRateLimiter();
   router.use("/invites/:token", (req, res, next) => {
     // Bodies echo the forwarded host, so no cache may hand one caller's to another.
@@ -3999,6 +3993,23 @@ export function accessRoutes(
         : null;
       if (inviteAlreadyAccepted && !replayJoinRequestId) {
         throw conflict("Join request not found");
+      }
+      // A re-accept rewrites the join and a live agent's config; the invite token alone is shared.
+      if (inviteAlreadyAccepted && requestType === "agent") {
+        const storedHash = existingJoinRequestForInvite?.claimSecretHash;
+        const isOriginalJoiner = Boolean(
+          req.body.claimSecret &&
+            storedHash &&
+            tokenHashesMatch(storedHash, hashToken(req.body.claimSecret))
+        );
+        if (!isOriginalJoiner) {
+          if (req.actor.type !== "board") {
+            throw unauthorized(
+              "Re-accepting an agent invite requires the claimSecret from the first accept"
+            );
+          }
+          await assertCompanyPermission(req, companyId, "joins:approve");
+        }
       }
 
       const replayMergedDefaults = inviteAlreadyAccepted
