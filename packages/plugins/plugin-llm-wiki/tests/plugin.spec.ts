@@ -2089,6 +2089,7 @@ Duplicate headings receive stable suffixes.
     expect(run.bundle.sourceRefs).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "comment", redactionStatus: "suppressed_sensitive_content" }),
       expect.objectContaining({ kind: "document", redactionStatus: "suppressed_sensitive_content" }),
+      expect.objectContaining({ kind: "comment", redactionReasons: ["private_key_block", "secret_like_token"] }),
     ]));
 
     const snapshotInsert = harness.dbExecutes.find((execute) => execute.sql.includes("paperclip_source_snapshots"));

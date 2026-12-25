@@ -1,7 +1,10 @@
 export const REDACTED_COMMAND_TEXT_VALUE = "***REDACTED***";
 
+// A run of name characters that holds a secret word. The lookahead finds the word once and the run is
+// then taken whole, so a run of many words or hyphens is not rescanned (BLO-66856). Both rules below
+// start it only once per run, for the same reason.
 const SECRET_NAME_PATTERN =
-  String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)[A-Za-z0-9_-]*`;
+  String.raw`(?=[A-Za-z0-9_-]*?(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring))[A-Za-z0-9_-]+`;
 
 // An unquoted value stops at a private-key header, which COMMAND_PEM_PRIVATE_KEY_RE must see whole.
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
@@ -10,11 +13,12 @@ const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
 const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
+  // The second group stops at the run's first hyphen that can open an option; a lookahead is not retried.
+  String.raw`((?<![A-Za-z0-9_-])(?=([A-Za-z0-9_-]*?\B-))\2${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\3)`,
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
+  String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -148,8 +152,11 @@ const COMMAND_PEM_CUT_KEY_RE =
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token
 // segment (BLO-29553).
+//
+// It starts once per run of name characters (hyphens before the first letter are kept), and has no
+// closing `\b`: backtracking for one made a dotted run of hyphen-ended segments quadratic (BLO-66856).
 const COMMAND_JWT_RE =
-  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
+  /(?<![A-Za-z0-9_-])(-*)\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
@@ -195,7 +202,7 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
   if (!maybeContainsSecretText(command)) return command;
   return command
     .replace(COMMAND_AUTHORIZATION_BEARER_RE, `$1${redactedValue}`)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, `$1${redactedValue}$3`)
+    .replace(COMMAND_CLI_SECRET_OPTION_RE, `$1${redactedValue}$4`)
     .replace(
       COMMAND_ENV_SECRET_ASSIGNMENT_RE,
       (_match, prefix: string, quote: string | undefined) =>
@@ -258,6 +265,6 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
       const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match)?.[0] : "";
       return (escape ?? "") + redactedValue;
     })
-    .replace(COMMAND_JWT_RE, redactedValue)
+    .replace(COMMAND_JWT_RE, `$1${redactedValue}`)
     .replace(COMMAND_OPENAI_KEY_RE, redactedValue);
 }

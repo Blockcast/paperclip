@@ -191,3 +191,26 @@ describe("redactCommandText private keys", () => {
     expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
   });
 });
+
+describe("redactCommandText cost on long runs of name characters (BLO-66856)", () => {
+  it.each(["a-", "-", "x--", "token", "TOKEN_", "aaaaaaaa-.", "aaaaaaaa."])("is linear over 1 MiB of %j", (unit) => {
+    const started = performance.now();
+    redactCommandText(`token ${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 600_000);
+
+  const jwt = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
+
+  it.each([
+    ["x--token=abc123", "x--token=***REDACTED***"],
+    ["a-a--my-secret abc123 tail", "a-a--my-secret ***REDACTED*** tail"],
+    ["--my-token-name=abc123", "--my-token-name=***REDACTED***"],
+    ["-x-api_key=abc123", "-x-api_key=***REDACTED***"],
+    ["a-token abc123", "a-token abc123"],
+    [`see --${jwt} now`, "see --***REDACTED*** now"],
+    [`a-b-${jwt}`, "***REDACTED***"],
+    [`${jwt}--`, "***REDACTED***"],
+  ])("redacts %j as before", (input, expected) => {
+    expect(redactCommandText(input)).toBe(expected);
+  });
+});

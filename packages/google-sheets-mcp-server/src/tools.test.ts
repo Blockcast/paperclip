@@ -190,4 +190,16 @@ describe("Google Sheets MCP tools", () => {
     expect(responseText(response)).not.toContain(first);
     expect(responseText(response)).not.toContain(second);
   });
+
+  it("scans once over key headers that have no end line (BLO-66856)", async () => {
+    const header = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+    const client = makeClient();
+    vi.mocked(client.readValues).mockRejectedValueOnce(new Error(`${header}\n`.repeat(40_000)));
+
+    const started = performance.now();
+    const response = await getTool("read_values", client).execute({ spreadsheetId: "sheet-1", range: "Sheet1!A1:B2" });
+
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(responseText(response)).toBe(`${header}\n`.repeat(40_000));
+  }, 600_000);
 });
