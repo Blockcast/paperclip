@@ -1713,6 +1713,10 @@ const plugin = definePlugin({
       const ref = linear.parseLinearIssueRef(linearRef);
       if (!ref) return { ok: false, error: "Could not parse Linear issue reference" };
 
+      // Only the owner's own Paperclip issues can be linked.
+      const paperclipIssue = await ctx.issues.get(paperclipIssueId, owner);
+      if (!paperclipIssue) return { ok: false, error: "Paperclip issue not found" };
+
       const existing = await sync.getLink(ctx, paperclipIssueId);
       if (existing && !replaceExisting) {
         return {
@@ -1729,8 +1733,6 @@ const plugin = definePlugin({
       );
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
-      const companyId = existing?.paperclipCompanyId ?? owner;
-
       if (existing) {
         await sync.removeLink(ctx, paperclipIssueId);
       }
@@ -1739,7 +1741,7 @@ const plugin = definePlugin({
       const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
       const link = await sync.createLink(ctx, {
         paperclipIssueId,
-        paperclipCompanyId: companyId,
+        paperclipCompanyId: owner,
         linearIssueId: linearIssue.id,
         linearIdentifier: linearIssue.identifier,
         linearUrl: linearIssue.url,
@@ -1749,16 +1751,15 @@ const plugin = definePlugin({
       });
 
       try {
-        const paperclipIssue = await ctx.issues.get(paperclipIssueId, companyId);
         await writePaperclipBackLink(
           ctx,
           token,
           linearIssue.id,
           linearIssue.identifier,
-          paperclipIssue?.identifier ?? null,
+          paperclipIssue.identifier ?? null,
           paperclipIssueId,
-          paperclipIssue?.title ?? linearIssue.title,
-          companyId,
+          paperclipIssue.title,
+          owner,
         );
       } catch (err) {
         ctx.logger.warn(`Failed to write Paperclip back-link after manual link: ${err}`);
@@ -2636,6 +2637,9 @@ const plugin = definePlugin({
         if (!ref) return { content: "Error: invalid ref", data: { error: "Could not parse Linear issue reference" } };
 
         const issueId = paperclipIssueId;
+        const paperclipIssue = await ctx.issues.get(issueId, companyId);
+        if (!paperclipIssue) return { content: "Error: issue not found", data: { error: "Paperclip issue not found" } };
+
         const existing = await sync.getLink(ctx, issueId);
         if (existing) return { content: "Error: already linked", data: { error: `Already linked to ${existing.linearIdentifier}` } };
 
@@ -2653,15 +2657,14 @@ const plugin = definePlugin({
         });
 
         try {
-          const paperclipIssue = await ctx.issues.get(issueId, companyId);
           await writePaperclipBackLink(
             ctx,
             token,
             linearIssue.id,
             linearIssue.identifier,
-            paperclipIssue?.identifier ?? null,
+            paperclipIssue.identifier ?? null,
             issueId,
-            paperclipIssue?.title ?? linearIssue.title,
+            paperclipIssue.title,
             companyId,
           );
         } catch (err) {
