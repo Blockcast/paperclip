@@ -4268,6 +4268,11 @@ export function pipelineService(
       ))
       .where(and(eq(pipelineCases.companyId, companyId), eq(pipelineCases.parentCaseId, caseRow.id)));
     if (!children.every((child) => child.retiredAt) || !children.some((child) => child.retryId)) return false;
+    const latestAttemptAt = sql`(
+      select max(attempt.created_at) from ${pipelineAutomationExecutions} attempt
+      where attempt.case_id = ${caseRow.id} and attempt.stage_id = ${caseRow.stageId}
+        and attempt.stage_generation = ${caseRow.stageGeneration}
+    )`;
     const reportedNone = await tx
       .select({ id: pipelineCaseEvents.id })
       .from(pipelineCaseEvents)
@@ -4277,11 +4282,14 @@ export function pipelineService(
         eq(pipelineCaseEvents.type, "updated"),
         sql`${pipelineCaseEvents.payload}->>'kind' = 'breakdown_created'`,
         sql`${pipelineCaseEvents.payload}->>'itemCount' = '0'`,
-        sql`${pipelineCaseEvents.createdAt} > (
-          select max(attempt.created_at) from ${pipelineAutomationExecutions} attempt
-          where attempt.case_id = ${caseRow.id} and attempt.stage_id = ${caseRow.stageId}
-            and attempt.stage_generation = ${caseRow.stageGeneration}
-        )`,
+        sql`${pipelineCaseEvents.createdAt} > ${latestAttemptAt}`,
+        // A superseded attempt's run can report late. A run that serves no attempt of this item counts.
+        sql`coalesce((
+          select max(served.created_at) from ${heartbeatRuns} run
+          join ${pipelineAutomationExecutions} served on served.case_id = ${caseRow.id}
+            and cast(served.execution_issue_id as text) = run.context_snapshot ->> 'issueId'
+          where run.id = ${pipelineCaseEvents.runId}
+        ), ${latestAttemptAt}) >= ${latestAttemptAt}`,
       ))
       .limit(1);
     return reportedNone.length === 0;
@@ -5231,7 +5239,10 @@ export function pipelineService(
         parent = transitioned.case;
       }
 
-      if (!replayingCompletedBreakdown) {
+      // A replay stage records an empty report only while a retry holds the item.
+      const releasesRetryHold = replayingCompletedBreakdown && items.length === 0
+        && await awaitsRetryChildren(db, input.companyId, detail.case);
+      if (!replayingCompletedBreakdown || releasesRetryHold) {
         await writeCaseEvent(db, {
           companyId: input.companyId,
           caseId: detail.case.id,
@@ -5249,7 +5260,8 @@ export function pipelineService(
           },
         });
       }
-      if (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo) {
+      if (releasesRetryHold ||
+        (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo)) {
         const runningRunIdsToCancel = new Set<string>();
         const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
         await db.transaction(async (tx) => {
