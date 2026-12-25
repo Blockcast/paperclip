@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { createDurableRunLogStore, isRunLogUnwritableError } from "./run-log-store.js";
 import {
@@ -638,6 +639,52 @@ describe("createDurableRunLogStore reattach", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the next record readable after a write that stopped partway", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const handle = await store.begin(begin);
+    const appendFile = fs.appendFile.bind(fs);
+    vi.spyOn(fs, "appendFile").mockImplementationOnce(async (file, data) => {
+      await appendFile(file, String(data).slice(0, 10));
+      throw new Error("ENOSPC");
+    });
+    await expect(store.append(handle, { stream: "stdout", chunk: "lost\n", ts })).rejects.toThrow("ENOSPC");
+    await store.append(handle, { stream: "stdout", chunk: "two\n", ts });
+    const records = (await fs.readFile(path.join(baseDir, handle.logRef), "utf8")).split("\n");
+    expect(JSON.parse(records.at(-2)!).chunk).toBe("two\n");
+  });
+
+  it("sizes, hashes and uploads the same bytes while the log is still growing", async () => {
+    const mem = createMemoryProvider();
+    const store = createDurableRunLogStore({ basePath: baseDir, s3: { provider: mem.provider } });
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "one\n", ts });
+    const file = path.join(baseDir, handle.logRef);
+    const sized = await fs.readFile(file);
+    const stat = fs.stat.bind(fs);
+    let late: Promise<number> | undefined;
+    vi.spyOn(fs, "stat").mockImplementationOnce(async (target) => {
+      late = store.append(handle, { stream: "stdout", chunk: "late\n", ts });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const result = await stat(target);
+      // A write that outlasted the queue wait lands after the size is taken.
+      await fs.appendFile(file, "stuck\n");
+      return result;
+    });
+    const summary = await store.finalize(handle);
+    await late;
+    expect(summary.bytes).toBe(sized.length);
+    expect(summary.sha256).toBe(createHash("sha256").update(sized).digest("hex"));
+    expect(mem.objects.get(handle.logRef)).toEqual(sized);
+  });
+
+  it("finalizes a log nothing was written to", async () => {
+    const mem = createMemoryProvider();
+    const store = createDurableRunLogStore({ basePath: baseDir, s3: { provider: mem.provider } });
+    const handle = await store.begin(begin);
+    expect(await store.finalize(handle)).toMatchObject({ bytes: 0 });
+    expect(mem.objects.get(handle.logRef)).toEqual(Buffer.alloc(0));
   });
 
   it("starts a new record after one torn by a crash", async () => {
