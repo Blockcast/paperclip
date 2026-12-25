@@ -10,7 +10,7 @@
 import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles } from "@paperclipai/db";
+import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks } from "@paperclipai/db";
 import { eq, and, inArray, lt, sql } from "drizzle-orm";
 import { isUuidLike, type SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
@@ -1734,7 +1734,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
       // Look up the Paperclip issue via plugin state link
       const [linkEntry] = await db
-        .select()
+        .select({ valueJson: pluginStateTable.valueJson, stored: sql<string>`${pluginStateTable.valueJson}::text` })
         .from(pluginStateTable)
         .where(eq(pluginStateTable.stateKey, `linear:${linearIssueId}`))
         .limit(1);
@@ -1754,27 +1754,35 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Older plugin runs wrote "undefined" here; a non-UUID would fail the lookup below on every retry.
       if (!isUuidLike(paperclipIssueId)) {
         paperclipIssueId = null;
-        // Fallback: look up by identifier (Linear sends identifier in webhook payload)
         const identifier = data.identifier as string | undefined;
-        console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
-        if (identifier) {
-          const [issueByIdentifier] = await db.select({ id: issuesTable.id })
+        // The link table first: a mirror's identifier can differ, and another issue can hold Linear's.
+        let [match] = await db.select({ id: linearIssueLinks.paperclipIssueId })
+          .from(linearIssueLinks)
+          .where(and(eq(linearIssueLinks.linearIssueId, linearIssueId), inArray(linearIssueLinks.companyId, signedCompanyIds)))
+          .limit(1);
+        if (!match && identifier) {
+          console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
+          [match] = await db.select({ id: issuesTable.id })
             .from(issuesTable)
             .where(and(eq(issuesTable.identifier, identifier), inArray(issuesTable.companyId, signedCompanyIds)))
             .limit(1);
-          if (issueByIdentifier) {
-            paperclipIssueId = issueByIdentifier.id;
-            // Backfill the link for future webhook lookups
-            await db.insert(pluginStateTable).values({
-              pluginId: plugin.id,
-              scopeKind: "instance",
-              scopeId: null,
-              namespace: "default",
-              stateKey: `linear:${linearIssueId}`,
-              valueJson: JSON.stringify(paperclipIssueId),
-            }).onConflictDoNothing();
-            console.log(`[linear-webhook] backfilled link for ${identifier}`);
-          }
+        }
+        if (match) {
+          paperclipIssueId = match.id;
+          // Backfill the link for future webhook lookups, replacing only the bad value read above.
+          await db.insert(pluginStateTable).values({
+            pluginId: plugin.id,
+            scopeKind: "instance",
+            scopeId: null,
+            namespace: "default",
+            stateKey: `linear:${linearIssueId}`,
+            valueJson: JSON.stringify(paperclipIssueId),
+          }).onConflictDoUpdate({
+            target: [pluginStateTable.pluginId, pluginStateTable.scopeKind, pluginStateTable.scopeId, pluginStateTable.namespace, pluginStateTable.stateKey],
+            set: { valueJson: JSON.stringify(paperclipIssueId), updatedAt: new Date() },
+            setWhere: sql`${pluginStateTable.valueJson} = ${linkEntry?.stored ?? "null"}::jsonb`,
+          });
+          console.log(`[linear-webhook] backfilled link for linear:${linearIssueId}`);
         }
       }
 
