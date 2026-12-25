@@ -11,8 +11,18 @@ export type RunLogStoreType = "local_file";
 export interface RunLogHandle {
   store: RunLogStoreType;
   logRef: string;
-  /** Stdout lines an earlier attempt persisted (hash -> count), not to be written twice. */
-  persisted?: Map<string, number>;
+  /** Stdout lines earlier attempts persisted, not to be written twice. */
+  persisted?: PersistedLines;
+  /** Highest `seq` already in the file, so a new attempt numbers past it. */
+  lastSeq?: number;
+  /** File size when the handle was opened. */
+  bytes?: number;
+}
+
+/** Where each line sits (hash -> positions, last first), and how far the replay has got. */
+interface PersistedLines {
+  positions: Map<string, number[]>;
+  next: number;
 }
 
 export interface RunLogReadOptions {
@@ -45,6 +55,8 @@ export interface RunLogStore {
   append(
     handle: RunLogHandle,
     event: { stream: "stdout" | "stderr" | "system"; chunk: string; ts: string; seq?: number },
+    /** Receives the chunk as written, which during a replay can be less than what was sent. */
+    onWritten?: (chunk: string) => void,
   ): Promise<number>;
   finalize(handle: RunLogHandle): Promise<RunLogFinalizeSummary>;
   read(handle: RunLogHandle, opts?: RunLogReadOptions): Promise<RunLogReadResult>;
@@ -168,40 +180,48 @@ function describeRunLogWriteFailure(
 const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
 const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
 
-async function readPersistedLines(absPath: string): Promise<Map<string, number>> {
-  const persisted = new Map<string, number>();
+async function readPersisted(absPath: string) {
+  const persisted: PersistedLines = { positions: new Map(), next: 0 };
+  let lines = 0;
+  let lastSeq = 0;
   let tail = "";
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
   for await (const piece of createReadStream(absPath, "utf8")) {
     const records = (tail + piece).split("\n");
     tail = records.pop()!;
     for (const record of records) {
-      let event: { stream?: string; chunk?: string };
+      let event: { stream?: string; chunk?: string; seq?: number };
       try {
         event = JSON.parse(record);
       } catch {
         continue; // torn by a crash mid-append
       }
+      if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
       if (event.stream !== "stdout" || !event.chunk) continue;
       for (const line of splitLines(event.chunk)) {
         const key = lineKey(line);
-        persisted.set(key, (persisted.get(key) ?? 0) + 1);
+        const at = persisted.positions.get(key);
+        if (at) at.push(lines++);
+        else persisted.positions.set(key, [lines++]);
       }
     }
   }
+  for (const at of persisted.positions.values()) at.reverse();
   // Without this the next record would join the torn one and be lost with it.
   if (tail) await fs.appendFile(absPath, "\n", "utf8");
-  return persisted;
+  return { persisted, lastSeq, bytes: (await fs.stat(absPath)).size };
 }
 
-function dropPersistedLines(persisted: Map<string, number>, chunk: string): string {
+function dropPersistedLines(persisted: PersistedLines, chunk: string): string {
   return splitLines(chunk)
     .filter((line) => {
       if (line.startsWith("[paperclip] ")) return true;
-      const key = lineKey(line);
-      const count = persisted.get(key);
-      if (!count) return true;
-      persisted.set(key, count - 1);
+      const at = persisted.positions.get(lineKey(line));
+      // Matched in order: a line the replay has gone past cannot swallow new output.
+      while (at?.length && at[at.length - 1]! < persisted.next) at.pop();
+      const position = at?.pop();
+      if (position === undefined) return true;
+      persisted.next = position + 1;
       return false;
     })
     .join("");
@@ -332,23 +352,23 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const relPath = path.join(relDir, `${runId}.ndjson`);
       await ensureDir(relDir);
       const absPath = resolveWithin(basePath, relPath);
-      let persisted: Map<string, number>;
+      let earlier: Awaited<ReturnType<typeof readPersisted>>;
       try {
         await fs.appendFile(absPath, "", "utf8");
-        persisted = await readPersistedLines(absPath);
+        earlier = await readPersisted(absPath);
       } catch (err) {
         // The other half of "open the log": the directory can be present and
         // traversable while the file itself is not creatable.
         throw describeRunLogWriteFailure(err, absPath, basePath, basePathOrigin);
       }
-      return { store: "local_file", logRef: relPath, persisted };
+      return { store: "local_file", logRef: relPath, ...earlier };
     },
 
-    async append(handle, event) {
+    async append(handle, event, onWritten) {
       if (handle.store !== "local_file") return 0;
       const absPath = resolveWithin(basePath, handle.logRef);
       const chunk =
-        event.stream === "stdout" && handle.persisted?.size
+        event.stream === "stdout" && handle.persisted?.positions.size
           ? dropPersistedLines(handle.persisted, event.chunk)
           : event.chunk;
       if (!chunk && event.chunk) return 0;
@@ -363,6 +383,7 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       });
       const record = `${line}\n`;
       await fs.appendFile(absPath, record, "utf8");
+      onWritten?.(chunk);
       return Buffer.byteLength(record, "utf8");
     },
 
