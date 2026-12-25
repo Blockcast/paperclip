@@ -91,3 +91,34 @@ describeEmbeddedPostgres("readRuntimePrompt database semantics", () => {
     expect(concurrentReads.filter((prompt) => prompt === null)).toHaveLength(1);
   });
 });
+
+describe("stageRuntimePrompt errors", () => {
+  const input = { runId: "run", companyId: "company", agentId: "agent", prompt: "private prompt" };
+  type Database = Parameters<typeof stageRuntimePrompt>[0];
+
+  it("keeps the driver code and drops the query parameters a database error quotes", async () => {
+    const queryError = Object.assign(new Error("Failed query: insert\nparams: private prompt"), {
+      cause: { code: "57P01" },
+    });
+    const db = { select: () => { throw queryError; } } as unknown as Database;
+
+    const error = await stageRuntimePrompt(db, input).catch((err: Error) => err);
+
+    expect(error).toMatchObject({
+      name: "RuntimePromptStagingError",
+      message: "Runtime prompt could not be stored (57P01)",
+    });
+    expect((error as Error).cause).toBeUndefined();
+  });
+
+  it("keeps its own reason when the run is not available", async () => {
+    const db = {
+      select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
+    } as unknown as Database;
+
+    await expect(stageRuntimePrompt(db, input)).rejects.toMatchObject({
+      name: "RuntimePromptStagingError",
+      message: "Heartbeat run is not available for a runtime prompt",
+    });
+  });
+});

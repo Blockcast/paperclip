@@ -1714,6 +1714,25 @@ describe("execute: job creation", () => {
       },
     } as unknown as Partial<AdapterExecutionContext>);
 
+  it.each([
+    ["prompt", largePromptCtx, 413],
+    ["env", envSecretCtx, 422],
+  ])("keeps the generic code when the API rejects the %s Secret as invalid", async (_name, ctx, status) => {
+    mockCoreCreateSecret.mockRejectedValue(
+      new ApiException(status, "Rejected", { kind: "Status", code: status }, {}),
+    );
+
+    expect((await execute(ctx())).errorCode).toBe("k8s_job_create_failed");
+    expect(mockBatchCreateJob).not.toHaveBeenCalled();
+  });
+
+  it("applies that rule to all five Secret arms", async () => {
+    // The mcp, shared-docs and prompt-bundle Secrets are not staged by this suite's fixtures.
+    const src = await readFile(new URL("./execute.ts", import.meta.url), "utf8");
+    expect(src.match(/errorCode: secretCreateErrorCode\(err, "k8s_\w+_secret_create_failed"\)/g)).toHaveLength(5);
+    expect(src).not.toMatch(/errorCode: "k8s_\w+_secret_create_failed"/);
+  });
+
   it("adopts a same-run leftover Secret and still creates the Job", async () => {
     mockCoreCreateSecret.mockRejectedValueOnce(alreadyExists409());
     mockCoreReadSecret.mockResolvedValue({
