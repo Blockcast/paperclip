@@ -25,7 +25,7 @@ import {
 } from "@paperclipai/shared";
 import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { asNumber, asString, parseObject, renderTemplate } from "../adapters/utils.js";
-import { resolveHomeAwarePath, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
+import { resolveHomeAwarePath, resolveManagedProjectWorkspaceDir, resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { logger } from "../middleware/logger.js";
 import { REPO_MANAGED_WORKTREES_SUBPATH } from "../worktree-config.js";
 import { pickServerEnv } from "./agent-host-execution.js";
@@ -795,6 +795,45 @@ function resolveConfiguredPath(value: string, baseDir: string): string {
     return resolveHomeAwarePath(value);
   }
   return path.resolve(baseDir, value);
+}
+
+/** Where `target` is, or would be created. Throws when that cannot be told, as below a link to nowhere. */
+async function resolvePlannedRealPath(target: string): Promise<string> {
+  try {
+    return await fs.realpath(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const found = await fs.lstat(target).catch(() => null);
+    if (found?.isSymbolicLink()) throw error;
+    // Another run created it in the meantime.
+    if (found) return resolvePlannedRealPath(target);
+    return path.join(await resolvePlannedRealPath(path.dirname(target)), path.basename(target));
+  }
+}
+
+/**
+ * The real path of a worktree the server is about to create: below `<repo>/.paperclip/worktrees` or
+ * `<instance>/worktrees`, links resolved. Call it again with its own result just before
+ * `git worktree add`, because the checkout may have changed since.
+ */
+async function resolveContainedWorktreePath(repoRoot: string, worktreePath: string): Promise<string> {
+  const target = await resolvePlannedRealPath(worktreePath).catch(() => null);
+  const roots = [[repoRoot, REPO_MANAGED_WORKTREES_SUBPATH], [resolvePaperclipInstanceRoot(), "worktrees"]] as const;
+  for (const [base, subpath] of roots) {
+    const root = path.join(await resolvePlannedRealPath(base), subpath);
+    if (target?.startsWith(`${root}${path.sep}`)) return target;
+  }
+  throw new Error(
+    `Worktree path "${worktreePath}" is outside the worktree directories `
+      + `(${roots.map(([base, subpath]) => path.join(base, subpath)).join(", ")}). `
+      + "Correct workspaceStrategy.worktreeParentDir or branchTemplate, or the link in the path.",
+  );
+}
+
+async function assertWorktreePathUnchanged(repoRoot: string, realPath: string): Promise<void> {
+  if (await resolveContainedWorktreePath(repoRoot, realPath) !== realPath) {
+    throw new Error(`Worktree path "${realPath}" changed while the worktree was being created.`);
+  }
 }
 
 function formatCommandForDisplay(command: string, args: string[]) {
@@ -3751,6 +3790,9 @@ async function resolveConfiguredBaseRef(
   alreadyRefreshed: string | null = null,
 ): Promise<{ baseRef: string; warnings: string[]; sha: string | null }> {
   const resolveBase = async (ref: string | null) => {
+    if (ref?.startsWith("-")) {
+      throw new WorkspaceBaseRefUnresolvableError(`Base ref "${ref}" is not a ref name: git would read it as an option.`);
+    }
     const resolved = await resolveAuthoritativeBaseRef(repoRoot, ref);
     const warnings = [
       ...resolved.warnings,
@@ -5765,7 +5807,6 @@ export async function realizeExecutionWorkspace(input: {
   const worktreeParentDir = configuredParentDir
     ? resolveConfiguredPath(configuredParentDir, repoRoot)
     : path.join(repoRoot, REPO_MANAGED_WORKTREES_SUBPATH);
-  const worktreePath = path.join(worktreeParentDir, branchName);
   let pendingForwardBranchReconcile: PendingForwardBranchReconcile | null = null;
   const configuredBaseRef = typeof rawStrategy.baseRef === "string" && rawStrategy.baseRef.length > 0
     ? rawStrategy.baseRef
@@ -5776,7 +5817,8 @@ export async function realizeExecutionWorkspace(input: {
     input.base.repoRef?.trim() || null,
   );
 
-  await fs.mkdir(worktreeParentDir, { recursive: true });
+  const worktreePath = await resolveContainedWorktreePath(repoRoot, path.join(worktreeParentDir, branchName));
+  await fs.mkdir(path.dirname(worktreePath), { recursive: true });
 
   async function reuseExistingWorktree(reusablePath: string, effectiveBranchName = branchName, extraWarnings: string[] = []) {
     const refresh = currentBaseRefSha
@@ -5934,6 +5976,7 @@ export async function realizeExecutionWorkspace(input: {
 
   let createdBaseRefSha = currentBaseRefSha;
   try {
+    await assertWorktreePathUnchanged(repoRoot, worktreePath);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
       args: ["worktree", "add", "-b", branchName, worktreePath, baseRef],
@@ -5962,6 +6005,7 @@ export async function realizeExecutionWorkspace(input: {
       throw error;
     }
     try {
+      await assertWorktreePathUnchanged(repoRoot, worktreePath);
       await recordGitOperation(input.recorder, {
         phase: "worktree_prepare",
         args: ["worktree", "add", worktreePath, branchName],
@@ -6266,7 +6310,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     throw new Error(`Execution workspace "${cwd}" is missing and cannot be restored because no branch name is recorded.`);
   }
 
-  await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+  const ownerRepoRoot = await resolveGitOwnerRepoRoot(repoRoot);
+  const createdPath = await resolveContainedWorktreePath(ownerRepoRoot, worktreePath);
+  await fs.mkdir(path.dirname(createdPath), { recursive: true });
   // Deliberately NOT `git worktree prune`: that is repo-global and deletes the
   // administrative files of every registration whose directory git cannot read
   // right now, including live worktrees belonging to other concurrent runs
@@ -6290,9 +6336,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   // Set when the base is chosen here: the ref the row holds from now on.
   let redetectedBaseRef: string | null = null;
   try {
+    await assertWorktreePathUnchanged(ownerRepoRoot, createdPath);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
-      args: ["worktree", "add", worktreePath, branchName],
+      args: ["worktree", "add", createdPath, branchName],
       cwd: repoRoot,
       metadata: {
         repoRoot,
@@ -6363,9 +6410,10 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       input.onBaseShaChanged?.({ baseRef: redetectedBaseRef ?? realized.repoRef, resolvedSha });
     recreatedBaseRefSha = await resolveBaseRefSha(repoRoot, baseRef);
     if (recreatedBaseRefSha) await recordBaseSha(recreatedBaseRefSha);
+    await assertWorktreePathUnchanged(ownerRepoRoot, createdPath);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
-      args: ["worktree", "add", "-b", branchName, worktreePath, baseRef],
+      args: ["worktree", "add", "-b", branchName, createdPath, baseRef],
       cwd: repoRoot,
       metadata: {
         repoRoot,

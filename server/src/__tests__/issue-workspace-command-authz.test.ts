@@ -294,6 +294,25 @@ describe("issue workspace command authorization", () => {
     expect(mockIssueService.create).not.toHaveBeenCalled();
   });
 
+  it.each([{ worktreeParentDir: "worktrees" }, { branchTemplate: "x/{{slug}}" }, { baseRef: "--x" }])(
+    "rejects agent callers that decide where the server puts an issue's worktree (%j)",
+    async (strategy) => {
+      const app = await createApp({
+        type: "agent",
+        agentId: "agent-1",
+        companyId: "company-1",
+        source: "agent_key",
+        runId: "run-1",
+      });
+      const res = await request(app)
+        .post("/api/companies/company-1/issues")
+        .send({ title: "t", executionWorkspaceSettings: { workspaceStrategy: { type: "git_worktree", ...strategy } } });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain(`executionWorkspaceSettings.workspaceStrategy.${Object.keys(strategy)[0]}`);
+      expect(mockIssueService.create).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects agent callers that patch assignee adapter workspace teardown commands", async () => {
     mockIssueService.getById.mockResolvedValue(makeIssue());
     const app = await createApp({

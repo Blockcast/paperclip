@@ -39,9 +39,9 @@ const PROGRAM_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What an agent may still change on a type that can run on the server. An allowlist, because the rest
- * reaches a program there: `extraArgs`, `env` (`PATH`, `NODE_OPTIONS`, `CODEX_HOME`, a model endpoint),
- * `mcpServers`, `stateDir`, `provider`, and the switches for sandboxing and permission prompts.
+ * What an agent may still change on a type that can run on the server. The rest is a board decision:
+ * `extraArgs`, `env`, `mcpServers`, `stateDir`, `provider`, and the sandbox and permission switches.
+ * Adapters pass some of these as arguments, so a value may not start like an option.
  */
 const SETTINGS_WITHOUT_A_PROGRAM: ReadonlySet<string> = new Set([
   "model",
@@ -79,26 +79,49 @@ const record = (value: unknown): Record<string, unknown> =>
 
 export const mayRunOnServer = (adapterType: string) => !TYPES_THAT_NEVER_RUN_ON_THE_SERVER.has(adapterType);
 
+const oneOf = (...allowed: string[]) => (value: unknown) => value == null || allowed.includes(value as string);
+
+/**
+ * What an agent may set in a `workspaceStrategy`, by key, and the values it may use. The server creates
+ * the worktree itself, for every adapter type, so its commands (`provisionCommand`, `teardownCommand`)
+ * and its path (`worktreeParentDir`, `branchTemplate`) are board decisions.
+ */
+const AGENT_STRATEGY_VALUES: ReadonlyMap<string, (value: unknown) => boolean> = new Map([
+  ["type", oneOf("project_primary", "git_worktree", "adapter_managed", "cloud_sandbox")],
+  ["runScope", oneOf("per_issue", "per_run")],
+  // A branch, tag or commit, not an option or an expression.
+  ["baseRef", (value: unknown) =>
+    value == null || (typeof value === "string" && /^(?!-)(?!.*(?:\.\.|@\{))[^\x00-\x20\x7f~^:?*[\\]+$/.test(value))],
+]);
+
+/** The keys of a workspace strategy that an agent may not write. A value equal to the stored one is not a change. */
+export function refusedStrategyKeys(next: unknown, stored: unknown): string[] {
+  const before = record(stored);
+  return Object.entries(record(next))
+    .filter(([key, value]) => !(Object.hasOwn(before, key) && isDeepStrictEqual(value, before[key])))
+    .filter(([key, value]) => !AGENT_STRATEGY_VALUES.get(key)?.(value))
+    .map(([key]) => key);
+}
+
 /** An empty object means the same as a missing one, which is what restoring a masked `env` can leave. */
 const settled = (value: unknown) => (isDeepStrictEqual(value, {}) ? null : value ?? null);
 
-function changesProgram(key: string, stored: unknown, next: unknown): boolean {
-  if (key === "workspaceStrategy") {
-    const [before, after] = [record(stored), record(next)];
-    return ["provisionCommand", "teardownCommand"].some((name) => after[name] != null && after[name] !== before[name]);
-  }
-  // Dropping a program key only restores the adapter's default.
-  return PROGRAM_KEYS.has(key) && next != null;
-}
+const looksLikeAnOption = (value: unknown) =>
+  typeof value === "string" && /^\s*--?[a-z]/i.test(value.replace(/\{\{[^}]*\}\}/g, ""));
 
 function changedKeys(stored: unknown, next: unknown, prefix: string, onServer: boolean): string[] {
   const before = record(stored);
   const after = record(next);
   return [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((key) => !isDeepStrictEqual(settled(before[key]), settled(after[key])))
-    .filter((key) => (onServer && key !== "workspaceStrategy"
-      ? !SETTINGS_WITHOUT_A_PROGRAM.has(key)
-      : changesProgram(key, before[key], after[key])))
+    .flatMap((key) => {
+      if (key === "workspaceStrategy") return refusedStrategyKeys(after[key], before[key]).map((name) => `${key}.${name}`);
+      // On other types, dropping a program key only restores the adapter's default.
+      const refused = onServer
+        ? !SETTINGS_WITHOUT_A_PROGRAM.has(key) || looksLikeAnOption(after[key])
+        : PROGRAM_KEYS.has(key) && after[key] != null;
+      return refused ? [key] : [];
+    })
     .sort()
     .map((key) => `${prefix}.${key}`);
 }

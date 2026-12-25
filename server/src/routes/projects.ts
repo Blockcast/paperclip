@@ -246,13 +246,13 @@ export function projectRoutes(db: Db) {
     assertNoAgentHostWorkspaceCommandMutation(
       req,
       [
-        ...collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy),
+        ...collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy, existing.executionWorkspacePolicy),
         // Left out of a policy, the board's commands are kept. `null` would remove them.
         ...(body.executionWorkspacePolicy === null
           ? collectRemovedCommandPaths<unknown>(
               existing.executionWorkspacePolicy,
               null,
-              collectProjectExecutionWorkspaceCommandPaths,
+              (policy) => collectProjectExecutionWorkspaceCommandPaths(policy),
             )
           : []),
       ],

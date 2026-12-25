@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
-import { type AgentExecutionConfig, refuseHostExecutionChange } from "../services/agent-host-execution.js";
+import { type AgentExecutionConfig, refuseHostExecutionChange, refusedStrategyKeys } from "../services/agent-host-execution.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -15,16 +15,9 @@ function prefixPath(prefix: string, key: string) {
   return prefix.length > 0 ? `${prefix}.${key}` : key;
 }
 
-function collectWorkspaceStrategyCommandPaths(raw: unknown, prefix: string): string[] {
-  if (!isRecord(raw)) return [];
-  const paths: string[] = [];
-  if (hasOwn(raw, "provisionCommand")) {
-    paths.push(prefixPath(prefix, "provisionCommand"));
-  }
-  if (hasOwn(raw, "teardownCommand")) {
-    paths.push(prefixPath(prefix, "teardownCommand"));
-  }
-  return paths;
+/** Commands, and whatever else an agent may not decide about a worktree the server creates. */
+function collectWorkspaceStrategyPaths(raw: unknown, prefix: string, stored?: unknown): string[] {
+  return refusedStrategyKeys(raw, stored).map((key) => prefixPath(prefix, key));
 }
 
 function collectExecutionWorkspaceConfigCommandPaths(raw: unknown, prefix: string): string[] {
@@ -55,12 +48,12 @@ function collectWorkspaceRuntimePaths(raw: unknown, prefix: string): string[] {
 export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: string[]) {
   if (req.actor.type !== "agent" || paths.length === 0) return;
   throw forbidden(
-    `Agent keys cannot modify host-executed workspace commands (${paths.join(", ")}).`,
+    `Agent keys cannot modify host-executed workspace commands or where worktrees go (${paths.join(", ")}).`,
   );
 }
 
 /**
- * `existing` is the stored config, when there is one. A command equal to the stored one is not a
+ * `existing` is the stored config, when there is one. A value equal to the stored one is not a
  * change: `PATCH /agents/:id` also checks the merged config, which carries every stored key.
  */
 export function collectAgentAdapterWorkspaceCommandPaths(
@@ -69,14 +62,10 @@ export function collectAgentAdapterWorkspaceCommandPaths(
   existing?: unknown,
 ): string[] {
   if (!isRecord(adapterConfig)) return [];
-  const stored = isRecord(existing) && isRecord(existing.workspaceStrategy) ? existing.workspaceStrategy : {};
-  const paths = collectWorkspaceStrategyCommandPaths(
-    isRecord(adapterConfig.workspaceStrategy)
-      ? Object.fromEntries(Object.entries(adapterConfig.workspaceStrategy).filter(
-          ([key, value]) => !hasOwn(stored, key) || value !== stored[key],
-        ))
-      : null,
+  const paths = collectWorkspaceStrategyPaths(
+    adapterConfig.workspaceStrategy,
     `${prefix}.workspaceStrategy`,
+    isRecord(existing) ? existing.workspaceStrategy : null,
   );
   if (!isRecord(existing) || !isDeepStrictEqual(adapterConfig.workspaceRuntime, existing.workspaceRuntime)) {
     paths.push(...collectWorkspaceRuntimePaths(adapterConfig, prefix));
@@ -84,12 +73,13 @@ export function collectAgentAdapterWorkspaceCommandPaths(
   return paths;
 }
 
-export function collectProjectExecutionWorkspaceCommandPaths(policy: unknown): string[] {
+export function collectProjectExecutionWorkspaceCommandPaths(policy: unknown, stored?: unknown): string[] {
   if (!isRecord(policy)) return [];
   return [
-    ...collectWorkspaceStrategyCommandPaths(
+    ...collectWorkspaceStrategyPaths(
       policy.workspaceStrategy,
       "executionWorkspacePolicy.workspaceStrategy",
+      isRecord(stored) ? stored.workspaceStrategy : null,
     ),
     ...collectWorkspaceRuntimePaths(policy, "executionWorkspacePolicy"),
   ];
@@ -157,7 +147,7 @@ export function collectIssueWorkspaceCommandPaths(input: {
   const paths: string[] = [];
   if (isRecord(input.executionWorkspaceSettings)) {
     paths.push(
-      ...collectWorkspaceStrategyCommandPaths(
+      ...collectWorkspaceStrategyPaths(
         input.executionWorkspaceSettings.workspaceStrategy,
         "executionWorkspaceSettings.workspaceStrategy",
       ),
@@ -167,7 +157,7 @@ export function collectIssueWorkspaceCommandPaths(input: {
     const adapterConfig = input.assigneeAdapterOverrides.adapterConfig;
     if (isRecord(adapterConfig)) {
       paths.push(
-        ...collectWorkspaceStrategyCommandPaths(
+        ...collectWorkspaceStrategyPaths(
           adapterConfig.workspaceStrategy,
           "assigneeAdapterOverrides.adapterConfig.workspaceStrategy",
         ),
@@ -319,9 +309,9 @@ export function assertNoAgentIssueAdapterConfigMutation(req: Request, paths: str
  * actor that is not an agent, pinned by the non-agent control in
  * `issue-workspace-command-authz.test.ts`.
  *
- * ⚠ SCOPE. `executionWorkspaceSettings.workspaceStrategy` is untouched — its two
- * host-command keys stay with the denylist in `collectIssueWorkspaceCommandPaths`
- * and the rest of that typed object remains agent-writable.
+ * ⚠ SCOPE. `executionWorkspaceSettings.workspaceStrategy` is not refused whole —
+ * `collectIssueWorkspaceCommandPaths` admits the keys and values listed in
+ * `services/agent-host-execution.ts` and refuses the rest of that object.
  *
  * ⛔⛔ AND THE SCOPE IS THE FOUR ISSUE WRITE ROUTES, NOT THE FIELD. Do not read
  * this guard — or the refusal message below — as "`workspaceRuntime` is
@@ -565,18 +555,19 @@ export function keepStoredCommandConfig(
   return { ...metadata, [key]: stored[key] };
 }
 
-/** The same for a project policy, where an agent reads the board's commands masked. */
+/** The same for a project policy, where an agent reads the board's commands masked, and for where its worktrees go. */
 export function keepStoredPolicyCommands(req: Request, policy: unknown, stored: unknown): unknown {
   if (req.actor.type !== "agent" || !isRecord(policy) || !isRecord(stored)) return policy;
   const next = { ...policy };
   if (stored.workspaceRuntime) next.workspaceRuntime = stored.workspaceRuntime;
   if (isRecord(stored.workspaceStrategy)) {
-    const { provisionCommand, teardownCommand } = stored.workspaceStrategy;
-    if (provisionCommand || teardownCommand) {
+    const strategy = stored.workspaceStrategy;
+    const kept = refusedStrategyKeys(strategy, null).filter((key) => strategy[key]);
+    if (kept.length > 0) {
       next.workspaceStrategy = {
-        ...(isRecord(policy.workspaceStrategy) ? policy.workspaceStrategy : stored.workspaceStrategy),
-        provisionCommand,
-        teardownCommand,
+        ...Object.fromEntries(kept.map((key) => [key, strategy[key]])),
+        // Whatever the agent wrote here has passed the check above.
+        ...(isRecord(policy.workspaceStrategy) ? policy.workspaceStrategy : strategy),
       };
     }
   }

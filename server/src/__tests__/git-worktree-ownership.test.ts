@@ -125,7 +125,7 @@ describe("concurrent runs sharing one worktree registry (BLO-19607)", () => {
   it("restores its own worktree without collecting a concurrent run's registration", async () => {
     const repo = createRepo();
     const runAPath = path.join(path.dirname(repo), "run-a");
-    const runBPath = path.join(path.dirname(repo), "run-b");
+    const runBPath = path.join(repo, ".paperclip", "worktrees", "run-b");
 
     git(["worktree", "add", "-q", "-b", "blo-19607-run-a", runAPath, "main"], repo);
     git(["worktree", "add", "-q", "-b", "blo-19607-run-b", runBPath, "main"], repo);
@@ -179,7 +179,7 @@ describe("concurrent runs sharing one worktree registry (BLO-19607)", () => {
 
   it("restores through an unlocked stale registration whose branch no longer matches", async () => {
     const repo = createRepo();
-    const worktreePath = path.join(path.dirname(repo), "run-branch-drift");
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "run-branch-drift");
 
     git(["worktree", "add", "-q", "-b", "blo-19607-old-branch", worktreePath, "main"], repo);
     fs.rmSync(worktreePath, { recursive: true, force: true });
