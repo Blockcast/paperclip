@@ -224,11 +224,15 @@ const SWITCHES: Record<string, string> = {
   "pr revert": "d",
   "issue create": "ew",
   "issue comment": "ew",
+  "issue develop": "cl",
   "release create": "dp",
   "gist create": "pw",
   "label create": "f",
   "repo create": "c",
 };
+
+// Commands whose entry above names every short switch `gh` gives them.
+const COMPLETE_SWITCHES = new Set(["issue develop"]);
 
 // Their long spellings, per command: `--comment` takes a value on `issue close`,
 // and `--template` is a switch on `repo edit` alone.
@@ -917,12 +921,14 @@ export function scrubGitHubCliInvocation(
   }
   // Sent like the operand its spaced form parses as. The letter may be a switch grouped before the
   // flag that takes the value, and no key pattern matches with a letter glued to its front.
-  // shortcut: looks past at most three such switches.
+  // shortcut: looks past at most three such switches, unless the command's switches are all listed.
+  // Slicing puts `sk-` at a boundary inside `task-…`, so the others can refuse a plain name.
   if (!SELECTING_COMMANDS.test(subcommand) && !PASSTHROUGH_COMMANDS.test(subcommand)) {
+    const depth = COMPLETE_SWITCHES.has(subcommand) ? 1 : 4;
     for (const { written, value } of parsed.unlisted) {
       const before = refusals.length;
-      for (let i = 0; i < 4 && refusals.length === before; i += 1) {
-        checkSent(written, value.slice(i), "high-entropy-assignment");
+      for (let i = 0; i < depth && refusals.length === before; i += 1) {
+        checkSent(written, value.slice(i), refuse, "high-entropy-assignment");
       }
     }
   }

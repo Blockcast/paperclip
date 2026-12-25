@@ -961,9 +961,10 @@ describe("scrubGitHubCliInvocation", () => {
     });
 
     it.each([
-      ["run", "list", `-b${token}`],
+      ["run", "list", `-u${token}`],
       ["repo", "clone", "o/r", `-u${token}`],
       ["issue", "develop", "5", "-nfeature/release-notes-2026"],
+      ["issue", "develop", "5", "-ntask-BLO-66869-add-Retry"],
     ])("allows %s %s %s", (...argv) => {
       expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
     });
