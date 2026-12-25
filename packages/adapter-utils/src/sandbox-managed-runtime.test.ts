@@ -500,9 +500,9 @@ describe("sandbox managed runtime", () => {
   });
 
   it.each([
-    ["the host HEAD cannot be read", ["rev-parse --abbrev-ref HEAD"], "git-sync/conflict"],
+    ["the host HEAD cannot be read", ["branch --show-current"], "git-sync/conflict"],
     ["the imported ref cannot be read", ["rev-parse refs/paperclip/git-sync/imported/"], "git-sync/imported"],
-    ["the conflict ref cannot be written", ["rev-parse --abbrev-ref HEAD", "update-ref refs/paperclip/git-sync/conflict/"], "git-sync/imported"],
+    ["the conflict ref cannot be written", ["branch --show-current", "update-ref refs/paperclip/git-sync/conflict/"], "git-sync/imported"],
   ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
     const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unread-"));
@@ -1291,6 +1291,72 @@ describe("sandbox managed runtime", () => {
       expect(writtenPaths.some((p) => p.endsWith("evil.txt") || p.endsWith("passwd") || p.endsWith("child.txt"))).toBe(false);
     }
   });
+
+  // Root can unlink inside a read-only directory, so it cannot show the leak.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "removes the restore's temporary files when the archive is cut short (BLO-66721)",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-cut-"));
+      cleanupDirs.push(rootDir);
+      const localWorkspaceDir = path.join(rootDir, "local");
+      const remoteWorkspaceDir = path.join(rootDir, "remote-workspace");
+      const sourceDir = path.join(rootDir, "source");
+      const tmpDir = path.join(rootDir, "tmp");
+      await mkdir(localWorkspaceDir);
+      await mkdir(path.join(sourceDir, "locked"), { recursive: true });
+      await mkdir(tmpDir);
+      await writeFile(path.join(sourceDir, "locked", "file"), "from run\n", "utf8");
+      await writeFile(path.join(sourceDir, "zzz"), Buffer.alloc(256 * 1024));
+      await chmod(path.join(sourceDir, "locked"), 0o555);
+      const tarPath = path.join(rootDir, "cut.tar");
+      await execFile("tar", ["-cf", tarPath, "-C", sourceDir, "locked", "zzz"]);
+      await chmod(path.join(sourceDir, "locked"), 0o755);
+
+      const client: SandboxManagedRuntimeClient = {
+        makeDir: async (remotePath) => {
+          await mkdir(remotePath, { recursive: true });
+        },
+        writeFile: async (remotePath, bytes) => {
+          await mkdir(path.dirname(remotePath), { recursive: true });
+          await writeFile(remotePath, Buffer.from(bytes));
+        },
+        readFile: async (remotePath) =>
+          remotePath.endsWith("workspace-download.tar")
+            ? (await readFile(tarPath)).subarray(0, 64 * 1024)
+            : await readFile(remotePath),
+        listFiles: async () => [],
+        remove: async (remotePath) => {
+          await rm(remotePath, { recursive: true, force: true });
+        },
+        run: async (command) => {
+          await execFile("sh", ["-c", command], { maxBuffer: 32 * 1024 * 1024 });
+        },
+      };
+      const prepared = await prepareSandboxManagedRuntime({
+        spec: {
+          transport: "sandbox",
+          provider: "test",
+          sandboxId: "sandbox-1",
+          remoteCwd: remoteWorkspaceDir,
+          timeoutMs: 30_000,
+          apiKey: null,
+        },
+        adapterKey: "test-adapter",
+        client,
+        workspaceLocalDir: localWorkspaceDir,
+      });
+
+      const originalTmpDir = process.env.TMPDIR;
+      process.env.TMPDIR = tmpDir;
+      try {
+        await expect(prepared.restoreWorkspace()).rejects.toThrow(/Unexpected EOF/);
+        expect(await readdir(tmpDir)).toEqual([]);
+      } finally {
+        if (originalTmpDir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = originalTmpDir;
+      }
+    },
+  );
 
   it("keeps the sandbox runtime core free of Codex-specific string literals", async () => {
     const coreSource = await readFile(new URL("./sandbox-managed-runtime.ts", import.meta.url), "utf8");

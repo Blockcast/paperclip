@@ -22,7 +22,7 @@ import {
   restoreFailure,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
-import { MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
+import { MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline, removeStagingDir } from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
@@ -1134,7 +1134,7 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
-      runLocalGit(localDir, ["rev-parse", "--abbrev-ref", "HEAD"], {
+      runLocalGit(localDir, ["branch", "--show-current"], {
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
@@ -1147,7 +1147,7 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
     const branchName = branchResult.stdout.trim();
     return {
       headCommit: headCommitResult.stdout.trim(),
-      branchName: branchName && branchName !== "HEAD" ? branchName : null,
+      branchName: branchName || null,
       deletedPaths: deletedResult.stdout
         .split("\0")
         .map((entry) => entry.trim())
@@ -2107,9 +2107,7 @@ export async function syncDirectoryFromSsh(input: {
     await progress?.fail();
     throw error;
   } finally {
-    // tar keeps the run's directory modes, and entries of a read-only directory cannot be unlinked.
-    await execFileText("chmod", ["-R", "u+rwX", stagingDir]).catch(() => undefined);
-    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    await removeStagingDir(stagingDir);
     await auth.cleanup();
   }
 }
@@ -2283,7 +2281,7 @@ export async function restoreWorkspaceFromSshExecution(input: {
           baseCommit: input.baseHeadCommit,
         });
       }
-      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await removeStagingDir(stagingDir);
     }
     return;
   }
