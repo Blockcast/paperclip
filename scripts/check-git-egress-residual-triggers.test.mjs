@@ -23,6 +23,7 @@ import {
   FIRED,
   LOKI_QUERY,
   UNREADABLE,
+  queryLoki,
   renderReport,
   summariseEntries,
 } from "./check-git-egress-residual-triggers.mjs";
@@ -139,4 +140,36 @@ test("exit codes are distinct and UNREADABLE is not CLEAR", () => {
   assert.equal(FIRED, 1);
   assert.equal(UNREADABLE, 2);
   assert.notEqual(UNREADABLE, CLEAR);
+});
+
+const ok = { ok: true, json: async () => ({ status: "success" }) };
+
+function scripted(...outcomes) {
+  const calls = { count: 0 };
+  const fetchImpl = async () => {
+    const next = outcomes[Math.min(calls.count++, outcomes.length - 1)];
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  return { calls, options: { fetchImpl, delayMs: 0 } };
+}
+
+const dropped = () => new TypeError("fetch failed", { cause: { code: "EAI_AGAIN" } });
+
+test("a transient Loki failure is retried instead of reported unreadable", async () => {
+  const { calls, options } = scripted(dropped(), { ok: false, status: 503 }, ok);
+  assert.deepEqual(await queryLoki("http://loki", options), { status: "success" });
+  assert.equal(calls.count, 3);
+});
+
+test("a persistent Loki failure still throws, naming the underlying cause", async () => {
+  const { calls, options } = scripted(dropped());
+  await assert.rejects(queryLoki("http://loki", options), /EAI_AGAIN/);
+  assert.equal(calls.count, 3);
+});
+
+test("a rejected query is not retried", async () => {
+  const { calls, options } = scripted({ ok: false, status: 400 });
+  await assert.rejects(queryLoki("http://loki", options), /400/);
+  assert.equal(calls.count, 1);
 });
