@@ -5791,6 +5791,60 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.stat(path.join(repoRoot, "vendor/b/README.md"))).resolves.toBeDefined();
     }, 120_000);
 
+    it("keeps a ref to commits on a detached HEAD that a repair moves off", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/a": zlib, "vendor/b": zlib, "vendor/c": zlib });
+      await realizeSubmodules(repoRoot);
+      const commits: string[] = [];
+      for (const name of ["a", "b", "c"]) {
+        const submodule = path.join(repoRoot, "vendor", name);
+        const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        await runGit(submodule, [...identity, "commit", "-q", "--allow-empty", "-m", `local ${name}`]);
+        commits.push(await readGit(submodule, ["rev-parse", "HEAD"]));
+      }
+      // `a` is moved by `submodule update`, `b` by the rebuild of its missing index, and `c`, whose
+      // checkout is gone, by `update --init` reconnecting its gitdir.
+      await fs.rm(path.join(repoRoot, ".git/modules/vendor/b/index"));
+      await fs.rm(path.join(repoRoot, "vendor/c"), { recursive: true });
+      await fs.writeFile(path.join(repoRoot, ".git/paperclip-submodule-repair"), "vendor/a\0vendor/b", "utf8");
+
+      await realizeSubmodules(repoRoot);
+
+      for (const [index, name] of ["a", "b", "c"].entries()) {
+        const submodule = path.join(repoRoot, "vendor", name);
+        await expect(readGit(submodule, ["rev-parse", "HEAD"])).resolves.toBe(zlib.pin);
+        await expect(
+          readGit(submodule, ["for-each-ref", "--format=%(refname)", "--contains", commits[index]!]),
+        ).resolves.toBe(`refs/paperclip/repair-saved/${commits[index]}`);
+      }
+    }, 120_000);
+
+    it("leaves a repair marker that another run rewrote while this one was repairing", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      const marker = path.join(repoRoot, ".git/paperclip-submodule-repair");
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-owner-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in *"submodule update"*) printf other/path > ${JSON.stringify(marker)} ;; esac`,
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      try {
+        await realizeSubmodules(repoRoot);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      await expect(fs.readFile(marker, "utf8")).resolves.toBe("other/path");
+    }, 120_000);
+
     it("reports a marker that cannot be read as a submodule failure when one is uninitialized", async () => {
       const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: true });
       await fs.mkdir(path.join(repoRoot, ".git/paperclip-submodule-repair"));

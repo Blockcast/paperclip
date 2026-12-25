@@ -4373,6 +4373,25 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
     .map((entry) => entry.slice(entry.indexOf("\t") + 1));
 }
 
+// A repair moves HEAD to the pin, which would leave commits only a detached HEAD held to the reflog.
+// Walks the gitdirs, not the checkouts: a de-initialised submodule keeps its HEAD there too.
+async function keepDetachedSubmoduleHeads(dir: string, env: NodeJS.ProcessEnv) {
+  const head = (await fs.readFile(path.join(dir, "HEAD"), "utf8").catch(() => "")).trim();
+  if (/^[0-9a-f]{40,64}$/.test(head)) {
+    // `--work-tree`: the recorded one may be gone, and git would fail trying to enter it.
+    const args = [`--git-dir=${dir}`, "--work-tree=.", "update-ref", `refs/paperclip/repair-saved/${head}`, head];
+    await runGit(args, dir, { env, timeoutMs: 60_000 }).catch((error) => {
+      // A HEAD whose commit is gone holds nothing to keep.
+      if (!gitErrorIncludes(error, "nonexistent object")) throw error;
+    });
+  }
+  // In a gitdir only `modules/` holds more of them; above one, a submodule name may contain `/`.
+  const parent = head ? path.join(dir, "modules") : dir;
+  for (const entry of await fs.readdir(parent, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) await keepDetachedSubmoduleHeads(path.join(parent, entry.name), env);
+  }
+}
+
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
 // next time when HEAD already is the pin. A directory with nothing but a `.git` file and nothing
 // staged is checked out again, so at most unstaged deletions of every file are undone (BLO-65659).
@@ -4610,7 +4629,10 @@ async function ensureGitSubmodulesReady(input: {
   };
 
   try {
-    await fs.writeFile(marker, missingPaths.join("\0"), "utf8");
+    const claim = missingPaths.join("\0");
+    await fs.writeFile(marker, claim, "utf8");
+    const modules = await runGit(["rev-parse", "--git-path", "modules"], input.cwd, { env, timeoutMs: 60_000 });
+    await keepDetachedSubmoduleHeads(path.resolve(input.cwd, modules), env);
     // `sync` skips submodules that were never initialised, so register them first.
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -4694,7 +4716,8 @@ async function ensureGitSubmodulesReady(input: {
         previousFailure = failure;
       }
     }
-    await fs.rm(marker, { force: true });
+    // A run sharing this workspace may have recorded a different list since; that one is its to remove.
+    if ((await fs.readFile(marker, "utf8").catch(() => null)) === claim) await fs.rm(marker, { force: true });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
