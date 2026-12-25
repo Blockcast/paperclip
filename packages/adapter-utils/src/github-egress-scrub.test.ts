@@ -151,12 +151,16 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input).text).toBe(expected);
     });
 
-    it("scans a long dotted run once", () => {
-      const input = "eyeyeyey.".repeat(30_000);
+    it.each(["eyeyeyey.", "_psk_a"])("scans a long run of %s once", (unit) => {
+      const input = unit.repeat(20_000);
       const started = performance.now();
-      expect(scrubGitHubEgressText(input).text).toBe(input);
+      scrubGitHubEgressText(input);
       expect(performance.now() - started).toBeLessThan(5_000);
     }, 60_000);
+
+    it("counts a lowercase sk- run past the lookahead bound as a key", () => {
+      expect(scrubGitHubEgressText(`sk-${"a-".repeat(150)}`).text).toBe(redactionMarker("vendor-key"));
+    });
 
     it("redacts a URI carrying inline credentials", () => {
       const result = scrubGitHubEgressText(

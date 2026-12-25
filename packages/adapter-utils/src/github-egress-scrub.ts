@@ -151,12 +151,14 @@ const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/
 //
 // `sk-` also starts ordinary hyphenated words, so a tail of only lowercase letters and `-` passes.
 // shortcut: an `sk-` key made of only those passes, such as a hand-chosen one.
-const SK_KEY = String.raw`sk-(?![a-z-]+(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
+// Both lookaheads here stop at 200 characters so a long run is not rescanned from every prefix in it;
+// past that the run counts as a key.
+const SK_KEY = String.raw`sk-(?![a-z-]{1,200}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
 
 // After a `_`, these can also be an ordinary snake_case name (`set_psk_use_session_callback`),
 // so there the tail must look like a token: a digit, or 16 characters without a `_`.
 const snakeSafe = (prefix: string, tail: string) =>
-  `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
+  `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
 
 // The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
 const VENDOR_KEY_RE = new RegExp(
