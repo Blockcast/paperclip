@@ -219,7 +219,34 @@ describe("scrubGitHubEgressText", () => {
       }
     });
 
+    it.each([`)`, `"`, `'`, `]`, `<`, `>`])("redacts a second URI whose password holds %s", (stop) => {
+      for (const first of [":x@h1", "u:a/b@h1"]) {
+        const input = `${uri("https", first)},${uri("https", `u:pa${stop}${SYNTHETIC_OPAQUE_VALUE}@db`)}`;
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      }
+    });
+
+    it.each(["", '?q="'])("scans a 16 MB tail: %s", (opening) => {
+      const input = uri("https", `u:pw@host${opening}${"a".repeat(1 << 24)}`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    }, 60_000);
+
+    it("keeps code concatenated after a quoted URL", () => {
+      const code = `"+encodeURIComponent(v)`;
+      const input = `"${uri("https", "u:pw@host/x?q=")}${code}`;
+      expect(scrubGitHubEgressText(input).text).toBe(`"${marker}${code}`);
+    });
+
+    it("redacts a token userinfo followed by a placeholder host", () => {
+      const input = uri("https", `${SYNTHETIC_OPAQUE_VALUE}@<host>/repo`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker}<host>/repo`);
+    });
+
     it.each([
+      `[${uri("http", "localhost:5173")}](${uri("http", "localhost:5173/@vite/client")})`,
+      `\${REG:-${uri("http", "localhost:4873")}}/@scope/pkg`,
+      `{"addr":"${uri("redis", ":9090")}","owner":"ops@example.com"}`,
+      uri("https", "firstname.lastname%40company.com@host/repo"),
       uri("http", "host:8080/a@b"),
       uri("http", "host:8080?next=/a@b"),
       uri("http", "localhost:${PORT}/@vite/client"),
