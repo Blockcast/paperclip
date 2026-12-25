@@ -22,9 +22,10 @@ export interface RunLogHandle {
 /** Where each line sits (hash -> positions, last first), and how far the replay has got. */
 interface PersistedLines {
   positions: Map<string, number[]>;
+  total: number;
   next: number;
-  /** Position of the previous match. */
-  last: number;
+  /** Lines this attempt has added, which shift the positions of the ones after them. */
+  added: number;
 }
 
 export interface RunLogReadOptions {
@@ -179,13 +180,14 @@ function describeRunLogWriteFailure(
 // BLO-66516: a k8s reattach calls `begin` again for the same run, and the adapter then
 // re-sends the pod log from its first line. So the file is kept, and `append` skips each
 // stdout line already in it once. `[paperclip] ` lines are the new attempt's own status.
+// A line added before the replay reached the end of the file records in `at` where it belongs,
+// so later reattaches match in stream order, not file order.
 const isStatusLine = (line: string) => line.startsWith("[paperclip] ");
 const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
 const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
 
 async function readPersisted(absPath: string) {
-  const persisted: PersistedLines = { positions: new Map(), next: 0, last: -1 };
-  let lines = 0;
+  const order: string[] = [];
   let lastSeq = 0;
   let tail = "";
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
@@ -193,7 +195,7 @@ async function readPersisted(absPath: string) {
     const records = (tail + piece).split("\n");
     tail = records.pop()!;
     for (const record of records) {
-      let event: { stream?: string; chunk?: string; seq?: number };
+      let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
       try {
         event = JSON.parse(record);
       } catch {
@@ -201,38 +203,42 @@ async function readPersisted(absPath: string) {
       }
       if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
       if (event.stream !== "stdout" || !event.chunk) continue;
+      let index = 0;
       for (const line of splitLines(event.chunk)) {
         if (isStatusLine(line)) continue; // never matched, so it takes no position
-        const key = lineKey(line);
-        const at = persisted.positions.get(key);
-        if (at) at.push(lines++);
-        else persisted.positions.set(key, [lines++]);
+        order.splice(event.at?.[index++] ?? order.length, 0, lineKey(line));
       }
     }
   }
-  for (const at of persisted.positions.values()) at.reverse();
+  const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
+  for (let position = order.length - 1; position >= 0; position--) {
+    const at = persisted.positions.get(order[position]!);
+    if (at) at.push(position);
+    else persisted.positions.set(order[position]!, [position]);
+  }
   // Without this the next record would join the torn one and be lost with it.
   if (tail) await fs.appendFile(absPath, "\n", "utf8");
   return { persisted, lastSeq, bytes: (await fs.stat(absPath)).size };
 }
 
-function dropPersistedLines(persisted: PersistedLines, chunk: string): string {
-  return splitLines(chunk)
-    .filter((line) => {
-      if (isStatusLine(line)) return true;
-      const at = persisted.positions.get(lineKey(line));
-      // Matched in order: a line the replay has gone past cannot swallow new output.
-      while (at?.length && at[at.length - 1]! < persisted.next) at.pop();
-      const position = at?.pop();
-      if (position === undefined) return true;
-      // A lone jump ahead can be a copy an earlier reattach appended out of order, so move
-      // on only when two matches run together.
-      // shortcut: two adjacent lines stored differently still jump; require a longer run if seen.
-      if (position === persisted.next || position === persisted.last + 1) persisted.next = position + 1;
-      persisted.last = position;
+function dropPersistedLines(persisted: PersistedLines, chunk: string) {
+  const at: number[] = [];
+  let outOfPlace = false;
+  const kept = splitLines(chunk).filter((line) => {
+    if (!line || isStatusLine(line)) return true; // neither takes a position
+    const found = persisted.positions.get(lineKey(line));
+    // Matched in order: a line the replay has gone past cannot swallow new output.
+    while (found?.length && found[found.length - 1]! < persisted.next) found.pop();
+    const position = found?.pop();
+    if (position !== undefined) {
+      persisted.next = position + 1;
       return false;
-    })
-    .join("");
+    }
+    outOfPlace ||= persisted.next < persisted.total;
+    at.push(persisted.next + persisted.added++);
+    return true;
+  });
+  return { chunk: kept.join(""), at: outOfPlace ? at : undefined };
 }
 
 function normalizeKeyPrefix(prefix: string | undefined): string {
@@ -375,10 +381,10 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
     async append(handle, event, onWritten) {
       if (handle.store !== "local_file") return 0;
       const absPath = resolveWithin(basePath, handle.logRef);
-      const chunk =
+      const { chunk, at } =
         event.stream === "stdout" && handle.persisted?.positions.size
           ? dropPersistedLines(handle.persisted, event.chunk)
-          : event.chunk;
+          : { chunk: event.chunk, at: undefined };
       if (!chunk && event.chunk) return 0;
       const line = JSON.stringify({
         ts: event.ts,
@@ -388,6 +394,7 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
         // even when several identical chunks share the same millisecond ts
         // (common for ACP-style token deltas).
         ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
+        ...(at ? { at } : {}),
       });
       const record = `${line}\n`;
       await fs.appendFile(absPath, record, "utf8");

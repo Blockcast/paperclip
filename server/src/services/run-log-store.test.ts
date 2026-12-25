@@ -561,25 +561,36 @@ describe("createDurableRunLogStore reattach", () => {
     expect((await chunksOf(logRef)).at(-1)).toBe("one\n");
   });
 
-  it("does not repeat the transcript on a second reattach when one line was stored differently", async () => {
+  it("does not repeat the transcript on a second reattach when lines were stored differently", async () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
-    const replay = async (lines: string[]) => {
+    const replay = async (...chunks: string[]) => {
       const handle = await store.begin(begin);
-      for (const line of lines) await store.append(handle, { stream: "stdout", chunk: line, ts });
+      for (const chunk of chunks) await store.append(handle, { stream: "stdout", chunk, ts });
       return handle.logRef;
     };
     // The tail stores a status line between output lines, and can mangle a split character.
-    await replay(["a\n", "[paperclip] keepalive\n", "x\uFFFD\n", "b\n", "c\n"]);
-    await replay(["a\n", "x\u00e9\n", "b\n", "c\n"]);
-    const logRef = await replay(["a\n", "x\u00e9\n", "b\n", "c\n"]);
+    await replay("a\n", "[paperclip] keepalive\n", "x\uFFFD\n", "y\uFFFD\n", "b\n", "c\n");
+    // Two adjacent mangled lines and new output, all in one chunk.
+    await replay("a\nx\u00e9\ny\u00e9\nb\nc\nd\n");
+    const logRef = await replay("a\nx\u00e9\ny\u00e9\nb\nc\nd\n");
     expect(await chunksOf(logRef)).toEqual([
       "a\n",
       "[paperclip] keepalive\n",
       "x\uFFFD\n",
+      "y\uFFFD\n",
       "b\n",
       "c\n",
-      "x\u00e9\n",
+      "x\u00e9\ny\u00e9\nd\n",
     ]);
+  });
+
+  it("keeps a new line when a partial replay matched only a later one", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    await store.append(first, { stream: "stdout", chunk: "one\ndone\n", ts });
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "done\none\n", ts });
+    expect(await chunksOf(handle.logRef)).toEqual(["one\ndone\n", "one\n"]);
   });
 
   it("starts a new record after one torn by a crash", async () => {
