@@ -161,6 +161,24 @@ describe("scrubGitHubCliInvocation", () => {
     });
   });
 
+  describe("a private key split over text flags", () => {
+    const [header, body, footer] = SYNTHETIC_PEM.split("\n") as [string, string, string];
+    const head = `${header}\n${body}`;
+    const tail = `${body}\n${footer}`;
+
+    it.each([
+      ["--title and --body", ["pr", "create", "--title", head, "--body", tail], {}],
+      ["--notes= and -t", ["release", "create", "v1", `--notes=${head}`, "-t", tail], {}],
+      ["--desc and a label name", ["label", "create", tail, "--description", head], {}],
+      ["--body-file and --title", ["pr", "create", "--body-file", "/tmp/a", "--title", tail], { "/tmp/a": head }],
+      ["--notes-file alone", ["release", "create", "v1", "--notes-file", "/tmp/a"], { "/tmp/a": head }],
+    ] as [string, string[], Record<string, string>][])("refuses %s", (_name, argv, files) => {
+      const result = scrubGitHubCliInvocation(argv, makeIo(files));
+
+      expect(result.refusals).toContainEqual(expect.objectContaining({ splitKey: true }));
+    });
+  });
+
   describe("body files — the PEN-2526 path", () => {
     // Ally posts its consolidated review with `gh pr review --body-file`.
     it("rewrites argv to a scrubbed temp file and never mutates the original", () => {

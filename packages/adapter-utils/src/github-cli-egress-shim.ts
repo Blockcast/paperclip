@@ -483,7 +483,7 @@ export interface GitHubCliContentRefusal {
   sentAsWritten?: true;
   /** The `--input` body looks like JSON but does not parse, so it was not scanned. */
   unreadable?: boolean;
-  /** An `--input` or field value holds a private-key header but not the end line, so redacting it is not enough. */
+  /** A field, text flag or file holds a private-key header but not the end line, so redacting it is not enough. */
   splitKey?: boolean;
   /** Sending the `--input` body would mean rebuilding it, and a number in it would not survive. */
   inexactNumber?: boolean;
@@ -620,6 +620,11 @@ export function scrubGitHubCliInvocation(
   for (const { name, written, value, index, prefix } of flags) {
     if (keepsName && name === "--name") continue;
     if (INLINE_TEXT_FLAGS.has(name) || COMMAND_TEXT_FLAGS.has(name)) {
+      // A key split over `--title` and `--body` would have only its header redacted.
+      if (hasSplitPrivateKey(value)) {
+        refuse({ field: written, path: null, classes: [], locations: [], splitKey: true });
+        continue;
+      }
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
       out[index] = `${prefix}${scrubbed.text}`;
@@ -785,6 +790,12 @@ function scrubTextFile(
   const encoded = apiField ? scanEncoded(null, contents, field === "query") : null;
   if (encoded) {
     refuse({ field, path, ...encoded });
+    return null;
+  }
+
+  // The rest of the key may be in another flag or file.
+  if (hasSplitPrivateKey(contents)) {
+    refuse({ field, path, classes: [], locations: [], splitKey: true });
     return null;
   }
 

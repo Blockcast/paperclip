@@ -2027,6 +2027,8 @@ Duplicate headings receive stable suffixes.
       description: "Keep the project page current without copying credential material into the wiki.",
       updatedAt: new Date("2026-05-04T10:00:00Z"),
     });
+    const armorLabel = ["PGP PRIVATE", "KEY BLOCK"].join(" ");
+    const armorBody = "c3ludGhldGljLWFybW9yLWJvZHk";
     harness.seed({
       issues: [issue],
       issueComments: [{
@@ -2041,6 +2043,18 @@ Duplicate headings receive stable suffixes.
         metadata: null,
         createdAt: new Date("2026-05-04T11:00:00Z"),
         updatedAt: new Date("2026-05-04T11:00:00Z"),
+      }, {
+        id: "77777777-7777-4777-8777-777777777786",
+        companyId: COMPANY_ID,
+        issueId: issue.id,
+        authorType: "user",
+        authorAgentId: null,
+        authorUserId: null,
+        body: `-----BEGIN ${armorLabel}-----\n\n${armorBody}\n-----END ${armorLabel}-----`,
+        presentation: null,
+        metadata: null,
+        createdAt: new Date("2026-05-04T11:01:00Z"),
+        updatedAt: new Date("2026-05-04T11:01:00Z"),
       }],
     });
 
@@ -2084,6 +2098,8 @@ Duplicate headings receive stable suffixes.
     expect(storedMarkdown).toContain("Suppressed by LLM Wiki distillation security policy");
     expect(storedMarkdown).not.toContain("ghp_supersecretcommenttoken1234567890");
     expect(storedMarkdown).not.toContain("sk-supersecretdocumentvalue1234567890");
+    expect(run.bundle.markdown).not.toContain(armorBody);
+    expect(storedMarkdown).not.toContain(armorBody);
   });
 
   it("creates source snapshots and only advances cursors after successful distillation outcomes", async () => {
