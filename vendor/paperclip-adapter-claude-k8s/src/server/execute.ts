@@ -3790,13 +3790,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           promptBundleSkillLinks,
           runtimePromptPath,
         });
-      } catch {
-        await onLog("stderr", "[paperclip] Failed to prepare the runtime prompt download\n");
+      } catch (err) {
+        // Only the host's own staging error is prompt-free; a database error quotes its parameters.
+        const errorMessage = err instanceof Error && err.name === "RuntimePromptStagingError"
+          ? `Failed to prepare the runtime prompt download: ${err.message}`
+          : "Failed to prepare the runtime prompt download";
+        await onLog("stderr", `[paperclip] ${errorMessage}\n`);
         return {
           exitCode: null,
           signal: null,
           timedOut: false,
-          errorMessage: "Failed to prepare the runtime prompt download",
+          errorMessage,
           errorCode: "k8s_job_create_failed",
         };
       }
