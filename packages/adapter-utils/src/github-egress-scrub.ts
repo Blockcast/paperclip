@@ -110,7 +110,7 @@ const HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5;
 
 // `BLOCK` is the PGP armor spelling.
 const PRIVATE_KEY_LABEL = String.raw`[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
-const PRIVATE_KEY_HEADER_RE = new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}`);
+export const PRIVATE_KEY_HEADER_RE = new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}`);
 const PRIVATE_KEY_END_RE = new RegExp(`-----END ${PRIVATE_KEY_LABEL}`);
 
 // Whole PEM envelope. `[\s\S]*?` because the body is newline-separated base64.
@@ -128,10 +128,11 @@ const PEM_BLOCK_UNTERMINATED_RE = new RegExp(`${PRIVATE_KEY_HEADER_RE.source}[\\
  * True when a private-key header has no end line after it in the same text.
  * The rest of the key may be in another field, so redacting this one is not
  * enough: `gh api` fields, `--input` bodies, inline text flags, `--body-file` /
- * `--notes-file` and MCP frames refuse on this.
+ * `--notes-file` and MCP frames refuse on this. NULs are dropped first, so they
+ * hide neither marker.
  */
 export function hasSplitPrivateKey(text: string): boolean {
-  const parts = text.split(PRIVATE_KEY_HEADER_RE);
+  const parts = text.replaceAll("\0", "").split(PRIVATE_KEY_HEADER_RE);
   return parts.length > 1 && !PRIVATE_KEY_END_RE.test(parts[parts.length - 1] as string);
 }
 
@@ -2636,16 +2637,19 @@ const EXCERPT_MAX_LENGTH = 200;
  * to contain one, so both read clean. A test pins the divergence so the two
  * cannot silently converge and make the warning stale.
  */
-export function locateGitHubEgressMatches(input: string): GitHubEgressMatchLocation[] {
+export function locateGitHubEgressMatches(
+  input: string,
+  scrub: (text: string) => GitHubEgressScrubResult = scrubGitHubEgressText,
+): GitHubEgressMatchLocation[] {
   if (typeof input !== "string" || input.length === 0) return [];
-  const whole = scrubGitHubEgressText(input);
+  const whole = scrub(input);
   if (whole.classes.some((cls) => GITHUB_EGRESS_REGION_CLASSES.includes(cls))) return [];
 
   const located: GitHubEgressMatchLocation[] = [];
   const lines = input.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     // The newline stays on: the AngularJS exemption accepts it as the byte after a path.
-    const scrubbed = scrubGitHubEgressText(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
+    const scrubbed = scrub(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
     if (!scrubbed.redacted) continue;
     const text = scrubbed.text.replace(/\n$/, "");
     const excerpt = text.length > EXCERPT_MAX_LENGTH ? `${text.slice(0, EXCERPT_MAX_LENGTH)}…` : text;

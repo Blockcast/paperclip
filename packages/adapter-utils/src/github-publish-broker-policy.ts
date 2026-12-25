@@ -511,15 +511,21 @@ export function isUnderRoot(candidate: string, root: string): boolean {
   return candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 }
 
+const PATH_MAX = 4096;
+// Caps one argument, and the request as a whole. Fits four forms (`field=@value`) with PATH_MAX `#`
+// prefixes each; a `-<letters>` token has a form per letter, so with many `#` it can exceed this and is refused.
+const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
+
 /**
  * Every spelling of a filesystem path a single argv token could be.
  *
- * Four forms, because `gh` accepts all of them and the token is one string:
+ * Five forms, because `gh` accepts all of them and the token is one string:
  *
  *  - `--body-file /tmp/b.md` — the path IS the token.
  *  - `--body-file=/tmp/b.md` — the path follows an `=`.
  *  - `-F body=@/tmp/b.md`    — the path follows an `@`, and `gh api` reads it.
  *  - `-F/tmp/b.md`           — the path follows the short flag directly.
+ *  - `/tmp/b.md#label`       — the path precedes a `#` (uploads).
  *
  * Returned as CANDIDATES rather than as "the path argument", because this
  * module deliberately does not model which `gh` flags take files. A denylist
@@ -531,19 +537,36 @@ export function isUnderRoot(candidate: string, root: string): boolean {
  */
 export function filePathCandidates(token: string): string[] {
   const out = [token];
+  // Each candidate costs a synchronous `realpath`, so an argument cannot yield them without bound.
+  const push = (candidate: string) => {
+    if (out.push(candidate) > MAX_PATH_CANDIDATES) {
+      throw new PublishBrokerRefusal("refusing an argument with too many possible file paths to check");
+    }
+  };
   // `-F/tmp/b.md`, `-cF/tmp/b.md`: a short flag's value needs no separator.
   const letters = /^-[A-Za-z]+/.exec(token)?.[0].length ?? 0;
   // Nothing longer than PATH_MAX can be opened, which keeps a long letter run linear.
-  for (let i = Math.max(2, token.length - 4096); i <= letters && i < token.length; i += 1) {
+  for (let i = Math.max(2, token.length - PATH_MAX); i <= letters && i < token.length; i += 1) {
     // The trailing slash of attached prose (`-bDone/`) would otherwise name `/`.
-    if (i === 2 || !/^\/+$/.test(token.slice(i))) out.push(token.slice(i));
+    if (i === 2 || !/^\/+$/.test(token.slice(i))) push(token.slice(i));
   }
   const eq = token.indexOf("=");
-  if (eq > 0) out.push(token.slice(eq + 1));
+  if (eq > 0) push(token.slice(eq + 1));
   for (const form of [...out]) {
     const at = form.indexOf("@");
     // `@-` is gh's spelling for stdin, not a path.
-    if (at >= 0 && form.slice(at + 1) !== "-") out.push(form.slice(at + 1));
+    if (at >= 0 && form.slice(at + 1) !== "-") push(form.slice(at + 1));
+  }
+  // Which `#` `gh` splits at depends on the command, so try each prefix.
+  for (const form of new Set(out)) {
+    const first = form.indexOf("#", 1);
+    const last = form.lastIndexOf("#");
+    for (let hash = first; hash > 0; hash = form.indexOf("#", hash + 1)) {
+      // Past PATH_MAX only the two ends are tried, so long text does not cost a long prefix per `#`.
+      if (hash > PATH_MAX && hash !== first) hash = last;
+      // A name ending in `/` is a directory, which `gh` cannot upload.
+      if (form[hash - 1] !== "/") push(form.slice(0, hash));
+    }
   }
   return out.filter((c) => c.length > 0 && c !== "-");
 }
@@ -669,8 +692,15 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
       return root;
     }
   });
+  let total = 0;
   for (const token of argv) {
-    for (const candidate of filePathCandidates(token)) {
+    const candidates = filePathCandidates(token);
+    // Per request too: many arguments under the cap still add up to minutes of `realpath`.
+    total += candidates.length;
+    if (total > MAX_PATH_CANDIDATES) {
+      throw new PublishBrokerRefusal("refusing a request with too many possible file paths to check");
+    }
+    for (const candidate of candidates) {
       // Not `path.resolve`: it collapses `..` before the link in front of it is followed.
       const absolute = path.isAbsolute(candidate) ? candidate : `${confinement.cwd}/${candidate}`;
       // As written, and with `..` collapsed first: a tool may open either.
