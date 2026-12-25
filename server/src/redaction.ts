@@ -159,8 +159,11 @@ const URI_SEPARATOR_HINT = "://";
 //
 // The trailing `@` is what keeps this from over-matching: a credential-free
 // URL (`https://example.com:8080/path`) has no `@`, and a bare userinfo URL
-// (`https://user@host`) has no `:` before it, so neither can match.
-const URI_CREDENTIAL_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):([^\s/@]+)@/gi;
+// `https://user@host`) has no `:` before it, so neither can match.
+//
+// Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
+// the run from every boundary. The lookbehind still requires a scheme that starts at a `\b`.
+const URI_CREDENTIAL_RE = /(?<![a-z0-9+.-])([a-z0-9+.-]*:\/\/)(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):([^\s/@]+)@/gi;
 /**
  * Replacing sibling of {@link URL_CREDENTIAL_QUERY_RE}, which is a detector
  * (boolean) used by the Tier-2 value gate. The boundary class includes `#` so a

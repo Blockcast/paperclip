@@ -176,6 +176,23 @@ describe("redaction", () => {
 // trigger), but that means "author" trips on "auth" and "no_secrets_in_payload"
 // trips on "secret" even though neither value is a credential. The value must
 // also look opaque/credential-shaped before it gets blanked.
+describe("redactSensitiveText cost on a long run of URI scheme characters (BLO-66788)", () => {
+  it("scans the run once", () => {
+    const input = "eyeyeyey.".repeat(120_000);
+    const started = performance.now();
+    redactSensitiveText(input);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 600_000);
+
+  // Joined so this file does not itself hold a credentialed URI.
+  const rest = ["//user", "pass@db.internal/app"].join(":");
+  const masked = ["//user", "***REDACTED***@db.internal/app"].join(":");
+
+  it.each(["1.x.https:", "_ab.cd:", "x.y-https:"])("still masks a password after %s", (prefix) => {
+    expect(redactSensitiveText(prefix + rest)).toBe(prefix + masked);
+  });
+});
+
 describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
   it("does not redact prose or evidence links under a key that merely contains a secret-ish substring", () => {
     const input = {
