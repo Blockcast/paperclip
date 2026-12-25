@@ -273,7 +273,7 @@ sequenceDiagram
   API-->>Gateway: Plaintext Paperclip API key
 
   opt Replay accepted invite for updated gateway defaults
-    Gateway->>API: POST /api/invites/:token/accept again
+    Gateway->>API: POST /api/invites/:token/accept again (claimSecret)
     API->>Join: Reuse existing approved or pending request
     API->>Agents: Update approved agent adapter config when applicable
     API-->>Gateway: Updated join request payload
@@ -294,7 +294,7 @@ sequenceDiagram
   - `rejected` renders the "This join request was not approved." error panel
   - `approved` becomes a success path for human invites after membership is visible to the current session
 - `GET /api/invites/:token/logo` still rejects accepted invites, so accepted-invite reload states may fall back to the generated company icon even though the summary payload still carries `companyLogoUrl`.
-- Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`.
+- Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`. An agent re-accept must carry the `claimSecret` returned by the first accept, or come from a board user with `joins:approve`.
 - On a re-accept, a newly sent gateway credential replaces every saved one, except when the saved `authorization` Bearer and gateway token differ (a proxy setup): then send both `x-openclaw-token` and `authorization` to replace both. With only a saved gateway token, sending only `Authorization: Bearer` replaces the token, so add a proxy by sending `x-openclaw-token` in the same request.
 - `bootstrap_ceo` invites are one-time and do not create join requests.
 - An approved agent join starts `idle` for `openclaw_gateway` and `hermes_gateway`. Any other adapter type starts `paused` until an operator has configured and resumed it.
