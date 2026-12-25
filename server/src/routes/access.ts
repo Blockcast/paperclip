@@ -2043,7 +2043,7 @@ export function buildInviteOnboardingTextDocument(
 
     Important:
     - claim secrets expire
-    - claim secrets are single-use for claiming; keep yours private until the invite expires
+    - claim secrets are single-use for claiming; keep yours private until it has been used or has expired, and until the invite expires
     - claim fails before board approval
 
     ## Step 4: Install Paperclip skill
