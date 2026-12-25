@@ -2249,7 +2249,7 @@ export function routineService(
         .returning({ id: routineRuns.id });
       // The row survived, so that fire's outcome is already recorded on the
       // trigger; rewriting it here would clobber the successful fire's result.
-      // The steps that follow a commit never ran, though, so run them off the stored row.
+      // Its failure receipt and `routine.run_triggered` never ran, so run those two off the stored row.
       if (!reinserted) {
         const [survivor] = await db.select().from(routineRuns).where(eq(routineRuns.id, input.run.id));
         if (survivor) {
