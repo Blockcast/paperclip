@@ -2402,9 +2402,18 @@ describe("paperclip-plugin-linear", () => {
       expect(result.warnings![0]).toContain("OAuth credentials");
     });
 
+    it("warns when the webhook signing secret is blank", async () => {
+      const result = await plugin.definition.onValidateConfig!({
+        linearClientId: "abc",
+        linearWebhookSigningSecret: "  ",
+      });
+      expect(result.warnings).toEqual([expect.stringContaining("linearWebhookSigningSecret is not set")]);
+    });
+
     it("passes when linearClientId is set", async () => {
       const result = await plugin.definition.onValidateConfig!({
         linearClientId: "abc",
+        linearWebhookSigningSecret: "lin_wh_test",
       });
       expect(result.ok).toBe(true);
       expect(result.warnings).toHaveLength(0);
@@ -2413,6 +2422,7 @@ describe("paperclip-plugin-linear", () => {
     it("passes when linearTokenRef is set", async () => {
       const result = await plugin.definition.onValidateConfig!({
         linearTokenRef: "secret-uuid-123",
+        linearWebhookSigningSecret: "lin_wh_test",
       });
       expect(result.ok).toBe(true);
       expect(result.warnings).toHaveLength(0);
