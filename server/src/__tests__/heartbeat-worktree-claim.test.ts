@@ -36,6 +36,7 @@ import {
   releaseWorktreeClaimsForRun,
   WorktreeClaimConflictError,
 } from "../services/worktree-claims.js";
+import { realizeExecutionWorkspace } from "../services/workspace-runtime.js";
 
 const adapterExecute = vi.hoisted(() =>
   vi.fn(async (_input: unknown) => ({
@@ -333,7 +334,7 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
   );
 
   /** An issue whose saved session, not a project or a worktree row, names the directory. */
-  async function seedResumedSession() {
+  async function seedResumedSession(adapterType = "codex_local") {
     const [companyId, agentId, issueId, priorRunId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const sessionDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-session-dir-"));
     tempRoots.push(sessionDir);
@@ -350,7 +351,7 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       name: "CodexCoder",
       role: "engineer",
       status: "idle",
-      adapterType: "codex_local",
+      adapterType,
       adapterConfig: {},
       runtimeConfig: {},
       permissions: {},
@@ -377,7 +378,7 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     await db.insert(agentTaskSessions).values({
       companyId,
       agentId,
-      adapterType: "codex_local",
+      adapterType,
       taskKey: issueId,
       sessionParamsJson: { sessionId: "session-1", cwd: sessionDir },
       sessionDisplayId: "session-1",
@@ -413,6 +414,46 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       expect(await db.select().from(worktreeClaims)).toEqual([]);
     });
   }, 120_000);
+
+  it("frees a K8s run's agent slot while it waits for the collector", async () => {
+    const { companyId, sessionDir, wake } = await seedResumedSession("claude_k8s");
+    const claimId = await claimWorktreeForCollector(db, { companyId, worktreePath: sessionDir });
+
+    const run = await wake();
+    await expectDeferred(run!.id);
+    await vi.waitFor(async () => {
+      const [reservation] = await db.select().from(externalRuntimeReservations);
+      expect(reservation).toMatchObject({ runId: run!.id, releaseReason: "worktree_claim_deferred" });
+    });
+
+    await releaseWorktreeClaim(db, claimId!);
+    await retryDeferred(run!.id);
+    await vi.waitFor(() => expect(adapterExecute).toHaveBeenCalled(), { timeout: 10_000 });
+  }, 120_000);
+
+  it("claims the base checkout of a run that gets no worktree of its own", async () => {
+    const baseCwd = await mkdtemp(path.join(os.tmpdir(), "paperclip-claim-base-"));
+    tempRoots.push(baseCwd);
+    const claimWorktree = vi.fn(async () => {
+      throw new Error("held");
+    });
+
+    await expect(realizeExecutionWorkspace({
+      base: {
+        baseCwd,
+        source: "project_primary",
+        projectId: null,
+        workspaceId: null,
+        repoUrl: null,
+        repoRef: null,
+      },
+      config: {},
+      issue: null,
+      agent: { id: "agent", name: "Coder", companyId: "company" },
+      claimWorktree,
+    })).rejects.toThrow("held");
+    expect(claimWorktree).toHaveBeenCalledWith(baseCwd);
+  });
 
   function failReadsOf(dir: string) {
     const realpath = fs.realpath;
