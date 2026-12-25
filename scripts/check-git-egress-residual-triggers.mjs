@@ -150,6 +150,29 @@ export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
   return lines.join("\n");
 }
 
+/**
+ * One dropped request used to page `critical` as "nothing is watching", and left
+ * the part of the window no other run covers unread. 4xx is a bad query: no retry.
+ */
+export async function queryLoki(url, { fetchImpl = fetch, attempts = 3, delayMs = 10_000 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(45_000) });
+      if (response.ok) return await response.json();
+      const error = new Error(`Loki returned ${response.status}`);
+      error.retryable = response.status >= 500 || response.status === 429;
+      throw error;
+    } catch (error) {
+      // undici reports every network failure as "fetch failed"; the reason is on `cause`.
+      const cause = error.cause?.code ?? error.cause?.message;
+      if (cause) error.message += ` (${cause})`;
+      if (error.retryable === false || attempt >= attempts) throw error;
+      console.error(`::warning::Loki attempt ${attempt}/${attempts} failed: ${error.message}`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 async function main() {
   const lokiUrl = (process.env.LOKI_URL || DEFAULT_LOKI_URL).replace(/\/+$/, "");
   const windowMinutes = Number(process.env.WINDOW_MINUTES || DEFAULT_WINDOW_MINUTES);
@@ -170,14 +193,9 @@ async function main() {
 
   let body;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(45_000) });
-    if (!response.ok) {
-      console.error(`::error::Loki returned ${response.status} for ${lokiUrl}`);
-      process.exit(UNREADABLE);
-    }
-    body = await response.json();
+    body = await queryLoki(url);
   } catch (error) {
-    console.error(`::error::could not reach Loki at ${lokiUrl}: ${error.message}`);
+    console.error(`::error::could not query Loki at ${lokiUrl}: ${error.message}`);
     process.exit(UNREADABLE);
   }
 
