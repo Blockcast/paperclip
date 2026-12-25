@@ -578,14 +578,19 @@ const DISTILLATION_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b/g;
 const DISTILLATION_CONNECTION_STRING_RE =
   /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
+// With no end line the capture takes the rest once, so later headers are not each scanned to the end.
 const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/gi;
-const DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/i;
+  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/gi;
 // A block cut before its END line. Requires key material under the header, so prose naming a header does not match.
 // The lookbehinds start a separator only at the head of a space run; without them a long run is quadratic.
 const DISTILLATION_PRIVATE_KEY_CUT_TEST_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*)*(?<![\s>])(?=[\s>]|\\+[rn])[\s>]*(?:\\+[rn][\s>]*)*[A-Za-z0-9+/]{16,}/i;
+
+function redactDistillationKeyBlocks(input: string): string {
+  return input.replace(DISTILLATION_PRIVATE_KEY_BLOCK_RE, (match, unterminated?: string) =>
+    unterminated === undefined ? DISTILLATION_REDACTED_VALUE : match,
+  );
+}
 
 type DistillationSourceProtectionResult = {
   body: string;
@@ -594,8 +599,7 @@ type DistillationSourceProtectionResult = {
 };
 
 function redactDistillationSensitiveText(input: string): string {
-  return input
-    .replace(DISTILLATION_PRIVATE_KEY_BLOCK_RE, DISTILLATION_REDACTED_VALUE)
+  return redactDistillationKeyBlocks(input)
     .replace(DISTILLATION_JSON_SECRET_FIELD_TEXT_RE, `$1${DISTILLATION_REDACTED_VALUE}$2`)
     .replace(DISTILLATION_ESCAPED_JSON_SECRET_FIELD_TEXT_RE, `$1${DISTILLATION_REDACTED_VALUE}$2`)
     .replace(DISTILLATION_ENV_SECRET_ASSIGNMENT_RE, `$1${DISTILLATION_REDACTED_VALUE}`)
@@ -614,7 +618,7 @@ function protectDistillationSourceBody(input: {
 }): DistillationSourceProtectionResult {
   const redactedBody = redactDistillationSensitiveText(input.body);
   const reasons = [
-    DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE.test(input.body) || DISTILLATION_PRIVATE_KEY_CUT_TEST_RE.test(input.body)
+    redactDistillationKeyBlocks(input.body) !== input.body || DISTILLATION_PRIVATE_KEY_CUT_TEST_RE.test(input.body)
       ? "private_key_block"
       : null,
     redactedBody !== input.body ? "secret_like_token" : null,

@@ -95,9 +95,10 @@ function redact(value: string, secretRedactions: string[]): string {
     if (secret.length >= 8) output = output.split(secret).join("[REDACTED]");
   }
   // The lookbehind catches a BEGIN whose dashes the previous block's END already consumed.
+  // With no end line the capture takes the rest once, so later headers are not each scanned to the end.
   return output.replace(
-    /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/g,
-    "[REDACTED_PRIVATE_KEY]",
+    /(?:-----|(?<=PRIVATE KEY-----)-{0,4})BEGIN PRIVATE KEY-----(?:[\s\S]*?-----END PRIVATE KEY-----|([\s\S]*$))/g,
+    (match, unterminated?: string) => (unterminated === undefined ? "[REDACTED_PRIVATE_KEY]" : match),
   );
 }
 

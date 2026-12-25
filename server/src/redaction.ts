@@ -31,7 +31,7 @@ const SECRET_TIER1_STEMS =
 const SECRET_TIER2_STEMS = String.raw`auth|secret|base[-_]?url`;
 
 const SECRET_FIELD_NAME_PATTERN =
-  String.raw`[A-Za-z0-9_-]*(?:${SECRET_TIER1_STEMS}|${SECRET_TIER2_STEMS})[A-Za-z0-9_-]*`;
+  String.raw`(?=[A-Za-z0-9_-]*?(?:${SECRET_TIER1_STEMS}|${SECRET_TIER2_STEMS}))[A-Za-z0-9_-]+`;
 
 const SECRET_TIER1_KEY_RE = new RegExp(String.raw`[A-Za-z0-9_-]*(?:${SECRET_TIER1_STEMS})[A-Za-z0-9_-]*`, "i");
 const SECRET_TIER2_KEY_RE = new RegExp(String.raw`[A-Za-z0-9_-]*(?:${SECRET_TIER2_STEMS})[A-Za-z0-9_-]*`, "i");
@@ -117,7 +117,7 @@ const AGENT_CONFIG_ARGS_KEY_RE = /^args$/i;
 const JWT_VALUE_RE = /^(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|e(?:y[AJ]|w[0-3k-r])[A-Za-z0-9_-]{13,}(?:\.[A-Za-z0-9_-]*){4})$/;
 const CLI_SECRET_FLAG_RE = new RegExp(String.raw`^-{1,2}${SECRET_FIELD_NAME_PATTERN}$`, "i");
 // BLO-57549: the two text rules below are unanchored and SECRET_FIELD_NAME_PATTERN
-// opens with `[A-Za-z0-9_-]*`, so inside one long word-character run (base64, a
+// opens on any name character, so inside one long word-character run (base64, a
 // hash, a minified blob) every start position re-scanned the rest of the run:
 // O(n^2), ~5 s of blocked event loop for a 20 KB run, measured in worker CPU
 // profiles. A key name can only usefully start where that run starts -- a
@@ -139,7 +139,8 @@ const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
 const NEXT_LINE_RE = /[\s\0]*(?:\\+[rn][\s\0]*)*([^\r\n\0]*)/y;
 const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}\s*(?:$|["'\x60}\])<>]|-----)|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
 const ENV_DUMP_SECRET_KEY_RE =
-  /[A-Za-z_][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL)[A-Za-z0-9_]*/i;
+  // The lookahead keeps a line of many of these words linear (BLO-66856).
+  /(?=[A-Za-z_][A-Za-z0-9_]*?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL))[A-Za-z_][A-Za-z0-9_]*/i;
 const ENV_DUMP_SECRET_ASSIGNMENT_RE = new RegExp(
   String.raw`(^|[\r\n\x00])((?:export\s+|declare\s+-x\s+)?${ENV_DUMP_SECRET_KEY_RE.source}=)("[^"\r\n\x00]*"|'[^'\r\n\x00]*'|[^\r\n\x00]*)`,
   "gi",

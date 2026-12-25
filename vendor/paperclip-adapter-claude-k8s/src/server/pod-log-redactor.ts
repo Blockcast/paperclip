@@ -88,7 +88,7 @@ import { pipeline } from "node:stream/promises";
 const REDACTED = "***REDACTED***";
 
 const SECRET_NAME_PATTERN =
-  "[A-Za-z0-9_-]*(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)[A-Za-z0-9_-]*";
+  "(?=[A-Za-z0-9_-]*?(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring))[A-Za-z0-9_-]+";
 
 // An unquoted value stops at a private-key header, which the key-block rule must see whole.
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
@@ -97,11 +97,11 @@ const VALUE_CHAR = "[^\\s\"'\\x60]";
 const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
+  "((?<![A-Za-z0-9_-])(?=([A-Za-z0-9_-]*?\\B-))\\2" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\3)",
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:([\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
+  "((?<![A-Za-z0-9_-])" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:([\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -119,7 +119,7 @@ const COMMAND_PEM_PRIVATE_KEY_RE =
 const COMMAND_PEM_CUT_KEY_RE =
   /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*)*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*["'\x60}\])<>])))?(?:(?![A-Za-z0-9_.-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*)?/g;
 const COMMAND_JWT_RE =
-  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
+  /(?<![A-Za-z0-9_-])(-*)\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 const COMMAND_EMPTY_KEY_JWE_RE =
   /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
 
@@ -145,7 +145,7 @@ export function redactText(text) {
   if (!maybeContainsSecretText(text)) return text;
   return text
     .replace(COMMAND_AUTHORIZATION_BEARER_RE, "$1" + REDACTED)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, "$1" + REDACTED + "$3")
+    .replace(COMMAND_CLI_SECRET_OPTION_RE, "$1" + REDACTED + "$4")
     .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote) {
       return quote ? prefix + quote + REDACTED + quote : prefix + REDACTED;
     })
@@ -162,7 +162,7 @@ export function redactText(text) {
       const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;
       return (escape ? escape[0] : "") + REDACTED;
     })
-    .replace(COMMAND_JWT_RE, REDACTED)
+    .replace(COMMAND_JWT_RE, "$1" + REDACTED)
     .replace(COMMAND_OPENAI_KEY_RE, REDACTED);
 }
 

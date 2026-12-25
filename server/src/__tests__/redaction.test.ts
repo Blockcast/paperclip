@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createFeedbackRedactionState, sanitizeFeedbackText } from "../services/feedback-redaction.js";
 import {
   REDACTED_EVENT_VALUE,
   maskWorkspaceRuntimeForRead,
@@ -1611,5 +1612,34 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
     const output = redactSensitiveText(input);
     expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(output).toBe(`APP_PRIVATE_KEY=${REDACTED_EVENT_VALUE}`);
+  });
+});
+
+describe("redactSensitiveText cost on long runs of name characters (BLO-66856)", () => {
+  it.each(["a-", "-", "x--", "token", "TOKEN_"])("is linear over 1 MiB of %j", (unit) => {
+    const started = performance.now();
+    redactSensitiveText(`token ${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 600_000);
+});
+
+describe("sanitizeFeedbackText on private-key headers with no end line (BLO-66856)", () => {
+  const header = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+  const end = ["-----END PRIVATE", "KEY-----"].join(" ");
+
+  it("scans to the end once, leaving that text and its count as before", () => {
+    const state = createFeedbackRedactionState();
+    const input = `${header}\n`.repeat(40_000);
+    const started = performance.now();
+    expect(sanitizeFeedbackText(input, state, "f", input.length)).toBe(input);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(state.counts.get("pem_block")).toBeUndefined();
+  }, 600_000);
+
+  it("still redacts a complete block ahead of a cut one", () => {
+    const state = createFeedbackRedactionState();
+    const output = sanitizeFeedbackText(`${header}\nQUFB\n${end} then ${header}`, state, "f", 1_000);
+    expect(output).toBe(`[REDACTED_PEM_BLOCK] then ${header}`);
+    expect(state.counts.get("pem_block")).toBe(1);
   });
 });

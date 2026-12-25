@@ -25,8 +25,10 @@ const SECRET_ASSIGNMENT_RE =
 const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
     kind: "pem_block",
-    regex: /-----BEGIN [^-]+-----[\s\S]+?-----END [^-]+-----/g,
-    replacement: "[REDACTED_PEM_BLOCK]",
+    // With no end line the second branch takes the rest once, so later headers are not each scanned to
+    // the end (BLO-66856). That text is left as it was.
+    regex: /-----BEGIN [^-]+-----(?:[\s\S]+?-----END [^-]+-----|(?<unterminated>[\s\S]*$))/g,
+    replacement: (match, unterminated) => (unterminated === undefined ? "[REDACTED_PEM_BLOCK]" : match),
   },
   {
     kind: "secret_assignment",
@@ -85,7 +87,9 @@ function recordField(state: FeedbackRedactionState, fieldPath: string) {
 }
 
 function applyPattern(input: string, pattern: RedactionPattern) {
-  const matches = Array.from(input.matchAll(pattern.regex)).length;
+  const matches = Array.from(input.matchAll(pattern.regex)).filter(
+    (match) => match.groups?.unterminated === undefined,
+  ).length;
   if (matches === 0) {
     pattern.regex.lastIndex = 0;
     return { output: input, matches: 0 };
