@@ -5239,32 +5239,36 @@ export function pipelineService(
         parent = transitioned.case;
       }
 
-      // A replay stage records an empty report only while a retry holds the item.
-      const releasesRetryHold = replayingCompletedBreakdown && items.length === 0
-        && await awaitsRetryChildren(db, input.companyId, detail.case);
-      if (!replayingCompletedBreakdown || releasesRetryHold) {
-        await writeCaseEvent(db, {
-          companyId: input.companyId,
-          caseId: detail.case.id,
-          type: "updated",
-          actor: input.actor,
-          payload: {
-            kind: "breakdown_created",
-            targetPipelineId: targetPipeline.id,
-            targetStageKey: targetStage.key,
-            pieceNoun: config.pieceNoun,
-            itemCount: items.length,
-            requestKeys: items.map((item) => item.requestKey),
-            advanceTo: config.advanceTo,
-            config,
-          },
-        });
-      }
-      if (releasesRetryHold ||
-        (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo)) {
+      const report = {
+        companyId: input.companyId,
+        caseId: detail.case.id,
+        type: "updated",
+        actor: input.actor,
+        payload: {
+          kind: "breakdown_created",
+          targetPipelineId: targetPipeline.id,
+          targetStageKey: targetStage.key,
+          pieceNoun: config.pieceNoun,
+          itemCount: items.length,
+          requestKeys: items.map((item) => item.requestKey),
+          advanceTo: config.advanceTo,
+          config,
+        },
+      };
+      // Not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
+      if (!replayingCompletedBreakdown) await writeCaseEvent(db, report);
+      if (items.length === 0 &&
+        (replayingCompletedBreakdown || (config.waitForPieces && config.whenFinishedMoveTo))) {
         const runningRunIdsToCancel = new Set<string>();
         const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
         await db.transaction(async (tx) => {
+          if (replayingCompletedBreakdown) {
+            // A replay stage records an empty report only while a retry holds the item, and commits it
+            // with the gate so that an interrupted request can be sent again.
+            const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
+            if (!(await awaitsRetryChildren(tx, input.companyId, locked))) return;
+            await writeCaseEvent(tx, report);
+          }
           await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
             allowExplicitZeroChildrenPass: true,
             runningRunIdsToCancel,

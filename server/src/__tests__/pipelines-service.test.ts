@@ -2562,7 +2562,8 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "kept-grandchild-new-run", childGate: undefined, keptGrandchild: true, report: "new-run", advances: true },
     // The retried stage has no breakdown of its own, so the report replays the earlier stage's one.
     { shape: "replayed-report", childGate: undefined, report: "replay", advances: true },
-  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported none", async ({ childGate, keptGrandchild, report, advances = false }) => {
+    { shape: "replayed-report-resent", childGate: undefined, report: "replay", interrupted: true, advances: true },
+  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported none", async ({ childGate, keptGrandchild, report, interrupted, advances = false }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
     const pieces = await svc.createPipeline({ companyId: company.id, key: "retry-mid-pieces", name: "Pieces", actor: userActor });
@@ -2656,7 +2657,16 @@ describeEmbeddedPostgres("pipelineService", () => {
       await db.update(pipelineStages)
         .set({ config: { autoAdvanceOnChildrenTerminal: "review" } })
         .where(eq(pipelineStages.id, created.case.stageId));
-      await svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+      const replay = () => svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+      if (interrupted) {
+        await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
+        await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
+          for each row when (new.type = 'children_terminal') execute function fail_gate()`);
+        const failure = await replay().then(() => null, (error) => error);
+        await db.execute(sql`drop function fail_gate cascade`);
+        expect(failure).toBeInstanceOf(Error);
+      }
+      await replay();
     }
     if (kept && report === "grandchild") {
       // The grandchild enters a breakdown stage and finishes by reporting that it has no pieces itself.
