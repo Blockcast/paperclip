@@ -5776,6 +5776,29 @@ describe("realizeExecutionWorkspace", () => {
       await expect(fs.stat(marker)).rejects.toThrow("ENOENT");
     }, 120_000);
 
+    it("restores and reports the other submodules when one holds partly written files", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/a": zlib, "vendor/b": zlib });
+      for (const name of ["a", "b"]) {
+        await runGit(repoRoot, ["clone", "-q", "--no-checkout", `--separate-git-dir=.git/modules/vendor/${name}`, zlib.repo, `vendor/${name}`]);
+        await fs.writeFile(path.join(repoRoot, "vendor", name, "zlib.txt"), "edited by hand\n", "utf8");
+      }
+
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow(
+        /Submodule vendor\/a may hold partly written files: zlib\.txt\. Submodule vendor\/b may hold partly written files: zlib\.txt/,
+      );
+      await expect(fs.stat(path.join(repoRoot, "vendor/b/README.md"))).resolves.toBeDefined();
+    }, 120_000);
+
+    it("reports a marker that cannot be read as a submodule failure when one is uninitialized", async () => {
+      const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: true });
+      await fs.mkdir(path.join(repoRoot, ".git/paperclip-submodule-repair"));
+
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow(
+        /uninitialized or partly restored git submodules, and Paperclip could not check/,
+      );
+    }, 120_000);
+
     it("warns when the repair marker cannot be read", async () => {
       const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: false });
       await fs.mkdir(path.join(repoRoot, ".git/paperclip-submodule-repair"));

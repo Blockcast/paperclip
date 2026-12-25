@@ -4382,8 +4382,14 @@ async function checkOutEmptySubmodules(input: {
   paths: string[];
   env: NodeJS.ProcessEnv;
   recorder?: WorkspaceOperationRecorder | null;
+  /** Set by the recursion: where this level sits, and the partly written reports so far. */
+  prefix?: string;
+  partly?: string[];
 }) {
+  const prefix = input.prefix ?? "";
+  const partly = input.partly ?? [];
   for (const submodulePath of input.paths) {
+    const name = prefix + submodulePath;
     const cwd = path.join(input.cwd, submodulePath);
     const git = (args: string[], at = cwd) => runGit(args, at, { env: input.env, timeoutMs: 60_000 });
     const names = await fs.readdir(cwd).catch((): string[] => []);
@@ -4470,14 +4476,14 @@ async function checkOutEmptySubmodules(input: {
       for (const file of unfinished) {
         if (await fs.lstat(path.join(cwd, file)).then((entry) => !entry.isDirectory(), () => false)) short.push(file);
       }
-      if (short.length) {
-        throw new Error(
-          `Submodule ${submodulePath} may hold partly written files: ${short.join(", ")}. ` +
-            "`git add` any that are edits; delete the others and they will be restored",
-        );
-      }
+      // Reported after the loop, so the other submodules are still restored.
+      if (short.length) partly.push(`Submodule ${name} may hold partly written files: ${short.join(", ")}`);
     }
-    await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
+    const paths = await listSubmodulePaths(cwd, input.env);
+    await checkOutEmptySubmodules({ ...input, cwd, paths, prefix: `${name}/`, partly });
+  }
+  if (!input.partly && partly.length) {
+    throw new Error(`${partly.join(". ")}. \`git add\` any that are edits; delete the others and they will be restored`);
   }
 }
 
@@ -4542,15 +4548,21 @@ async function ensureGitSubmodulesReady(input: {
     );
   }
 
-  let repairMarker: Awaited<ReturnType<typeof readSubmoduleRepairMarker>>;
+  let repairMarker: Awaited<ReturnType<typeof readSubmoduleRepairMarker>> | undefined;
+  let declared: string[] = [];
   try {
     repairMarker = await readSubmoduleRepairMarker(input.cwd, env);
+    if (repairMarker.unfinished.length) declared = await listSubmodulePaths(input.cwd, env);
   } catch (error) {
-    // Nothing to repair as far as the probe can see, so warn rather than strand the run (BLO-18784).
-    if (entries.some((entry) => entry.state === "uninitialized")) throw error;
     const reason =
       "could not check for an unfinished submodule repair, so files may be missing: " +
       (error instanceof Error ? error.message : String(error));
+    if (repairMarker?.unfinished.length || entries.some((entry) => entry.state === "uninitialized")) {
+      throw new WorkspaceGitSubmoduleError(
+        `Execution workspace "${input.cwd}" has uninitialized or partly restored git submodules, and Paperclip ${reason}`,
+      );
+    }
+    // Nothing to repair as far as the probe can see, so warn rather than strand the run (BLO-18784).
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
       reason,
@@ -4558,10 +4570,10 @@ async function ensureGitSubmodulesReady(input: {
       stage: "initial",
       cause: "inconclusive_probe",
     });
-    return [describeSubmoduleInspectionDegradation(input.cwd, { reason, attempts: 1 })];
+    // Not `describeSubmoduleInspectionDegradation`: the probe itself did not stall.
+    return [`Git submodules in execution workspace "${input.cwd}": ${reason}. Continuing without that check.`];
   }
   const { marker, unfinished } = repairMarker;
-  const declared = unfinished.length ? await listSubmodulePaths(input.cwd, env) : [];
   const missingPaths = [
     ...new Set([
       ...entries.filter((entry) => entry.state === "uninitialized").map((entry) => entry.path),
