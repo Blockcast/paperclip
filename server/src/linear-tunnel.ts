@@ -208,7 +208,8 @@ async function registerLinearWebhook(
         return null;
       }
       // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
-      const ours = nodes.filter((w) => w.label === label || w.url?.includes("/api/auth/linear/webhook"));
+      // The plugin's webhook shares the label, so only this route's path marks a hook as the tunnel's.
+      const ours = nodes.filter((w) => w.url?.includes("/api/auth/linear/webhook"));
       existing = ours.find((w) => w.team?.id === teamId);
       const allPublic = existing ? undefined : ours.find((w) => w.allPublicTeams);
       if (allPublic && (await allPublicCovers(token, teamId, isCurrent))) existing = allPublic;

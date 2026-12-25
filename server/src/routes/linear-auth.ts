@@ -33,7 +33,7 @@ const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 // Per Linear issue: the time of the newest event applied.
 const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
 
-type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret" | "linearTokenRef";
+type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret" | "linearTokenRef" | "paperclipBaseUrl";
 
 /** A trimmed string from this company's Linear plugin config. Throws on a database error. */
 async function queryLinearPluginSetting(
@@ -65,15 +65,33 @@ async function readLinearPluginSetting(
   return queryLinearPluginSetting(db, companyId, key).catch(() => null);
 }
 
-/** The first company with both a Linear token and a teamId; every value is that company's own. */
+function isSameHttpsOrigin(url: string, other: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.origin === new URL(other).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The first company with both a Linear token and a teamId; every value is that company's own.
+ * A company whose plugin webhook reaches `publicUrl` is skipped: the plugin owns its deliveries,
+ * and a tunnel webhook beside the plugin's would apply each event twice.
+ */
 export async function findLinearTunnelTarget(
   db: Db,
   companyIds: string[],
   readToken: (companyId: string) => Promise<string | null>,
+  publicUrl?: string,
 ) {
   for (const companyId of companyIds) {
     const teamId = await queryLinearPluginSetting(db, companyId, "teamId");
     if (!teamId) continue;
+    if (publicUrl) {
+      const pluginUrl = await queryLinearPluginSetting(db, companyId, "paperclipBaseUrl");
+      if (pluginUrl && isSameHttpsOrigin(pluginUrl, publicUrl)) continue;
+    }
     // One company's unresolvable token must not end the search for the rest.
     const linearToken = await readToken(companyId).catch((err) => {
       // A database fault must not hand the shared webhook to the next company.

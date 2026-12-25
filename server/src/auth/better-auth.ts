@@ -16,6 +16,7 @@ import {
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
 import { logger } from "../middleware/logger.js";
+import { canonicalHostname } from "../middleware/private-hostname-guard.js";
 import {
   classifyAuthOperation,
   classifyAuthResponse,
@@ -188,7 +189,8 @@ export function deriveAuthTrustedOrigins(
     const port = opts?.listenPort ?? config.port;
     const needsPortVariants = port !== 80 && port !== 443;
     for (const hostname of config.allowedHostnames) {
-      const trimmed = hostname.trim().toLowerCase();
+      // Browsers send IPv6 origins bracketed and compressed.
+      const trimmed = canonicalHostname(hostname.trim().toLowerCase());
       if (!trimmed) continue;
       const host = isIPv6(trimmed) ? `[${trimmed}]` : trimmed;
       trustedOrigins.add(`https://${host}`);

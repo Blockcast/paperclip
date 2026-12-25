@@ -178,11 +178,14 @@ export async function registerWebhook(
   const covering = hooks.filter(
     (w) => w.team?.id === params.teamId || (w.allPublicTeams && allPublicCovers),
   );
-  // Exact URL first (server/src/linear-tunnel.ts shares the label), labelled first so the kept hook is stable.
+  // Exact URL first, labelled first so the kept hook is stable. The server tunnel
+  // (server/src/linear-tunnel.ts) shares the label, so its hook is never taken by label.
   const match =
     covering.find((w) => w.url === params.url && w.label === label) ??
     covering.find((w) => w.url === params.url) ??
-    covering.find((w) => w.label === label);
+    // With an unresolved team, another team's hook on this URL still needs the current secret.
+    (team ? undefined : hooks.find((w) => w.url === params.url && w.label === label)) ??
+    covering.find((w) => w.label === label && !w.url?.endsWith("/api/auth/linear/webhook"));
   const input: Record<string, unknown> = {
     url: params.url,
     label,
@@ -252,6 +255,13 @@ export async function registerWebhook(
     } catch (err) {
       failed.set(w.id, `${w.id} at ${w.url}: ${err}`);
     }
+  }
+
+  // An unresolved team deletes nothing, so every copy left at this URL needs the current secret.
+  for (const w of team ? [] : ours.filter((w) => w.url === params.url)) {
+    await update(w.id).catch((err) => {
+      failed.set(w.id, `${w.id} at ${w.url}: ${err}`);
+    });
   }
 
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.

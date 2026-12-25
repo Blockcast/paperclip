@@ -86,14 +86,39 @@ describe("registerWebhook", () => {
       ] } } },
       { errors: [{ message: "Entity not found: Team" }] },
       { data: { webhookUpdate: { webhook: { id: "all-public", enabled: true } } } },
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
     ]);
 
     const logger = { info: vi.fn(), warn: vi.fn() };
 
     await expect(registerWebhook(fetch, "tok", { url, teamId: "gone", logger })).resolves.toMatchObject({ id: "all-public" });
 
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("gone was not found; no stale webhooks"));
+  });
+
+  it("refreshes every labelled hook at this URL, on any team, when the team ID no longer resolves", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("first", url, "team-old"), hook("second", url, "team-older")] } } },
+      { errors: [{ message: "Entity not found: Team" }] },
+      { data: { webhookUpdate: { webhook: { id: "first", enabled: true } } } },
+      { data: { webhookUpdate: { webhook: { id: "second", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "gone", secret: "s2" })).resolves.toMatchObject({ id: "first" });
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(bodies(fetch).slice(2).map((b) => [b.variables.id, b.variables.input.secret])).toEqual([["first", "s2"], ["second", "s2"]]);
+  });
+
+  it("does not take the server tunnel's hook by its shared label", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("server-hook", "https://x.trycloudflare.com/api/auth/linear/webhook", "team-new")] } } },
+      team(),
+      { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).resolves.toMatchObject({ id: "new-hook" });
   });
 
   it("names, but never moves, an all-public hook on another URL", async () => {

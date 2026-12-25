@@ -16,7 +16,7 @@ vi.mock("node:child_process", () => ({
 
 const unavailable = () => new Response("", { status: 503 });
 const found = () =>
-  Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } }] } } });
+  Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "https://old.trycloudflare.com/api/auth/linear/webhook", allPublicTeams: false, team: { id: "team" } }] } } });
 
 describe("Linear tunnel webhook registration", () => {
   const fetchMock = vi.fn();
@@ -66,6 +66,22 @@ describe("Linear tunnel webhook registration", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves the plugin's webhook, which shares the label, and creates its own", async () => {
+    const pluginHook = {
+      id: "plugin",
+      label: "Paperclip Sync (auto)",
+      url: "https://pc.example/api/plugins/paperclip-plugin-linear/webhooks/linear",
+      allPublicTeams: false,
+      team: { id: "team" },
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ data: { webhooks: { nodes: [pluginHook] } } }))
+      .mockResolvedValueOnce(Response.json({ data: { webhookCreate: { webhook: { id: "own" } } } }));
+    await start();
+    await vi.runAllTimersAsync();
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).query).toContain("webhookCreate");
+  });
+
   it("skips a webhook with no URL while looking for its own", async () => {
     fetchMock
       .mockResolvedValueOnce(
@@ -74,7 +90,7 @@ describe("Linear tunnel webhook registration", () => {
             webhooks: {
               nodes: [
                 { id: "app", label: "OAuth app", url: null },
-                { id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } },
+                { id: "w1", label: "Paperclip Sync (auto)", url: "https://old.trycloudflare.com/api/auth/linear/webhook", allPublicTeams: false, team: { id: "team" } },
               ],
             },
           },
@@ -102,7 +118,7 @@ describe("Linear tunnel webhook registration", () => {
   });
 
   it("creates a team hook when only an all-public one exists and the team is private", async () => {
-    const allPublic = { id: "all", label: "Paperclip Sync (auto)", url: "", allPublicTeams: true, team: null };
+    const allPublic = { id: "all", label: "Paperclip Sync (auto)", url: "https://old.trycloudflare.com/api/auth/linear/webhook", allPublicTeams: true, team: null };
     fetchMock
       .mockResolvedValueOnce(Response.json({ data: { webhooks: { nodes: [allPublic] } } }))
       .mockResolvedValueOnce(Response.json({ data: { team: { visibility: "private" } } }))
