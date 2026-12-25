@@ -166,6 +166,16 @@ describe("built-in agent routes", () => {
     expect(mockBuiltInAgentService.list).not.toHaveBeenCalled();
   });
 
+  it("tells the service that an agent is asking, so that it can check the adapter it resolves", async () => {
+    const app = await createApp({ type: "agent", agentId, companyId, source: "agent_key" });
+    for (const path of ["provision", "reconcile"]) {
+      await request(app).post(`/api/companies/${companyId}/built-in-agents/briefs/${path}`).send({});
+    }
+    const actor = expect.objectContaining({ requestedByAgentId: agentId });
+    expect(mockBuiltInAgentService.provision).toHaveBeenCalledWith(companyId, "briefs", {}, actor);
+    expect(mockBuiltInAgentService.ensure).toHaveBeenCalledWith(companyId, "briefs", {}, actor);
+  });
+
   it("provisions through the agents:create gate and passes optional adapter overrides", async () => {
     const app = await createApp({
       type: "board",

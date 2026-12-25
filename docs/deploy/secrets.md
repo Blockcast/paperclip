@@ -51,6 +51,15 @@ Project env applies to every issue run in that project. When a project env key
 matches an agent env key, the project value wins before Paperclip injects its
 own `PAPERCLIP_*` runtime variables.
 
+For adapters that can run on the Paperclip server (every local one, also in an
+SSH or sandbox environment), project and routine env can only set credentials
+(names ending in `_TOKEN`, `_SECRET`, `_KEY`, `_PASSWORD` and similar) and a few
+plain settings. Other names, such as `PATH`, are left out and logged. So is every
+name that starts with `ANTHROPIC_`, `CLAUDE_`, `OPENAI_`, `CODEX_`, `GEMINI_`,
+`GOOGLE_`, `CURSOR_`, `XAI_` or `GROK_`, except `CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
+because the agent CLIs take their account from them. Set those on the agent or its
+environment.
+
 ## User-Specific Secrets
 
 User-specific secrets let a shared agent or project declare a slot such as

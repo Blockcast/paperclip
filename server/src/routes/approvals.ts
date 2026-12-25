@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Router, type Request } from "express";
 import { and, eq } from "drizzle-orm";
 import { heartbeatRuns, issues, type Db } from "@paperclipai/db";
@@ -30,10 +31,9 @@ import {
 } from "./issue-approval-link-authorization.js";
 import { actorCanReadAgentConfig, assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import { projectApprovalPayloadForRead, type AgentWorkspaceCommandViewer } from "../agent-redaction.js";
-import {
-  assertNoAgentHostWorkspaceCommandMutation,
-  collectAgentCommandPaths,
-} from "./workspace-command-authz.js";
+import { forbidden, unprocessable } from "../errors.js";
+import { changedAgentActorUnwritableConfigKeys } from "../services/agent-config-key-pins.js";
+import { assertNoAgentHostExecutionChange } from "./workspace-command-authz.js";
 import { resolveWorkspaceRuntimeViewer } from "./workspace-response.js";
 import {
   BUDGET_POLICY_AMOUNT_ASSERTION,
@@ -352,9 +352,46 @@ type ApprovalRunContextDecision =
 
 const ALLOWED: ApprovalRunContextDecision = { allowed: true };
 
-/** Approving a hire writes this config to the agent, so it gets the check `POST /agents` makes. */
-function assertNoAgentHireCommandMutation(req: Request, payload: Record<string, unknown>, existing?: Record<string, unknown>) {
-  assertNoAgentHostWorkspaceCommandMutation(req, collectAgentCommandPaths(payload, existing));
+/**
+ * Approving a hire writes this config to the agent, so it gets the check `POST /agents` makes. Returns
+ * the payload to store. The agent that filed the card may be shown its config as `{}`, so that means
+ * the stored one, and a pinned or instructions key that is left out keeps its stored value.
+ */
+function checkAgentHirePayload(
+  req: Request,
+  payload: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): Record<string, unknown> {
+  if (req.actor.type !== "agent") return payload;
+  // Approval reads only a string.
+  if (payload.adapterType != null && typeof payload.adapterType !== "string") {
+    throw unprocessable("adapterType must be a string");
+  }
+  if (payload.agentId && existing?.adapterConfig && isDeepStrictEqual(payload.adapterConfig ?? {}, {})) {
+    payload = { ...payload, adapterConfig: existing.adapterConfig };
+  }
+  // Approval creates the agent from the payload, with `process` as the default type. Once the agent
+  // exists, a field the payload leaves out keeps the agent's own value.
+  let effective: Record<string, unknown> = payload.agentId ? { ...existing, ...payload } : payload;
+  const configOf = (value: Record<string, unknown> | undefined) => (value?.adapterConfig ?? {}) as Record<string, unknown>;
+  const stored = configOf(existing);
+  const sent = configOf(effective);
+  const changed = changedAgentActorUnwritableConfigKeys(stored, sent);
+  const omitted = changed.filter((key) => !Object.hasOwn(sent, key));
+  if (omitted.length > 0) {
+    const adapterConfig = { ...sent, ...Object.fromEntries(omitted.map((key) => [key, stored[key]])) };
+    payload = { ...payload, adapterConfig };
+    effective = { ...effective, adapterConfig };
+  }
+  const pinned = changed.filter((key) => Object.hasOwn(sent, key));
+  if (pinned.length > 0) throw forbidden(`Agents cannot set these adapter configuration keys: ${pinned.join(", ")}.`);
+  const typeOf = (config: Record<string, unknown>) => String(config.adapterType ?? "process");
+  assertNoAgentHostExecutionChange(
+    req,
+    existing ? { ...existing, adapterType: typeOf(existing) } : null,
+    { ...effective, adapterType: typeOf(effective) },
+  );
+  return payload;
 }
 
 export function approvalRoutes(
@@ -891,7 +928,7 @@ export function approvalRoutes(
       return;
     }
 
-    if (approvalInput.type === "hire_agent") assertNoAgentHireCommandMutation(req, normalizedPayload);
+    if (approvalInput.type === "hire_agent") checkAgentHirePayload(req, normalizedPayload);
 
     const budgetRefusal = budgetAssertionRefusal(approvalInput.type, normalizedPayload);
     if (budgetRefusal) {
@@ -1128,7 +1165,7 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
-      assertNoAgentHireCommandMutation(req, normalizedPayload, existing.payload);
+      normalizedPayload = checkAgentHirePayload(req, normalizedPayload, existing.payload);
     }
     // Guard the payload that will actually end up `pending`. `svc.resubmit()` keeps
     // the existing one when the caller supplies none, so checking only the supplied
@@ -1373,7 +1410,7 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
-      assertNoAgentHireCommandMutation(req, normalizedPayload, existing.payload);
+      normalizedPayload = checkAgentHirePayload(req, normalizedPayload, existing.payload);
     }
 
     const budgetRefusal = budgetAssertionRefusal(existing.type, normalizedPayload);

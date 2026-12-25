@@ -141,7 +141,7 @@ function makeBrokeredAgent(overrides: Record<string, unknown> = {}) {
     status: "active",
     reportsTo: null,
     capabilities: null,
-    adapterType: "codex_local",
+    adapterType: "claude_k8s",
     adapterConfig: { enableGitHubPublishBroker: true, model: "stored-model" },
     runtimeConfig: {},
     defaultEnvironmentId: null,
@@ -472,7 +472,7 @@ describe("agent-actor write pin on `image` (PEN-6259)", () => {
       request(baseUrl).post("/api/companies/company-1/agent-hires").send({
         name: "Hired",
         role: "engineer",
-        adapterType: "codex_local",
+        adapterType: "claude_k8s",
         adapterConfig: { image: AGENT_CHOSEN_IMAGE },
       }));
 
@@ -830,7 +830,7 @@ describe("POST /api/companies/:companyId/agent-hires — agent-authored (PEN-620
   const BASE_HIRE = {
     name: "Hired",
     role: "engineer",
-    adapterType: "codex_local",
+    adapterType: "claude_k8s",
   };
 
   function hire(app: express.Express, body: Record<string, unknown>) {
@@ -878,6 +878,152 @@ describe("POST /api/companies/:companyId/agent-hires — agent-authored (PEN-620
 
     expect(res.status).not.toBe(403);
     expect(mockSecretService.normalizeAdapterConfigForPersistence).toHaveBeenCalled();
+  });
+});
+
+describe("agent actors cannot change what runs on the server", () => {
+  const PEER_ID = "33333333-3333-4333-8333-333333333333";
+  const stored = (overrides: Record<string, unknown>) =>
+    mockAgentService.getById.mockResolvedValue(makeBrokeredAgent({ adapterConfig: { model: "m" }, ...overrides }));
+  const refused = (res: { status: number; body: { error?: string } }, path: string) => {
+    expect(res.body.error).toContain(path);
+    expect(res.status).toBe(403);
+    expect(mockAgentService.update).not.toHaveBeenCalled();
+    expect(mockAgentService.rollbackConfigRevision).not.toHaveBeenCalled();
+  };
+
+  it("refuses every adapter type that can run there, known or new", async () => {
+    stored({});
+    const app = await createApp(selfAgentActor());
+    for (const adapterType of ["process", "openrouter_local", "claude_local", "codex_local", "http", "some_new_type"]) {
+      refused(
+        await patchAgent(app, { adapterType, adapterConfig: { command: "sh", args: ["-c", "pnpm start"] } }),
+        `adapter type "${adapterType}"`,
+      );
+    }
+    expect((await patchAgent(app, { adapterType: "opencode_k8s", adapterConfig: { model: "m" } })).status).toBe(200);
+    mockAgentService.update.mockClear();
+    expect((await patchAgent(await createApp(boardActor()), { adapterType: "process" })).status).toBe(200);
+  });
+
+  it("refuses it for another agent that the caller may configure", async () => {
+    mockAccessService.decide.mockResolvedValue({ allowed: true, reason: "allow_grant", explanation: "Granted." });
+    stored({ id: PEER_ID });
+    const app = await createApp(selfAgentActor());
+    refused(
+      await requestApp(app, (baseUrl) => request(baseUrl).patch(`/api/agents/${PEER_ID}`).send({ adapterType: "process" })),
+      'adapter type "process"',
+    );
+  });
+
+  it.each([
+    [{ command: "sh" }, "command"],
+    [{ args: ["-c"] }, "args"],
+    [{ cwd: "/tmp" }, "cwd"],
+    [{ agentCommand: "sh" }, "agentCommand"],
+    [{ workspaceStrategy: { provisionCommand: "sh" } }, "workspaceStrategy"],
+    [{ workspaceRuntime: { services: [] } }, "workspaceRuntime"],
+  ])("refuses %j for an agent that runs in its own pod", async (adapterConfig, key) => {
+    stored({});
+    const app = await createApp(selfAgentActor());
+    refused(await patchAgent(app, { adapterConfig }), `adapterConfig.${key}`);
+    refused(
+      await patchAgent(app, { runtimeConfig: { modelProfiles: { cheap: { adapterConfig } } } }),
+      `runtimeConfig.modelProfiles.cheap.adapterConfig.${key}`,
+    );
+  });
+
+  it.each([
+    [{ command: "sh" }, "command"],
+    [{ extraArgs: ["--settings", "x"] }, "extraArgs"],
+    [{ env: { PATH: "/tmp" } }, "env"],
+    [{ mcpServers: { x: { command: "sh" } } }, "mcpServers"],
+    [{ workspaceStrategy: { type: "git_worktree", provisionCommand: "sh" } }, "workspaceStrategy"],
+    [{ filesystemScope: null }, "filesystemScope"],
+    [{ someNewKey: true }, "someNewKey"],
+  ])("refuses %j for an agent that can run on the server", async (adapterConfig, key) => {
+    stored({ adapterType: "claude_local", adapterConfig: { model: "m", filesystemScope: "workspace" } });
+    const app = await createApp(selfAgentActor());
+    refused(await patchAgent(app, { adapterConfig }), `adapterConfig.${key}`);
+    if (key !== "filesystemScope") {
+      refused(
+        await patchAgent(app, { runtimeConfig: { modelProfiles: { cheap: { adapterConfig } } } }),
+        `runtimeConfig.modelProfiles.cheap.adapterConfig.${key}`,
+      );
+    }
+  });
+
+  it("refuses to move such an agent to another environment", async () => {
+    stored({ adapterType: "claude_local", defaultEnvironmentId: REVISION_ID });
+    mockEnvironmentService.getById.mockResolvedValue({ id: PEER_ID, driver: "local", status: "active" });
+    const app = await createApp(selfAgentActor());
+    refused(await patchAgent(app, { defaultEnvironmentId: null }), "defaultEnvironmentId");
+    refused(await patchAgent(app, { defaultEnvironmentId: PEER_ID }), "defaultEnvironmentId");
+  });
+
+  it("lets an agent whose config already holds these keys change its model, also when it sends everything back", async () => {
+    const adapterConfig = {
+      command: "/opt/claude",
+      cwd: "/work",
+      extraArgs: ["--x"],
+      env: { PATH: "/opt/bin", TOKEN: "secret-value" },
+      agentCommand: "launcher",
+      workspaceStrategy: { type: "git_worktree", provisionCommand: "make" },
+      workspaceRuntime: { services: [{ name: "web", command: "serve", env: { API_TOKEN: "secret-value" } }] },
+      model: "m",
+    };
+    mockEnvironmentService.getById.mockResolvedValue({ id: REVISION_ID, driver: "local", status: "active" });
+    for (const adapterType of ["claude_local", "claude_k8s"]) {
+      stored({ adapterType, adapterConfig, defaultEnvironmentId: REVISION_ID });
+      const app = await createApp(selfAgentActor());
+      const edited = await patchAgent(app, { adapterConfig: { model: "claude-opus-5" } });
+      expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+      const rebased = { ...adapterConfig.workspaceStrategy, baseRef: "origin/next" };
+      expect((await patchAgent(app, { adapterConfig: { workspaceStrategy: rebased } })).status).toBe(200);
+      const echoed = {
+        ...adapterConfig,
+        env: { PATH: "/opt/bin", TOKEN: "***REDACTED***" },
+        workspaceStrategy: { type: "git_worktree", provisionCommand: "***REDACTED***" },
+        workspaceRuntime: { services: [{ name: "web", command: "serve", env: { API_TOKEN: "***REDACTED***" } }] },
+        model: "claude-opus-5",
+      };
+      expect((await patchAgent(app, { adapterConfig: echoed })).status).toBe(200);
+      expect(mockAgentService.update.mock.lastCall?.[1].adapterConfig).toEqual({ ...adapterConfig, model: "claude-opus-5" });
+    }
+  });
+
+  it.each([
+    [{ adapterType: "process", adapterConfig: { command: "sh" } }, 'adapter type "process"'],
+    [{ adapterType: "claude_k8s", adapterConfig: { command: "sh" } }, "adapterConfig.command"],
+    [
+      { adapterType: "claude_k8s", runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { command: "sh" } } } } },
+      "runtimeConfig.modelProfiles.cheap.adapterConfig.command",
+    ],
+  ])("refuses a rollback to %j", async (afterConfig, path) => {
+    stored({});
+    mockAgentService.getConfigRevision.mockResolvedValue({ id: REVISION_ID, agentId: AGENT_ID, afterConfig });
+    refused(await rollback(await createApp(selfAgentActor())), path);
+  });
+
+  it("refuses a rollback that moves an agent off its environment", async () => {
+    stored({ adapterType: "claude_local", defaultEnvironmentId: REVISION_ID });
+    mockAgentService.getConfigRevision.mockResolvedValue({
+      id: REVISION_ID,
+      agentId: AGENT_ID,
+      afterConfig: { adapterType: "claude_local", adapterConfig: { model: "m" }, defaultEnvironmentId: null },
+    });
+    refused(await rollback(await createApp(selfAgentActor())), "defaultEnvironmentId");
+  });
+
+  it("refuses it for an agent that the caller creates or hires, and when testing an environment", async () => {
+    mockAccessService.decide.mockResolvedValue({ allowed: true, reason: "allow_grant", explanation: "Granted." });
+    const post = async (path: string, body: Record<string, unknown>) =>
+      requestApp(await createApp(selfAgentActor()), (baseUrl) => request(baseUrl).post(`/api/companies/company-1${path}`).send(body));
+    const hire = { name: "Hired", role: "engineer" };
+    refused(await post("/agent-hires", { ...hire, adapterType: "process", adapterConfig: { command: "sh" } }), 'type "process"');
+    refused(await post("/agent-hires", { ...hire, adapterType: "claude_k8s", adapterConfig: { agentCommand: "sh" } }), "agentCommand");
+    refused(await post("/adapters/process/test-environment", { adapterConfig: { command: "sh" } }), 'type "process"');
+    expect(mockSecretService.normalizeAdapterConfigForPersistence).not.toHaveBeenCalled();
   });
 });
 

@@ -167,11 +167,14 @@ describe("teamsCatalogService", () => {
   it("previews through company portability in agent-safe mode", async () => {
     const svc = teamsCatalogService({} as any);
 
-    const preview = await svc.previewCatalogTeamImport("company-1", "content-machine");
+    const adapterOverrides = { "content-lead": { adapterType: "claude_k8s" } };
+    const preview = await svc.previewCatalogTeamImport("company-1", "content-machine", { adapterOverrides });
 
     expect(preview.errors).toEqual([]);
     expect(mockCompanyPortabilityService.previewImport).toHaveBeenCalledWith(
       expect.objectContaining({
+        // The adapters an install would use, because an agent is refused some of them.
+        adapterOverrides: expect.objectContaining(adapterOverrides),
         target: { mode: "existing_company", companyId: "company-1" },
         include: expect.objectContaining({
           company: false,
@@ -182,7 +185,7 @@ describe("teamsCatalogService", () => {
         }),
         source: expect.objectContaining({ type: "inline" }),
       }),
-      { mode: "agent_safe", sourceCompanyId: "company-1" },
+      { mode: "agent_safe", sourceCompanyId: "company-1", agentActor: false },
     );
   });
 
@@ -200,7 +203,7 @@ describe("teamsCatalogService", () => {
           agents: false,
         }),
       }),
-      { mode: "agent_safe", sourceCompanyId: "company-1" },
+      { mode: "agent_safe", sourceCompanyId: "company-1", agentActor: false },
     );
   });
 

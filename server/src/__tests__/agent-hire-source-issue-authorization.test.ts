@@ -171,7 +171,7 @@ async function createApp(
 const hireBody = (sourceIssueIds: string[]) => ({
   name: "New Hire",
   role: "engineer",
-  adapterType: "claude_local",
+  adapterType: "claude_k8s",
   adapterConfig: {},
   sourceIssueIds,
 });

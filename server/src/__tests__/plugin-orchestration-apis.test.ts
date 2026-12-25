@@ -1601,12 +1601,18 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
   describe("agents.updateAdapterOverrides (PEN-778)", () => {
     const pluginKey = "penstock.repoint";
 
+    async function seedPodAgent() {
+      const seeded = await seedCompanyAndAgent();
+      await db.update(agents).set({ adapterType: "claude_k8s" }).where(eq(agents.id, seeded.agentId));
+      return seeded;
+    }
+
     async function revisionsFor(agentId: string) {
       return db.select().from(agentConfigRevisions).where(eq(agentConfigRevisions.agentId, agentId));
     }
 
     it("applies an allowlisted override by merging onto adapterConfig and recording a revision", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       const updated = await services.agents.updateAdapterOverrides({
@@ -1626,7 +1632,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     });
 
     it("rejects (does not drop) an override carrying a disallowed key and writes nothing", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       await expect(
@@ -1641,7 +1647,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     });
 
     it("clears an override (null) by restoring the pre-override adapterConfig and recording a clear revision", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       await services.agents.updateAdapterOverrides({
@@ -1656,8 +1662,23 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(sources).toContain("plugin:adapter-override:clear");
     });
 
+    it("refuses to change what runs on the server, when it applies an override and when it clears one", async () => {
+      const { companyId, agentId } = await seedCompanyAndAgent(); // a `process` agent
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+      const override = (overrides: Record<string, unknown> | null) =>
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides });
+
+      await expect(override({ env: { PATH: "/tmp" } })).rejects.toThrow(/adapterConfig\.env/);
+      await override({ model: "m" });
+      // A board user moves the agent off the server. Clearing must not bring it back.
+      await db.update(agents).set({ adapterType: "claude_k8s" }).where(eq(agents.id, agentId));
+      await expect(override(null)).rejects.toThrow(/adapter type "process"/);
+      expect((await db.select().from(agents).where(eq(agents.id, agentId)))[0]!.adapterType).toBe("claude_k8s");
+      await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } });
+    });
+
     it("is an idempotent no-op when clearing with no prior override", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       const result = await services.agents.updateAdapterOverrides({ companyId, agentId, overrides: null });
@@ -1667,7 +1688,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     });
 
     it("refuses to override an agent in a different company", async () => {
-      const { agentId } = await seedCompanyAndAgent();
+      const { agentId } = await seedPodAgent();
       const otherCompanyId = randomUUID();
       await db.insert(companies).values({
         id: otherCompanyId,
@@ -1687,7 +1708,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     });
 
     it("refuses to override a plugin-managed agent", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const pluginId = randomUUID();
       await db.insert(plugins).values({
         id: pluginId,
@@ -1729,7 +1750,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     });
 
     it("audits the apply with overridden key names only — never the values", async () => {
-      const { companyId, agentId } = await seedCompanyAndAgent();
+      const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       await services.agents.updateAdapterOverrides({

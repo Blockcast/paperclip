@@ -250,6 +250,7 @@ export interface CompanyPortabilityPreviewRequest {
   collisionStrategy?: CompanyPortabilityCollisionStrategy;
   nameOverrides?: Record<string, string>;
   selectedFiles?: string[];
+  adapterOverrides?: Record<string, CompanyPortabilityAdapterOverride>;
 }
 
 export interface CompanyPortabilityPreviewAgentPlan {
@@ -300,7 +301,6 @@ export interface CompanyPortabilityAdapterOverride {
 }
 
 export interface CompanyPortabilityImportRequest extends CompanyPortabilityPreviewRequest {
-  adapterOverrides?: Record<string, CompanyPortabilityAdapterOverride>;
   secretValues?: Record<string, string>;
 }
 

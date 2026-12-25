@@ -141,11 +141,11 @@ export const catalogTeamPreviewSchema = z.object({
   collisionStrategy: portabilityCollisionStrategySchema.optional(),
   nameOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
   selectedFiles: z.array(z.string().min(1)).optional(),
+  adapterOverrides: z.record(z.string().min(1), portabilityAdapterOverrideSchema).optional(),
   sourcePolicy: catalogTeamSourcePolicySchema.optional(),
 }).strict();
 
 export const catalogTeamInstallSchema = catalogTeamPreviewSchema.extend({
-  adapterOverrides: z.record(z.string().min(1), portabilityAdapterOverrideSchema).optional(),
   secretValues: z.record(z.string().min(1), z.string()).optional(),
 }).strict();
 

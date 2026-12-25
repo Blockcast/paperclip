@@ -104,11 +104,18 @@ import {
   collectIssueHostCommandPaths,
   collectProjectExecutionWorkspaceCommandPaths,
 } from "../routes/workspace-command-authz.js";
+import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 
 /** A plugin may write on behalf of an agent, so these stay with the board. */
 function assertNoPluginHostCommands(paths: string[]) {
   if (paths.length === 0) return;
-  throw forbidden(`Plugins cannot set commands the server runs (${paths.join(", ")}).`);
+  throw forbidden(`Plugins cannot set fields that can decide what the server runs (${paths.join(", ")}).`);
+}
+
+/** The same for an agent's configuration, which also decides which program runs. */
+function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: AgentExecutionConfig) {
+  const refusal = refuseHostExecutionChange("Plugins", stored, next);
+  if (refusal) throw forbidden(refusal);
 }
 
 // ---------------------------------------------------------------------------
@@ -3123,6 +3130,11 @@ export function buildHostServices(
             // Fail closed rather than write redaction sentinels back into live config.
             throw new Error("Cannot clear adapter override: pre-override snapshot contains redacted values");
           }
+          assertNoPluginHostExecutionChange(agent, {
+            ...agent,
+            ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
+            adapterConfig: beforeAdapterConfig,
+          });
           const restored = await agents.update(
             params.agentId,
             {
@@ -3151,6 +3163,7 @@ export function buildHostServices(
           typeof agent.adapterConfig === "object" && agent.adapterConfig !== null && !Array.isArray(agent.adapterConfig)
             ? (agent.adapterConfig as Record<string, unknown>)
             : {};
+        assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const updated = await agents.update(
           params.agentId,
           { adapterConfig: { ...baseConfig, ...allowed } },

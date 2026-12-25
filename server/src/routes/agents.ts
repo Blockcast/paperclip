@@ -75,9 +75,9 @@ import { badRequest, conflict, forbidden, HttpError, notFound, unauthorized, unp
 import { assertBoard, assertCompanyAccess, assertInstanceAdmin, boardActorIsTranscriptOperator, decideRunTranscriptRead, getAccessibleResource, getActorInfo, hasCompanyAccess, runTranscriptReadGate } from "./authz.js";
 import type { RunTranscriptReadOutcome } from "./authz.js";
 import {
+  assertNoAgentHostExecutionChange,
   assertNoAgentHostWorkspaceCommandMutation,
   collectAgentAdapterWorkspaceCommandPaths,
-  collectAgentCommandPaths,
   collectRemovedCommandPaths,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -90,6 +90,7 @@ import { environmentRuntimeService } from "../services/environment-runtime.js";
 // otherwise replace them with `undefined` here and leave this route unable to
 // compute its refusal set. See `services/agent-config-key-pins.ts`.
 import {
+  AGENT_INSTRUCTIONS_CONFIG_KEYS,
   agentActorUnwritableConfigKeys,
   agentScopeOnlyConfigKeysFor,
 } from "../services/agent-config-key-pins.js";
@@ -406,13 +407,7 @@ export function agentRoutes(
     return DEFAULT_INSTRUCTIONS_PATH_KEYS[adapterType] ?? null;
   }
   const KNOWN_INSTRUCTIONS_PATH_KEYS = new Set(["instructionsFilePath", "agentsMdPath"]);
-  const KNOWN_INSTRUCTIONS_BUNDLE_KEYS = [
-    "instructionsBundleMode",
-    "instructionsRootPath",
-    "instructionsEntryFile",
-    "instructionsFilePath",
-    "agentsMdPath",
-  ] as const;
+  const KNOWN_INSTRUCTIONS_BUNDLE_KEYS = AGENT_INSTRUCTIONS_CONFIG_KEYS;
   const KNOWN_INSTRUCTIONS_BUNDLE_KEY_SET: ReadonlySet<string> = new Set(KNOWN_INSTRUCTIONS_BUNDLE_KEYS);
 
   const router = Router();
@@ -1859,7 +1854,8 @@ export function agentRoutes(
       assertNoAgentHostWorkspaceCommandMutation(
         req,
         collectRemovedCommandPaths<unknown>(existingRuntimeConfig, runtimeConfig, (value) =>
-          collectAgentCommandPaths({ runtimeConfig: value })),
+          listRuntimeModelProfileAdapterConfigs(value).flatMap((entry) =>
+            collectAgentAdapterWorkspaceCommandPaths(entry.adapterConfig, entry.path))),
       );
     }
     const existingByProfileKey = new Map(
@@ -2591,7 +2587,12 @@ export function agentRoutes(
     assertNoAgentHostWorkspaceCommandMutation(
       req,
       [
-        ...collectAgentAdapterWorkspaceCommandPaths(adapterConfig, path, options?.existingAdapterConfig),
+        ...collectAgentAdapterWorkspaceCommandPaths(
+          // As it is stored: a caller that sends back what it read sends some values masked.
+          stripRedactedEnvBindingsFromAdapterConfig(adapterConfig, options?.existingAdapterConfig ?? null),
+          path,
+          options?.existingAdapterConfig,
+        ),
         ...collectRemovedCommandPaths<unknown>(
           options?.existingAdapterConfig,
           options?.effectiveAdapterConfig ?? adapterConfig,
@@ -3106,12 +3107,12 @@ export function agentRoutes(
       const type = assertKnownAdapterType(req.params.type as string);
       await assertCanCreateAgentsForCompany(req, companyId);
 
-      const adapter = requireServerAdapter(type);
-
       const inputAdapterConfig =
         (req.body?.adapterConfig ?? {}) as Record<string, unknown>;
       // The adapter acts on this config inside the server, so the same keys are board-only here.
       assertNoAgentPinnedAdapterConfigMutation(req, inputAdapterConfig);
+      assertNoAgentHostExecutionChange(req, null, { adapterType: type, adapterConfig: inputAdapterConfig });
+      const adapter = requireServerAdapter(type);
       const requestedEnvironmentId =
         typeof req.body?.environmentId === "string" && req.body.environmentId.trim().length > 0
           ? (req.body.environmentId as string)
@@ -3863,7 +3864,8 @@ export function agentRoutes(
     // NOT COVERED, every remaining field the snapshot patch restores:
     //   - `name`, `role`, `title`, `capabilities` — the BLO-27751
     //     profile-change consent gate, bypassable by this same route.
-    //   - `reportsTo`, `adapterType`, `defaultEnvironmentId`, `metadata`.
+    //   - `reportsTo`, `metadata`. (`adapterType` and `defaultEnvironmentId` are
+    //     covered as far as they decide what runs on the server.)
     //   - `runtimeConfig` outside `modelProfiles.*.adapterConfig` (e.g.
     //     `heartbeat`).
     // Do not read this guard as covering any of them.
@@ -3873,7 +3875,12 @@ export function agentRoutes(
         res.status(404).json({ error: "Revision not found" });
         return;
       }
-      const restoredAdapterConfig = asRecord(asRecord(revision.afterConfig)?.adapterConfig) ?? {};
+      const restored = asRecord(revision.afterConfig) ?? {};
+      const restoredAdapterConfig = asRecord(restored.adapterConfig) ?? {};
+      assertNoAgentHostExecutionChange(req, existing, {
+        ...restored,
+        adapterType: asNonEmptyString(restored.adapterType) ?? existing.adapterType,
+      });
       // A rollback REPLACES rather than shallow-merges, so the restored config
       // already IS the effective one — unlike the PATCH path, where the request
       // body understates what survives.
@@ -4065,6 +4072,7 @@ export function agentRoutes(
     );
     assertNoAgentAdapterConfigMutation(req, rawHireAdapterConfig);
     assertNoAgentRuntimeConfigAdapterConfigMutation(req, hireInput.runtimeConfig);
+    assertNoAgentHostExecutionChange(req, null, { ...hireInput, adapterConfig: rawHireAdapterConfig });
     const hiredAgentId = randomUUID();
     const requestedAdapterConfig = applyCodexLocalKeyIsolation(
       companyId,
@@ -4299,6 +4307,7 @@ export function agentRoutes(
     );
     assertNoAgentAdapterConfigMutation(req, rawCreateAdapterConfig);
     assertNoAgentRuntimeConfigAdapterConfigMutation(req, createInput.runtimeConfig);
+    assertNoAgentHostExecutionChange(req, null, { ...createInput, adapterConfig: rawCreateAdapterConfig });
     const agentId = randomUUID();
     const requestedAdapterConfig = applyCodexLocalKeyIsolation(
       companyId,
@@ -4549,6 +4558,19 @@ export function agentRoutes(
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
     if (!existing) return;
     await assertCanManageInstructionsPath(req, existing);
+    // The server creates and writes the files below this directory. Compared with what GET shows.
+    if (req.actor.type === "agent") {
+      const shown = await instructions.getBundle(existing);
+      assertNoAgentInstructionsConfigMutation(
+        req,
+        {
+          ...(req.body.rootPath ? { instructionsRootPath: req.body.rootPath } : {}),
+          ...(req.body.mode === "external" ? { instructionsBundleMode: "external" } : {}),
+        },
+        "adapterConfig",
+        { instructionsRootPath: shown.rootPath, instructionsBundleMode: shown.mode },
+      );
+    }
 
     const actor = getActorInfo(req);
     const { bundle, adapterConfig } = await instructions.updateBundle(existing, req.body);
@@ -4786,6 +4808,22 @@ export function agentRoutes(
     const touchesAdapterConfiguration =
       hasOwn(patchData, "adapterType") ||
       hasOwn(patchData, "adapterConfig");
+    const storedAdapterConfig = asRecord(existing.adapterConfig) ?? {};
+    const requestedConfig = asRecord(patchData.adapterConfig);
+    assertNoAgentHostExecutionChange(req, existing, {
+      adapterType: requestedAdapterType,
+      adapterConfig: resolveRawEffectiveAdapterConfigForPatch({
+        existingAdapterConfig: storedAdapterConfig,
+        requestedAdapterConfig:
+          requestedConfig && stripRedactedEnvBindingsFromAdapterConfig(requestedConfig, storedAdapterConfig),
+        replaceAdapterConfig,
+        changingAdapterType: requestedAdapterType !== existing.adapterType,
+      }),
+      runtimeConfig: requestedRuntimeConfig ?? existing.runtimeConfig,
+      defaultEnvironmentId: hasOwn(patchData, "defaultEnvironmentId")
+        ? patchData.defaultEnvironmentId
+        : existing.defaultEnvironmentId,
+    });
     if (touchesAdapterConfiguration) {
       const existingAdapterConfig = asRecord(existing.adapterConfig) ?? {};
       const changingAdapterType =
@@ -4835,11 +4873,10 @@ export function agentRoutes(
       });
       patchData.adapterConfig = syncInstructionsBundleConfigFromFilePath(existing, normalizedEffectiveAdapterConfig);
       // The sync above re-derives the bundle keys from `instructionsFilePath`,
-      // resolving a relative one against `adapterConfig.cwd`. `cwd` is not an
-      // instructions key and has no agent-actor guard, so the check before the
-      // sync passes on a body naming only `cwd` — every instructions value is
-      // byte-identical to stored at that point — and the sync then relocates
-      // the bundle. Re-check what is actually written.
+      // resolving a relative one against `adapterConfig.cwd`. Agents cannot
+      // change `cwd` (`assertNoAgentHostExecutionChange` above), and this makes
+      // sure that the bundle stays where it is whatever moves it. Check what is
+      // actually written.
       //
       // The baseline is the stored config put through the same sync, not the
       // stored row: for a legacy relative `instructionsFilePath` the sync

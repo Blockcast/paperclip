@@ -12,6 +12,7 @@
     "src/__tests__/access-column-projections.test.ts",
     "src/__tests__/activity-log-lone-surrogate.test.ts",
     "src/__tests__/agent-grants-routes.test.ts",
+    "src/__tests__/agent-host-execution.test.ts",
     "src/__tests__/agent-model-registry-validation.test.ts",
     "src/__tests__/agent-pinned-config-keys-survive-heartbeat-mock.test.ts",
     "src/__tests__/agent-scope-pinned-config-keys-routes.test.ts",

@@ -147,11 +147,11 @@ export interface CatalogTeamImportOptions {
   collisionStrategy?: CompanyPortabilityCollisionStrategy;
   nameOverrides?: Record<string, string>;
   selectedFiles?: string[];
+  adapterOverrides?: Record<string, CompanyPortabilityAdapterOverride>;
   sourcePolicy?: CatalogTeamSourcePolicy;
 }
 
 export interface CatalogTeamInstallOptions extends CatalogTeamImportOptions {
-  adapterOverrides?: Record<string, CompanyPortabilityAdapterOverride>;
   secretValues?: Record<string, string>;
 }
 

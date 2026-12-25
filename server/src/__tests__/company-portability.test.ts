@@ -3304,7 +3304,7 @@ describe("company portability", () => {
         target: { mode: "new_company", newCompanyName: "Imported Paperclip" },
         agents: "all",
         collisionStrategy: "rename",
-        ...(adapterConfig ? { adapterOverrides: { claudecoder: { adapterType: "claude_local", adapterConfig } } } : {}),
+        ...(adapterConfig ? { adapterOverrides: { claudecoder: { adapterType: "claude_k8s", adapterConfig } } } : {}),
       } as any, { mode: "agent_safe", sourceCompanyId: "company-1", agentActor });
 
     for (const [adapterConfig, path] of [
@@ -3323,6 +3323,36 @@ describe("company portability", () => {
     const path = "metadata.runtimeConfig.workspaceRuntime";
     expect((await preview(withWorkspace, true)).errors.join()).toContain(path);
     expect((await preview(withWorkspace, false)).errors.join()).not.toContain(path);
+  });
+
+  it("refuses an agent's import of agents that would run on the server", async () => {
+    const portability = companyPortabilityService({} as any);
+    const include = { company: true, agents: true, projects: false, issues: false };
+    const exported = await portability.exportBundle("company-1", { include });
+    agentSvc.list.mockResolvedValue([]);
+    const errors = async (agentActor: boolean, override?: Record<string, unknown>) =>
+      (await portability.previewImport({
+        source: { type: "inline", rootPath: exported.rootPath, files: exported.files },
+        include,
+        target: { mode: "new_company", newCompanyName: "Imported Paperclip" },
+        agents: ["claudecoder"],
+        collisionStrategy: "rename",
+        ...(override ? { adapterOverrides: { claudecoder: override } } : {}),
+      } as any, { mode: "agent_safe", sourceCompanyId: "company-1", agentActor })).errors.join();
+
+    expect(await errors(true)).toContain('adapter type "claude_local"');
+    expect(await errors(false)).not.toContain("adapter type");
+    expect(await errors(true, { adapterType: "openrouter_local" })).toContain('adapter type "openrouter_local"');
+    expect(await errors(true, { adapterType: "claude_k8s", adapterConfig: { command: "sh" } })).toContain("(adapterConfig.command)");
+    expect(await errors(true, { adapterType: "claude_k8s", adapterConfig: { model: "m" } })).not.toMatch(/adapter type|which program/);
+
+    const extension = exported.files[".paperclip.yaml"] as string;
+    exported.files[".paperclip.yaml"] = extension.replace(
+      /^  claudecoder:\n(?:    runtime:[\s\S]*?\n(?=    \S))?/m,
+      "  claudecoder:\n    runtime:\n      modelProfiles:\n        cheap:\n          adapterConfig:\n            instructionsFilePath: /srv/other/AGENTS.md\n",
+    );
+    expect(await errors(true, { adapterType: "claude_k8s", adapterConfig: { model: "m" } }))
+      .toContain("runtimeConfig.modelProfiles.cheap.adapterConfig.instructionsFilePath");
   });
 
   it("copies source company memberships for safe new-company imports", async () => {

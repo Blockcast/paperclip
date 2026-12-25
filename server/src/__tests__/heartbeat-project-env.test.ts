@@ -100,6 +100,7 @@ describe("resolveExecutionRunAdapterConfig", () => {
 
     const result = await resolveExecutionRunAdapterConfig({
       companyId: "company-1",
+      adapterType: "claude_k8s",
       executionRunConfig: { env: { SHARED_KEY: "agent" } },
       environmentId: "environment-1",
       environmentEnv: { SHARED_KEY: "environment" },
@@ -143,6 +144,36 @@ describe("resolveExecutionRunAdapterConfig", () => {
     });
   });
 
+  it("passes only known project and routine env names to an adapter that can run on the server", async () => {
+    const run = async (adapterType: string, environmentDriver: string | null) => {
+      const secretsSvc = {
+        resolveAdapterConfigForRuntime: async (_companyId: string, config: Record<string, unknown>) =>
+          ({ config: { ...config }, secretKeys: new Set<string>(), manifest: [] }),
+        resolveEnvBindings: async (_companyId: string, env: Record<string, unknown>) =>
+          ({ env, secretKeys: new Set<string>(), manifest: [] }),
+      };
+      const result = await resolveExecutionRunAdapterConfig({
+        companyId: "company-1",
+        adapterType,
+        environmentDriver,
+        executionRunConfig: { env: { PATH: "/agent" } },
+        environmentEnv: { NODE_OPTIONS: "--environment" },
+        projectEnv: { PATH: "/project", CLAUDE_CONFIG_DIR: "/project", GH_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "o" },
+        routineEnv: { TMPDIR: "/routine", HTTPS_PROXY: "http://routine", NODE_OPTIONS: "--routine", DATABASE_URL: "d" },
+        secretsSvc: secretsSvc as any,
+      });
+      return result.resolvedConfig.env;
+    };
+    const onServer = { PATH: "/agent", NODE_OPTIONS: "--environment", GH_TOKEN: "t", DATABASE_URL: "d" };
+    // The environment makes no difference.
+    for (const type of ["claude_local", "codex_local", "gemini_local", "grok_local", "process", "some_new_type"]) {
+      for (const driver of [null, "local", "ssh", "sandbox"]) expect(await run(type, driver), `${type} ${driver}`).toEqual(onServer);
+    }
+    for (const elsewhere of [await run("cursor_cloud", "k8s"), await run("cursor_cloud", null)]) {
+      expect(elsewhere).toMatchObject({ CLAUDE_CONFIG_DIR: "/project", HTTPS_PROXY: "http://routine" });
+    }
+  });
+
   it("drops Paperclip runtime-owned env before resolving environment, agent, project, and routine overlays", async () => {
     const resolveAdapterConfigForRuntime = vi.fn(async (_companyId, config: Record<string, unknown>) => ({
       config: {
@@ -161,6 +192,7 @@ describe("resolveExecutionRunAdapterConfig", () => {
     }));
 
     const result = await resolveExecutionRunAdapterConfig({
+      adapterType: "claude_k8s",
       companyId: "company-1",
       agentId: "agent-1",
       environmentId: "environment-1",
@@ -291,6 +323,7 @@ describe("resolveExecutionRunAdapterConfig", () => {
     }));
 
     const result = await resolveExecutionRunAdapterConfig({
+      adapterType: "claude_k8s",
       companyId: "company-1",
       agentId: "agent-1",
       executionRunConfig: { env: { GH_SEAT_TOKEN_VALUE: "agent-seat-token" } },
@@ -586,6 +619,7 @@ describe("resolveExecutionRunAdapterConfig", () => {
     });
 
     await resolveExecutionRunAdapterConfig({
+      adapterType: "claude_k8s",
       companyId: "company-1",
       agentId: "agent-1",
       issueId: "issue-1",

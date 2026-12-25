@@ -408,7 +408,7 @@ describe("PATCH /approvals/:id", () => {
       async (_companyId: string, payload: Record<string, unknown>) => payload,
     );
     const adapterConfig = { workspaceRuntime: { services: [{ name: "web", command: "pnpm dev" }] } };
-    let payload: Record<string, unknown> = { title: "hire an engineer", adapterConfig };
+    let payload: Record<string, unknown> = { title: "hire an engineer", adapterType: "claude_k8s", adapterConfig };
     const file = (actor: Record<string, unknown>) =>
       createAppWithActor(actor).then((app) =>
         request(app).post("/api/companies/company-1/approvals").send({ type: "hire_agent", payload }));
@@ -425,7 +425,11 @@ describe("PATCH /approvals/:id", () => {
 
     for (const path of ["adapterConfig", "runtimeConfig.modelProfiles.cheap.adapterConfig"]) {
       if (path !== "adapterConfig") {
-        payload = { title: "hire an engineer", runtimeConfig: { modelProfiles: { cheap: { adapterConfig } } } };
+        payload = {
+          title: "hire an engineer",
+          adapterType: "claude_k8s",
+          runtimeConfig: { modelProfiles: { cheap: { adapterConfig } } },
+        };
       }
       for (const res of [await file(agentActor(REQUESTER_AGENT_ID)), await resubmit(), await edit()]) {
         expect(res.status).toBe(403);
@@ -442,6 +446,75 @@ describe("PATCH /approvals/:id", () => {
     });
     expect((await file(boardActor)).status).toBe(201);
   }, 15000);
+
+  it("refuses an agent's hire that would run on the server, when filed, resubmitted or edited", async () => {
+    mockSecretService.normalizeHireApprovalPayloadForPersistence.mockImplementation(
+      async (_companyId: string, payload: Record<string, unknown>) => payload,
+    );
+    mockApprovalService.resubmit.mockResolvedValue(pendingApproval({ type: "hire_agent" }));
+    mockApprovalService.updatePayload.mockResolvedValue(pendingApproval({ type: "hire_agent" }));
+    const app = await createAppWithActor(agentActor(REQUESTER_AGENT_ID));
+    const storedPayload = { title: "hire", adapterType: "claude_k8s", adapterConfig: { agentCommand: "launcher" } };
+    const send = async (payload: Record<string, unknown>, linkedAgentId: string | null = null) => {
+      const card = (status: string) => pendingApproval({ type: "hire_agent", status, linkedAgentId, payload: storedPayload });
+      mockApprovalService.getById.mockResolvedValue(card("revision_requested"));
+      const resubmitted = await request(app).post("/api/approvals/approval-1/resubmit").send({ payload });
+      mockApprovalService.getById.mockResolvedValue(card("pending"));
+      return [resubmitted, await patchPayload(app, payload)];
+    };
+
+    const filed = await request(app).post("/api/companies/company-1/approvals")
+      .send({ type: "hire_agent", payload: { title: "hire", adapterType: "process", adapterConfig: { command: "sh" } } });
+    // `process` is the default type.
+    const untyped = await request(app).post("/api/companies/company-1/approvals")
+      .send({ type: "hire_agent", payload: { title: "hire" } });
+    for (const res of [filed, untyped, ...(await send({ title: "hire", adapterType: "process" })), ...(await send({ title: "hire" }))]) {
+      expect(res.body.error).toContain('adapter type "process"');
+      expect(res.status).toBe(403);
+    }
+    for (const [adapterConfig, key] of [
+      [{ agentCommand: "sh" }, "adapterConfig.agentCommand"],
+      [{ agentCommand: "launcher", image: "x" }, "image"],
+      [{ agentCommand: "launcher", kubeconfig: "x" }, "kubeconfig"],
+      [{ agentCommand: "launcher", instructionsRootPath: "/srv/other" }, "instructionsRootPath"],
+    ] as const) {
+      for (const res of await send({ ...storedPayload, adapterConfig })) {
+        expect(res.status).toBe(403);
+        expect(res.body.error).toContain(key);
+      }
+    }
+    for (const res of await send({
+      ...storedPayload,
+      runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { instructionsFilePath: "/srv/other/AGENTS.md" } } } },
+    })) {
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("runtimeConfig.modelProfiles.cheap.adapterConfig.instructionsFilePath");
+    }
+    for (const res of await send({ ...storedPayload, adapterType: ["claude_k8s"] }, "agent-9")) {
+      expect(res.status).toBe(422);
+    }
+    for (const write of ["createWithIdempotency", "resubmit", "updatePayload"] as const) {
+      expect(mockApprovalService[write]).not.toHaveBeenCalled();
+    }
+
+    for (const res of [
+      ...(await send({ ...storedPayload, title: "hire an engineer" })),
+      ...(await send({ title: "hire an engineer" }, "agent-9")),
+    ]) {
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+
+    // The agent that filed the card may not be shown its config, so it cannot send these back.
+    Object.assign(storedPayload.adapterConfig, { instructionsFilePath: "/bundle/AGENTS.md", image: "tools:1" });
+    for (const res of await send({ ...storedPayload, adapterConfig: { model: "m" } }, "agent-9")) {
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+    const kept = { adapterConfig: { model: "m", instructionsFilePath: "/bundle/AGENTS.md", image: "tools:1" } };
+    expect(mockApprovalService.resubmit.mock.lastCall?.[1]).toMatchObject(kept);
+    expect(mockApprovalService.updatePayload.mock.lastCall?.[1]).toMatchObject(kept);
+    for (const res of await send({ ...storedPayload, adapterConfig: {} }, "agent-9")) expect(res.status).toBe(200);
+    expect(mockApprovalService.updatePayload.mock.lastCall?.[1]).toMatchObject({ adapterConfig: storedPayload.adapterConfig });
+  }, 60_000);
 
   it("rejects a body with no payload at all rather than clearing the card", async () => {
     mockApprovalService.getById.mockResolvedValue(pendingApproval());

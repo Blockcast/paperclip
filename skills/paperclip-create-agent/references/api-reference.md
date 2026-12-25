@@ -39,10 +39,9 @@ Request body matches agent create shape:
   "reportsTo": "uuid-or-null",
   "capabilities": "Owns architecture and engineering execution",
   "desiredSkills": ["vercel-labs/agent-browser/agent-browser"],
-  "adapterType": "claude_local",
+  "adapterType": "claude_k8s",
   "adapterConfig": {
-    "cwd": "/absolute/path",
-    "model": "claude-sonnet-4-5-20250929"
+    "model": "claude-sonnet-5"
   },
   "instructionsBundle": {
     "entryFile": "AGENTS.md",
@@ -80,6 +79,8 @@ Response:
   }
 }
 ```
+
+Only a board user can create an agent whose adapter can run programs on the Paperclip server (`claude_local`, `codex_local` and the other local adapters, `process`, `http`), or set `command`, `args`, `agentCommand` or `cwd`. The same request from an agent gets a 403 that names the field.
 
 If company setting disables required approval, `approval` is `null` and the agent is created as `idle`.
 
