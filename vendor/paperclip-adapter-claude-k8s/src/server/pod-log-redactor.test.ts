@@ -321,6 +321,13 @@ describe("pod-log-redactor: stream transform", () => {
     return out;
   }
 
+  it("withholds a line when a rule throws (BLO-67097)", () => {
+    const value = "abcdefgh1234";
+    const line = `GITHUB_TOKEN=${value} ${".".repeat(6_000_000)}`;
+    expect(() => pod.redactLine(line)).toThrow(RangeError);
+    expect(pod.safeRedactLine(line)).not.toContain(value);
+  });
+
   it("redacts a credential split across chunk boundaries and flushes the tail", async () => {
     const token = composite(3);
     // Chunk boundary deliberately falls INSIDE the token, so a transform that

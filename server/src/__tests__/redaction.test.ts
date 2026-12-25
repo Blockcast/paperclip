@@ -101,7 +101,9 @@ describe("redaction", () => {
     const tokens = ["synthetic ciphertext", "ab", ""].map((body) => [header, "", iv, part(body), tag].join("."));
     const signed = [header, part("synthetic-claims"), part("synthetic-signature")].join(".");
 
-    for (const token of [...tokens, signed]) {
+    const spaced = [" ", "\t", "\n  ", "\r\n"].map((gap) => [part(`{${gap}"alg":"dir"}`), "", iv, "", tag].join("."));
+
+    for (const token of [...tokens, signed, ...spaced]) {
       expect(redactEventPayload({ list: [token, [token]], wrapped: { type: "plain", value: token } })).toEqual({
         list: [REDACTED_EVENT_VALUE, [REDACTED_EVENT_VALUE]],
         wrapped: { type: "plain", value: REDACTED_EVENT_VALUE },

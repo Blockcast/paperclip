@@ -194,14 +194,14 @@ export function redactLine(line) {
   return redactText(line);
 }
 
-// Fail OPEN per line: a throw here is our bug, and emitting the original beats
-// dropping the line (corrupts the transport and the server-side parse) or dying
-// (set -o pipefail would fail the whole run).
+// Fail CLOSED per line: a rule that throws (V8 regex stack on a multi-MB line)
+// has masked nothing, so withhold the line. Do not die: set -o pipefail would
+// fail the whole run.
 export function safeRedactLine(line) {
   try {
     return redactLine(line);
   } catch (_e) {
-    return line;
+    return REDACTED + " (log line withheld: redaction failed)";
   }
 }
 
