@@ -334,7 +334,7 @@ describe("paperclip-plugin-linear", () => {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri,
-      });
+      }, { companyId: "comp-1" });
     }
 
     it("binds the configured team, not the first one listed", async () => {
