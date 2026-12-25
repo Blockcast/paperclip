@@ -378,9 +378,11 @@ describe("sandbox adapter execution targets", () => {
     await writeFile(
       childPath,
       [
+        "import { spawn } from 'node:child_process';",
         "import { writeFileSync } from 'node:fs';",
         "process.on('SIGTERM', () => {});",
-        `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+        "const tool = spawn(process.execPath, ['-e', \"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"], { stdio: 'ignore' });",
+        `writeFileSync(${JSON.stringify(pidPath)}, process.pid + " " + tool.pid);`,
         "setInterval(() => {}, 1000);",
       ].join("\n"),
       "utf8",
@@ -407,20 +409,108 @@ describe("sandbox adapter execution targets", () => {
       onLog: async () => {},
     });
 
-    let childPid = 0;
+    let pids: number[] = [];
     try {
       await vi.waitFor(async () => {
-        childPid = Number(await readFile(pidPath, "utf8"));
-        expect(childPid).toBeGreaterThan(0);
+        pids = (await readFile(pidPath, "utf8")).split(" ").map(Number);
+        expect(pids).toHaveLength(2);
       }, { timeout: 10_000 });
       await bridge!.stop();
-      await vi.waitFor(() => expect(() => process.kill(childPid, 0)).toThrow(), { timeout: 5_000 });
+      for (const pid of pids) {
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
+      }
     } finally {
-      if (childPid > 0) {
-        try { process.kill(childPid, "SIGKILL"); } catch { /* already gone */ }
+      for (const pid of pids) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
       }
     }
-  });
+  }, 30_000);
+
+  async function startEofBridge(input: { rootDir: string; runner?: AdapterSandboxExecutionTarget["runner"] }) {
+    const childPath = path.join(input.rootDir, "eof-acp-child.mjs");
+    const savedPath = path.join(input.rootDir, "saved");
+    await writeFile(
+      childPath,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        `process.stdin.on('end', () => setTimeout(() => writeFileSync(${JSON.stringify(savedPath)}, 'ok'), 1500));`,
+        "process.stdin.resume();",
+      ].join("\n"),
+      "utf8",
+    );
+    const runtimeRootDir = path.posix.join(input.rootDir, ".paperclip-runtime", "acpx");
+    const start = () => startAdapterExecutionTargetProcessSessionBridge({
+      runId: "run-process-session-eof",
+      target: {
+        kind: "remote",
+        transport: "sandbox",
+        providerKey: "local-test",
+        remoteCwd: input.rootDir,
+        timeoutMs: 30_000,
+        runner: input.runner ?? createLocalSandboxRunner(),
+      },
+      runtimeRootDir,
+      adapterKey: "acpx",
+      command: process.execPath,
+      args: [childPath],
+      cwd: input.rootDir,
+      env: {},
+      timeoutSec: 15,
+      onLog: async () => {},
+    });
+    const sessions = async () =>
+      (await readdir(path.join(runtimeRootDir, "process-sessions"), { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory());
+    return { start, sessions, savedPath };
+  }
+
+  it("stop() lets the agent finish after stdin EOF before it removes the session", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-eof-"));
+    cleanupDirs.push(rootDir);
+    const { start, sessions, savedPath } = await startEofBridge({ rootDir });
+
+    await (await start())!.stop();
+
+    await expect(readFile(savedPath, "utf8")).resolves.toBe("ok");
+    await expect(sessions()).resolves.toHaveLength(0);
+  }, 30_000);
+
+  it("keeps the session directory and its stdinEnd when the exit check fails", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-nokill-"));
+    cleanupDirs.push(rootDir);
+    const local = createLocalSandboxRunner();
+    const { start, sessions, savedPath } = await startEofBridge({
+      rootDir,
+      runner: {
+        execute: (request) =>
+          request.args?.some((arg) => arg.includes("kill -0"))
+            ? Promise.reject(new Error("exec unavailable"))
+            : local.execute(request),
+      },
+    });
+
+    await (await start())!.stop();
+
+    await expect(sessions()).resolves.toHaveLength(1);
+    await vi.waitFor(async () => expect(await readFile(savedPath, "utf8")).toBe("ok"), { timeout: 10_000 });
+  }, 30_000);
+
+  it("stops the sandbox process when bridge startup fails after launching it", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-startfail-"));
+    cleanupDirs.push(rootDir);
+    const { start, sessions } = await startEofBridge({ rootDir });
+    const listen = vi.spyOn(net.Server.prototype, "listen").mockImplementationOnce(() => {
+      throw new Error("no port");
+    });
+
+    try {
+      await expect(start()).rejects.toThrow("no port");
+    } finally {
+      listen.mockRestore();
+    }
+    // Removed only after the wrapper is confirmed gone.
+    await expect(sessions()).resolves.toHaveLength(0);
+  }, 30_000);
 
   it("ignores unauthenticated connections to the process session bridge", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-auth-"));
