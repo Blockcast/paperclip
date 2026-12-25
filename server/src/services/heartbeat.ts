@@ -17251,6 +17251,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     status: string | null | undefined;
     failureReason?: string | null;
   }): Promise<{ fullyReleased: boolean; failureReason: string | null }> {
+    // Here so every path that ends a run frees them: after a refused reattach, the
+    // reaper or a cancel finalizes the run, not the invocation that leased them.
+    await releaseRuntimeServicesForRun(input.runId).catch((err) => {
+      logger.warn({ err, runId: input.runId }, "failed to release runtime services for heartbeat run");
+    });
+
     let threw: unknown = null;
     const releaseResult = await envOrchestrator.releaseForRun({
       heartbeatRunId: input.runId,
@@ -43436,7 +43442,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               status: latestRun?.status,
               failureReason: latestRun?.error ?? undefined,
             }).catch(() => undefined);
-            await releaseRuntimeServicesForRun(run.id).catch(() => undefined);
             // BLO-22984: end-of-run teardown for the execution workspace.
             //
             // Nothing used to touch this row when a run ended, so a worktree

@@ -7412,6 +7412,45 @@ describe("ensureRuntimeServicesForRun", () => {
     }
   });
 
+  it("releases every service a run leased when the same run acquires twice", async () => {
+    const workspace = buildWorkspace(await makeTempDir("paperclip-runtime-reacquire-"));
+    const runId = "run-reacquire";
+    leasedRunIds.add(runId);
+    const acquire = () =>
+      ensureRuntimeServicesForRun({
+        runId,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+        issue: null,
+        workspace,
+        config: {
+          workspaceRuntime: {
+            services: [
+              {
+                name: "web",
+                command:
+                  "node -e \"require('node:http').createServer((req,res)=>res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1')\"",
+                port: { type: "auto" },
+                readiness: { type: "http", urlTemplate: "http://127.0.0.1:{{port}}", timeoutSec: 10, intervalMs: 100 },
+                expose: { type: "url", urlTemplate: "http://127.0.0.1:{{port}}" },
+                lifecycle: "ephemeral",
+              },
+            ],
+          },
+        },
+        adapterEnv: {},
+      });
+
+    const [first] = await acquire();
+    const [second] = await acquire();
+    expect(second!.id).not.toBe(first!.id);
+
+    await releaseRuntimeServicesForRun(runId);
+    leasedRunIds.delete(runId);
+
+    await expect(fetch(first!.url!)).rejects.toThrow();
+    await expect(fetch(second!.url!)).rejects.toThrow();
+  });
+
   it("reuses shared runtime services across runs and starts a new service after release", async () => {
     const workspaceRoot = await makeTempDir("paperclip-runtime-workspace-");
     const workspace = buildWorkspace(workspaceRoot);
