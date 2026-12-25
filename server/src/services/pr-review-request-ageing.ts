@@ -247,12 +247,14 @@ function parseTimestamp(value: string | null | undefined): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-/** Reviews that count as a human having answered: non-ally, submitted, engaged. */
+/** Reviews that count as a human having answered: non-ally, non-Bot, submitted, engaged. */
 export function answeringHumanReviews(pr: AgeingPullRequest): PullRequestReview[] {
   const reviews = Array.isArray(pr.reviews) ? pr.reviews : [];
   return reviews.filter((review) => {
     if (isAllyReviewIdentity(review.authorLogin)) return false;
     if (normalizeReviewLogin(review.authorLogin) === null) return false;
+    // The reviews reader suffixes every GitHub Bot (Copilot etc.); read it before normalizing strips it.
+    if (review.authorLogin?.trim().toLowerCase().endsWith("[bot]")) return false;
     const state = typeof review.state === "string" ? review.state.toUpperCase() : "";
     if (!ANSWERING_REVIEW_STATES.has(state)) return false;
     return parseTimestamp(review.submittedAt) !== null;
