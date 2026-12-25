@@ -370,6 +370,58 @@ describe("sandbox adapter execution targets", () => {
     }
   });
 
+  it("stop() ends the sandbox process before it removes the session directory", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-stop-"));
+    cleanupDirs.push(rootDir);
+    const childPath = path.join(rootDir, "stubborn-acp-child.mjs");
+    const pidPath = path.join(rootDir, "child.pid");
+    await writeFile(
+      childPath,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "process.on('SIGTERM', () => {});",
+        `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      "utf8",
+    );
+    const target: AdapterSandboxExecutionTarget = {
+      kind: "remote",
+      transport: "sandbox",
+      providerKey: "local-test",
+      remoteCwd: rootDir,
+      timeoutMs: 30_000,
+      runner: createLocalSandboxRunner(),
+    };
+
+    const bridge = await startAdapterExecutionTargetProcessSessionBridge({
+      runId: "run-process-session-stop",
+      target,
+      runtimeRootDir: path.posix.join(rootDir, ".paperclip-runtime", "acpx"),
+      adapterKey: "acpx",
+      command: process.execPath,
+      args: [childPath],
+      cwd: rootDir,
+      env: {},
+      timeoutSec: 15,
+      onLog: async () => {},
+    });
+
+    let childPid = 0;
+    try {
+      await vi.waitFor(async () => {
+        childPid = Number(await readFile(pidPath, "utf8"));
+        expect(childPid).toBeGreaterThan(0);
+      }, { timeout: 10_000 });
+      await bridge!.stop();
+      await vi.waitFor(() => expect(() => process.kill(childPid, 0)).toThrow(), { timeout: 5_000 });
+    } finally {
+      if (childPid > 0) {
+        try { process.kill(childPid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  });
+
   it("ignores unauthenticated connections to the process session bridge", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-auth-"));
     cleanupDirs.push(rootDir);
