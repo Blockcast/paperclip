@@ -1017,10 +1017,16 @@ const plugin = definePlugin({
           companyId,
         );
 
-        // Store token in plugin state
+        // Store token in plugin state. The old owner goes first, so a failed
+        // write cannot leave it attached to the new token.
+        await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId });
         await ctx.state.set(
           { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
           token,
+        );
+        await ctx.state.set(
+          { scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId },
+          context.companyId,
         );
         await ctx.state.set(
           { scopeKind: "instance", stateKey: STATE_KEYS.oauthActor },
@@ -1161,6 +1167,7 @@ const plugin = definePlugin({
 
       // Clear all OAuth state
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken });
+      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthActor });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey });
