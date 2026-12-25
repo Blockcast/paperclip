@@ -790,11 +790,11 @@ silent broker and a broker nobody asked to publish are the same observation (§5
 **Stage 1 — one agent, one company.** **Does not start on a date. It starts when every precondition
 below is on `master`**, target **2026-11-06**, which is an earliest-start and not a commitment (CTO,
 2026-10-29). Duration ≥ 3 working days. ✅ **Set in §11.3, with the mechanical entry gate in §11.6 —
-whose check 3 now reads `❓ re-run required` while checks 1, 2, 4 and 5 do not fail as measured
-(1, 2 and 4 on 2026-10-30, 5 on 2026-11-01), three
-of the five being perishable and owed a
+whose check 3 now reads `❓ re-run required` and check 7 fails, while checks 1, 2, 4 and 5 do not fail
+as measured (1, 2 and 4 on 2026-10-30, 5 on 2026-11-01), four
+of the six being perishable and owed a
 re-run at the gate (§11.6 is authoritative; a green there is not a go).** §11.6 check 6 is
-**stage-2-and-later and is not one of these five** (PEN-5195).
+**stage-2-and-later and is not one of these six** (PEN-5195).
 
 **Stage 1's precondition set — all must be on `master`. ⛔ Confirm each by its LANDED commit, or by
 content where there is no merge commit — NEVER by the PR's head commit:**
@@ -810,7 +810,7 @@ content where there is no merge commit — NEVER by the PR's head commit:**
 
 **Six of six; the precondition set is complete.** ⛔ That is not a stage-1 go and must not be cited as
 one: §11.3's date floor governs independently (stage 0 `2026-11-05`, stage 1 earliest `2026-11-06`),
-and §11.6's checks 3, 4 and 7 are perishable point-in-time reads that must be re-run immediately before
+and §11.6's checks 3, 4, 5 and 7 are perishable point-in-time reads that must be re-run immediately before
 the start.
 
 ⛔ **Why this table names landed commits — and why the obvious mechanical check is the wrong one.**
@@ -1418,7 +1418,7 @@ has a stated failing value, so "I checked" is falsifiable. **Checks 1-5 and 7 ar
 | 4 | §3.5a privilege pre-flight across the stage-1 population | no privileged container beside the broker | ✅ **pass** (§11.7) |
 | 5 | #3089's env-credential refusal is live on `master` | Both files are in `vendor/paperclip-adapter-claude-k8s/src/server/` — **not** the opencode adapter, which carries a same-named `job-manifest.ts` with no such guard, so a basename grep can land on the wrong one and read this row as failing. `findAgentGitHubCredentialEnvNames` is called under `brokerEnabled` in `job-manifest.ts`, **and** `job-manifest.github-publish-broker.test.ts` **passes** — *run it, do not read it*: `npm ci --include=dev && npm test` in `vendor/paperclip-adapter-claude-k8s/` (**`--include=dev` is load-bearing** — on a `NODE_ENV=production` runner a plain install omits vitest and the run becomes a silent no-op, which is the very failure this row exists to catch), or CI’s **Vendored claude_k8s adapter** job — asserting the throw for all four credential names with the positive control intact | ✅ **pass** — **run**, not read: `28 passed (28)` on 2026-11-01 (§3.4, PEN-5184; method per PEN-5193) |
 | 6 | ⚠ **STAGE 2 AND LATER ONLY — not a stage-1 check.** The §3.4 board-level scope read is answered (§11.3) | Board card `800bc387-eac5-4f19-93e5-7eaf89387a04` reads a decision (`status` ≠ `pending`, `decidedAt` non-null) **and** its answer — "clean", or a credential name at a named scope — is recorded in §3.4 and on carrier row [PEN-5195](https://paperclip.blockcast.net/PEN/issues/PEN-5195). ⚠ **Evaluate the CARD, not the read.** The card's decision is readable from any agent seat; the underlying `GET /api/environments/:id` is **`403 Board access required` from every agent seat** (reproduced independently from Devops, CTO and Security, 2026-11-01), so a re-runner who evaluates this by attempting the read will wrongly score it unevaluable. **Failing value:** card still `pending` at a stage-2 widening, or decided with its answer recorded nowhere | ❓ **pending** — card filed 2026-11-01T09:20:53Z; `status: pending`, `decidedAt: null`, re-read 2026-11-03T06:5xZ from the Security seat — still `status: pending`, `decidedAt: null`, unmoved for 2 days. ⛔ **Not a stage-1 blocker**: §11.3 re-dates this item to stage 2 and **stage 1's earliest start does not move for it** |
-| 7 | [BLO-66410](https://paperclip.blockcast.net/BLO/issues/BLO-66410)'s blockers are all closed | A read of the row in this run returns a **non-empty** `blockedBy` with every entry `done`. **Failing value:** any entry not `done`, an empty list, or a row the seat cannot read (it is a `BLO` row, so ask its assignee for the reading; a `403`/`404` is not a pass) | ⛔ **fails** — blockers open, read 2026-12-25 |
+| 7 | [BLO-66410](https://paperclip.blockcast.net/BLO/issues/BLO-66410)'s blockers are all closed | A read of the row in this run returns a **non-empty** `blockedBy` with every entry `done`. **Failing value:** any entry not `done`, an empty list, or a row the seat cannot read (it is a `BLO` row, so ask its assignee for the reading; a `403`/`404` is not a pass). The row's assignee owns a stall held only by these blockers: they clear them or escalate | ⛔ **fails** — blockers open, read 2026-12-25 |
 
 ⭐ **Check 5 is new (2026-11-01, PEN-5184), and it is a tightening rather than an addition for its own
 sake.** §3.4's board-level env read was the gate standing in this position, and no agent seat can
