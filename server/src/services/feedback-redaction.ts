@@ -22,13 +22,17 @@ type RedactionPattern = {
 const SECRET_ASSIGNMENT_RE =
   /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
 
+// A `kept` group marks text a rule consumes only so it is not scanned again. It is put back as it was.
+const unlessKept = (replacement: string) => (match: string, kept?: string) =>
+  kept === undefined ? replacement : match;
+
 const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
     kind: "pem_block",
     // With no end line the second branch takes the rest once, so later headers are not each scanned to
-    // the end (BLO-66856). That text is left as it was.
-    regex: /-----BEGIN [^-]+-----(?:[\s\S]+?-----END [^-]+-----|(?<unterminated>[\s\S]*$))/g,
-    replacement: (match, unterminated) => (unterminated === undefined ? "[REDACTED_PEM_BLOCK]" : match),
+    // the end (BLO-66856).
+    regex: /-----BEGIN [^-]+-----(?:[\s\S]+?-----END [^-]+-----|(?<kept>[\s\S]*$))/g,
+    replacement: unlessKept("[REDACTED_PEM_BLOCK]"),
   },
   {
     kind: "secret_assignment",
@@ -52,8 +56,10 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "jwt",
-    regex: /\b[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b/g,
-    replacement: "[REDACTED_JWT]",
+    // When no token starts a run, the second branch takes the whole run, so it is not retried from
+    // every hyphen in it (BLO-66950). A run with no hyphen is only tried once. `email` does the same.
+    regex: /\b(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
+    replacement: unlessKept("[REDACTED_JWT]"),
   },
   {
     kind: "dsn",
@@ -62,8 +68,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
-    replacement: "[REDACTED_EMAIL]",
+    regex: /\b(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {
     kind: "phone",
@@ -88,7 +94,7 @@ function recordField(state: FeedbackRedactionState, fieldPath: string) {
 
 function applyPattern(input: string, pattern: RedactionPattern) {
   const matches = Array.from(input.matchAll(pattern.regex)).filter(
-    (match) => match.groups?.unterminated === undefined,
+    (match) => match.groups?.kept === undefined,
   ).length;
   if (matches === 0) {
     pattern.regex.lastIndex = 0;
