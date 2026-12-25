@@ -173,6 +173,19 @@ vi.mock("../src/sync.js", () => syncModule);
 
 const asUser = { companyId: "comp-1", actor: { type: "user" as const } };
 
+/** Records comp-1 as the connection owner; calls that name no company come from the owner. */
+async function connectAsOwner(h: TestHarness) {
+  const key = { scopeKind: "instance" as const, stateKey: STATE_KEYS.companyId };
+  await h.ctx.state.set(key, "comp-1");
+  const { performAction, executeTool, getData } = h;
+  const owner = () => String(h.getState(key) ?? "");
+  h.performAction = ((name, params = {}, options) =>
+    performAction(name, params, options ?? { companyId: owner() })) as typeof performAction;
+  h.executeTool = ((name, params, runCtx) =>
+    executeTool(name, params, { companyId: owner(), ...runCtx })) as typeof executeTool;
+  h.getData = ((name, params = {}) => getData(name, { companyId: owner(), ...params })) as typeof getData;
+}
+
 describe("paperclip-plugin-linear", () => {
   let harness: TestHarness;
 
@@ -231,6 +244,7 @@ describe("paperclip-plugin-linear", () => {
       },
     });
     await plugin.definition.setup(harness.ctx);
+    await connectAsOwner(harness);
   });
 
   /** Deliver as Linear does: a configured secret and a signed body. */
@@ -525,6 +539,10 @@ describe("paperclip-plugin-linear", () => {
     const redeem = (state: string, options: typeof asUser) =>
       harness.performAction<{ connected?: boolean; error?: string }>(ACTION_KEYS.oauthCallback, { code: "c", state }, options);
 
+    beforeEach(async () => {
+      await harness.ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.companyId });
+    });
+
     it("refuses every connection change from another company or from an agent", async () => {
       await setInstanceState(STATE_KEYS.companyId, "comp-1");
       await setInstanceState(STATE_KEYS.oauthToken, "owner-token");
@@ -654,6 +672,70 @@ describe("paperclip-plugin-linear", () => {
     it("rejects an expired state", async () => {
       await setInstanceState("oauth-state:old", { companyId: "comp-1", createdAt: Date.now() - 11 * 60_000 });
       expect((await redeem("old", asUser)).error).toContain("Invalid or expired OAuth state");
+    });
+  });
+
+  describe("using the shared connection", () => {
+    const otherCompany = { companyId: "comp-2", actor: { type: "user" as const } };
+    const actions: Array<[string, Record<string, unknown>]> = [
+      [ACTION_KEYS.oauthStatus, {}],
+      [ACTION_KEYS.listTeams, {}],
+      [ACTION_KEYS.triggerSync, {}],
+      [ACTION_KEYS.reconcileLinearMirrors, {}],
+      [ACTION_KEYS.reconcileMilestones, {}],
+      [ACTION_KEYS.backfillBackLinks, {}],
+      [ACTION_KEYS.linkIssue, { paperclipIssueId: "iss-1", linearRef: "LUC-1" }],
+      [ACTION_KEYS.unlinkIssue, { paperclipIssueId: "iss-1" }],
+      [ACTION_KEYS.importIssue, { linearRef: "LUC-1" }],
+    ];
+    const toolParams = {
+      linearRef: "LUC-1", paperclipIssueId: "iss-1", query: "q", title: "t", dupeRef: "LUC-1", keeperRef: "LUC-2",
+    };
+
+    async function expectNothingTouched() {
+      for (const mock of [...Object.values(await import("../src/linear.js")), ...Object.values(syncModule)]) {
+        if (vi.isMockFunction(mock)) expect(mock).not.toHaveBeenCalled();
+      }
+    }
+
+    it("refuses every action and agent tool from another company", async () => {
+      for (const [key, params] of actions) {
+        await expect(harness.performAction(key, params, otherCompany), key).rejects.toThrow("owns the Linear connection");
+      }
+      for (const name of Object.values(TOOL_NAMES)) {
+        await expect(harness.executeTool(name, toolParams, { companyId: "comp-2" }), name)
+          .rejects.toThrow("owns the Linear connection");
+      }
+      // The audit takes a company id: neither side may name the other's.
+      for (const [requested, caller] of [["comp-1", "comp-2"], ["comp-2", "comp-1"]]) {
+        await expect(harness.executeTool(TOOL_NAMES.auditBindings, { companyId: requested }, { companyId: caller }))
+          .rejects.toThrow("owns the Linear connection");
+      }
+      await expectNothingTouched();
+    });
+
+    it("gives another company no Linear data in the UI", async () => {
+      syncModule.getLink.mockResolvedValue({ linearIssueId: "lin-1", linearIdentifier: "LUC-1" });
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.connected }, { teamKey: "LUC" });
+
+      expect(await harness.getData(DATA_KEYS.issueLink, { companyId: "comp-2", issueId: "iss-1" })).toEqual({ linked: false });
+      expect(await harness.getData(DATA_KEYS.connectionStatus, { companyId: "comp-2" })).toEqual({ connected: false });
+      const linear = await import("../src/linear.js");
+      expect(linear.getIssue).not.toHaveBeenCalled();
+    });
+
+    it("refuses use while no company owns the connection, except reading the status", async () => {
+      await harness.ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.companyId });
+      const user = { companyId: "comp-1", actor: { type: "user" as const } };
+
+      await expect(harness.performAction(ACTION_KEYS.listTeams, {}, user)).rejects.toThrow("owns the Linear connection");
+      expect(await harness.performAction(ACTION_KEYS.oauthStatus, {}, user)).toEqual({ connected: false });
+    });
+
+    it("lets the owner's agents use it", async () => {
+      const agent = { companyId: "comp-1", actor: { type: "agent" as const } };
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "owner-token");
+      await expect(harness.performAction(ACTION_KEYS.listTeams, {}, agent)).resolves.toHaveProperty("teams");
     });
   });
 
@@ -1651,6 +1733,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -1714,6 +1797,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -1764,6 +1848,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthActor },
         "app",
@@ -1835,6 +1920,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -1875,6 +1961,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -1922,6 +2009,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -1963,6 +2051,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -3356,6 +3445,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
         "comp-1",
@@ -3578,6 +3668,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -5308,6 +5399,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -5379,6 +5471,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -5464,6 +5557,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
@@ -5805,6 +5899,7 @@ describe("paperclip-plugin-linear", () => {
         },
       });
       await plugin.definition.setup(harness.ctx);
+      await connectAsOwner(harness);
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
         "lin_token_123",
