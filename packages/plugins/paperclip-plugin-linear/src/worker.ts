@@ -857,7 +857,8 @@ async function updateExistingPaperclipIssueFromLinear(
   },
 ): Promise<void> {
   // Callers still link the pair; only Linear's fields stay off the Paperclip issue.
-  if (!(await linearWritesPaperclip(ctx))) return;
+  const link = await sync.getLink(ctx, issue.id);
+  if ((link?.syncDirection ?? (await ctx.config.get()).syncDirection) === "paperclip-to-linear") return;
 
   const patch: Record<string, unknown> = {
     title: params.linearIssue.title,
@@ -931,6 +932,8 @@ async function createPluginLinkForExistingPaperclipIssue(
     linearIdentifier: linearIssue.identifier,
     linearUrl: linearIssue.url,
     linearStateType: linearIssue.state.type,
+    // A surviving forward link keeps its direction through a relink.
+    syncDirection: (await sync.getLink(ctx, issue.id))?.syncDirection,
   });
 }
 
@@ -4435,6 +4438,8 @@ async function runImport(ctx: PluginContext): Promise<{
   const pushProjects = (await ctx.config.get()).syncDirection !== "linear-to-paperclip";
   for (const ep of pushProjects ? existingProjects : []) {
     if (!linearProjects.some((lp) => lp.name === ep.name)) {
+      // Import can re-run, and a linked project may have been renamed on one side.
+      if (await sync.getProjectLink(ctx, ep.id)) continue;
       try {
         const linearState = sync.paperclipProjectStateToLinear(ep.status ?? "backlog");
         const paperclipLinkOptions = await paperclipLinkOptionsForCompany(ctx, companyId);
