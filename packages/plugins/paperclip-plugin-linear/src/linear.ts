@@ -225,11 +225,15 @@ export async function registerWebhook(
 
   const ours = existing.webhooks.nodes.filter((w) => w.label === label && w.id !== webhook.id);
   // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
-  const publicAt = (url: string) => (allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams && w.url === url));
-  const refresh = publicAt(params.url);
-  // It moves with the team hook off an old base URL; matching that URL leaves other instances' hooks alone.
-  // shortcut: a failed move is not retried, so the thrown error names the hook to fix in Linear.
-  if (!refresh.length && match) refresh.push(...publicAt(match.url).slice(0, 1));
+  const allPublic = allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams);
+  // One copy is kept; a second would deliver each public-team event twice.
+  const refresh = allPublic.filter((w) => w.url === params.url).slice(0, 1);
+  // One on another URL may be this instance's old address or another instance's, so it is named, not moved.
+  if (!refresh.length) {
+    for (const w of allPublic) {
+      params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
+    }
+  }
   const failed: string[] = [];
   for (const w of refresh) {
     await update(w.id).catch((err) => failed.push(`${w.id} at ${w.url}: ${err}`));

@@ -94,24 +94,38 @@ describe("registerWebhook", () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("gone was not found; no stale webhooks"));
   });
 
-  it("moves the all-public hook with a private team's hook off an old base URL, and no other instance's", async () => {
-    const oldUrl = url.replace("pc.example", "old.example");
-    const allPublic = (id: string, hookUrl: string) => ({ ...hook(id, hookUrl, "x"), allPublicTeams: true, team: null });
+  it("names, but never moves, an all-public hook on another URL", async () => {
+    const otherUrl = url.replace("pc.example", "staging.example");
     const fetch = mockFetch([
       { data: { webhooks: { nodes: [
-        allPublic("other-instance", url.replace("pc.example", "staging.example")),
-        allPublic("old-public", oldUrl),
-        hook("plugin-hook", oldUrl, "team-hidden"),
+        { ...hook("other-public", otherUrl, "x"), allPublicTeams: true, team: null },
+        hook("plugin-hook", otherUrl, "team-hidden"),
       ] } } },
       team("private"),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
-      { data: { webhookUpdate: { webhook: { id: "old-public", enabled: true } } } },
+    ]);
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-hidden", logger });
+
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`other-public points at ${otherUrl}`));
+  });
+
+  it("keeps only one of two all-public hooks at this URL beside a private team's hook", async () => {
+    const allPublic = (id: string) => ({ ...hook(id, url, "x"), allPublicTeams: true, team: null });
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
+      team("private"),
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+      { data: { webhookUpdate: { webhook: { id: "first", enabled: true } } } },
+      { data: { webhookDelete: { success: true } } },
     ]);
 
     await registerWebhook(fetch, "tok", { url, teamId: "team-hidden" });
 
-    expect(fetch).toHaveBeenCalledTimes(4);
-    expect(bodies(fetch)[3].variables).toMatchObject({ id: "old-public", input: { url } });
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(bodies(fetch)[4].variables).toEqual({ id: "second" });
   });
 
   it("rejects when the kept all-public hook cannot be updated, after removing stale copies", async () => {
