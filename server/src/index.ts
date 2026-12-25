@@ -42,13 +42,14 @@ import {
   instanceUserRoles,
 } from "@paperclipai/db";
 import detectPort from "detect-port";
-import { createApp } from "./app.js";
+import { createApp, shouldEnablePrivateHostnameGuard } from "./app.js";
 import { withAgentStartLockAbortableDb } from "./services/agent-start-lock-db.js";
 import { loadConfig } from "./config.js";
 import { dbInheritedTimeoutSeries } from "./db-inherited-timeouts.js";
 import { setEventLoopStallListener, startEventLoopStallLogging } from "./event-loop-stall-log.js";
 import { logger } from "./middleware/logger.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
+import { resolvePrivateHostnameAllowSet } from "./middleware/private-hostname-guard.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import {
   feedbackService,
@@ -1171,6 +1172,11 @@ export async function startServer(): Promise<StartedServer> {
   setupLiveEventsWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,
     resolveSessionFromHeaders,
+    app,
+    privateHostnames: shouldEnablePrivateHostnameGuard(config)
+      ? resolvePrivateHostnameAllowSet({ allowedHostnames: config.allowedHostnames, bindHost: config.host })
+      : undefined,
+    publicUrls: [config.authPublicBaseUrl, process.env.PAPERCLIP_PUBLIC_URL],
   });
 
   void reconcilePersistedRuntimeServicesOnStartup(db as any)

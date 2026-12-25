@@ -9,6 +9,7 @@ import { normalizeAgentApiKeyScope, type AgentApiKeyScope, type DeploymentMode }
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "../middleware/logger.js";
 import { upgradePathForLog } from "../middleware/http-log-policy.js";
+import { isAllowedPrivateHost } from "../middleware/private-hostname-guard.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { createLiveEventTranscriptGate } from "./live-event-transcript-gate.js";
 
@@ -144,6 +145,36 @@ function headersFromIncomingMessage(req: IncomingMessage): Headers {
   return headers;
 }
 
+interface UpgradeOriginPolicy {
+  /** The Express app: X-Forwarded-Host is read only from a peer its `trust proxy` setting trusts. */
+  app?: { get(name: string): unknown };
+  /** Set only when the private-hostname guard is on. */
+  privateHostnames?: Set<string>;
+  publicUrls?: Array<string | null | undefined>;
+}
+
+// Upgrades skip the Express middleware, and browsers do not apply same-origin rules to WebSockets.
+function isUpgradeOriginAllowed(req: IncomingMessage, policy: UpgradeOriginPolicy): boolean {
+  const trustProxy = policy.app?.get("trust proxy fn") as ((address: string, hop: number) => boolean) | undefined;
+  const forwardedHost = trustProxy?.(req.socket.remoteAddress ?? "", 0)
+    ? String(req.headers["x-forwarded-host"] ?? "").split(",")[0]?.trim()
+    : undefined;
+  const host = forwardedHost || req.headers.host?.trim();
+  if (policy.privateHostnames && !isAllowedPrivateHost(host, policy.privateHostnames)) return false;
+
+  // Non-browser clients send no Origin.
+  const { origin } = req.headers;
+  if (origin === undefined) return true;
+  if (!URL.canParse(origin)) return false;
+  const source = new URL(origin);
+  // Compare hosts only: a TLS-terminating proxy leaves this server unaware of the public scheme.
+  const requestUrl = `${source.protocol}//${host}`;
+  if (host && URL.canParse(requestUrl) && new URL(requestUrl).host === source.host) return true;
+  return (policy.publicUrls ?? []).some(
+    (value) => !!value && URL.canParse(value) && new URL(value).origin === source.origin,
+  );
+}
+
 async function authorizeUpgrade(
   db: Db,
   req: IncomingMessage,
@@ -275,7 +306,7 @@ const SATURATION_SUMMARY_INTERVAL_MS = 60_000;
 export function setupLiveEventsWebSocketServer(
   server: HttpServer,
   db: Db,
-  opts: {
+  opts: UpgradeOriginPolicy & {
     deploymentMode: DeploymentMode;
     resolveSessionFromHeaders?: (headers: Headers) => Promise<BetterAuthSessionResult | null>;
   },
@@ -463,6 +494,20 @@ export function setupLiveEventsWebSocketServer(
     const companyId = parseCompanyId(url.pathname);
     if (!companyId) {
       closeUpgradeSocket(socket);
+      return;
+    }
+
+    if (!isUpgradeOriginAllowed(req, opts)) {
+      logger.warn(
+        {
+          host: req.headers.host,
+          forwardedHost: req.headers["x-forwarded-host"],
+          origin: req.headers.origin,
+          path: logPath,
+        },
+        "refused live websocket upgrade: host or origin not allowed (behind a proxy, check TRUST_PROXY and the allowed hostnames)",
+      );
+      rejectUpgrade(socket, "403 Forbidden", "forbidden");
       return;
     }
 

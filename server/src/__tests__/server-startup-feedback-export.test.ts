@@ -362,6 +362,7 @@ vi.mock("../services/metrics.js", async (importOriginal) => {
 
 vi.mock("../app.js", () => ({
   createApp: createAppMock,
+  shouldEnablePrivateHostnameGuard: vi.fn(() => false),
 }));
 
 vi.mock("../config.js", () => ({
@@ -502,6 +503,25 @@ describe("startServer feedback export wiring", () => {
       storageService: { id: "storage-service" },
       serverPort: 3210,
     });
+  });
+
+  it("gives the live-events upgrade the app, the hostname allow list and the public URLs", async () => {
+    const { shouldEnablePrivateHostnameGuard } = await import("../app.js");
+    const { setupLiveEventsWebSocketServer } = await import("../realtime/live-events-ws.js");
+    vi.mocked(shouldEnablePrivateHostnameGuard).mockReturnValueOnce(true);
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      allowedHostnames: ["paperclip.internal"],
+      authPublicBaseUrl: "https://auth.example.test",
+    }));
+    vi.stubEnv("PAPERCLIP_PUBLIC_URL", "https://public.example.test");
+
+    await startServer();
+    vi.unstubAllEnvs();
+
+    const opts = vi.mocked(setupLiveEventsWebSocketServer).mock.calls[0]?.[2];
+    expect(opts?.app).toBe(await createAppMock.mock.results[0]?.value);
+    expect(opts?.privateHostnames).toContain("paperclip.internal");
+    expect(opts?.publicUrls).toEqual(["https://auth.example.test", "https://public.example.test"]);
   });
 
   it("warns when PR-reviewer App identity is configured without GitHub App credentials", async () => {
