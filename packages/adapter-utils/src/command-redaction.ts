@@ -140,9 +140,10 @@ const COMMAND_PEM_CUT_KEY_RE =
 // segment (BLO-29553).
 const COMMAND_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
-// A JWE with an empty encrypted key (`header..iv.ciphertext.tag`). The lookbehind keeps it linear.
+// A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
+// which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
 const COMMAND_SECRET_HINTS = [
   "api",
   "key",
