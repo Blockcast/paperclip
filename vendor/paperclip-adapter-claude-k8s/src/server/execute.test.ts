@@ -1726,6 +1726,18 @@ describe("execute: job creation", () => {
     expect(mockBatchCreateJob).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["RuntimePromptStagingError", "Failed to prepare the runtime prompt download: why"],
+    ["Error", "Failed to prepare the runtime prompt download"],
+  ])("echoes a staging failure named %s only if the host vouches for it", async (name, errorMessage) => {
+    const stageRuntimePrompt = vi.fn().mockRejectedValue(Object.assign(new Error("why"), { name }));
+
+    const result = await execute({ ...makeCtx(), stageRuntimePrompt } as AdapterExecutionContext);
+
+    expect(result.errorMessage).toBe(errorMessage);
+    expect(mockBatchCreateJob).not.toHaveBeenCalled();
+  });
+
   it("applies that rule to all five Secret arms", async () => {
     // The mcp, shared-docs and prompt-bundle Secrets are not staged by this suite's fixtures.
     const src = await readFile(new URL("./execute.ts", import.meta.url), "utf8");
