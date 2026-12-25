@@ -5463,6 +5463,41 @@ describe("realizeExecutionWorkspace", () => {
       }
     }, 120_000);
 
+    it("fails instead of passing a file a checkout wrote only part of", async () => {
+      const zlib = await zlibFixture();
+      const content = "a".repeat(64 * 1024);
+      await fs.writeFile(path.join(zlib.repo, "big.txt"), content, "utf8");
+      await runGit(zlib.repo, ["add", "big.txt"]);
+      await runGit(zlib.repo, ["commit", "-m", "Add big file"]);
+      const pin = await readGit(zlib.repo, ["rev-parse", "HEAD"]);
+      const repoRoot = await superprojectPinning({ "vendor/zlib": { repo: zlib.repo, pin } });
+      // A file-size limit on the first update stands in for a full disk.
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-short-write-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in`,
+          `  *"submodule update"*)`,
+          `    if [ ! -e "$0.limited" ]; then touch "$0.limited"; trap '' XFSZ; ulimit -f 32; fi ;;`,
+          "esac",
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      const big = path.join(repoRoot, "vendor/zlib/big.txt");
+
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("big.txt");
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("big.txt");
+
+      await fs.rm(big);
+      await realizeSubmodules(repoRoot);
+      await expect(fs.readFile(big, "utf8")).resolves.toBe(content);
+    }, 120_000);
+
     it("keeps an edit another run made in a submodule between two repair attempts", async () => {
       const zlibRepo = await createTempRepo("main");
       await fs.writeFile(path.join(zlibRepo, "zlib.txt"), "zlib fixture\n", "utf8");

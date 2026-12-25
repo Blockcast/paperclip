@@ -4425,18 +4425,31 @@ async function checkOutEmptySubmodules(input: {
         // leftovers. HEAD can still be the clone's branch tip, so name the pin.
         await checkOut(["checkout", "-f", await git(["rev-parse", `:${submodulePath}`], input.cwd)]);
       }
-      const deleted = await runGit(["ls-files", "-z", "--deleted", "--debug"], cwd, {
-        env: input.env,
-        timeoutMs: 60_000,
-        maxStdoutBytes: 32 * 1024 * 1024,
-        rejectTruncatedStdout: true,
-      });
-      const unwritten = [...deleted.matchAll(/([^\0]+)\0  ctime: .*\n  mtime: (.*)(?:\n  .*){3}\n?/g)]
-        .filter((entry) => entry[2] === "0:0")
-        .map((entry) => entry[1]!);
+      // `--modified` includes deleted files. Entries git recorded writing have an mtime and are skipped.
+      const neverRecorded = async (which: "--deleted" | "--modified") => {
+        const listing = await runGit(["ls-files", "-z", which, "--debug"], cwd, {
+          env: input.env,
+          timeoutMs: 60_000,
+          maxStdoutBytes: 32 * 1024 * 1024,
+          rejectTruncatedStdout: true,
+        });
+        return [...listing.matchAll(/([^\0]+)\0  ctime: .*\n  mtime: (.*)(?:\n  .*){3}\n?/g)]
+          .filter((entry) => entry[2] === "0:0")
+          .map((entry) => entry[1]!);
+      };
+      const unwritten = await neverRecorded("--deleted");
       // `-u` records their mtime; without `-f` a file that appeared meanwhile is left alone.
       for (let i = 0; i < unwritten.length; i += 500) {
         await checkOut(["checkout-index", "-u", "--", ...unwritten.slice(i, i + 500)]);
+      }
+      // A write that failed part way leaves a short file. It may also be someone's edit, so keep it.
+      for (const file of await neverRecorded("--modified")) {
+        if (await fs.lstat(path.join(cwd, file)).then((entry) => !entry.isDirectory(), () => false)) {
+          throw new Error(
+            `Submodule ${submodulePath} may hold a partly written file: ${file}. ` +
+              "If nobody edited it, delete it and it will be restored",
+          );
+        }
       }
     }
     await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
