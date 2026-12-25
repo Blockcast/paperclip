@@ -8033,7 +8033,9 @@ export async function ensureRuntimeServicesForRun(input: {
     defaultDesiredState: readDesiredRuntimeState(input.config.desiredState) ?? "running",
     serviceStates: readConfiguredServiceStates(input.config),
   });
-  const acquiredServiceIds: string[] = [];
+  // A repeat acquire (k8s reattach) keeps the earlier leases, or a `port: auto` service it
+  // replaces is never released.
+  const acquiredServiceIds = runtimeServiceLeasesByRun.get(input.runId) ?? [];
   const refs: RuntimeServiceRef[] = [];
   runtimeServiceLeasesByRun.set(input.runId, acquiredServiceIds);
 

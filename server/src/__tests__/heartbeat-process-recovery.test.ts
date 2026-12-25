@@ -67,6 +67,7 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 const mockTelemetryClient = vi.hoisted(() => ({ track: vi.fn() }));
 const mockTrackAgentFirstHeartbeat = vi.hoisted(() => vi.fn());
 const mockTerminateLocalService = vi.hoisted(() => vi.fn());
+const mockReleaseRuntimeServicesForRun = vi.hoisted(() => vi.fn());
 const mockGithubHasReviewerEvidenceForPr = vi.hoisted(() => vi.fn());
 const mockGithubGetPullRequestGate = vi.hoisted(() => vi.fn());
 const mockAdapterExecute = vi.hoisted(() =>
@@ -261,6 +262,14 @@ vi.mock("../services/local-service-supervisor.js", async () => {
     ...actual,
     terminateLocalService: mockTerminateLocalService,
   };
+});
+
+vi.mock("../services/workspace-runtime.ts", async () => {
+  const actual = await vi.importActual<typeof import("../services/workspace-runtime.ts")>(
+    "../services/workspace-runtime.ts",
+  );
+  mockReleaseRuntimeServicesForRun.mockImplementation(actual.releaseRuntimeServicesForRun);
+  return { ...actual, releaseRuntimeServicesForRun: mockReleaseRuntimeServicesForRun };
 });
 
 vi.mock("@paperclipai/shared/telemetry", async () => {
@@ -2339,6 +2348,17 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     await heartbeat.__test_executeRunForTesting(runId);
 
     expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
+    // The Job may still be using them, so the refused invocation keeps its services.
+    expect(mockReleaseRuntimeServicesForRun).not.toHaveBeenCalledWith(runId);
+
+    const { companyId, agentId } = (await heartbeat.getRun(runId))!;
+    await seedAdapterInvokeEvent({ companyId, agentId, runId });
+    mockListManagedAgentJobs.mockResolvedValue([await mockReadAgentJobRunStatusByName("agent-claude-live-reattach")]);
+    await heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true });
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "succeeded" });
+    expect(mockReleaseRuntimeServicesForRun).toHaveBeenCalledWith(runId);
   });
 
   it.each([
