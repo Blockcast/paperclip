@@ -189,6 +189,36 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input).text).toBe(marker);
     });
 
+    it.each([`?sig=abc=`, `?q=`])("keeps the text after a quoted URL ending in a query value: %s", (query) => {
+      for (const host of ["user:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const url = uri("https", `${host}/blob${query}`);
+        expect(scrubGitHubEgressText(`{"u":"${url}","k":1}`).text).toBe(`{"u":"${marker}","k":1}`);
+        const assigned = scrubGitHubEgressText(`url="${url}",api_key="${SYNTHETIC_OPAQUE_VALUE}"`);
+        expect(assigned.text).toBe(`url="${marker}",api_key="${redactionMarker("high-entropy-assignment")}"`);
+      }
+    });
+
+    it.each(["$", "!"])("takes a quoted query value opening with %s", (first) => {
+      const input = uri("https", `user:pw@host?token="${first}${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
+    it.each(["?next=", ","])("redacts a URI that follows rejected userinfo after %s", (joint) => {
+      const first = uri("https", "deploy-bot-readonly-mirror@host/r");
+      const input = `${first}${joint}${uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host2/x`)}`;
+      expect(scrubGitHubEgressText(input).text).toBe(`${first}${joint}${marker}`);
+    });
+
+    it.each(["", '"'])("keeps a marker the URI holds whole: %s", (quote) => {
+      const token = `${"gh" + "p_"}${SYNTHETIC_OPAQUE_VALUE}`;
+      for (const host of ["user:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const input = uri("https", `${host}/repo?access_token=${quote}${token}${quote}`);
+        const result = scrubGitHubEgressText(input);
+        expect(result.text).not.toContain(token);
+        expect(result.text.replaceAll(/ ?\[paperclip-egress-scrub redacted: [a-z-]+\]/g, "")).toBe("");
+      }
+    });
+
     it.each([
       uri("http", "host:8080/a@b"),
       uri("http", "host:8080?next=/a@b"),
@@ -199,6 +229,9 @@ describe("scrubGitHubEgressText", () => {
       uri("http", "127.0.0.1:%d/a@b"),
       uri("http", "[::1]/a@b"),
       uri("http", "[fe80::1]:8080/a@b"),
+      `[app](${uri("http", "localhost:3000")}),[me](${uri("https", "x.com/@user")})`,
+      `${uri("http", "localhost:5173")}\${base}/@vite/client`,
+      `**${uri("http", "localhost:3000")}**/@vite`,
       `{"url":"${uri("http", "h:x/y")}","email":"a@b"}`,
       uri("ssh", "git@host"),
       uri("https", "deploy-bot-readonly-mirror@host/repo"),

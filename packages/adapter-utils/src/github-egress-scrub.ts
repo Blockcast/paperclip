@@ -44,7 +44,8 @@ export function redactionMarker(cls: GitHubEgressScrubClass): string {
 
 /** Matches an already-emitted marker, so a later detector that subsumes an
  *  earlier one can carry its marker through instead of erasing it. */
-const NESTED_MARKER_RE = /\[paperclip-egress-scrub redacted: [a-z-]+\]/g;
+const MARKER_SOURCE = String.raw`\[paperclip-egress-scrub redacted: [a-z-]+\]`;
+const NESTED_MARKER_RE = new RegExp(MARKER_SOURCE, "g");
 
 
 /** A run of this many NAME=VALUE lines reads as an environment dump regardless
@@ -139,19 +140,35 @@ export function hasSplitPrivateKey(text: string): boolean {
 // A URI with a password; the user may be empty. Requires a colon before
 // the @, so `git@github.com` (SSH, no secret) and a bare `https://host/path`
 // are both left alone.
-// A password holding `/` is bounded, and is not read from a port (`host:8080/a@b`),
+// A password holding `/` is bounded, and is not read from a port (`host:8080/a@b`, `host:3000)`),
 // a placeholder (`host:${PORT}/@vite`), an IPv6 literal or across quoted text.
-// shortcut: such a password passes if it opens with `/`, `$`, `{` or digits then `/`, holds a quote,
-// or runs past 256 characters.
+// shortcut: such a password passes if it opens with `/`, `?`, `#`, `,`, `;`, `&`, `$`, `{`, `<`, `port/`
+// (also `port?`, `port#`) or `%s`/`%d`/`%v`; opens with digits then one of `/?#,;&`, or 2-5 digits
+// then `)`, `**`, `${` or `|`; holds whitespace, `@`, a quote, a backtick or an angle bracket; or runs
+// past 256 characters.
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
 // the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
-// Both URI forms also take a quoted value after a final `=`, whose name the match swallows.
-const CREDENTIALED_URI_RE =
-  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)(?!\d*[/?#,;&]|port[/?#]|[$\{<]|%[sdv])[^\s@"'`<>]{0,256})@[^\s<>"')\]]+(?:(?<==)["'][^\s"'<>]*["']?)?/gi;
+const URI_SCHEME = String.raw`(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/`;
 
-// scheme://token@host. With no colon, only userinfo that looks random counts.
-const BARE_USERINFO_URI_RE =
-  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[A-Za-z0-9_.~%+=\-]{24,}@[^\s<>"')\]]+(?:(?<==)["'][^\s"'<>]*["']?)?/gi;
+// What follows the `@`. A marker an earlier pass wrote is taken whole. A quoted value after a final `=`,
+// whose name the match swallows, goes too; a quote followed by a separator closes the text around the URI.
+// shortcut: a quoted value that opens with a separator or a closing bracket passes.
+const URI_TAIL =
+  String.raw`(?:${MARKER_SOURCE}|[^\s<>"')\]])+` +
+  String.raw`(?:(?<==)["'](?=[^\s"'<>${"`"},;:&|)\]}])(?:${MARKER_SOURCE}|[^\s"'<>])*["']?)?`;
+
+const CREDENTIALED_URI_RE = new RegExp(
+  URI_SCHEME +
+    String.raw`[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)` +
+    String.raw`(?!\d*[/?#,;&]|\d{2,5}(?:\)|\*\*|\$\{|\|)|port[/?#]|[$\{<]|%[sdv])[^\s@"'${"`"}<>]{0,256})@` +
+    URI_TAIL,
+  "gi",
+);
+
+// scheme://token@host. With no colon, only userinfo that looks random counts. This matches up to the `@`;
+// URI_TAIL_RE reads the rest once the userinfo counts, so a rejected one does not hide a URI after it.
+const BARE_USERINFO_URI_RE = new RegExp(URI_SCHEME + String.raw`([A-Za-z0-9_.~%+=\-]{24,})@`, "gi");
+const URI_TAIL_RE = new RegExp(URI_TAIL, "iy");
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
@@ -2534,9 +2551,12 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   });
 
 
-  // The run may hold text before the scheme (`1.https://`), which stays.
+  // The run may hold text before the scheme (`1.https://`), which stays, as does a marker the URI held.
   const redactUri = (match: string, scheme: string) =>
-    match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri");
+    [
+      match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri"),
+      ...new Set(match.match(NESTED_MARKER_RE) ?? []),
+    ].join(" ");
   apply(CREDENTIALED_URI_RE, "credentialed-uri", redactUri);
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
@@ -2544,9 +2564,17 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   apply(VENDOR_KEY_RE, "vendor-key");
 
   // After the two above, so a token they know keeps its class and its host.
-  apply(BARE_USERINFO_URI_RE, "credentialed-uri", (match, scheme) =>
-    isOpaqueSecretValue(match.slice(match.indexOf("//") + 2, match.indexOf("@"))) ? redactUri(match, scheme) : match,
-  );
+  let kept = "";
+  let done = 0;
+  for (const head of text.matchAll(BARE_USERINFO_URI_RE)) {
+    if (head.index < done || !isOpaqueSecretValue(head[2]!)) continue;
+    URI_TAIL_RE.lastIndex = head.index + head[0].length;
+    if (!URI_TAIL_RE.test(text)) continue;
+    kept += text.slice(done, head.index) + redactUri(text.slice(head.index, URI_TAIL_RE.lastIndex), head[1]!);
+    done = URI_TAIL_RE.lastIndex;
+    fired.add("credentialed-uri");
+  }
+  text = kept + text.slice(done);
 
   // PEN-5734: the expectation half of `--force-with-lease=<ref>:<oid>`, which
   // no other detector can reach. `:` is outside ASSIGNMENT_RE's value
