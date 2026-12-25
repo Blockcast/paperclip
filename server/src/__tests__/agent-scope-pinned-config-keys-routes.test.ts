@@ -941,6 +941,10 @@ describe("agent actors cannot change what runs on the server", () => {
     [{ workspaceStrategy: { type: "git_worktree", provisionCommand: "sh" } }, "workspaceStrategy"],
     [{ filesystemScope: null }, "filesystemScope"],
     [{ someNewKey: true }, "someNewKey"],
+    // Adapters pass these as arguments, so a value may not start like an option.
+    [{ model: "--x" }, "model"],
+    [{ variant: " --x" }, "variant"],
+    [{ promptTemplate: "{{none}} -{{none}}-x" }, "promptTemplate"],
   ])("refuses %j for an agent that can run on the server", async (adapterConfig, key) => {
     stored({ adapterType: "claude_local", adapterConfig: { model: "m", filesystemScope: "workspace" } });
     const app = await createApp(selfAgentActor());
@@ -978,7 +982,11 @@ describe("agent actors cannot change what runs on the server", () => {
       const app = await createApp(selfAgentActor());
       const edited = await patchAgent(app, { adapterConfig: { model: "claude-opus-5" } });
       expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+      expect((await patchAgent(app, { adapterConfig: { promptTemplate: "- be brief" } })).status).toBe(200);
       const rebased = { ...adapterConfig.workspaceStrategy, baseRef: "origin/next" };
+      const moved = { ...adapterConfig.workspaceStrategy, worktreeParentDir: "worktrees" };
+      mockAgentService.update.mockClear();
+      refused(await patchAgent(app, { adapterConfig: { workspaceStrategy: moved } }), "workspaceStrategy.worktreeParentDir");
       expect((await patchAgent(app, { adapterConfig: { workspaceStrategy: rebased } })).status).toBe(200);
       const echoed = {
         ...adapterConfig,

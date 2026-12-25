@@ -85,6 +85,7 @@ describeEmbeddedPostgres("plugin host issues.create status default", () => {
       for (const patch of [
         { executionWorkspaceSettings: { workspaceRuntime } },
         { executionWorkspaceSettings: { workspaceStrategy: { provisionCommand: "true" } } },
+        { executionWorkspaceSettings: { workspaceStrategy: { type: "git_worktree", worktreeParentDir: "worktrees" } } },
         { assigneeAdapterOverrides: { adapterConfig: { workspaceRuntime } } },
         { assigneeAdapterOverrides: { adapterConfig: { command: "sh" } } },
       ]) {

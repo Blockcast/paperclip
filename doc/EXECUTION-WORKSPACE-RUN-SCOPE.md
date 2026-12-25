@@ -16,6 +16,9 @@ branchName   = render(branchTemplate)          // default "{{issue.identifier}}-
 worktreePath = join(worktreeParentDir, branchName)
 ```
 
+`worktreePath` must be below `<repo>/.paperclip/worktrees` or `<instance>/worktrees`,
+links resolved. Agents cannot set `worktreeParentDir` or `branchTemplate`.
+
 Two consequences followed, and both were observed in production:
 
 1. **Two concurrent runs of the same issue resolve to the same `cwd`.** Switching

@@ -2120,6 +2120,122 @@ describe("realizeExecutionWorkspace", () => {
     );
   });
 
+  it("creates worktrees only below the worktree directories, whatever config or a link says", async () => {
+    const realize = async (repoRoot: string, strategy: Record<string, unknown>) =>
+      realizeExecutionWorkspace({
+        base: { baseCwd: repoRoot, source: "project_primary", projectId: "project-1", workspaceId: "workspace-1", repoUrl: null, repoRef: "HEAD" },
+        config: { workspaceStrategy: { type: "git_worktree", ...strategy } },
+        issue: { id: "issue-1", identifier: "PAP-1", title: "contained" },
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      });
+    const elsewhere = await makeTempDir("paperclip-elsewhere-");
+    const instanceHome = await makeTempDir("paperclip-instance-");
+    for (const worktreeParentDir of [elsewhere, "../sibling", ".git", "src", "."]) {
+      const repoRoot = await createTempRepo();
+      await expect(realize(repoRoot, { worktreeParentDir }), worktreeParentDir).rejects.toThrow("outside the worktree directories");
+      expect(existsSync(path.resolve(repoRoot, "../sibling"))).toBe(false);
+    }
+    const byTemplate = await createTempRepo();
+    await expect(realize(byTemplate, { branchTemplate: "a/../../../../{{issue.identifier}}" })).rejects.toThrow("outside the worktree directories");
+    await expect(realize(byTemplate, { baseRef: "--detach" })).rejects.toThrow('Base ref "--detach"');
+
+    // Links in the checkout are resolved.
+    for (const [link, target] of [[".paperclip", elsewhere], [".paperclip/worktrees", elsewhere], [".paperclip/worktrees", path.join(elsewhere, "gone")]] as const) {
+      const linked = await createTempRepo();
+      await fs.mkdir(path.dirname(path.join(linked, link)), { recursive: true });
+      await fs.symlink(target, path.join(linked, link));
+      await expect(realize(linked, {}), `${link} -> ${target}`).rejects.toThrow("outside the worktree directories");
+    }
+    expect(await fs.readdir(elsewhere)).toEqual([]);
+
+    // Another run creates the folder between two looks at it.
+    const shared = await createTempRepo();
+    const realpath = fs.realpath;
+    const missed = vi.spyOn(fs, "realpath").mockImplementation((async (target: string) => {
+      if (target !== path.join(shared, ".paperclip")) return realpath(target);
+      missed.mockRestore();
+      await fs.mkdir(target);
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }) as typeof fs.realpath);
+    expect((await realize(shared, {})).created).toBe(true);
+
+    // Recreating a recorded worktree whose directory is gone.
+    const repoRoot = await createTempRepo();
+    await expect(ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repoRoot, source: "project_primary", projectId: "project-1", workspaceId: "workspace-1", repoUrl: null, repoRef: "HEAD" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: path.join(elsewhere, "recorded"),
+        providerRef: path.join(elsewhere, "recorded"),
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "HEAD",
+        branchName: "PAP-1-recorded",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    })).rejects.toThrow("outside the worktree directories");
+    expect(await fs.readdir(elsewhere)).toEqual([]);
+
+    process.env.PAPERCLIP_HOME = instanceHome;
+    process.env.PAPERCLIP_INSTANCE_ID = "test";
+    const parent = path.join(instanceHome, "instances", "test", "worktrees", "project-1");
+    for (const worktreeParentDir of [parent, ".paperclip/worktrees/nested"]) {
+      const realized = await realize(await createTempRepo(), { worktreeParentDir });
+      expect(realized.created).toBe(true);
+      expect(realized.cwd).toContain(path.basename(worktreeParentDir));
+    }
+  }, 60_000);
+
+  it("checks the location again just before git creates the worktree", async () => {
+    const elsewhere = await makeTempDir("paperclip-elsewhere-");
+    const repoRoot = await createTempRepo();
+    const parent = path.join(repoRoot, ".paperclip", "worktrees");
+    const swapAfterMkdir = async (create: () => Promise<unknown>) => {
+      const mkdir = fs.mkdir;
+      const spy = vi.spyOn(fs, "mkdir").mockImplementationOnce(async (...args) => {
+        const made = await mkdir(...args);
+        await fs.rm(parent, { recursive: true });
+        await fs.symlink(elsewhere, parent);
+        return made;
+      });
+      try {
+        await expect(create()).rejects.toThrow("outside the worktree directories");
+        expect(spy).toHaveBeenCalled();
+        expect(await fs.readdir(elsewhere)).toEqual([]);
+      } finally {
+        spy.mockRestore();
+        await fs.rm(parent);
+      }
+    };
+    const base = { baseCwd: repoRoot, source: "project_primary" as const, projectId: "project-1", workspaceId: "workspace-1", repoUrl: null, repoRef: "HEAD" };
+    const agent = { id: "agent-1", name: "Codex Coder", companyId: "company-1" };
+    await swapAfterMkdir(() => realizeExecutionWorkspace({
+      base,
+      config: { workspaceStrategy: { type: "git_worktree" } },
+      issue: { id: "issue-1", identifier: "PAP-1", title: "swapped" },
+      agent,
+    }));
+    await swapAfterMkdir(() => ensurePersistedExecutionWorkspaceAvailable({
+      base,
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: path.join(parent, "PAP-1-recorded"),
+        providerRef: path.join(parent, "PAP-1-recorded"),
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "HEAD",
+        branchName: "PAP-1-recorded",
+      },
+      issue: null,
+      agent,
+    }));
+  }, 60_000);
+
   it("reuses an already checked out branch from git worktree metadata even when the target path differs", async () => {
     const repoRoot = await createTempRepo();
     const branchName = "PAP-1355-worktree-reuse";
@@ -2142,7 +2258,7 @@ describe("realizeExecutionWorkspace", () => {
         workspaceStrategy: {
           type: "git_worktree",
           branchTemplate: "{{issue.identifier}}-{{slug}}",
-          worktreeParentDir: ".paperclip/other-worktrees",
+          worktreeParentDir: ".paperclip/worktrees/other",
         },
       },
       issue: {

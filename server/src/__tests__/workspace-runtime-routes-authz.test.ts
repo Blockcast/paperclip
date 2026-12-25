@@ -674,6 +674,13 @@ describe.sequential("workspace runtime service route authorization", () => {
         { metadata: { runtimeConfig: { workspaceRuntime } } },
       ],
       ["executionWorkspacePolicy.workspaceRuntime", "patch", `/api/projects/${projectId}`, policy],
+      ...["patch", "post"].flatMap((method) =>
+        [{ worktreeParentDir: "worktrees" }, { branchTemplate: "x/{{slug}}" }, { baseRef: "--x" }].map((strategy) => [
+          `executionWorkspacePolicy.workspaceStrategy.${Object.keys(strategy)[0]}`,
+          method,
+          method === "patch" ? `/api/projects/${projectId}` : "/api/companies/company-1/projects",
+          { name: "p", executionWorkspacePolicy: { enabled: true, workspaceStrategy: { type: "git_worktree", ...strategy } } },
+        ] as [string, "patch" | "post", string, Record<string, unknown>])),
       ["executionWorkspacePolicy.workspaceRuntime", "post", "/api/companies/company-1/projects", { name: "p", ...policy }],
       [
         "workspace.runtimeConfig.workspaceRuntime",
@@ -786,6 +793,12 @@ describe.sequential("workspace runtime service route authorization", () => {
       expect(
         keepStoredPolicyCommands({ actor: agent } as never, { workspaceStrategy: { type: "project_primary" } }, { workspaceStrategy: strategy }),
       ).toEqual({ workspaceStrategy: { ...strategy, type: "project_primary" } });
+
+      // The same for where the worktree goes. A board's odd `baseRef` may still be replaced.
+      const placed = { type: "git_worktree", worktreeParentDir: ".paperclip/worktrees/a", branchTemplate: "a-{{slug}}", baseRef: "HEAD~1" };
+      expect(
+        keepStoredPolicyCommands({ actor: agent } as never, { workspaceStrategy: { type: "git_worktree", baseRef: "next" } }, { workspaceStrategy: placed }),
+      ).toEqual({ workspaceStrategy: { ...placed, baseRef: "next" } });
     });
 
     it("lets an agent change which of the board's services should run", async () => {
