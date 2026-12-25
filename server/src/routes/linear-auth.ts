@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles } from "@paperclipai/db";
 import { eq, and, inArray, lt, sql } from "drizzle-orm";
-import type { SecretProvider } from "@paperclipai/shared";
+import { isUuidLike, type SecretProvider } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logActivity, secretService } from "../services/index.js";
 import { logger } from "../middleware/logger.js";
@@ -290,14 +290,14 @@ function closeTimes(
  * Call inside the transaction that applies it: the row lock orders concurrent deliveries,
  * and a rollback releases the claim for the retry.
  */
-async function claimLinearIssueEvent(tx: Db, pluginId: string, linearIssueId: string, eventAt: number) {
+async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string, eventAt: number) {
   const claimed = await tx
     .insert(pluginState)
     .values({
       pluginId,
       scopeKind: "instance",
       namespace: LINEAR_APPLIED_NAMESPACE,
-      stateKey: linearIssueId,
+      stateKey,
       valueJson: eventAt,
     })
     .onConflictDoUpdate({
@@ -1749,7 +1749,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         } catch {
           paperclipIssueId = raw;
         }
-      } else {
+      }
+
+      // Older plugin runs wrote "undefined" here; a non-UUID would fail the lookup below on every retry.
+      if (!isUuidLike(paperclipIssueId)) {
+        paperclipIssueId = null;
         // Fallback: look up by identifier (Linear sends identifier in webhook payload)
         const identifier = data.identifier as string | undefined;
         console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
@@ -1799,7 +1803,16 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       let publishActivity: (() => Promise<void>) | undefined;
       await db.transaction(async (transaction) => {
         const tx = transaction as unknown as Db;
-        if (!Number.isNaN(eventAt) && !(await claimLinearIssueEvent(tx, plugin.id, linearIssueId, eventAt))) {
+        let fresh = true;
+        if (!Number.isNaN(eventAt)) {
+          fresh = await claimLinearIssueEvent(tx, plugin.id, linearIssueId, eventAt);
+          // A removal has its own key, so a later update cannot turn its retry into a no-op.
+          // It still advances the shared key above, so older updates stay skipped.
+          if (action === "remove") {
+            fresh = await claimLinearIssueEvent(tx, plugin.id, `remove:${linearIssueId}`, eventAt);
+          }
+        }
+        if (!fresh) {
           console.log(`[linear-webhook] skipped: ${issueIdentifier} already has this change or a newer one`);
           return;
         }
@@ -1895,7 +1908,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
                 entityType: "issue",
                 entityId: paperclipIssueId,
                 details: activityDetails,
-              }, { deferPublish: true });
+              }, { deferPublish: true, enlistPluginOutbox: true });
             }
 
             console.log(`[linear-webhook] updated ${issueIdentifier}: ${changedFields.join(", ")}`);
@@ -1932,7 +1945,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               entityType: "issue",
               entityId: paperclipIssueId,
               details: { source: "linear", status: "cancelled", reason: "deleted in Linear" },
-            }, { deferPublish: true });
+            }, { deferPublish: true, enlistPluginOutbox: true });
           }
           console.log(`[linear-webhook] archived issue (deleted in Linear): ${paperclipIssueId}`);
         }
