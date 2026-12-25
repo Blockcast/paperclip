@@ -2954,6 +2954,145 @@ describe("paperclip-plugin-linear", () => {
   // Webhook: project adoption
   // -----------------------------------------------------------------------
 
+  describe("BLO-66456: writes honour a one-way direction", () => {
+    async function connect() {
+      for (const [stateKey, value] of [
+        [STATE_KEYS.oauthToken, "lin_token_123"],
+        [STATE_KEYS.oauthTeamId, "team-1"],
+        [STATE_KEYS.companyId, "comp-1"],
+      ] as const) {
+        await harness.ctx.state.set({ scopeKind: "instance", stateKey }, value);
+      }
+    }
+
+    function deliver(type: string, action: string, data: Record<string, unknown>) {
+      const body = { type, action, data };
+      return plugin.definition.onWebhook!({
+        endpointKey: "linear-events",
+        headers: {},
+        rawBody: JSON.stringify(body),
+        parsedBody: body,
+        requestId: `direction-${type}-${action}`,
+      });
+    }
+
+    async function outboundIssue() {
+      const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Linked" });
+      syncModule.getLinkByLinear.mockResolvedValue({
+        paperclipIssueId: issue.id,
+        paperclipCompanyId: "comp-1",
+        linearIssueId: "lin-iss-1",
+        linearIdentifier: "LUC-100",
+        linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+        syncDirection: "paperclip-to-linear",
+      });
+      return issue;
+    }
+
+    it.each([
+      ["estimate and due date", "update", { estimate: 3, dueDate: "2027-01-01" }],
+      ["cancel on delete", "remove", {}],
+    ])("does not write a paperclip-to-linear issue from Linear: %s", async (_name, action, data) => {
+      await outboundIssue();
+      const update = vi.spyOn(harness.ctx.issues, "update");
+
+      await deliver("Issue", action, { id: "lin-iss-1", ...data });
+
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it("does not mirror a Linear comment onto a paperclip-to-linear link", async () => {
+      const issue = await outboundIssue();
+
+      await deliver("Comment", "create", { id: "c-1", body: "Hello", issue: { id: "lin-iss-1" } });
+
+      expect(await harness.ctx.issues.listComments(issue.id, "comp-1")).toHaveLength(0);
+    });
+
+    it("does not cancel a paperclip-to-linear project on delete", async () => {
+      syncModule.getProjectLinkByLinear.mockResolvedValue({
+        paperclipProjectId: "proj-1",
+        paperclipCompanyId: "comp-1",
+        linearProjectId: "lin-proj-1",
+        linearProjectName: "Roadmap",
+        syncDirection: "paperclip-to-linear",
+      });
+      const update = vi.fn();
+      (harness.ctx.projects as any).update = update;
+
+      await deliver("Project", "remove", { id: "lin-proj-1" });
+
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it("does not overwrite a project adopted by project sync under paperclip-to-linear", async () => {
+      await connect();
+      harness.setConfig({ teamId: "team-1", syncDirection: "paperclip-to-linear" });
+      harness.seed({
+        projects: [{ id: "pc-1", companyId: "comp-1", urlKey: "roadmap", name: "Roadmap", status: "active" } as never],
+      });
+      syncModule.createProjectLink.mockImplementation((_ctx: unknown, params: Record<string, unknown>) => ({
+        ...params,
+        syncDirection: "paperclip-to-linear",
+      }));
+      const { listProjects } = await import("../src/linear.js");
+      vi.mocked(listProjects).mockResolvedValueOnce([
+        { id: "lin-proj-1", name: "Roadmap", description: "from Linear", state: "completed" } as never,
+      ]);
+      const update = vi.fn();
+      (harness.ctx.projects as any).update = update;
+
+      await harness.runJob("periodic-sync");
+
+      expect(syncModule.createProjectLink).toHaveBeenCalledOnce();
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it("does not create a Linear project on project.created under linear-to-paperclip", async () => {
+      await connect();
+      harness.setConfig({ teamId: "team-1", syncDirection: "linear-to-paperclip" });
+      const { createProject } = await import("../src/linear.js");
+
+      await harness.emit("project.created", { id: "proj-1", name: "New" }, { entityId: "proj-1", companyId: "comp-1" });
+
+      expect(createProject).not.toHaveBeenCalled();
+    });
+
+    it("does not push Paperclip-only projects during import under linear-to-paperclip", async () => {
+      await connect();
+      harness.setConfig({ teamId: "team-1", syncDirection: "linear-to-paperclip" });
+      harness.seed({
+        projects: [{ id: "pc-1", companyId: "comp-1", urlKey: "local", name: "Paperclip only", status: "active" } as never],
+      });
+      (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+      const { createProject, listProjects } = await import("../src/linear.js");
+
+      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+
+      expect(listProjects).toHaveBeenCalled();
+      expect(createProject).not.toHaveBeenCalled();
+    });
+
+    it("does not rewrite a linear-to-paperclip project description when the link API fails", async () => {
+      await connect();
+      harness.setConfig({ teamId: "team-1", paperclipBaseUrl: "https://paperclip.example" });
+      syncModule.getProjectLink.mockResolvedValue({
+        paperclipProjectId: "proj-1",
+        paperclipCompanyId: "comp-1",
+        linearProjectId: "lin-proj-1",
+        linearProjectName: "Roadmap",
+        syncDirection: "linear-to-paperclip",
+      });
+      const { ensureProjectLink, updateProject } = await import("../src/linear.js");
+      vi.mocked(ensureProjectLink).mockRejectedValueOnce(new Error("no link API"));
+
+      await harness.emit("project.updated", { id: "proj-1", name: "Roadmap" }, { entityId: "proj-1", companyId: "comp-1" });
+
+      expect(ensureProjectLink).toHaveBeenCalled();
+      expect(updateProject).not.toHaveBeenCalled();
+    });
+  });
+
   describe("webhook: project adoption", () => {
     it("adopts an existing Paperclip project by name instead of creating a duplicate", async () => {
       await harness.ctx.state.set(
@@ -3549,16 +3688,9 @@ describe("paperclip-plugin-linear", () => {
       expect(wake).toHaveBeenCalledTimes(calls);
     });
 
-    it.each(["sync comments is off", "the link is paperclip-to-linear"])("mirrors but does not wake when %s", async (reason) => {
+    it("mirrors but does not wake when sync comments is off", async () => {
       const issue = await linkedIssue("agent-1");
-      if (reason === "sync comments is off") {
-        harness.setConfig({ linearWebhookSigningSecret: secret, syncComments: false });
-      } else {
-        syncModule.getLinkByLinear.mockResolvedValue({
-          ...(await syncModule.getLinkByLinear()),
-          syncDirection: "paperclip-to-linear",
-        });
-      }
+      harness.setConfig({ linearWebhookSigningSecret: secret, syncComments: false });
       const wake = vi.spyOn(harness.ctx.issues, "requestWakeup");
 
       await deliver("create", "c-off");
