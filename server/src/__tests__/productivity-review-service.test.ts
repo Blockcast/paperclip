@@ -9308,7 +9308,8 @@ describeEmbeddedPostgres("productivity review service", () => {
       companyId: seeded.companyId,
       thresholds: { monitorLapseServiceGraceMs: 60_000, longActiveMs: 60_000 },
     });
-    expect(first.created).toBe(1);
+    expect(first.created).toBe(0);
+    expect(first.existing).toBe(1);
     expect(wakeups).toHaveLength(1);
     expect(await countReviewActivity(reviewId, "issue.productivity_review_created")).toBe(1);
     expect(await countReviewActivity(reviewId, "issue.productivity_review_assignment_wake_enqueued")).toBe(0);
@@ -9373,6 +9374,60 @@ describeEmbeddedPostgres("productivity review service", () => {
     releaseFirstWake.resolve();
     await first;
     expect(await countReviewActivity(reviewId, "issue.productivity_review_assignment_wake_enqueued")).toBe(1);
+  });
+
+  it("counts one creation when a second pass takes over an expired assignment wake claim (BLO-66503)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({
+      status: "in_progress",
+      startedAt: new Date(now.getTime() - 7 * 60 * 60 * 1000),
+      monitorNextCheckAt: new Date(now.getTime() - 10 * 60 * 1000),
+      monitorScheduledBy: "assignee",
+    });
+    const reviewId = await insertProductivityReview({
+      seeded,
+      createdAt: new Date(now.getTime() - 60_000),
+      issueNumber: 2,
+      identifier: `${seeded.issuePrefix}-2`,
+    });
+
+    const firstWakeStarted = deferred();
+    const releaseFirstWake = deferred();
+    let enqueueAttempts = 0;
+    const service = productivityReviewService(db, {
+      async enqueueWakeup() {
+        enqueueAttempts += 1;
+        if (enqueueAttempts === 1) {
+          firstWakeStarted.resolve();
+          await releaseFirstWake.promise;
+        }
+        return { id: randomUUID() };
+      },
+    });
+    const reconcile = () =>
+      service.reconcileProductivityReviews({
+        now,
+        companyId: seeded.companyId,
+        thresholds: { monitorLapseServiceGraceMs: 60_000, longActiveMs: 60_000 },
+      });
+
+    const firstPass = reconcile();
+    await firstWakeStarted.promise;
+    await db
+      .update(activityLog)
+      .set({ createdAt: new Date(0) })
+      .where(
+        and(
+          eq(activityLog.entityId, reviewId),
+          eq(activityLog.action, "issue.productivity_review_assignment_wake_started"),
+        ),
+      );
+    const second = await reconcile();
+    releaseFirstWake.resolve();
+    const first = await firstPass;
+
+    expect(enqueueAttempts).toBe(2);
+    expect(first.created + second.created).toBe(1);
   });
 
   it("treats a completed assignment wake request as durable delivery evidence", async () => {
