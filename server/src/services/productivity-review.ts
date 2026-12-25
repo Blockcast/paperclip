@@ -3659,6 +3659,12 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     };
   }
 
+  // Exactly one pass counts a review as `created`: the one that records its wake,
+  // or, with no wake configured, the one that records its creation (BLO-66503).
+  function countsAsCreated(finish: { createdActivityInserted: boolean; assignmentWakeProcessed: boolean }) {
+    return deps?.enqueueWakeup ? finish.assignmentWakeProcessed : finish.createdActivityInserted;
+  }
+
   async function findOpenProductivityReviewEscalation(companyId: string, sourceIssueId: string) {
     return db
       .select({ id: issues.id })
@@ -6371,7 +6377,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         );
         // Finalization and finish use separate locks, so side-effect ownership
         // identifies the single reconciler that completed creation.
-        return finish.createdActivityInserted || finish.assignmentWakeProcessed
+        return countsAsCreated(finish)
           ? { kind: "created" as const, reviewIssueId: finalized.review.id }
           : { kind: "existing" as const, reviewIssueId: finalized.review.id };
       }
@@ -6399,7 +6405,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
             },
             "productivity review finalized side effects replayed",
           );
-          return { kind: "created" as const, reviewIssueId: existing.id };
+          return { kind: countsAsCreated(finish) ? "created" as const : "existing" as const, reviewIssueId: existing.id };
         }
       }
 
@@ -6664,7 +6670,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     const finish = await finishCreatedProductivityReview(review, evidence, ownerAgentId);
 
     // A concurrent pass can find the row and finish it first; that pass then counts the creation (BLO-66296).
-    return finish.createdActivityInserted || finish.assignmentWakeProcessed
+    return countsAsCreated(finish)
       ? { kind: "created" as const, reviewIssueId: review.id }
       : { kind: "existing" as const, reviewIssueId: review.id };
   }
@@ -6893,11 +6899,10 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         );
         // Finalization and finish use separate locks, so side-effect ownership
         // identifies the single reconciler that completed creation.
+        if (countsAsCreated(finish)) result.created += 1;
+        else result.existing += 1;
         if (finish.createdActivityInserted || finish.assignmentWakeProcessed) {
-          result.created += 1;
           result.reviewIssueIds.push(finalized.review.id);
-        } else {
-          result.existing += 1;
         }
         logger.info(
           {
