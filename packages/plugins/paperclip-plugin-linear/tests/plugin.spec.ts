@@ -349,6 +349,10 @@ describe("paperclip-plugin-linear", () => {
         scopeKind: "instance",
         stateKey: STATE_KEYS.oauthActor,
       })).toBe("app");
+      expect(harness.getState({
+        scopeKind: "instance",
+        stateKey: STATE_KEYS.oauthCompanyId,
+      })).toBe("comp-1");
     });
 
     async function connectWithTeamId(teamId: string, storedTeamId = "team-old") {
@@ -511,6 +515,10 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
       await harness.ctx.state.set(
+        { scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId },
+        "comp-1",
+      );
+      await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.connected },
         { connectedAt: new Date().toISOString() },
       );
@@ -524,6 +532,9 @@ describe("paperclip-plugin-linear", () => {
       expect(result.disconnected).toBe(true);
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }),
+      ).toBeUndefined();
+      expect(
+        harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId }),
       ).toBeUndefined();
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.connected }),

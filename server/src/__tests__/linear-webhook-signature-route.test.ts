@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DrizzleQueryError, eq, sql } from "drizzle-orm";
+import { DrizzleQueryError, eq, inArray, sql } from "drizzle-orm";
 import { activityLog, companies, createDb, issueComments, issues, labels, linearIssueLinks, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
@@ -254,18 +254,29 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(id)).hiddenAt).toBeNull();
   });
 
-  it("asks with the token from the plugin's own OAuth connect when no secret holds one", async () => {
+  it("uses the plugin's own OAuth token only for the company that connected it", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => gone());
     vi.stubGlobal("fetch", fetchMock);
-    await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: "oauth-token", valueJson: "plugin-oauth" });
+    const connectedBy = (companyId: string) =>
+      db.update(pluginState).set({ valueJson: companyId }).where(eq(pluginState.stateKey, "oauth-company-id"));
+    await db.insert(pluginState).values([
+      { pluginId, scopeKind: "instance", stateKey: "oauth-token", valueJson: "plugin-oauth" },
+      { pluginId, scopeKind: "instance", stateKey: "oauth-company-id", valueJson: otherCompany },
+    ]);
     try {
-      const { id, remove } = await seedLateRemoval();
-      expect((await send(remove, SECRET)).status).toBe(200);
-      expect((await issueRow(id)).status).toBe("cancelled");
+      const other = await seedLateRemoval();
+      expect((await send(other.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(other.id)).hiddenAt).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await connectedBy(signingCompany);
+      const own = await seedLateRemoval();
+      expect((await send(own.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(own.id)).status).toBe("cancelled");
       expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe("plugin-oauth");
     } finally {
       vi.unstubAllGlobals();
-      await db.delete(pluginState).where(eq(pluginState.stateKey, "oauth-token"));
+      await db.delete(pluginState).where(inArray(pluginState.stateKey, ["oauth-token", "oauth-company-id"]));
     }
   });
 

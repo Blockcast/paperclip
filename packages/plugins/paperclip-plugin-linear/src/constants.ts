@@ -77,6 +77,8 @@ export const STATE_KEYS = {
   linearPrefix: "linear:",
   oauthToken: "oauth-token", // legacy — kept for migration
   oauthActor: "oauth-actor",
+  /** Company that connected `oauth-token`; the server webhook uses that token for no other. */
+  oauthCompanyId: "oauth-company-id",
   secretTokenRef: "secret-token-ref",
   clientSecretRef: "client-secret-ref",
   oauthTeamId: "oauth-team-id",
