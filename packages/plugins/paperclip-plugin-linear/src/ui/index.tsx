@@ -109,6 +109,12 @@ type ReconcileResult = {
 // Hooks
 // ---------------------------------------------------------------------------
 
+// The bridge rejects with a plain `{ code, message }` object, not an Error.
+function errorMessage(err: unknown, fallback = String(err)): string {
+  const message = (err as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" && message ? message : fallback;
+}
+
 function useConnectionStatus() {
   const status = usePluginAction(ACTION_KEYS.oauthStatus);
   const [data, setData] = useState<Record<string, unknown> | null>(null);
@@ -176,7 +182,7 @@ function useSettingsConfig(companyId: string | null) {
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -204,7 +210,7 @@ function useSettingsConfig(companyId: string | null) {
       apply(saved?.configJson ?? next);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
       throw err;
     } finally {
       setSaving(false);
@@ -399,7 +405,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
           setTeamPickerMode("create");
           setTeamPickerOpen(true);
         } catch (err) {
-          setActionError(err instanceof Error ? err.message : String(err));
+          setActionError(errorMessage(err));
         }
       };
 
@@ -424,7 +430,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
         }
       }, 120000);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -435,7 +441,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setConnectWarning(null);
       await conn.refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -470,7 +476,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     } catch (err) {
       setSingleImportFeedback({
         kind: "err",
-        error: err instanceof Error ? err.message : "Import failed",
+        error: errorMessage(err, "Import failed"),
       });
     } finally {
       setSingleImportBusy(false);
@@ -492,7 +498,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setImportResult(result ?? null);
       setJustConnected(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setImporting(false);
     }
@@ -512,7 +518,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }
       setSyncResult(result ?? null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setSyncing(false);
     }
@@ -533,7 +539,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }
       setReconcileResult(result ?? null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setReconciling(false);
     }
@@ -544,7 +550,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       const result = await listTeams({}) as any;
       setTeams(result?.teams ?? []);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -589,7 +595,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setNewTeamName("");
       setNewTeamKey("");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setTeamPickerBusy(false);
     }
@@ -619,7 +625,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setConnectWarning(null);
       setSelectedTeamId("");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setTeamPickerBusy(false);
     }
@@ -1164,7 +1170,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
         setFeedback({ kind: "err", text: result?.error ?? "Link failed" });
       }
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Link failed" });
+      setFeedback({ kind: "err", text: errorMessage(err, "Link failed") });
     } finally {
       setBusy(false);
     }
@@ -1180,7 +1186,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
       setFeedback({ kind: "ok", text: "Unlinked" });
       linkData.refresh();
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Unlink failed" });
+      setFeedback({ kind: "err", text: errorMessage(err, "Unlink failed") });
     } finally {
       setBusy(false);
     }

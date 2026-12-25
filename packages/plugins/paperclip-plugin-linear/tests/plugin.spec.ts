@@ -346,14 +346,13 @@ describe("paperclip-plugin-linear", () => {
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, storedTeamId);
       const redirectUri = "http://localhost:3000/callback";
       const start = await harness.performAction<{ state: string }>(ACTION_KEYS.oauthStart, {
-        companyId: "comp-1",
         redirectUri,
-      });
+      }, asUser);
       return harness.performAction<{ connected: boolean; teamId?: string; warning?: string }>(ACTION_KEYS.oauthCallback, {
         code: "auth-code-xyz",
         state: start.state,
         redirectUri,
-      }, { companyId: "comp-1" });
+      }, asUser);
     }
 
     it("binds the configured team, not the first one listed", async () => {
@@ -577,6 +576,46 @@ describe("paperclip-plugin-linear", () => {
       const results = await Promise.all([redeem(state, asUser), redeem(state, asUser)]);
       expect(results.filter((r) => r.connected)).toHaveLength(1);
       expect(exchangeCodeForToken).toHaveBeenCalledTimes(1);
+    });
+
+    it("stores nothing when the new token cannot list teams", async () => {
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockRejectedValueOnce(new Error("Linear is down"));
+      const { state } = await start(asUser);
+      expect((await redeem(state, asUser)).error).toContain("Linear is down");
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+      expect(instanceState(STATE_KEYS.oauthToken)).toBeUndefined();
+    });
+
+    it("stays connected when the highest issue number cannot be read", async () => {
+      const { getHighestIssueNumber } = await import("../src/linear.js");
+      vi.mocked(getHighestIssueNumber).mockRejectedValueOnce(new Error("Linear is down"));
+      const { state } = await start(asUser);
+      expect((await redeem(state, asUser)).connected).toBe(true);
+    });
+
+    it("refuses disconnect and import while a connection is finishing", async () => {
+      const { state } = await start(asUser);
+      const connecting = redeem(state, asUser);
+      await expect(harness.performAction(ACTION_KEYS.oauthDisconnect, {}, asUser)).rejects.toThrow("in progress");
+      await expect(harness.performAction(ACTION_KEYS.triggerImport, {}, asUser)).rejects.toThrow("in progress");
+      expect((await connecting).connected).toBe(true);
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+    });
+
+    it("lets an instance admin, who names no company, release another company's connection", async () => {
+      const { revokeToken } = await import("../src/linear.js");
+      await setInstanceState(STATE_KEYS.companyId, "comp-gone");
+      await setInstanceState(STATE_KEYS.oauthToken, "owner-token");
+      // As the host does for a call that names no company.
+      vi.spyOn(harness.ctx.config, "get").mockRejectedValue(new Error("company context is required"));
+      const noCompany = (type: "user" | "agent") => ({ actor: { type } }) as typeof asUser;
+      await expect(harness.performAction(ACTION_KEYS.oauthDisconnect, {}, noCompany("agent"))).rejects.toThrow("owns the Linear connection");
+
+      await harness.performAction(ACTION_KEYS.oauthDisconnect, {}, noCompany("user"));
+      expect(revokeToken).toHaveBeenCalledWith(expect.anything(), "owner-token");
+      expect(instanceState(STATE_KEYS.companyId)).toBeUndefined();
+      expect(instanceState(STATE_KEYS.oauthToken)).toBeUndefined();
     });
 
     it("does not let a company without a token claim the connection through import", async () => {
