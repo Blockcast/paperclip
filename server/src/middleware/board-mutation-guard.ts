@@ -18,6 +18,7 @@ function parseOrigin(value: string | undefined) {
 
 function trustedOriginsForRequest(req: Request) {
   const origins = new Set(DEFAULT_DEV_ORIGINS.map((value) => value.toLowerCase()));
+  // Any peer on purpose: cross-site pages cannot set it (no CORS), and Host-rewriting proxies without TRUST_PROXY need it.
   const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
   const host = forwardedHost || req.header("host")?.trim();
   if (host) {
