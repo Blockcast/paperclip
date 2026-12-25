@@ -38,6 +38,7 @@ describe("registerWebhook", () => {
     ({ id, url: hookUrl, label: "Paperclip Sync (auto)", enabled: true, allPublicTeams: false, team: { id: teamId } });
   const bodies = (fetch: typeof globalThis.fetch) =>
     vi.mocked(fetch).mock.calls.map((c) => JSON.parse(c[1]!.body as string));
+  const team = (visibility = "public") => ({ data: { team: { visibility } } });
 
   it("creates for a new team, then deletes only this plugin's old webhook", async () => {
     const fetch = mockFetch([
@@ -45,6 +46,7 @@ describe("registerWebhook", () => {
         hook("server-hook", "https://pc.example/api/auth/linear/webhook", "team-old"),
         hook("plugin-hook", url, "team-old"),
       ] } } },
+      team(),
       { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
       { data: { webhookDelete: { success: true } } },
     ]);
@@ -52,38 +54,66 @@ describe("registerWebhook", () => {
     await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).resolves.toMatchObject({ id: "new-hook" });
 
     const calls = bodies(fetch);
-    expect(calls).toHaveLength(3);
-    expect(calls[1].variables.input.teamId).toBe("team-new");
-    expect(calls[2].variables).toEqual({ id: "plugin-hook" });
+    expect(calls).toHaveLength(4);
+    expect(calls[2].variables.input.teamId).toBe("team-new");
+    expect(calls[3].variables).toEqual({ id: "plugin-hook" });
   });
 
-  it("does not count an allPublicTeams webhook as covering a private team", async () => {
+  it.each(["private", "restricted"])("keeps an all-public webhook beside the hook of a %s team", async (visibility) => {
     const fetch = mockFetch([
-      { data: {
-        webhooks: { nodes: [{ ...hook("all-public", url, "x"), allPublicTeams: true, team: null }] },
-        team: { private: true },
-      } },
+      { data: { webhooks: { nodes: [{ ...hook("all-public", url, "x"), allPublicTeams: true, team: null }] } } },
+      team(visibility),
       { data: { webhookCreate: { webhook: { id: "new-hook", enabled: true } } } },
-      { data: { webhookDelete: { success: true } } },
+      { data: { webhookUpdate: { webhook: { id: "all-public", enabled: true } } } },
     ]);
 
-    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-private" })).resolves.toMatchObject({ id: "new-hook" });
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden", secret: "s2" })).resolves.toMatchObject({ id: "new-hook" });
 
-    expect(bodies(fetch)[0].variables).toEqual({ teamId: "team-private" });
-    expect(bodies(fetch)[1].variables.input.teamId).toBe("team-private");
+    const calls = bodies(fetch);
+    expect(calls).toHaveLength(4);
+    expect(calls[2].variables.input.teamId).toBe("team-hidden");
+    expect(calls[3].query).toContain("webhookUpdate");
+    expect(calls[3].variables).toMatchObject({ id: "all-public", input: { secret: "s2" } });
+  });
+
+  it("still refreshes the all-public hook, and deletes nothing, when the team ID no longer resolves", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [
+        { ...hook("all-public", url, "x"), allPublicTeams: true, team: null },
+        hook("plugin-hook", url, "team-old"),
+      ] } } },
+      { errors: [{ message: "Entity not found: Team" }] },
+      { data: { webhookUpdate: { webhook: { id: "all-public", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "gone" })).resolves.toMatchObject({ id: "all-public" });
+
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("changes no hook when the team lookup fails for another reason", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
+      { errors: [{ message: "boom" }] },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).rejects.toThrow("boom");
+
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("updates a webhook that already covers the team", async () => {
     const fetch = mockFetch([
       { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
+      team(),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
     ]);
 
     await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
 
-    expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
-    expect(bodies(fetch)[1].variables.input.label).toBe("Paperclip Sync (auto)");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(bodies(fetch)[2].variables.id).toBe("plugin-hook");
+    expect(bodies(fetch)[2].variables.input.label).toBe("Paperclip Sync (auto)");
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("keeps this plugin's hook over a shared-label one, and drops old-team copies despite a failed delete", async () => {
@@ -94,6 +124,7 @@ describe("registerWebhook", () => {
         hook("plugin-hook", url, "team-new"),
         hook("stale-2", url, "team-older"),
       ] } } },
+      team(),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
       { errors: [{ message: "boom" }] },
       { data: { webhookDelete: { success: true } } },
@@ -102,7 +133,7 @@ describe("registerWebhook", () => {
 
     await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new", logger })).resolves.toMatchObject({ id: "plugin-hook" });
 
-    expect(bodies(fetch).slice(1).map((b) => b.variables.id)).toEqual(["plugin-hook", "stale-1", "stale-2"]);
+    expect(bodies(fetch).slice(2).map((b) => b.variables.id)).toEqual(["plugin-hook", "stale-1", "stale-2"]);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("stale-1"));
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("stale-2"));
   });
@@ -116,13 +147,14 @@ describe("registerWebhook", () => {
         operator("ops-other-team", "team-old"),
         hook("plugin-hook", url, "team-new"),
       ] } } },
+      team(),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
     ]);
 
     await registerWebhook(fetch, "tok", { url, teamId: "team-new" });
 
-    expect(bodies(fetch)[1].variables.id).toBe("plugin-hook");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(bodies(fetch)[2].variables.id).toBe("plugin-hook");
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
 
