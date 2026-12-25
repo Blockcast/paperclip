@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -160,5 +160,47 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     ).rejects.toThrow(`refs/paperclip/${keptUnder}/`);
     await rm(path.join(root, "git.down"));
     expect(git(local, "for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`)).toBe(runHead);
+  });
+
+  // root can read anything, so unreadable paths cannot be staged for it.
+  it.skipIf(process.getuid?.() === 0)("restores files and directories the run left unreadable (BLO-66234)", async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "ssh-unreadable-"));
+    const local = path.join(root, "local");
+    const remote = path.join(root, "remote");
+    await mkdir(local);
+    await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
+    await chmod(path.join(root, "ssh"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const spec = {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd: remote,
+      remoteWorkspacePath: remote,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+    const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [] });
+    const restored = ["secret.txt", "list-only/child.txt", "locked/inner.txt"];
+    for (const file of restored) {
+      await mkdir(path.dirname(path.join(remote, file)), { recursive: true });
+      await writeFile(path.join(remote, file), `${file}\n`);
+    }
+    await chmod(path.join(remote, "secret.txt"), 0o000);
+    await chmod(path.join(remote, "locked", "inner.txt"), 0o000);
+    await chmod(path.join(remote, "list-only"), 0o600);
+    await chmod(path.join(remote, "locked"), 0o000);
+
+    try {
+      await restoreWorkspaceFromSshExecution({ spec, localDir: local, baselineSnapshot });
+      for (const file of restored) {
+        await expect(readFile(path.join(local, file), "utf8")).resolves.toBe(`${file}\n`);
+      }
+    } finally {
+      for (const dir of ["list-only", "locked"]) {
+        await chmod(path.join(remote, dir), 0o755).catch(() => undefined);
+      }
+    }
   });
 });

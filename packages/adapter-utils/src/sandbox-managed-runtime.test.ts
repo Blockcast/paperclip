@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
@@ -569,6 +569,66 @@ describe("sandbox managed runtime", () => {
     expect(await git(localWorkspaceDir, ["for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`]))
       .toBe(runHead);
     await expect(readFile(path.join(localWorkspaceDir, "kept.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
+  // root can read anything, so unreadable paths cannot be staged for it.
+  it.skipIf(process.getuid?.() === 0)("restores files and directories the run left unreadable (BLO-66234)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unreadable-"));
+    cleanupDirs.push(rootDir);
+    const localWorkspaceDir = path.join(rootDir, "local");
+    const remoteWorkspaceDir = path.join(rootDir, "remote-workspace");
+    await mkdir(localWorkspaceDir, { recursive: true });
+
+    const client: SandboxManagedRuntimeClient = {
+      makeDir: async (remotePath) => {
+        await mkdir(remotePath, { recursive: true });
+      },
+      writeFile: async (remotePath, bytes) => {
+        await mkdir(path.dirname(remotePath), { recursive: true });
+        await writeFile(remotePath, Buffer.from(bytes));
+      },
+      readFile: async (remotePath) => await readFile(remotePath),
+      listFiles: async () => [],
+      remove: async (remotePath) => {
+        await rm(remotePath, { recursive: true, force: true });
+      },
+      run: async (command) => {
+        await execFile("sh", ["-c", command], { maxBuffer: 32 * 1024 * 1024 });
+      },
+    };
+    const prepared = await prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: remoteWorkspaceDir,
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client,
+      workspaceLocalDir: localWorkspaceDir,
+    });
+    const restored = ["secret.txt", "list-only/child.txt", "locked/inner.txt"];
+    for (const file of restored) {
+      await mkdir(path.dirname(path.join(remoteWorkspaceDir, file)), { recursive: true });
+      await writeFile(path.join(remoteWorkspaceDir, file), `${file}\n`, "utf8");
+    }
+    await chmod(path.join(remoteWorkspaceDir, "secret.txt"), 0o000);
+    await chmod(path.join(remoteWorkspaceDir, "locked", "inner.txt"), 0o000);
+    await chmod(path.join(remoteWorkspaceDir, "list-only"), 0o600);
+    await chmod(path.join(remoteWorkspaceDir, "locked"), 0o000);
+
+    try {
+      await prepared.restoreWorkspace();
+      for (const file of restored) {
+        await expect(readFile(path.join(localWorkspaceDir, file), "utf8")).resolves.toBe(`${file}\n`);
+      }
+    } finally {
+      for (const dir of ["list-only", "locked"]) {
+        await chmod(path.join(remoteWorkspaceDir, dir), 0o755).catch(() => undefined);
+      }
+    }
   });
 
   it("does not fail clean restore checks when local working tree changes survive", async () => {
