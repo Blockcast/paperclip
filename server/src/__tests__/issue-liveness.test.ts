@@ -70,6 +70,24 @@ describe("issue graph liveness classifier", () => {
     expect(leafReads).toBe(2);
   });
 
+  it("reports every source behind a shared blocked chain that has a finding (BLO-66808)", () => {
+    const sources = ["source-a", "source-b"];
+    const findings = classifyIssueGraphLiveness({
+      issues: [
+        ...sources.map((id) => issue({ id })),
+        issue({ id: "middle" }),
+        issue({ id: blockerId, status: "todo", assigneeAgentId: null }),
+      ],
+      relations: [
+        ...sources.map((blockedIssueId) => ({ companyId, blockerIssueId: "middle", blockedIssueId })),
+        { companyId, blockerIssueId: blockerId, blockedIssueId: "middle" },
+      ],
+      agents: [agent(), manager],
+    });
+
+    expect(findings).toMatchObject(sources.map((issueId) => ({ issueId, recoveryIssueId: blockerId })));
+  });
+
   it("detects a PAP-1703-style blocked chain with an unassigned blocker and stable incident key", () => {
     const findings = classifyIssueGraphLiveness({
       issues: [
