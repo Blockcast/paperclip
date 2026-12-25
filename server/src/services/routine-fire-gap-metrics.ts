@@ -76,7 +76,10 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       timezone: routineTriggers.timezone,
       // The first revision after the newest one that could not fire on a
       // schedule (not active, BLO-65870, or no enabled schedule trigger,
-      // BLO-66073), or null if there is none.
+      // BLO-66073), or null if there is none. Pipeline saves once stored
+      // `triggers: []` whatever the routine had, so such a row reads as the last
+      // list before it. Handled here, not by backfill: old pods still write
+      // them during a rollout.
       resumedAt: sql<Date | string | null>`(
         select min(resumed.created_at) from ${routineRevisions} resumed
         where resumed.routine_id = ${routines.id} and resumed.revision_number > (
@@ -84,7 +87,21 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
           where stopped.routine_id = ${routines.id}
             and (
               stopped.snapshot #>> '{routine,status}' <> 'active'
-              or not stopped.snapshot -> 'triggers' @> '[{"kind":"schedule","enabled":true}]'
+              or not coalesce((
+                select known.snapshot -> 'triggers' from ${routineRevisions} known
+                where known.routine_id = stopped.routine_id
+                  and known.revision_number <= stopped.revision_number
+                  and not (
+                    known.snapshot -> 'triggers' = '[]'
+                    and coalesce(known.change_summary, '') in (
+                      'Created pipeline automation',
+                      'Updated pipeline automation',
+                      'Updated pipeline stage secrets'
+                    )
+                  )
+                order by known.revision_number desc
+                limit 1
+              ), '[]') @> '[{"kind":"schedule","enabled":true}]'
             )
         )
       )`,

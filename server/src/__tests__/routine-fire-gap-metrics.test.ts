@@ -503,19 +503,20 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
 
   /**
    * One revision per change, numbered in order, as `routines.update` and `updateTrigger` append them.
-   * The third element is each schedule trigger's `enabled` flag.
+   * The third element is each schedule trigger's `enabled` flag, the fourth the change summary.
    */
   async function insertRevisions(
     companyId: string,
     routineId: string,
-    history: Array<[string, number, boolean[]?]>,
+    history: Array<[string, number, boolean[]?, string?]>,
   ) {
-    for (const [index, [status, agoS, enabled = [true]]] of history.entries()) {
+    for (const [index, [status, agoS, enabled = [true], changeSummary]] of history.entries()) {
       await db.insert(routineRevisions).values({
         companyId,
         routineId,
         revisionNumber: index + 1,
         title: "Watchdog",
+        changeSummary,
         snapshot: {
           version: 1,
           routine: { status },
@@ -585,6 +586,29 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
 
     expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(30 * 60));
     expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(30 * 60));
+  });
+
+  it.each([
+    ["an enabled", [true], 9 * HOUR_S],
+    ["a disabled", [false], 30 * 60],
+  ])("reads a legacy empty pipeline revision after %s schedule as unchanged (BLO-66073)", async (_, before, age) => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    await insertRevisions(companyId, routineId, [
+      ["active", 40 * HOUR_S, before],
+      ["active", 2 * HOUR_S, [], "Updated pipeline automation"],
+      ["active", 30 * 60],
+    ]);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      completedAt: new Date(NOW.getTime() - 9 * HOUR_S * 1000),
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(age));
   });
 
   it("keeps the full completion age for a routine that was edited but never paused", async () => {
