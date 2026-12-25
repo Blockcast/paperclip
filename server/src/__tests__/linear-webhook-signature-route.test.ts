@@ -65,10 +65,10 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   const sendRemove = (linearId: string, secret: string | null, sentAt = Date.now()) =>
     send({ type: "Issue", action: "remove", data: { id: linearId } }, secret, sentAt);
 
-  async function send(event: object, secret: string | null, sentAt = Date.now()) {
+  async function send(event: object, secret: string | null, sentAt = Date.now(), routeDb = db) {
     const app = express();
     registerBodyParsers(app);
-    app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
+    app.use("/api/auth/linear", linearAuthRoutes(routeDb, {} as never));
     const body = JSON.stringify({ ...event, webhookTimestamp: sentAt });
     const req = request(app).post("/api/auth/linear/webhook").set("Content-Type", "application/json");
     if (secret) req.set("Linear-Signature", createHmac("sha256", secret).update(body).digest("hex"));
@@ -184,45 +184,121 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).status).toBe("cancelled");
   });
 
-  it("applies a retried removal after a newer update, and only once", async () => {
+  /** An issue with a newer update applied, plus the older removal that is still to be delivered. */
+  async function seedLateRemoval() {
     const issue = await seedLinkedIssue(signingCompany);
     const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
     expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
-    expect((await send(remove, SECRET)).status).toBe(200);
-    expect((await issueRow(issue.id)).status).toBe("cancelled");
-    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
-    expect((await send(remove, SECRET, Date.now() + 1)).status).toBe(200);
-    expect((await issueRow(issue.id)).status).toBe("todo");
-  });
+    return { id: issue.id, remove };
+  }
 
-  it("asks Linear before a retried removal hides an issue with a newer update", async () => {
+  const answer = (issue: object) => Response.json({ data: { issue } });
+  const gone = () => answer({ trashed: true, archivedAt: "2026-01-01T00:00:00.000Z" });
+  const notFound = () => Response.json({ errors: [{ message: "Entity not found: Issue" }], data: null }, { status: 400 });
+
+  async function withLinear(fetchMock: ReturnType<typeof vi.fn>, run: (secretId: string) => Promise<void>, name = "linear-oauth-token") {
     const secrets = secretService(db);
-    const token = await secrets.create(signingCompany, { name: "linear-oauth-token", provider: "local_encrypted", value: "t" });
-    const answer = (issue: object) => Response.json({ data: { issue } });
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response("", { status: 500 }))
-      .mockResolvedValueOnce(answer({ trashed: null, archivedAt: null }))
-      .mockResolvedValueOnce(answer({ trashed: true, archivedAt: "2026-01-01T00:00:00.000Z" }));
+    const token = await secrets.create(signingCompany, { name, provider: "local_encrypted", value: `value-of-${name}` });
     vi.stubGlobal("fetch", fetchMock);
     try {
-      const retried = async () => {
-        const issue = await seedLinkedIssue(signingCompany);
-        const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
-        expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
-        return { id: issue.id, remove };
-      };
-      const restored = await retried();
-      expect((await send(restored.remove, SECRET)).status).toBe(500);
-      expect((await send(restored.remove, SECRET)).status).toBe(200);
-      expect((await issueRow(restored.id)).hiddenAt).toBeNull();
-      const stillRemoved = await retried();
-      expect((await send(stillRemoved.remove, SECRET)).status).toBe(200);
-      expect((await issueRow(stillRemoved.id)).status).toBe("cancelled");
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await run(token.id);
     } finally {
       vi.unstubAllGlobals();
       await secrets.remove(token.id);
     }
+  }
+
+  it("applies a retried removal after a newer update, and only once", async () => {
+    await withLinear(vi.fn().mockImplementation(async () => gone()), async () => {
+      const { id, remove } = await seedLateRemoval();
+      expect((await send(remove, SECRET)).status).toBe(200);
+      expect((await issueRow(id)).status).toBe("cancelled");
+      await db.update(issues).set({ status: "todo" }).where(eq(issues.id, id));
+      expect((await send(remove, SECRET, Date.now() + 1)).status).toBe(200);
+      expect((await issueRow(id)).status).toBe("todo");
+    });
+  });
+
+  it("asks Linear before a retried removal hides an issue with a newer update", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(answer({ trashed: null, archivedAt: null }))
+      .mockResolvedValueOnce(notFound());
+    await withLinear(fetchMock, async () => {
+      const restored = await seedLateRemoval();
+      expect((await send(restored.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(restored.id)).hiddenAt).toBeNull();
+      const deleted = await seedLateRemoval();
+      expect((await send(deleted.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(deleted.id)).status).toBe("cancelled");
+    });
+  });
+
+  it.each([
+    ["a refusal", () => new Response("", { status: 500 })],
+    ["200 with errors", () => Response.json({ errors: [{ message: "Authentication required" }], data: null })],
+    ["200 with no issue", () => Response.json({ data: null })],
+  ])("retries a late removal when the lookup gets %s", async (_name, response) => {
+    await withLinear(vi.fn().mockResolvedValueOnce(response()).mockResolvedValueOnce(gone()), async () => {
+      const { id, remove } = await seedLateRemoval();
+      expect((await send(remove, SECRET)).status).toBe(500);
+      expect((await issueRow(id)).hiddenAt).toBeNull();
+      expect((await send(remove, SECRET)).status).toBe(200);
+      expect((await issueRow(id)).status).toBe("cancelled");
+    });
+  });
+
+  it("does not hide an issue on a late removal when there is no token to ask Linear with", async () => {
+    const { id, remove } = await seedLateRemoval();
+    expect((await send(remove, SECRET)).status).toBe(200);
+    expect((await issueRow(id)).hiddenAt).toBeNull();
+  });
+
+  const setTokenRef = (linearTokenRef?: string) =>
+    db.update(pluginConfig)
+      .set({ configJson: { linearWebhookSigningSecret: SECRET, linearTokenRef } })
+      .where(eq(pluginConfig.companyId, signingCompany));
+
+  it("asks with the plugin's linearTokenRef, without taking a second connection inside the transaction", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => gone());
+    const oneConnection = createDb(tempDb.connectionString, 1);
+    await withLinear(fetchMock, async (refId) => {
+      await setTokenRef(refId);
+      try {
+        const { id, remove } = await seedLateRemoval();
+        expect((await send(remove, SECRET, Date.now(), oneConnection)).status).toBe(200);
+        expect((await issueRow(id)).status).toBe("cancelled");
+        expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe("value-of-api-key");
+      } finally {
+        await setTokenRef();
+      }
+    }, "api-key");
+  });
+
+  it("applies an in-order removal even when the token cannot be resolved", async () => {
+    const foreign = await secretService(db).create(otherCompany, { name: "foreign", provider: "local_encrypted", value: "x" });
+    await setTokenRef(foreign.id);
+    try {
+      const issue = await seedLinkedIssue(signingCompany);
+      expect((await sendRemove(issue.linearId, SECRET)).status).toBe(200);
+      expect(await statusOf(issue.id)).toBe("cancelled");
+      const late = await seedLateRemoval();
+      expect((await send(late.remove, SECRET)).status).toBe(500);
+    } finally {
+      await setTokenRef();
+      await secretService(db).remove(foreign.id);
+    }
+  });
+
+  it("does not let an event nothing applies make a failed update look stale", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const create = { type: "Issue", action: "create", createdAt: "2026-01-02T00:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(create, SECRET)).status).toBe(200);
+    expect((await send(update(issue.linearId, "2026-01-01T00:00:00.000Z", "retried"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("retried");
+    // It still counts against an older removal, in case a restore arrives this way.
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T12:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(remove, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).hiddenAt).toBeNull();
   });
 
   async function seedIssue(identifier: string) {
