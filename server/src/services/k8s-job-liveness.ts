@@ -199,6 +199,8 @@ export type AgentJobRunStatus = {
   // set it — it only classifies phase.
   name?: string | null;
   uid?: string | null;
+  // The claude_k8s Job's transcript file, set only by readAgentJobRunStatusByName.
+  podLogPath?: string;
 };
 
 export type AgentJobRunStatusByName =
@@ -509,6 +511,7 @@ export async function readAgentJobRunStatusByName(
       ...classifyAgentJobRunStatus(job),
       name: job.metadata?.name ?? trimmed,
       uid: job.metadata?.uid ?? null,
+      podLogPath: job.metadata?.annotations?.["paperclip.io/pod-log-path"],
     };
   } catch (error) {
     if (isKubernetesNotFoundError(error)) {

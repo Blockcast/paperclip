@@ -41608,7 +41608,35 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         }, BRANCH_CLAIM_RENEWAL_INTERVAL_MS);
       }
 
-      let adapterResult: Awaited<ReturnType<typeof adapter.execute>>;
+      let adapterResult: Awaited<ReturnType<typeof adapter.execute>> | undefined;
+      // Non-null when the adapter refused before its Job step on an already-launched reservation:
+      // a reattach whose Job may still be live, which only the check after this block can tell.
+      const reattachRefusal = () =>
+        adapterResult?.errorCode &&
+        K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) &&
+        externalRuntimeReservation?.state === "launched" &&
+        externalRuntimeReservation.jobName &&
+        externalRuntimeReservation.jobUid
+          ? {
+              errorCode: adapterResult.errorCode,
+              jobName: externalRuntimeReservation.jobName,
+              jobUid: externalRuntimeReservation.jobUid,
+            }
+          : null;
+      const revokeRunGatewayTokens = async () => {
+        try {
+          await revokeHeartbeatRunGatewayTokens({
+            db,
+            companyId: agent.companyId,
+            runId: run.id,
+          });
+        } catch (revokeErr) {
+          logger.warn(
+            { err: revokeErr, runId: run.id, companyId: agent.companyId },
+            "failed to revoke heartbeat-run MCP gateway tokens",
+          );
+        }
+      };
       let workspaceRestoreError: string | null = null;
       try {
         const adapterContext = { ...context };
@@ -41990,18 +42018,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (branchClaimRenewalTimer) {
           clearInterval(branchClaimRenewalTimer);
         }
-        try {
-          await revokeHeartbeatRunGatewayTokens({
-            db,
-            companyId: agent.companyId,
-            runId: run.id,
-          });
-        } catch (revokeErr) {
-          logger.warn(
-            { err: revokeErr, runId: run.id, companyId: agent.companyId },
-            "failed to revoke heartbeat-run MCP gateway tokens",
-          );
-        }
+        // A live Job from the original launch still authenticates with this run's tokens.
+        if (!reattachRefusal()) await revokeRunGatewayTokens();
       }
       // BLO-16537: the k8s adapter reports `k8s_concurrent_run_blocked` when it
       // finds a Job already alive for this run's identity instead of
@@ -42018,22 +42036,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // abandoned without any run/reservation/lease mutation, never finalized
       // as blocked. A failed (null) read is treated like a live one: finalizing
       // would let the terminal-run sweep delete a Job that may be running. A
-      // missing, terminal or different-UID Job still finalizes.
+      // succeeded one is left for the reaper to record as such, so no retry redoes
+      // its work. A missing, failed or different-UID Job still finalizes.
       // BLO-66094: a reattach can hit any other pre-Job refusal too, because the
       // adapter's guard, claim and Secret calls all run before its adopt step.
-      if (
-        adapterResult.errorCode &&
-        K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) &&
-        externalRuntimeReservation?.state === "launched" &&
-        externalRuntimeReservation.jobName &&
-        externalRuntimeReservation.jobUid
-      ) {
-        const ownJobStatus = await readAgentJobRunStatusByName(externalRuntimeReservation.jobName);
+      const refusal = reattachRefusal();
+      if (refusal) {
+        const ownJobStatus = await readAgentJobRunStatusByName(refusal.jobName);
         if (
           !ownJobStatus ||
-          (ownJobStatus.phase === "active" && ownJobStatus.uid === externalRuntimeReservation.jobUid)
+          ((ownJobStatus.phase === "active" || ownJobStatus.phase === "succeeded") &&
+            ownJobStatus.uid === refusal.jobUid)
         ) {
-          if (ownJobStatus && adapterResult.errorCode === "k8s_concurrent_run_blocked") {
+          if (ownJobStatus?.phase === "active" && refusal.errorCode === "k8s_concurrent_run_blocked") {
             logK8sGuardDecision({
               decision: "blocked",
               reason: "live_job_for_active_run",
@@ -42054,8 +42069,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               {
                 runId: run.id,
                 agentId: agent.id,
-                errorCode: adapterResult.errorCode,
-                jobRead: ownJobStatus ? "active" : "failed",
+                errorCode: refusal.errorCode,
+                jobRead: ownJobStatus?.phase ?? "unreadable",
               },
               "k8s adapter refused before adopting this run's Job; leaving the run running for a later reattach",
             );
@@ -42064,15 +42079,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           const refusals = (refusedReattaches.get(run.id)?.count ?? 0) + 1;
           refusedReattaches.set(run.id, {
             count: refusals,
-            notBefore: Date.now() + Math.min(60_000 * 2 ** (refusals - 1), 10 * 60_000),
+            notBefore: Date.now() + Math.min(60_000 * 2 ** (refusals - 1), 2 * 60_000),
           });
           // The refusal's own log lines are not progress: left stamped, each retry would
-          // reset the silence reaper on a wedged Job. Matching our own stamp leaves a
-          // newer write from the original invocation alone.
+          // reset the silence reaper on a wedged Job. Nothing reads an unattached Job's
+          // output either, so take progress from its transcript file, or the reaper
+          // stale-kills a working Job. Matching our own stamp leaves a newer write from
+          // the original invocation alone.
+          // shortcut: needs the transcript on a volume this process mounts (claude_k8s,
+          // shared data claim); read pod-log timestamps too once Jobs get their own claim.
           if (lastOutputFlushAt) {
+            const wroteAt = ownJobStatus?.podLogPath
+              ? await fs.stat(ownJobStatus.podLogPath).then((stats) => stats.mtime, () => null)
+              : null;
+            const later = (at: Date | null) => (wroteAt && (!at || wroteAt > at) ? wroteAt : at);
             await db
               .update(heartbeatRuns)
-              .set({ lastOutputAt: run.lastOutputAt, lastUsefulActionAt: run.lastUsefulActionAt })
+              .set({ lastOutputAt: later(run.lastOutputAt), lastUsefulActionAt: later(run.lastUsefulActionAt) })
               .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.lastOutputAt, lastOutputFlushAt)))
               .catch((error) => {
                 logger.warn({ error, runId: run.id }, "failed to restore run progress after a refused reattach");
@@ -42080,6 +42103,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
           return;
         }
+        await revokeRunGatewayTokens();
       }
       const adapterManagedRuntimeServices = adapterResult.runtimeServices
         ? await persistAdapterManagedRuntimeServices({

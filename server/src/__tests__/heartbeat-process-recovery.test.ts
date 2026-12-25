@@ -52,6 +52,9 @@ import {
   labels,
   projects,
   projectWorkspaces,
+  toolMcpGatewayTokens,
+  toolMcpGateways,
+  toolProfiles,
   workspaceOperations,
 } from "@paperclipai/db";
 import {
@@ -2226,7 +2229,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(mockDeleteAgentJobsForRun).toHaveBeenCalledWith({ runId, agentId, name: jobName, uid: jobUid });
   });
 
-  async function seedLiveReattach(jobRead: "active" | "failed" | "missing") {
+  async function seedLiveReattach(jobRead: "active" | "succeeded" | "failed" | "missing", podLogPath?: string) {
     const jobName = "agent-claude-live-reattach";
     const jobUid = "live-reattach-uid";
     const { companyId, agentId, runId } = await seedRunFixture({
@@ -2250,6 +2253,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       name: jobName,
       uid: jobUid,
       createdAt: new Date(),
+      podLogPath,
     };
     onTestFinished(() => {
       mockListManagedAgentJobs.mockReset();
@@ -2257,7 +2261,11 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
     mockListManagedAgentJobs.mockResolvedValue([job]);
     mockReadAgentJobRunStatusByName.mockResolvedValue(
-      jobRead === "active" ? job : jobRead === "failed" ? null : { phase: "missing", reason: "NotFound", name: jobName },
+      jobRead === "failed"
+        ? null
+        : jobRead === "missing"
+          ? { phase: "missing", reason: "NotFound", name: jobName }
+          : { ...job, phase: jobRead },
     );
     return runId;
   }
@@ -2304,6 +2312,81 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("takes a refused reattach's progress from the Job's own transcript file", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-pod-log-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const podLogPath = path.join(dir, "run.pod.ndjson");
+    await fs.writeFile(podLogPath, "{}\n");
+    const wroteAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 30_000);
+    await fs.utimes(podLogPath, wroteAt, wroteAt);
+    const runId = await seedLiveReattach("active", podLogPath);
+    refuseOnce("k8s_env_secret_create_failed");
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "running",
+      lastOutputAt: wroteAt,
+      lastUsefulActionAt: wroteAt,
+    });
+  });
+
+  it("leaves a refused reattach whose Job succeeded for the reaper to record", async () => {
+    const runId = await seedLiveReattach("succeeded");
+    refuseOnce("k8s_env_secret_create_failed");
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it.each([
+    ["keeps", "active", false],
+    ["revokes", "missing", true],
+  ] as const)("%s the run's gateway tokens when a refused reattach's Job is %s", async (_verb, jobRead, revoked) => {
+    const runId = await seedLiveReattach(jobRead);
+    const { companyId, agentId } = (await heartbeat.getRun(runId))!;
+    const [profile] = await db.insert(toolProfiles).values({ companyId, profileKey: "reattach", name: "reattach" }).returning();
+    const [gateway] = await db
+      .insert(toolMcpGateways)
+      .values({ companyId, agentId, profileId: profile!.id, name: "reattach", slug: `reattach-${runId}` })
+      .returning();
+    await db.insert(toolMcpGatewayTokens).values({
+      companyId,
+      gatewayId: gateway!.id,
+      name: "original launch",
+      tokenPrefix: "reattach",
+      tokenHash: runId,
+      subjectType: "heartbeat_run",
+      subjectId: runId,
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+    });
+    refuseOnce("k8s_env_secret_create_failed");
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const [token] = await db.select().from(toolMcpGatewayTokens).where(eq(toolMcpGatewayTokens.subjectId, runId));
+    expect(token!.revokedAt !== null).toBe(revoked);
+    // gateways restrict the profile delete, which the shared company cleanup does not order
+    await db.delete(toolMcpGateways).where(eq(toolMcpGateways.id, gateway!.id));
+  });
+
+  it("never waits more than two minutes between refused reattaches", async () => {
+    const runId = await seedLiveReattach("active");
+    // Uncapped, the third refusal would wait four minutes.
+    for (let refusal = 0; refusal < 3; refusal += 1) {
+      refuseOnce("k8s_env_secret_create_failed");
+      await heartbeat.__test_executeRunForTesting(runId);
+    }
+
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60_000 + 1_000);
+    onTestFinished(() => later.mockRestore());
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
+    later.mockRestore();
+
+    expect(await waitForRunToSettle(heartbeat, runId)).toMatchObject({ status: "succeeded" });
+  });
 
   it("still finalizes a refused reattach whose Job is gone", async () => {
     const runId = await seedLiveReattach("missing");

@@ -3876,9 +3876,32 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
 
-    // A persisted Job UID means this is a reattach: the live Job mounts these same Secret
-    // names, so a failed write below must not delete the ones already adopted.
-    const reattaching = Boolean(currentJobIdentity?.jobUid);
+    const ownSecretByJob = (secret: { name: string; namespace: string }, uid: string) =>
+      coreApi.patchNamespacedSecret({
+        name: secret.name,
+        namespace: secret.namespace,
+        body: [
+          {
+            op: "add",
+            path: "/metadata/ownerReferences",
+            value: [{ apiVersion: "batch/v1", kind: "Job", name: jobName, uid, blockOwnerDeletion: false }],
+          },
+        ],
+      }, setHeaderOptions("Content-Type", PatchStrategy.JsonPatch));
+
+    // What a failed Secret write does with the Secrets already written. A persisted Job UID
+    // means a reattach: that Job mounts these same names, so keep them, owned by it so GC
+    // collects them if it is already gone. Otherwise delete them.
+    const reattachedJobUid = currentJobIdentity?.jobUid;
+    const releaseStagedSecrets = async (...written: Array<{ name: string; namespace: string } | null | undefined>) => {
+      for (const secret of written) {
+        if (!secret) continue;
+        await (reattachedJobUid
+          ? ownSecretByJob(secret, reattachedJobUid)
+          : coreApi.deleteNamespacedSecret({ name: secret.name, namespace: secret.namespace })
+        ).catch(() => undefined);
+      }
+    };
 
     // Sensitive-named env vars (BLO-17980/BLO-17973) are staged as a Secret
     // by buildJobManifest and referenced via secretKeyRef in the Job's env —
@@ -3896,9 +3919,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create env Secret: ${msg}\n`);
-        if (promptSecret && !reattaching) {
-          await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace }).catch(() => undefined);
-        }
+        await releaseStagedSecrets(promptSecret);
         return {
           exitCode: null,
           signal: null,
@@ -3925,12 +3946,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create mcp-config Secret: ${msg}\n`);
-        if (promptSecret && !reattaching) {
-          await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace }).catch(() => undefined);
-        }
-        if (envSecret && !reattaching) {
-          await coreApi.deleteNamespacedSecret({ name: envSecret.name, namespace: envSecret.namespace }).catch(() => undefined);
-        }
+        await releaseStagedSecrets(promptSecret, envSecret);
         return {
           exitCode: null,
           signal: null,
@@ -3967,10 +3983,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create shared-docs Secret: ${msg}\n`);
-        for (const staged of [promptSecret, envSecret, mcpConfigSecret]) {
-          if (!staged || reattaching) continue;
-          await coreApi.deleteNamespacedSecret({ name: staged.name, namespace: staged.namespace }).catch(() => undefined);
-        }
+        await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret);
         return {
           exitCode: null,
           signal: null,
@@ -4013,10 +4026,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await onLog("stderr", `[paperclip] Failed to create prompt-bundle Secret: ${msg}\n`);
-        for (const staged of [promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret]) {
-          if (!staged || reattaching) continue;
-          await coreApi.deleteNamespacedSecret({ name: staged.name, namespace: staged.namespace }).catch(() => undefined);
-        }
+        await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret);
         return {
           exitCode: null,
           signal: null,
@@ -4129,25 +4139,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         continue;
       }
       try {
-        await coreApi.patchNamespacedSecret({
-          name: secret.name,
-          namespace: secret.namespace,
-          body: [
-            {
-              op: "add",
-              path: "/metadata/ownerReferences",
-              value: [
-                {
-                  apiVersion: "batch/v1",
-                  kind: "Job",
-                  name: jobName,
-                  uid: createdJobUid,
-                  blockOwnerDeletion: false,
-                },
-              ],
-            },
-          ],
-        }, setHeaderOptions("Content-Type", PatchStrategy.JsonPatch));
+        await ownSecretByJob(secret, createdJobUid);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         unownedSecrets.push(secret);
