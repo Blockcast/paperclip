@@ -2370,6 +2370,54 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(predecessor.cancelledAt).not.toBeNull();
   });
 
+  it.each([
+    { outcome: "persisted", persisted: true, receipts: 1 },
+    { outcome: "rolled back", persisted: false, receipts: 0 },
+  ])("attests a supersede only if it $outcome when COMMIT reports an error", async ({ persisted, receipts }) => {
+    const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
+    const wedged = await seedGatingExecutionIssue({
+      companyId,
+      agentId,
+      routine,
+      issueSvc,
+      runStatus: "queued",
+      runStartedAt: new Date(Date.now() - YOUNG_RETRY_AGE_MS),
+      issueCreatedAt: new Date(Date.now() - STALE_FIRE_AGE_MS),
+      updatedAt: new Date("2026-03-20T12:01:00.000Z"),
+      bindExecutionRun: true,
+    });
+
+    resetRoutineDispatchMetrics();
+    const warnSpy = vi.spyOn(logger, "warn");
+    const transaction = db.transaction.bind(db);
+    // The first transaction of a fire is the dispatch one.
+    const transactionSpy = vi.spyOn(db, "transaction").mockImplementationOnce(async (work) => {
+      await transaction(async (tx) => {
+        await work(tx);
+        if (!persisted) throw new Error("commit failed");
+      });
+      throw new Error("commit failed");
+    });
+    let supersedeWarns: unknown[][];
+    try {
+      await expect(svc.runRoutine(routine.id, { source: "schedule" })).rejects.toThrow("commit failed");
+    } finally {
+      supersedeWarns = warnSpy.mock.calls.filter((call) => (call as unknown[]).includes(SUPERSEDE_WARN));
+      warnSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+
+    const [predecessor] = await db.select().from(issues).where(eq(issues.id, wedged.issue.id));
+    expect(predecessor.status === "cancelled").toBe(persisted);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, wedged.issue.id))).toHaveLength(receipts);
+    expect(
+      await db.select().from(activityLog)
+        .where(and(eq(activityLog.action, "issue.cancelled"), eq(activityLog.entityId, wedged.issue.id))),
+    ).toHaveLength(receipts);
+    expect(getRoutineDispatchMetric("routine_dispatch_superseded_stale_execution_issue")).toBe(receipts);
+    expect(supersedeWarns).toHaveLength(receipts);
+  });
+
   // AC2 of BLO-31996, stated in its own terms: no routine-execution issue is
   // left `blocked` with `blockedBy: []`. That is the exact state the platform
   // recovery path left BLO-31881's dead fire in, and per BLO-27553 it has no

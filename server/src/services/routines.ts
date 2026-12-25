@@ -2217,6 +2217,7 @@ export function routineService(
   // in place: it is durable and assigned, so deleting it would discard work an
   // agent may already have been woken for, and re-persisting the run is enough
   // to restore the invariant.
+  // Returns true when the run row survived, so the dispatch writes did commit.
   async function reconcileRolledBackDispatch(input: {
     run: typeof routineRuns.$inferSelect;
     issueId: string | null;
@@ -2239,6 +2240,7 @@ export function routineService(
           completedAt: new Date(),
           updatedAt: new Date(),
         };
+    let committed = false;
     try {
       const [reinserted] = await db
         .insert(routineRuns)
@@ -2251,12 +2253,13 @@ export function routineService(
       // trigger; rewriting it here would clobber the successful fire's result.
       // Its failure receipt and `routine.run_triggered` never ran, so run those two off the stored row.
       if (!reinserted) {
+        committed = true;
         const [survivor] = await db.select().from(routineRuns).where(eq(routineRuns.id, input.run.id));
         if (survivor) {
           await postDispatchFailureHeartbeat(survivor);
           await logAutomatedRun(survivor);
         }
-        return;
+        return committed;
       }
       await logAutomatedRun({ ...input.run, status: reinsert.status ?? "failed" });
       await updateRoutineTouchedState({
@@ -2283,6 +2286,7 @@ export function routineService(
         "failed to reconcile rolled-back routine dispatch",
       );
     }
+    return committed;
   }
 
   // BLO-31996: aging a fire out of the *gate* is only half the fix. The partial
@@ -2816,6 +2820,38 @@ export function routineService(
       fireAgeMs: number;
     }[] = [];
     let supersededFireAgeHorizonMs = 0;
+    // Ally review, BLO-31996: the counter and the log line are process-local
+    // and do not roll back, so both are emitted only once the transaction
+    // carrying the cancellation UPDATE has committed. Emitted inside the
+    // supersede they attested a disposal that a later abort undid -- least
+    // useful exactly when a wedge is recurring. The receipts below share the
+    // guard for the same reason: they are best-effort attestations of a
+    // cancellation that has already committed, and inside the transaction a
+    // failed one would take the cancellation down with it.
+    async function attestSupersededFires(supersededByRunId: string) {
+      if (supersededFires.length === 0) return;
+      for (const row of supersededFires) {
+        incrementRoutineDispatchMetric("routine_dispatch_superseded_stale_execution_issue");
+        logger.warn(
+          {
+            routineId: input.routine.id,
+            issueId: row.id,
+            issueIdentifier: row.identifier,
+            fireCreatedAt: row.createdAt.toISOString(),
+            fireAgeMs: row.fireAgeMs,
+            fireAgeHorizonMs: supersededFireAgeHorizonMs,
+          },
+          "cancelled routine execution issue whose fire outlived its cadence so the successor fire can dispatch",
+        );
+      }
+      await writeSupersedeReceipts({
+        routine: input.routine,
+        rows: supersededFires,
+        fireAgeHorizonMs: supersededFireAgeHorizonMs,
+        supersededByRunId,
+      });
+    }
+
     const run = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
       await tx.execute(
@@ -3096,49 +3132,22 @@ export function routineService(
         return failed ?? createdRun;
       }
     }).catch(async (error: unknown) => {
-      // The transaction rolled back. Anything it wrote is gone, including the
-      // catch block above; the execution issue it created is not.
+      // The transaction rolled back, unless COMMIT itself reported the error. On
+      // rollback anything it wrote is gone, including the catch block above; the
+      // execution issue it created is not.
       if (dispatchedRun) {
-        await reconcileRolledBackDispatch({
+        const committed = await reconcileRolledBackDispatch({
           run: dispatchedRun,
           issueId: dispatchedIssueId,
           nextRunAt,
           error,
         });
+        if (committed) await attestSupersededFires(dispatchedRun.id);
       }
       throw error;
     });
 
-    // Ally review, BLO-31996: the counter and the log line are process-local
-    // and do not roll back, so both are emitted only once the transaction
-    // carrying the cancellation UPDATE has committed. Emitted inside the
-    // supersede they attested a disposal that a later abort undid -- least
-    // useful exactly when a wedge is recurring. The receipts below share the
-    // guard for the same reason: they are best-effort attestations of a
-    // cancellation that has already committed, and inside the transaction a
-    // failed one would take the cancellation down with it.
-    if (supersededFires.length > 0) {
-      for (const row of supersededFires) {
-        incrementRoutineDispatchMetric("routine_dispatch_superseded_stale_execution_issue");
-        logger.warn(
-          {
-            routineId: input.routine.id,
-            issueId: row.id,
-            issueIdentifier: row.identifier,
-            fireCreatedAt: row.createdAt.toISOString(),
-            fireAgeMs: row.fireAgeMs,
-            fireAgeHorizonMs: supersededFireAgeHorizonMs,
-          },
-          "cancelled routine execution issue whose fire outlived its cadence so the successor fire can dispatch",
-        );
-      }
-      await writeSupersedeReceipts({
-        routine: input.routine,
-        rows: supersededFires,
-        fireAgeHorizonMs: supersededFireAgeHorizonMs,
-        supersededByRunId: run.id,
-      });
-    }
+    await attestSupersededFires(run.id);
 
     // BLO-40337: the in-transaction catch above commits a `failed` row with no
     // linked issue. Same receipt as the rollback path, same key -- after commit,
