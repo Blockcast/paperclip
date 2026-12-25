@@ -213,29 +213,32 @@ async function readPersisted(absPath: string) {
   };
   let lastSeq = 0;
   let tail = "";
+  const take = (record: string) => {
+    let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
+    try {
+      event = JSON.parse(record);
+    } catch {
+      return; // torn by a crash mid-append
+    }
+    if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
+    if (event.stream !== "stdout" || !event.chunk) return;
+    let index = 0;
+    for (const line of splitLines(event.chunk)) {
+      if (isStatusLine(line)) continue; // never matched, so it takes no position
+      const at = event.at?.[index++];
+      if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
+      if (at === undefined) order.push(lineKey(line));
+      else inserts.push([at, lineKey(line)]);
+    }
+  };
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
   for await (const piece of createReadStream(absPath, "utf8")) {
     const records = (tail + piece).split("\n");
     tail = records.pop()!;
-    for (const record of records) {
-      let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
-      try {
-        event = JSON.parse(record);
-      } catch {
-        continue; // torn by a crash mid-append
-      }
-      if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
-      if (event.stream !== "stdout" || !event.chunk) continue;
-      let index = 0;
-      for (const line of splitLines(event.chunk)) {
-        if (isStatusLine(line)) continue; // never matched, so it takes no position
-        const at = event.at?.[index++];
-        if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
-        if (at === undefined) order.push(lineKey(line));
-        else inserts.push([at, lineKey(line)]);
-      }
-    }
+    records.forEach(take);
   }
+  // A write torn just before its newline leaves a whole record here, and the newline added below keeps it.
+  if (tail) take(tail);
   merge();
   const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
   for (let position = order.length - 1; position >= 0; position--) {
@@ -408,9 +411,15 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       ...(at ? { at } : {}),
     });
     const record = `${line}\n`;
-    await fs.appendFile(absPath, record, "utf8");
-    // Counted only now: a failed write must not shift the positions of later lines.
+    // Reserved before the write, so a write the queue leaves behind keeps its positions.
+    // Given back on failure: a failed write must not shift the positions of later lines.
     if (handle.persisted) handle.persisted.added += added;
+    try {
+      await fs.appendFile(absPath, record, "utf8");
+    } catch (err) {
+      if (handle.persisted) handle.persisted.added -= added;
+      throw err;
+    }
     onWritten?.(chunk);
     return Buffer.byteLength(record, "utf8");
   }

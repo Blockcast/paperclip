@@ -640,6 +640,42 @@ describe("createDurableRunLogStore reattach", () => {
     }
   });
 
+  it("keeps positions apart when a write the queue left behind lands first", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(begin);
+    const appendFile = fs.appendFile.bind(fs);
+    let land!: () => void;
+    const released = new Promise<void>((resolve) => (land = resolve));
+    let landed!: Promise<void>;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.spyOn(fs, "appendFile")
+        .mockImplementationOnce((...args) => (landed = released.then(() => appendFile(...args))))
+        .mockImplementationOnce(async (...args) => {
+          land();
+          await landed;
+          return appendFile(...args);
+        });
+      const appends = ["stuck\n", "two\n"].map((chunk) => store.append(handle, { stream: "stdout", chunk, ts }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all(appends);
+    } finally {
+      vi.useRealTimers();
+    }
+    const again = await store.begin(begin);
+    await store.append(again, { stream: "stdout", chunk: "stuck\ntwo\none\n", ts });
+    expect((await chunksOf(logRef)).slice(-2)).toEqual(["stuck\n", "two\n"]);
+  });
+
+  it("reads a last record torn just before its newline", async () => {
+    const { store, logRef } = await firstAttempt();
+    const file = path.join(baseDir, logRef);
+    await fs.truncate(file, (await fs.stat(file)).size - 1);
+    const handle = await store.begin(begin);
+    await store.append(handle, { stream: "stdout", chunk: "one\nsame\nsame\n", ts });
+    expect(await chunksOf(logRef)).toEqual(["[paperclip] Created K8s Job\n", "one\nsame\n", "same\n"]);
+  });
+
   it("starts a new record after one torn by a crash", async () => {
     const { store, logRef } = await firstAttempt();
     await fs.appendFile(path.join(baseDir, logRef), '{"ts":"torn');
