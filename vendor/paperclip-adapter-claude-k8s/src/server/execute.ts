@@ -1032,6 +1032,13 @@ export function isK8s409(err: unknown): boolean {
   return /HTTP-Code:\s*409\b/.test(err.message);
 }
 
+// A Secret the API rejects as invalid (e.g. too large) fails the same way every time, so it keeps
+// the generic code, which recovery does not route back to the same assignee.
+function secretCreateErrorCode(err: unknown, code: string): string {
+  const status = (err as { code?: unknown } | null)?.code;
+  return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
+}
+
 type SecretDisposition = "created" | "adopted" | "recreated";
 
 /**
@@ -3875,7 +3882,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create prompt Secret: ${msg}`,
-          errorCode: "k8s_prompt_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_prompt_secret_create_failed"),
         };
       }
     }
@@ -3930,7 +3937,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create env Secret: ${msg}`,
-          errorCode: "k8s_env_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_env_secret_create_failed"),
         };
       }
     }
@@ -3957,7 +3964,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create mcp-config Secret: ${msg}`,
-          errorCode: "k8s_mcp_config_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_mcp_config_secret_create_failed"),
         };
       }
     }
@@ -3994,7 +4001,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create shared-docs Secret: ${msg}`,
-          errorCode: "k8s_shared_docs_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_shared_docs_secret_create_failed"),
         };
       }
     }
@@ -4037,7 +4044,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create prompt-bundle Secret: ${msg}`,
-          errorCode: "k8s_prompt_bundle_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_prompt_bundle_secret_create_failed"),
         };
       }
     }

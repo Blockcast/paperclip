@@ -11,6 +11,11 @@ export const RUNTIME_PROMPT_TTL_MS = 15 * 60 * 1000;
 
 const RUNTIME_PROMPT_PATH_PREFIX = "/api/heartbeat-runs/";
 
+// The k8s adapters copy this error's message into the run's error, so it must never quote the prompt.
+class RuntimePromptStagingError extends Error {
+  override name = "RuntimePromptStagingError";
+}
+
 export interface RuntimePromptIdentity {
   runId: string;
   companyId: string;
@@ -31,32 +36,39 @@ export async function stageRuntimePrompt(
 ): Promise<string> {
   const byteSize = Buffer.byteLength(input.prompt, "utf8");
   if (byteSize > MAX_RUNTIME_PROMPT_BYTES) {
-    throw new Error(`Runtime prompt exceeds ${MAX_RUNTIME_PROMPT_BYTES} bytes`);
+    throw new RuntimePromptStagingError(`Runtime prompt exceeds ${MAX_RUNTIME_PROMPT_BYTES} bytes`);
   }
 
-  const run = await db
-    .select({ companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status })
-    .from(heartbeatRuns)
-    .where(eq(heartbeatRuns.id, input.runId))
-    .then((rows) => rows[0] ?? null);
-  if (
-    !run ||
-    run.companyId !== input.companyId ||
-    run.agentId !== input.agentId ||
-    run.status !== "running"
-  ) {
-    throw new Error("Heartbeat run is not available for a runtime prompt");
-  }
+  try {
+    const run = await db
+      .select({ companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, input.runId))
+      .then((rows) => rows[0] ?? null);
+    if (
+      !run ||
+      run.companyId !== input.companyId ||
+      run.agentId !== input.agentId ||
+      run.status !== "running"
+    ) {
+      throw new RuntimePromptStagingError("Heartbeat run is not available for a runtime prompt");
+    }
 
-  const prompt = Buffer.from(input.prompt, "utf8");
-  const expiresAt = new Date(Date.now() + RUNTIME_PROMPT_TTL_MS);
-  await db
-    .insert(heartbeatRunRuntimePrompts)
-    .values({ runId: input.runId, prompt, expiresAt })
-    .onConflictDoUpdate({
-      target: heartbeatRunRuntimePrompts.runId,
-      set: { prompt, expiresAt },
-    });
+    const prompt = Buffer.from(input.prompt, "utf8");
+    const expiresAt = new Date(Date.now() + RUNTIME_PROMPT_TTL_MS);
+    await db
+      .insert(heartbeatRunRuntimePrompts)
+      .values({ runId: input.runId, prompt, expiresAt })
+      .onConflictDoUpdate({
+        target: heartbeatRunRuntimePrompts.runId,
+        set: { prompt, expiresAt },
+      });
+  } catch (err) {
+    if (err instanceof RuntimePromptStagingError) throw err;
+    // Drizzle puts the query parameters, here the prompt, in its message: keep only the driver code.
+    const { code, cause } = err as { code?: unknown; cause?: { code?: unknown } };
+    throw new RuntimePromptStagingError(`Runtime prompt could not be stored (${cause?.code ?? code ?? "no error code"})`);
+  }
 
   return runtimePromptPath(input.runId);
 }

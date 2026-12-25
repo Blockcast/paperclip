@@ -174,6 +174,16 @@ function secretCreateErrorCode(err: unknown, code: string): string {
   return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
 }
 
+// A create the API refused (any 4xx, AlreadyExists included) made nothing, so deleting that name
+// could only remove another execution's Secret, possibly one a live Job mounts. With no status or a
+// 5xx the create may have landed, so the name is still deleted.
+// shortcut: a leftover from a crashed attempt stays and fails the create; adopt it as claude_k8s's
+// createOrAdoptRunSecret does (plus Job adoption) if that shows up.
+function secretCreateMayHaveLanded(err: unknown): boolean {
+  const status = (err as { code?: unknown } | null)?.code;
+  return !(typeof status === "number" && status >= 400 && status < 500);
+}
+
 // Map a bare model id (no `provider/` prefix) to a provider by name prefix.
 // opencode accepts both `openai/gpt-5` and bare `gpt-5`; without this fallback
 // the heartbeat ledger lands at provider="unknown" for any agent that doesn't
@@ -1742,13 +1752,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       envSecret = rebuilt.envSecret ?? null;
       mcpConfigSecret = rebuilt.mcpConfigSecret ?? null;
       sharedDocsSecret = rebuilt.sharedDocsSecret ?? null;
-    } catch {
-      await onLog("stderr", "[paperclip] Failed to prepare the runtime prompt download\n");
+    } catch (err) {
+      // Only the host's own staging error is prompt-free; a database error quotes its parameters.
+      const errorMessage = err instanceof Error && err.name === "RuntimePromptStagingError"
+        ? `Failed to prepare the runtime prompt download: ${err.message}`
+        : "Failed to prepare the runtime prompt download";
+      await onLog("stderr", `[paperclip] ${errorMessage}\n`);
       return {
         exitCode: null,
         signal: null,
         timedOut: false,
-        errorMessage: "Failed to prepare the runtime prompt download",
+        errorMessage,
         errorCode: "k8s_job_create_failed",
       };
     }
@@ -1821,7 +1835,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(promptSecretName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets([promptSecretName]);
+      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [promptSecretName] : []);
       await onLog("stderr", `[paperclip] Failed to create prompt Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1851,7 +1865,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(envSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets([envSecret.name]);
+      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [envSecret.name] : []);
       await onLog("stderr", `[paperclip] Failed to create env Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1884,7 +1898,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(mcpConfigSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets([mcpConfigSecret.name]);
+      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [mcpConfigSecret.name] : []);
       await onLog("stderr", `[paperclip] Failed to create mcp-config Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1926,17 +1940,14 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(sharedDocsSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets([promptSecretName, envSecret?.name, mcpConfigSecret?.name, sharedDocsSecret.name]);
+      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [sharedDocsSecret.name] : []);
       await onLog("stderr", `[paperclip] Failed to create shared-docs Secret: ${msg}\n`);
       return {
         exitCode: null,
         signal: null,
         timedOut: false,
         errorMessage: `Failed to create shared-docs Secret: ${msg}`,
-        // Same code the claude tree uses for this failure, so triage does not depend on
-        // which adapter ran. The generic `k8s_job_create_failed` here was a copy from the
-        // Job-create arm below and pointed at the wrong step.
-        errorCode: "k8s_shared_docs_secret_create_failed",
+        errorCode: secretCreateErrorCode(err, "k8s_shared_docs_secret_create_failed"),
       };
     }
   }
