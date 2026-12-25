@@ -146,6 +146,20 @@ describe("registerWebhook", () => {
     expect(bodies(fetch)[4].variables).toEqual({ id: "stale" });
   });
 
+  it("keeps the second all-public copy when the kept one cannot be updated", async () => {
+    const allPublic = (id: string) => ({ ...hook(id, url, "x"), allPublicTeams: true, team: null });
+    const fetch = mockFetch([
+      { data: { webhooks: { nodes: [allPublic("first"), allPublic("second"), hook("plugin-hook", url, "team-hidden")] } } },
+      team("private"),
+      { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
+      { errors: [{ message: "boom" }] },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden" })).rejects.toThrow(/first at .*boom/);
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it("changes no hook when the team lookup fails for another reason", async () => {
     const fetch = mockFetch([
       { data: { webhooks: { nodes: [hook("plugin-hook", url, "team-new")] } } },
