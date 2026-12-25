@@ -127,8 +127,13 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * A BEGIN may share some or all of its dashes with the END of the block before
  * it, which that END's match has already consumed, hence the lookbehind.
  */
+// Branch 2 is reached through the capture, which takes the rest of the text once no footer follows,
+// so later headers are not each scanned to the end.
 const COMMAND_PEM_PRIVATE_KEY_RE =
-  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn])+(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:[^\r\n\\]|\\\\|\\(?![rn\\]))*)*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s|\\[rn])*$)?)/g;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
+// Branch 2, run over that rest. `^` admits its first header, whose shared dashes are out of view.
+const COMMAND_PEM_CUT_KEY_RE =
+  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[rn])+(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:[^\r\n\\]|\\\\|\\(?![rn\\]))*)*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s|\\[rn])*$)?/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token
@@ -229,7 +234,9 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
     .replace(COMMAND_AWS_ACCESS_KEY_ID_RE, redactedValue)
     .replace(COMMAND_GOOGLE_API_KEY_RE, redactedValue)
     .replace(COMMAND_SLACK_TOKEN_RE, redactedValue)
-    .replace(COMMAND_PEM_PRIVATE_KEY_RE, redactedValue)
+    .replace(COMMAND_PEM_PRIVATE_KEY_RE, (block, rest?: string) =>
+      rest === undefined ? redactedValue : block.replace(COMMAND_PEM_CUT_KEY_RE, redactedValue),
+    )
     .replace(COMMAND_JWT_RE, redactedValue)
     .replace(COMMAND_OPENAI_KEY_RE, redactedValue);
 }

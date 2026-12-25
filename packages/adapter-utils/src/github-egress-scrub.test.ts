@@ -113,6 +113,20 @@ describe("scrubGitHubEgressText", () => {
     });
   });
 
+  describe("private-key headers with no end line (BLO-66788)", () => {
+    const header = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+    const end = ["-----END PRIVATE", "KEY-----"].join(" ");
+
+    it.each([
+      ["headers only", `${header}\n`.repeat(40_000)],
+      ["end lines that open the next key", `${header}\n` + `${end}${header.slice(5)}\n`.repeat(20_000)],
+    ])("takes the rest of the text in one scan: %s", (_name, input) => {
+      const started = performance.now();
+      expect(scrubGitHubEgressText(`before\n${input}`).text).toBe(`before\n${redactionMarker("private-key-block")}`);
+      expect(performance.now() - started).toBeLessThan(3_000);
+    }, 600_000);
+  });
+
   describe("detector: private-key-block", () => {
     it("redacts a complete PEM envelope as a single marker", () => {
       const result = scrubGitHubEgressText(`Here is the key:\n${SYNTHETIC_PEM}\nthanks`);
