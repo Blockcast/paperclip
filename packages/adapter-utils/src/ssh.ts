@@ -12,6 +12,7 @@ import {
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
   hostDroppedBaseCommit,
+  deleteImportedGitRef,
   keepUnintegratedRunCommits,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
@@ -2267,10 +2268,12 @@ export async function restoreWorkspaceFromSshExecution(input: {
     } finally {
       // A ref we could not read was never integrated, so it may be all that holds the run's commits.
       if (importedRef && importedHead) {
-        await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {
-          timeout: 10_000,
-          maxBuffer: 16 * 1024,
-        }).catch(() => undefined);
+        await deleteImportedGitRef({
+          localDir: input.localDir,
+          ref: importedRef,
+          importedHead,
+          baseCommit: input.baseHeadCommit,
+        });
       }
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }
