@@ -229,6 +229,41 @@ describe("scrubGitHubEgressText", () => {
       }
     });
 
+    it("covers compact form A (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const [iv, body, tag] = ["synthetic-iv", "synthetic-ciphertext", "synthetic-tag"].map(encode);
+      const token = `${encode(JSON.stringify({ alg: "dir", enc: "A256GCM" }))}..${iv}.${body}.${tag}`;
+      const marker = redactionMarker("jwt");
+
+      for (const [text, expected] of [
+        [token, marker],
+        [`dump_${token}`, `dump_${marker}`],
+        [`a.b.${token}.txt`, `a.b.${marker}.txt`],
+        [`${token}.${token}`, `${marker}.${marker}`],
+        [`${token}...`, `${marker}...`],
+      ]) {
+        const result = scrubGitHubEgressText(text!);
+        expect(result.classes).toEqual(["jwt"]);
+        expect(result.text).toBe(expected);
+      }
+    });
+
+    it("covers compact form B (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const rest = `${encode("synthetic-payload-not-real")}.${encode("synthetic-signature")}`;
+
+      for (const space of [" ", "\t", "\n", "\r"]) {
+        // The second character of the encoding depends on what follows the first.
+        for (const json of ['{"alg":"HS256"}', ' {"alg":"HS256"}', '\n{"alg":"HS256"}']) {
+          const header = encode(space + json);
+          for (const prefix of ["dump_", "dump-", "dump"]) {
+            const result = scrubGitHubEgressText(`${prefix}${header}.${rest}`);
+            expect(result.text).toBe(`${prefix}${redactionMarker("jwt")}`);
+          }
+        }
+      }
+    });
+
     it("redacts a run it cannot finish checking", () => {
       // Every `ey` could open a header, because the segment ends in an encoded `  }`.
       const closing = Buffer.from("  }").toString("base64url");
