@@ -1297,8 +1297,8 @@ const plugin = definePlugin({
     ctx.actions.register(ACTION_KEYS.triggerImport, async (_params, context) => {
       await withConnectionLock(async () => {
         const companyId = await assertConnectionOwner(ctx, context);
-        // A company with no usable token must not claim ownership.
-        await resolveToken(ctx);
+        // A company with no working token must not claim ownership.
+        await linear.getTeams(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx));
 
         // Store company ID for the import job
         await ctx.state.set(
