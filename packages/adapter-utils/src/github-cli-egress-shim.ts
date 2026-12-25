@@ -602,12 +602,12 @@ export function scrubGitHubCliInvocation(
   const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const commandName = command.join(" ");
   // A `gh api` label endpoint stores `name` / `new_name` as the label's name: refuse those too.
-  const labelEndpoint = commandName === "api" && /(^|\/)labels(\/|$)/.test(positionals[0]?.split("?")[0] ?? "");
+  const labelEndpoint = commandName === "api" && /(^|\/)labels(\/|$)/.test(positionals[0]?.split(/[?#]/)[0] ?? "");
   const isLabelName = (key: string | null) => labelEndpoint && /^(new_)?name$/.test(key ?? "");
-  const record: RecordRewrite = (rewrite) => {
+  const record: RecordRewrite = (rewrite, bodyKeys = []) => {
     for (const cls of rewrite.classes) fired.add(cls);
-    // A field is named by `field`; an `--input` body key only by its locations.
-    const stored = storesValue || isLabelName(rewrite.field) || rewrite.locations.some(({ key }) => isLabelName(key));
+    // A field is named by `field`; an `--input` body passes its keys, as some classes have no location.
+    const stored = storesValue || isLabelName(rewrite.field) || bodyKeys.some(isLabelName);
     (stored ? refusals : rewrites).push(rewrite);
   };
   const refuse = (refusal: GitHubCliContentRefusal) => {
@@ -721,7 +721,7 @@ export function scrubGitHubCliInvocation(
 }
 
 /** How a nested helper reports a value it rewrote. */
-type RecordRewrite = (rewrite: GitHubCliRewrite) => void;
+type RecordRewrite = (rewrite: GitHubCliRewrite, bodyKeys?: string[]) => void;
 
 /**
  * Scrub a text file, returning a replacement path, or null to leave argv alone.
@@ -776,7 +776,7 @@ function scrubTextFile(
         path,
         classes: split.proseClasses,
         locations: split.proseLocations,
-      });
+      }, split.proseKeys);
       return io.writeTempText(split.body);
     }
   }
@@ -854,10 +854,12 @@ function splitRequestBody(body: string): {
   contentLocations: GitHubCliContentLocation[];
   proseClasses: GitHubEgressScrubClass[];
   proseLocations: GitHubCliContentLocation[];
+  proseKeys: string[];
   commented: boolean;
 } | "unreadable" | "split-key" | "inexact-number" | null {
-  // GitHub accepts comments in a request body; JSON.parse does not.
-  const uncommented = body.replace(JSON_STRING_OR_COMMENT, (match) => (match[0] === '"' ? match : " "));
+  // GitHub accepts comments in a request body; JSON.parse does not, nor a leading BOM.
+  const json = body.replace(/^\uFEFF/, "");
+  const uncommented = json.replace(JSON_STRING_OR_COMMENT, (match) => (match[0] === '"' ? match : " "));
   let parsed: unknown;
   try {
     parsed = JSON.parse(uncommented);
@@ -879,6 +881,7 @@ function splitRequestBody(body: string): {
   // locations are what the rewrite notice reports. Same attribution the
   // refusal path already does for content values.
   const proseLocations: GitHubCliContentLocation[] = [];
+  const proseKeys: string[] = [];
   const renamed: [key: string, value: string][] = [];
   const renamedKeys: string[] = [];
   let renamedFile = false;
@@ -895,7 +898,10 @@ function splitRequestBody(body: string): {
     const scrubbed = scrubGitHubEgressText(text);
     splitKey ||= hasSplitPrivateKey(text);
     for (const cls of scrubbed.classes) proseFired.add(cls);
-    if (scrubbed.redacted) proseLocations.push(...locateContent(key, text));
+    if (scrubbed.redacted) {
+      proseLocations.push(...locateContent(key, text));
+      if (key !== null) proseKeys.push(key);
+    }
     holdContent(scanEncoded(key, text, isQuery));
     return scrubbed.text;
   };
@@ -943,7 +949,7 @@ function splitRequestBody(body: string): {
   }
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey && contentFired.size === 0) return "split-key";
-  if (inexactNumber && (proseFired.size > 0 || uncommented !== body)) return "inexact-number";
+  if (inexactNumber && (proseFired.size > 0 || uncommented !== json)) return "inexact-number";
 
   // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
   // it would act on another one.
@@ -961,7 +967,8 @@ function splitRequestBody(body: string): {
     contentLocations,
     proseClasses: orderedClasses(proseFired),
     proseLocations,
-    commented: uncommented !== body,
+    proseKeys,
+    commented: uncommented !== json,
   };
 }
 
