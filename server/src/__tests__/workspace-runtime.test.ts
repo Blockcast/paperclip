@@ -5680,6 +5680,52 @@ describe("realizeExecutionWorkspace", () => {
       }
     }, 120_000);
 
+    it("keeps edited files in a populated submodule that has no index", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+      const submodule = path.join(repoRoot, "vendor/zlib");
+      await fs.writeFile(path.join(submodule, "zlib.txt"), "edited by hand\n", "utf8");
+
+      await expect(realizeSubmodules(repoRoot)).rejects.toThrow("partly written file: zlib.txt");
+
+      await expect(fs.readFile(path.join(submodule, "zlib.txt"), "utf8")).resolves.toBe("edited by hand\n");
+      await expect(fs.readFile(path.join(submodule, "README.md"), "utf8")).resolves.toBe("hello\n");
+    }, 120_000);
+
+    it("leaves staged, unmerged and intent-to-add entries of a submodule alone", async () => {
+      const zlib = await zlibFixture();
+      await fs.writeFile(path.join(zlib.repo, "gone.txt"), "gone\n", "utf8");
+      await runGit(zlib.repo, ["add", "gone.txt"]);
+      await runGit(zlib.repo, ["commit", "-m", "Add gone"]);
+      const pin = await readGit(zlib.repo, ["rev-parse", "HEAD"]);
+      for (const side of ["base", "theirs"]) {
+        await runGit(zlib.repo, ["checkout", "-q", "-B", side, pin]);
+        await fs.writeFile(path.join(zlib.repo, "gone.txt"), `${side}\n`, "utf8");
+        await runGit(zlib.repo, ["commit", "-am", side]);
+      }
+      await runGit(zlib.repo, ["checkout", "-q", "main"]);
+      const repoRoot = await superprojectPinning({ "vendor/zlib": { repo: zlib.repo, pin } });
+      await runGit(repoRoot, ["clone", "-q", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
+      const submodule = path.join(repoRoot, "vendor/zlib");
+      const file = (name: string) => path.join(submodule, name);
+      // Unmerged, then deleted.
+      await runGit(submodule, ["read-tree", "-m", "origin/base", "HEAD", "origin/theirs"]);
+      await fs.rm(file("gone.txt"));
+      // Staged, then edited again.
+      await fs.writeFile(file("zlib.txt"), "staged\n", "utf8");
+      await runGit(submodule, ["add", "zlib.txt"]);
+      await fs.writeFile(file("zlib.txt"), "staged, then more\n", "utf8");
+      await fs.writeFile(file("new.txt"), "intent\n", "utf8");
+      await runGit(submodule, ["add", "-N", "new.txt"]);
+
+      await realizeSubmodules(repoRoot);
+
+      await expect(fs.readFile(file("zlib.txt"), "utf8")).resolves.toBe("staged, then more\n");
+      await expect(fs.readFile(file("new.txt"), "utf8")).resolves.toBe("intent\n");
+      await expect(fs.stat(file("gone.txt"))).rejects.toThrow("ENOENT");
+    }, 120_000);
+
     it("restores under a hand-cloned parent and keeps a staged deletion", async () => {
       const zlib = await zlibFixture();
       const codec = await createTempRepo("main");
@@ -6474,6 +6520,7 @@ describe("realizeExecutionWorkspace", () => {
       process.env.PATH = `${shimDir}${path.delimiter}${previousPath ?? ""}`;
       // The server resolves git past PATH (`resolveServerGitInvocation`), so pin it.
       process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      await fs.writeFile(path.join(repoRoot, ".git/paperclip-submodule-repair"), "vendor/codec", "utf8");
       setSubmoduleInspectSettingsForTests({ timeoutMs: 2_000, attempts: 3, retryDelayMs: 1 });
       setProcessGroupLivenessProbeForTests(() => true);
 
@@ -6507,6 +6554,7 @@ describe("realizeExecutionWorkspace", () => {
         expect(warning).toContain("after 1 attempt(s)");
         expect(warning).toContain("process group remained alive after SIGKILL");
         expect(warning).toContain("retry was skipped");
+        expect(warning).toContain("repair of vendor/codec never finished");
         expect(await fs.readFile(counterPath, "utf8")).toBe("1");
 
         const degraded = operations.find(

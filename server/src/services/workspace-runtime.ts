@@ -4375,7 +4375,8 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
 // next time when HEAD already is the pin. A directory with nothing but a `.git` file and nothing
 // staged is checked out again, so at most unstaged deletions of every file are undone (BLO-65659).
 // A checkout that fails part way leaves some files. A file git never wrote has no mtime in the index,
-// while one deleted later keeps its own, so writing only the former undoes nobody's work (BLO-66441).
+// while one deleted later keeps its own, so only the former is written. A reset drops the mtime too,
+// so a deletion that was staged and then unstaged comes back (BLO-66441).
 async function checkOutEmptySubmodules(input: {
   cwd: string;
   paths: string[];
@@ -4421,20 +4422,27 @@ async function checkOutEmptySubmodules(input: {
       if (names.length === 1) {
         if (!indexed || !(await git(staged))) await checkOut(["checkout", "-f"]);
       } else if (!indexed) {
-        // git died part way and wrote no index: no checkout here ever finished, so the files are its
-        // leftovers. HEAD can still be the clone's branch tip, so name the pin.
-        await checkOut(["checkout", "-f", await git(["rev-parse", `:${submodulePath}`], input.cwd)]);
+        // No index: git died part way, or someone removed it. The files may be leftovers or edits, so
+        // index the pin without touching them (HEAD can still be the clone's branch tip).
+        const pin = await git(["rev-parse", `:${submodulePath}`], input.cwd);
+        await checkOut(["read-tree", pin]);
+        await checkOut(["update-ref", "--no-deref", "HEAD", pin]);
+        await checkOut(["update-index", "-q", "--refresh"]);
       }
-      // `--modified` includes deleted files. Entries git recorded writing have an mtime and are skipped.
-      const neverRecorded = async (which: "--deleted" | "--modified") => {
-        const listing = await runGit(["ls-files", "-z", which, "--debug"], cwd, {
+      const list = (args: string[]) =>
+        runGit(args, cwd, {
           env: input.env,
           timeoutMs: 60_000,
           maxStdoutBytes: 32 * 1024 * 1024,
           rejectTruncatedStdout: true,
         });
+      // A staged, unmerged or intent-to-add entry has no mtime because someone put it there.
+      const touched = new Set((await list([...staged, "-z", "--ita-visible-in-index"])).split("\0"));
+      // `--modified` includes deleted files. Entries git recorded writing have an mtime and are skipped.
+      const neverRecorded = async (which: "--deleted" | "--modified") => {
+        const listing = await list(["ls-files", "-z", which, "--debug"]);
         return [...listing.matchAll(/([^\0]+)\0  ctime: .*\n  mtime: (.*)(?:\n  .*){3}\n?/g)]
-          .filter((entry) => entry[2] === "0:0")
+          .filter((entry) => entry[2] === "0:0" && !touched.has(entry[1]!))
           .map((entry) => entry[1]!);
       };
       const unwritten = await neverRecorded("--deleted");
@@ -4447,13 +4455,23 @@ async function checkOutEmptySubmodules(input: {
         if (await fs.lstat(path.join(cwd, file)).then((entry) => !entry.isDirectory(), () => false)) {
           throw new Error(
             `Submodule ${submodulePath} may hold a partly written file: ${file}. ` +
-              "If nobody edited it, delete it and it will be restored",
+              "If it is an edit, `git add` it; if not, delete it and it will be restored",
           );
         }
       }
     }
     await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
   }
+}
+
+// Paths of a repair that never finished: git can read them as healthy with files missing (BLO-66441).
+async function readSubmoduleRepairMarker(cwd: string, env: NodeJS.ProcessEnv) {
+  const marker = path.resolve(
+    cwd,
+    await runGit(["rev-parse", "--git-path", "paperclip-submodule-repair"], cwd, { env, timeoutMs: 60_000 }),
+  );
+  const unfinished = (await fs.readFile(marker, "utf8").catch(() => "")).split("\0").filter(Boolean);
+  return { marker, unfinished };
 }
 
 async function ensureGitSubmodulesReady(input: {
@@ -4472,10 +4490,15 @@ async function ensureGitSubmodulesReady(input: {
     // warning rather than throwing: stranding an in-progress issue because a
     // read-only probe on a network filesystem was slow is strictly worse than
     // letting the run proceed. See BLO-18784.
-    const warning = describeSubmoduleInspectionDegradation(input.cwd, inspection);
+    const unfinished = await readSubmoduleRepairMarker(input.cwd, env).then((read) => read.unfinished, () => []);
+    const reason = unfinished.length
+      ? `${inspection.reason}; an earlier submodule repair of ${unfinished.join(", ")} never finished, ` +
+        "so files may be missing there"
+      : inspection.reason;
+    const warning = describeSubmoduleInspectionDegradation(input.cwd, { ...inspection, reason });
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
-      reason: inspection.reason,
+      reason,
       attempts: inspection.attempts,
       stage: "initial",
       cause: "inconclusive_probe",
@@ -4498,12 +4521,7 @@ async function ensureGitSubmodulesReady(input: {
     );
   }
 
-  // Paths of a repair that never finished: git can read them as healthy with files missing (BLO-66441).
-  const marker = path.resolve(
-    input.cwd,
-    await runGit(["rev-parse", "--git-path", "paperclip-submodule-repair"], input.cwd, { env, timeoutMs: 60_000 }),
-  );
-  const unfinished = (await fs.readFile(marker, "utf8").catch(() => "")).split("\0").filter(Boolean);
+  const { marker, unfinished } = await readSubmoduleRepairMarker(input.cwd, env);
   const declared = unfinished.length ? await listSubmodulePaths(input.cwd, env) : [];
   const missingPaths = [
     ...new Set([
