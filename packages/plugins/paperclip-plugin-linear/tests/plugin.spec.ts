@@ -2989,6 +2989,77 @@ describe("paperclip-plugin-linear", () => {
   // Webhook: project adoption
   // -----------------------------------------------------------------------
 
+  describe("BLO-66919: a late webhook update does not overwrite a newer one", () => {
+    const older = "2026-12-01T10:00:00.000Z";
+    const newer = "2026-12-01T11:00:00.000Z";
+
+    beforeEach(() => {
+      syncModule.getLinkByLinear.mockResolvedValue({
+        paperclipIssueId: "iss-1",
+        paperclipCompanyId: "comp-1",
+        linearIssueId: "lin-iss-1",
+        linearIdentifier: "LUC-100",
+        linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+        syncDirection: "bidirectional",
+      });
+      vi.spyOn(harness.ctx.issues, "update").mockResolvedValue(undefined as never);
+    });
+
+    function deliver(action: string, createdAt: string, title: string) {
+      const body = { type: "Issue", action, createdAt, data: { id: "lin-iss-1", title } };
+      return deliverSigned({
+        endpointKey: "linear-events",
+        headers: {},
+        rawBody: "",
+        parsedBody: body,
+        requestId: `order-${title}`,
+      });
+    }
+
+    const appliedTitles = () => syncModule.syncFromLinear.mock.calls.map((call) => call[2].title);
+    const serverApplied = (createdAt: string) =>
+      harness.ctx.state.set(
+        { scopeKind: "instance", namespace: "linear-webhook-applied", stateKey: "lin-iss-1" },
+        Date.parse(createdAt),
+      );
+
+    it("skips an update older than one it applied", async () => {
+      await deliver("update", newer, "new");
+      await deliver("update", older, "old");
+
+      expect(appliedTitles()).toEqual(["new"]);
+    });
+
+    it("skips an update older than one the server webhook applied, but not that same event", async () => {
+      await serverApplied(newer);
+      await deliver("update", older, "old");
+      await deliver("update", newer, "same");
+
+      expect(appliedTitles()).toEqual(["same"]);
+    });
+
+    it("skips an update older than a removal", async () => {
+      await deliver("remove", newer, "gone");
+      await deliver("update", older, "old");
+
+      expect(appliedTitles()).toEqual([]);
+    });
+
+    it("still cancels on removal when the removal time cannot be recorded", async () => {
+      vi.spyOn(harness.ctx.state, "set").mockRejectedValue(new Error("state down"));
+      await deliver("remove", newer, "gone");
+
+      expect(harness.ctx.issues.update).toHaveBeenCalledWith("iss-1", { status: "cancelled" }, "comp-1");
+    });
+
+    it("does not let a far-future time block later updates", async () => {
+      await deliver("update", "9999-01-01T00:00:00.000Z", "far-future");
+      await deliver("update", new Date(Date.now() + 1000).toISOString(), "later");
+
+      expect(appliedTitles()).toEqual(["far-future", "later"]);
+    });
+  });
+
   describe("BLO-66456: writes honour a one-way direction", () => {
     async function connect() {
       for (const [stateKey, value] of [
