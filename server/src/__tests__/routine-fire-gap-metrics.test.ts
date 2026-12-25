@@ -713,6 +713,26 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     expect(await gaugeValue(ROUTINE_LAST_FIRE_START_AGE_METRIC, routineId)).toBe(String(HOUR_S));
   });
 
+  it("keeps paging for a fire that died while an older run was still completing (BLO-66882)", async () => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    const ago = (hours: number) => new Date(NOW.getTime() - hours * HOUR_S * 1000);
+    // Created 40h ago, completed 20h ago, after the run created 30h ago had already died.
+    await insertRun({ companyId, routineId, status: "completed", createdAt: ago(40), completedAt: ago(20) });
+    await insertRun({ companyId, routineId, status: "failed", triggeredAt: ago(30), completedAt: null });
+    await insertRun({
+      companyId,
+      routineId,
+      status: "skipped",
+      completedAt: ago(1),
+      failureReason: "no_external_activity",
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(20 * HOUR_S));
+  });
+
   it("emits no series at all for a paused routine", async () => {
     const companyId = await insertCompany();
     const routineId = await insertRoutine({ companyId, status: "paused" });
