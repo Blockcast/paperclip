@@ -622,3 +622,21 @@ describe("pumpPodLogRequest: every wait is bounded without consulting stopSignal
     expect(chunks.join("")).toBe("done\n");
   });
 });
+
+describe("pumpPodLogRequest: decoding", () => {
+  it("keeps a multibyte character that is split across two chunks (BLO-66798)", async () => {
+    const bytes = Buffer.from("a€b\n");
+    const chunks: string[] = [];
+    await pumpPodLogRequest({
+      follow: false,
+      onData: (c) => chunks.push(c),
+      stopSignal: { stopped: false },
+      openLog: async (sink) => {
+        sink.write(bytes.subarray(0, 2));
+        sink.end(bytes.subarray(2));
+        return undefined;
+      },
+    });
+    expect(chunks.join("")).toBe("a€b\n");
+  });
+});
