@@ -2554,9 +2554,14 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "chained", childGate: "verify" },
     // The retired child keeps an open grandchild, which finishes before the new attempt creates a child.
     { shape: "kept-grandchild", childGate: undefined, keptGrandchild: true },
-  ])("does not auto-advance the retried case when retiring $shape descendants completes its rollup", async ({ childGate, keptGrandchild }) => {
+    // "report": who reports an empty breakdown; only the retried case's own report after the retry releases it.
+    { shape: "kept-grandchild-reports-none", childGate: undefined, keptGrandchild: true, report: "grandchild" },
+    { shape: "kept-grandchild-old-report", childGate: undefined, keptGrandchild: true, report: "before-retry" },
+    { shape: "kept-grandchild-new-report", childGate: undefined, keptGrandchild: true, report: "after-retry", advances: true },
+  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported none", async ({ childGate, keptGrandchild, report, advances = false }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
+    const pieces = await svc.createPipeline({ companyId: company.id, key: "retry-mid-pieces", name: "Pieces", actor: userActor });
     const pipeline = await svc.createPipeline({
       companyId: company.id,
       key: "retry-mid-advance",
@@ -2606,6 +2611,15 @@ describeEmbeddedPostgres("pipelineService", () => {
       await ingest("grandchild", child.case.id);
     }
     const kept = keptGrandchild ? await ingest("grandchild", child.case.id) : null;
+    // Configured just before the report: on a retry's target stage it would also need write access to "pieces".
+    const reportNone = async (caseId: string, whenFinishedMoveTo: string) => {
+      const [row] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, caseId));
+      const [stage] = await db.select().from(pipelineStages).where(eq(pipelineStages.id, row!.stageId));
+      const breakdown = { targetPipelineId: pieces.id, targetStageKey: "intake", waitForPieces: true, whenFinishedMoveTo };
+      await db.update(pipelineStages).set({ config: { ...stage!.config, breakdown } }).where(eq(pipelineStages.id, stage!.id));
+      await svc.breakdownCase({ companyId: company.id, caseId, items: [], actor: userActor });
+    };
+    if (report === "before-retry") await reportNone(created.case.id, "review");
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
@@ -2617,7 +2631,18 @@ describeEmbeddedPostgres("pipelineService", () => {
       actor: userActor,
     });
 
-    if (kept) {
+    if (report === "after-retry") await reportNone(created.case.id, "review");
+    if (kept && report === "grandchild") {
+      // The grandchild enters a breakdown stage and finishes by reporting that it has no pieces itself.
+      await svc.transitionCase({
+        companyId: company.id,
+        caseId: kept.case.id,
+        toStageKey: "waiting",
+        expectedVersion: kept.case.version,
+        actor: userActor,
+      });
+      await reportNone(kept.case.id, "done");
+    } else if (kept) {
       await svc.transitionCase({
         companyId: company.id,
         caseId: kept.case.id,
@@ -2630,9 +2655,9 @@ describeEmbeddedPostgres("pipelineService", () => {
     const events = await svc.listCaseEvents(company.id, created.case.id);
     expect(retry.retired.caseIds).toHaveLength(1);
     expect(retry.case.stageId).toBe(created.case.stageId);
-    expect(events.some((event) => event.type === "children_terminal")).toBe(false);
+    expect(events.some((event) => event.type === "children_terminal")).toBe(advances);
     expect(events.filter((event) => event.type === "transitioned" &&
-      (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(0);
+      (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(advances ? 1 : 0);
   });
 
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
