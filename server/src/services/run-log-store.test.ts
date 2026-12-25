@@ -546,7 +546,12 @@ describe("createDurableRunLogStore reattach", () => {
   });
 
   it("keeps a new line that matches one the replay went past", async () => {
-    const { store, logRef } = await firstAttempt();
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    for (const chunk of ["one\nsame\n", "[paperclip] keepalive\n", "same\n"]) {
+      await store.append(first, { stream: "stdout", chunk, ts });
+    }
+    const { logRef } = first;
     const handle = await store.begin(begin);
     const written: string[] = [];
     // A partial replay: the first lines of the file are not re-sent.
@@ -554,6 +559,27 @@ describe("createDurableRunLogStore reattach", () => {
     await store.append(handle, { stream: "stdout", chunk: "same\none\n", ts }, (chunk) => written.push(chunk));
     expect(written).toEqual(["one\n"]);
     expect((await chunksOf(logRef)).at(-1)).toBe("one\n");
+  });
+
+  it("does not repeat the transcript on a second reattach when one line was stored differently", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const replay = async (lines: string[]) => {
+      const handle = await store.begin(begin);
+      for (const line of lines) await store.append(handle, { stream: "stdout", chunk: line, ts });
+      return handle.logRef;
+    };
+    // The tail stores a status line between output lines, and can mangle a split character.
+    await replay(["a\n", "[paperclip] keepalive\n", "x\uFFFD\n", "b\n", "c\n"]);
+    await replay(["a\n", "x\u00e9\n", "b\n", "c\n"]);
+    const logRef = await replay(["a\n", "x\u00e9\n", "b\n", "c\n"]);
+    expect(await chunksOf(logRef)).toEqual([
+      "a\n",
+      "[paperclip] keepalive\n",
+      "x\uFFFD\n",
+      "b\n",
+      "c\n",
+      "x\u00e9\n",
+    ]);
   });
 
   it("starts a new record after one torn by a crash", async () => {
