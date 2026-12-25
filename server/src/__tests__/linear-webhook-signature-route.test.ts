@@ -3,7 +3,7 @@ import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DrizzleQueryError, eq, sql } from "drizzle-orm";
-import { activityLog, companies, createDb, issueComments, issues, labels, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
+import { activityLog, companies, createDb, issueComments, issues, labels, linearIssueLinks, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
 import { logger } from "../middleware/logger.js";
@@ -194,10 +194,40 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).status).toBe("todo");
   });
 
-  it("treats a non-UUID link as no link instead of failing the delivery", async () => {
-    const linearId = randomUUID();
+  async function seedIssue(identifier: string) {
+    const id = randomUUID();
+    await db.insert(issues).values({ id, companyId: signingCompany, identifier, title: "linked", status: "todo" });
+    return id;
+  }
+
+  const storedLink = async (linearId: string) =>
+    (await db.select().from(pluginState).where(eq(pluginState.stateKey, `linear:${linearId}`))).map((row) => row.valueJson);
+
+  async function sendWithCorruptLink(linearId: string, identifier: string) {
     await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `linear:${linearId}`, valueJson: "undefined" });
-    expect((await send(update(linearId, "2026-01-01T00:00:00.000Z", "x"), SECRET)).status).toBe(200);
+    const event = update(linearId, "2026-01-01T00:00:00.000Z", "from Linear");
+    expect((await send({ ...event, data: { ...event.data, identifier } }, SECRET)).status).toBe(200);
+  }
+
+  it("replaces a non-UUID link with the issue matched by identifier", async () => {
+    const linearId = randomUUID();
+    const id = await seedIssue("SIG-901");
+    await sendWithCorruptLink(linearId, "SIG-901");
+    expect((await issueRow(id)).title).toBe("from Linear");
+    expect(await storedLink(linearId)).toEqual([id]);
+  });
+
+  it("prefers the link table over another issue holding Linear's identifier", async () => {
+    const linearId = randomUUID();
+    const mirror = await seedIssue("SIG-902");
+    const unrelated = await seedIssue("SIG-903");
+    await db.insert(linearIssueLinks).values({
+      companyId: signingCompany, paperclipIssueId: mirror, linearIssueId: linearId, linearIdentifier: "SIG-903",
+    });
+    await sendWithCorruptLink(linearId, "SIG-903");
+    expect((await issueRow(mirror)).title).toBe("from Linear");
+    expect((await issueRow(unrelated)).title).toBe("linked");
+    expect(await storedLink(linearId)).toEqual([mirror]);
   });
 
   it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
