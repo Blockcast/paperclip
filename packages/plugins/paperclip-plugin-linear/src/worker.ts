@@ -475,14 +475,14 @@ async function writePaperclipProjectBackLink(
   token: string,
   link: sync.ProjectLink,
   paperclipProject?: { id: string; name?: string | null; description?: string | null; urlKey?: string | null } | null,
-): Promise<void> {
+): Promise<boolean> { // false = no back-link written
   const project = paperclipProject ?? await getPaperclipProjectForLink(ctx, link);
   const paperclipUrl = await buildPaperclipProjectUrl(
     ctx,
     link.paperclipCompanyId,
     project ?? { id: link.paperclipProjectId },
   );
-  if (!paperclipUrl) return;
+  if (!paperclipUrl) return false;
 
   const config = await ctx.config.get();
   const bestEffort = config.linearBacklinkBestEffort === true;
@@ -494,7 +494,7 @@ async function writePaperclipProjectBackLink(
       label,
       sortOrder: -100,
     });
-    return;
+    return true;
   } catch (err) {
     // The fallback replaces the Linear description, so it needs a link that writes to Linear.
     if (link.syncDirection === "linear-to-paperclip") {
@@ -503,7 +503,7 @@ async function writePaperclipProjectBackLink(
         paperclipProjectId: link.paperclipProjectId,
         error: String(err),
       });
-      return;
+      return false;
     }
     const { baseUrl, companyPrefix } = await paperclipLinkOptionsForCompany(ctx, link.paperclipCompanyId);
     const fallbackDescription = appendPaperclipProjectBacklink(
@@ -523,6 +523,7 @@ async function writePaperclipProjectBackLink(
         paperclipProjectId: link.paperclipProjectId,
         error: String(err),
       });
+      return true;
     } catch (fallbackErr) {
       if (bestEffort) {
         ctx.logger.warn("Failed to add Paperclip back-link to Linear project", {
@@ -536,6 +537,7 @@ async function writePaperclipProjectBackLink(
       }
     }
   }
+  return false;
 }
 
 async function getTeamId(ctx: PluginContext): Promise<string> {
@@ -1599,7 +1601,8 @@ const plugin = definePlugin({
       const projectCursorKey = { scopeKind: "instance" as const, stateKey: "backfill-project-backlink-offset" };
       let projectOffset = Number((await ctx.state.get(projectCursorKey)) ?? 0) || 0;
 
-      let projectBackfilled = 0;
+      let projectBackfilled = 0; // attempts: this is what caps Linear calls per run
+      let projectSkipped = 0;
       let projectsDone = false;
       while (projectBackfilled < maxProjectBacklinks) {
         const page = await ctx.state.list({
@@ -1615,7 +1618,7 @@ const plugin = definePlugin({
           projectOffset++;
           if (!isProjectLink(entry.value)) continue;
           if (entry.value.paperclipCompanyId !== companyId) continue;
-          await writePaperclipProjectBackLink(ctx, token, entry.value);
+          if (!(await writePaperclipProjectBackLink(ctx, token, entry.value))) projectSkipped++;
           projectBackfilled++;
           if (projectBackfilled >= maxProjectBacklinks) break;
         }
@@ -1625,9 +1628,10 @@ const plugin = definePlugin({
       await ctx.state.set(projectCursorKey, projectOffset);
 
       return {
-        backfilled: issueBackfilled + projectBackfilled,
+        backfilled: issueBackfilled + projectBackfilled - projectSkipped,
         issueBackfilled,
-        projectBackfilled,
+        projectBackfilled: projectBackfilled - projectSkipped,
+        projectSkipped,
         offset,
         projectOffset,
         done,
