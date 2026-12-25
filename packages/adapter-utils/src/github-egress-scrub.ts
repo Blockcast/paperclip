@@ -142,7 +142,11 @@ const CREDENTIALED_URI_RE =
   /\b[a-z][a-z0-9+.\-]*:\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/g;
+// `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+){2,}/g;
+
+// The first two base64url characters of `{`, or of JSON whitespace ahead of it.
+const JSON_OBJECT_OPENING_RE = /^(?:e[yw]|I[ACH]|C[QSXgin]|D[QSX])/;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2420,9 +2424,8 @@ function jwtHeaderStart(segment: string, budget: { left: number }): number {
   if (isJwtHeader(segment.slice(lead))) return lead;
   // A header decodes to text ending in `}`, and offsets four apart share that ending.
   const closes = [0, 1, 2, 3].map((at) => decodeBase64Url(segment.slice(at))?.trimEnd().endsWith("}"));
-  // `{` plus a quote or JSON whitespace always encodes as `ey` or `ew`.
   for (let at = lead + 1; at <= segment.length - 8; at++) {
-    if (segment[at] !== "e" || (segment[at + 1] !== "y" && segment[at + 1] !== "w")) continue;
+    if (!JSON_OBJECT_OPENING_RE.test(segment.slice(at, at + 2))) continue;
     if (!closes[at % 4]) continue;
     budget.left -= segment.length - at;
     if (budget.left < 0) return 0;
@@ -2442,13 +2445,14 @@ function redactJwtRun(run: string): string {
   const budget = { left: 16 * run.length };
   for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
     const [header, payload, signature] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
-    if (payload.length < 8 || signature.length < 8) continue;
+    // An empty second part is a five-part JWE, whose third part is the IV.
+    if ((payload && payload.length < 8) || signature.length < 8) continue;
     const headerStart = jwtHeaderStart(header, budget);
     if (headerStart < 0) continue;
     const start = offset + headerStart;
     // A token starting inside the previous one's signature shares its marker.
     if (start >= done) out += run.slice(done, start) + redactionMarker("jwt");
-    done = offset + header.length + payload.length + signature.length + 2;
+    done = offset + parts.slice(i, i + (payload ? 3 : 5)).join(".").length;
   }
   return out + run.slice(done);
 }
