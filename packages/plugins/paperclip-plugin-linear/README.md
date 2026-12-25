@@ -34,6 +34,7 @@ In Paperclip Settings → Plugins → Linear Issue Sync:
 2. Set `linearTokenRef` to the secret's UUID
 3. Set `teamId` to your Linear team ID
 4. Optionally enable comment sync and choose sync direction
+5. Set `paperclipBaseUrl` to this instance's public URL; no Linear webhook is registered without it
 
 ## Agent Tools
 

@@ -138,6 +138,8 @@ export async function registerWebhook(
     label?: string;
     secret?: string;
     resourceTypes?: string[];
+    /** Hooks this instance registered (id -> URL it gave them), updated in place. */
+    owned?: Record<string, string>;
     logger?: { info: (message: string) => void; warn: (message: string) => void };
   },
 ): Promise<{ id: string; enabled: boolean }> {
@@ -178,14 +180,17 @@ export async function registerWebhook(
   const covering = hooks.filter(
     (w) => w.team?.id === params.teamId || (w.allPublicTeams && allPublicCovers),
   );
-  // Exact URL first, labelled first so the kept hook is stable. The server tunnel
-  // (server/src/linear-tunnel.ts) shares the label, so its hook is never taken by label.
+  // Every instance and the server tunnel share the label, so it never shows ownership on its own.
+  // A recorded hook that has since been pointed elsewhere is no longer this instance's.
+  const owned = params.owned ?? {};
+  const recorded = (w: ExistingWebhook) => owned[w.id] === w.url;
+  const here = (w: ExistingWebhook) => w.url === params.url && w.label === label;
+  // Exact URL first, labelled first so the kept hook is stable.
   const match =
-    covering.find((w) => w.url === params.url && w.label === label) ??
+    covering.find(here) ??
     covering.find((w) => w.url === params.url) ??
-    // With an unresolved team, another team's hook on this URL still needs the current secret.
-    (team ? undefined : hooks.find((w) => w.url === params.url && w.label === label)) ??
-    covering.find((w) => w.label === label && !w.url?.endsWith("/api/auth/linear/webhook"));
+    // With an unresolved team, another team's hook still needs the current URL and secret.
+    (team ? covering.find(recorded) : hooks.find(here) ?? hooks.find(recorded));
   const input: Record<string, unknown> = {
     url: params.url,
     label,
@@ -203,6 +208,7 @@ export async function registerWebhook(
         }
       }
     `, { id, input });
+    owned[id] = params.url;
     return updated.webhookUpdate.webhook;
   };
   let webhook: { id: string; enabled: boolean };
@@ -229,20 +235,21 @@ export async function registerWebhook(
       },
     });
     webhook = created.webhookCreate.webhook;
+    owned[webhook.id] = params.url;
   }
 
   if (!team) params.logger?.warn(`Linear team ${params.teamId} was not found; no stale webhooks were removed`);
 
-  const ours = hooks.filter((w) => w.label === label && w.id !== webhook.id);
+  const ours = hooks.filter((w) => w.id !== webhook.id && (here(w) || recorded(w)));
   // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
   const allPublic = allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams);
   // One copy is kept; a second would deliver each public-team event twice.
-  const copies = allPublic.filter((w) => w.url === params.url);
-  // One on another URL may be this instance's old address or another instance's, so it is named, not moved.
-  if (!copies.length) {
-    for (const w of allPublic) {
-      params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
-    }
+  const copies = [...allPublic].sort((a, b) => Number(b.url === params.url) - Number(a.url === params.url));
+  // An unrecorded hook on another URL may be this instance's old address or another instance's, so it is named, not moved.
+  for (const w of hooks) {
+    if (w.label !== label || w.url === params.url || recorded(w) || w.url?.endsWith("/api/auth/linear/webhook")) continue;
+    if (match && (allPublicCovers || !w.allPublicTeams || copies.length)) continue;
+    params.logger?.warn(`Linear webhook ${w.id} points at ${w.url} and was left alone; if that is this instance's old address, delete it in Linear`);
   }
   const failed = new Map<string, string>();
   let kept: (typeof copies)[number] | undefined;
@@ -257,20 +264,21 @@ export async function registerWebhook(
     }
   }
 
-  // An unresolved team deletes nothing, so every copy left at this URL needs the current secret.
-  for (const w of team ? [] : ours.filter((w) => w.url === params.url)) {
+  // An unresolved team deletes nothing, so every hook of ours needs the current URL and secret.
+  for (const w of team ? [] : ours) {
     await update(w.id).catch((err) => {
       failed.set(w.id, `${w.id} at ${w.url}: ${err}`);
     });
   }
 
-  // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
-  // If no all-public copy could be updated, all are kept: any of them may be the one delivering.
+  // Our other hooks go once the kept one is in place; unrecorded, unlabelled ones are the operator's.
+  // If no all-public copy could be updated, those at this URL are kept: any may be the one delivering.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
   for (const w of team ? ours : []) {
-    if (w.url !== params.url || w === kept || (failed.size && !kept && w.allPublicTeams)) continue;
+    if (w === kept || (failed.size && !kept && w.allPublicTeams && w.url === params.url)) continue;
     await deleteWebhook(fetch, token, w.id).then(
       () => {
+        delete owned[w.id];
         params.logger?.info(`Deleted stale Linear webhook ${w.id}`);
         const reason = failed.get(w.id);
         if (reason) failed.set(w.id, `${reason} (since deleted)`);

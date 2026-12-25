@@ -138,7 +138,6 @@ const manifest: PaperclipPluginManifestV1 = {
         title: "Paperclip base URL",
         description:
           "Public base URL of this Paperclip instance (no trailing slash). Used to build Linear issue attachments and project resource links pointing at the Paperclip mirror.",
-        default: DEFAULT_CONFIG.paperclipBaseUrl,
       },
       linearBacklinkBestEffort: {
         type: "boolean",

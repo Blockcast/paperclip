@@ -126,7 +126,7 @@ describe("registerWebhook", () => {
     const fetch = mockFetch([
       { data: { webhooks: { pageInfo: onePage, nodes: [
         { ...hook("other-public", otherUrl, "x"), allPublicTeams: true, team: null },
-        hook("plugin-hook", otherUrl, "team-hidden"),
+        hook("plugin-hook", url, "team-hidden"),
       ] } } },
       team("private"),
       { data: { webhookUpdate: { webhook: { id: "plugin-hook", enabled: true } } } },
@@ -200,6 +200,107 @@ describe("registerWebhook", () => {
     await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new" })).rejects.toThrow("boom");
 
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  describe("with two instances' hooks in one list", () => {
+    const oldUrl = url.replace("pc.example", "old.example");
+    const theirUrl = url.replace("pc.example", "staging.example");
+    const list = (...nodes: unknown[]) => ({ data: { webhooks: { pageInfo: onePage, nodes } } });
+    const updated = (id: string) => ({ data: { webhookUpdate: { webhook: { id, enabled: true } } } });
+    const allPublic = (id: string, hookUrl: string) => ({ ...hook(id, hookUrl, "x"), allPublicTeams: true, team: null });
+    const deleted = { data: { webhookDelete: { success: true } } };
+
+    it.each(["private", "public"])("creates beside the other instance's hook on a %s team", async (visibility) => {
+      const fetch = mockFetch([
+        list(hook("theirs", theirUrl, "team-new")),
+        team(visibility),
+        { data: { webhookCreate: { webhook: { id: "mine", enabled: true } } } },
+      ]);
+      const owned: Record<string, string> = {};
+      const logger = { info: vi.fn(), warn: vi.fn() };
+
+      await expect(registerWebhook(fetch, "tok", { url, teamId: "team-new", owned, logger })).resolves.toMatchObject({ id: "mine" });
+
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(owned).toEqual({ mine: url });
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`theirs points at ${theirUrl}`));
+    });
+
+    it("moves or deletes every hook it registered after a base URL change, and no other", async () => {
+      const fetch = mockFetch([
+        list(hook("theirs", theirUrl, "team-new"), hook("mine", oldUrl, "team-new"), hook("mine-old-team", oldUrl, "team-old")),
+        team(),
+        updated("mine"),
+        deleted,
+      ]);
+      const owned = { mine: oldUrl, "mine-old-team": oldUrl };
+
+      await registerWebhook(fetch, "tok", { url, teamId: "team-new", owned });
+
+      expect(bodies(fetch).slice(2).map((b) => b.variables.id)).toEqual(["mine", "mine-old-team"]);
+      expect(bodies(fetch)[2].variables.input.url).toBe(url);
+      expect(owned).toEqual({ mine: url });
+    });
+
+    it("moves its all-public hook beside a private team's hook", async () => {
+      const fetch = mockFetch([
+        list(allPublic("theirs", theirUrl), allPublic("mine-public", oldUrl), hook("mine", url, "team-hidden")),
+        team("private"),
+        updated("mine"),
+        updated("mine-public"),
+      ]);
+      const owned = { "mine-public": oldUrl };
+
+      await registerWebhook(fetch, "tok", { url, teamId: "team-hidden", owned });
+
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(bodies(fetch)[3].variables).toMatchObject({ id: "mine-public", input: { url } });
+      expect(owned).toEqual({ mine: url, "mine-public": url });
+    });
+
+    it("deletes its old all-public hook when it cannot be moved", async () => {
+      const fetch = mockFetch([
+        list(allPublic("theirs", theirUrl), allPublic("mine-public", oldUrl), hook("mine", url, "team-hidden")),
+        team("private"),
+        updated("mine"),
+        { errors: [{ message: "boom" }] },
+        deleted,
+      ]);
+      const owned = { "mine-public": oldUrl };
+
+      await expect(registerWebhook(fetch, "tok", { url, teamId: "team-hidden", owned })).rejects.toThrow(/mine-public at .*boom.*since deleted/);
+
+      expect(bodies(fetch)[4].variables).toEqual({ id: "mine-public" });
+      expect(owned).toEqual({ mine: url });
+    });
+
+    it("moves every hook it registered when the team ID no longer resolves", async () => {
+      const fetch = mockFetch([
+        list(hook("theirs", theirUrl, "team-old"), hook("first", oldUrl, "team-old"), hook("second", oldUrl, "team-older")),
+        { errors: [{ message: "Entity not found: Team" }] },
+        updated("first"),
+        updated("second"),
+      ]);
+      const owned = { first: oldUrl, second: oldUrl };
+
+      await registerWebhook(fetch, "tok", { url, teamId: "gone", owned });
+
+      expect(bodies(fetch).slice(2).map((b) => [b.variables.id, b.variables.input.url])).toEqual([["first", url], ["second", url]]);
+      expect(owned).toEqual({ first: url, second: url });
+    });
+
+    it("leaves a recorded hook that has since been pointed elsewhere", async () => {
+      const fetch = mockFetch([
+        list(hook("taken", theirUrl, "team-new")),
+        team(),
+        { data: { webhookCreate: { webhook: { id: "mine", enabled: true } } } },
+      ]);
+
+      await registerWebhook(fetch, "tok", { url, teamId: "team-new", owned: { taken: oldUrl } });
+
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(bodies(fetch)[2].query).toContain("webhookCreate");
+    });
   });
 
   it("updates a webhook that already covers the team", async () => {

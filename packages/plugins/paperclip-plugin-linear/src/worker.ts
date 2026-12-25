@@ -603,9 +603,8 @@ async function refreshLinearWebhookRegistration(
   configOverride?: Record<string, unknown>,
 ): Promise<{ registered: boolean; reason?: string; webhookId?: string }> {
   const config = configOverride ?? await ctx.config.get();
-  const baseUrl = normalizePaperclipBaseUrl(
-    (config.paperclipBaseUrl as string | undefined) ?? DEFAULT_CONFIG.paperclipBaseUrl,
-  );
+  // No default here: an instance that never set its URL would take over the default one's webhook.
+  const baseUrl = normalizePaperclipBaseUrl(config.paperclipBaseUrl as string | undefined);
   if (!baseUrl) return { registered: false, reason: "paperclipBaseUrl not configured" };
 
   let token: string;
@@ -622,13 +621,21 @@ async function refreshLinearWebhookRegistration(
     return { registered: false, reason: String(err) };
   }
 
-  const webhook = await linear.registerWebhook(ctx.http.fetch.bind(ctx.http), token, {
-    teamId,
-    url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
-    secret: (config.linearWebhookSigningSecret as string | undefined)?.trim(),
-    logger: ctx.logger,
-  });
-  return { registered: true, webhookId: webhook.id };
+  const ownedKey = { scopeKind: "instance" as const, stateKey: STATE_KEYS.registeredWebhooks };
+  const owned = { ...((await ctx.state.get(ownedKey)) as Record<string, string> | null) };
+  try {
+    const webhook = await linear.registerWebhook(ctx.http.fetch.bind(ctx.http), token, {
+      teamId,
+      url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
+      secret: (config.linearWebhookSigningSecret as string | undefined)?.trim(),
+      owned,
+      logger: ctx.logger,
+    });
+    return { registered: true, webhookId: webhook.id };
+  } finally {
+    // Registration can fail after creating or moving a hook.
+    await ctx.state.set(ownedKey, owned);
+  }
 }
 
 /**

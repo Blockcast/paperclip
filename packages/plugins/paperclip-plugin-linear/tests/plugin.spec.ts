@@ -225,6 +225,7 @@ describe("paperclip-plugin-linear", () => {
         syncComments: true,
         syncDirection: "bidirectional",
         disableLinearOriginatedCreates: false,
+        paperclipBaseUrl: "https://paperclip.blockcast.net",
       },
     });
     await plugin.definition.setup(harness.ctx);
@@ -326,7 +327,7 @@ describe("paperclip-plugin-linear", () => {
     ) {
       const { getTeams } = await import("../src/linear.js");
       vi.mocked(getTeams).mockResolvedValueOnce(teams);
-      harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456", teamId });
+      harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456", teamId, paperclipBaseUrl: "https://paperclip.example.com" });
       // A binding left by an earlier connect.
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, storedTeamId);
       const redirectUri = "http://localhost:3000/callback";
@@ -460,6 +461,36 @@ describe("paperclip-plugin-linear", () => {
           secret: "lin_wh_changed",
         }),
       );
+    });
+
+    it("keeps the record of registered webhooks, even when registration then fails", async () => {
+      const { registerWebhook } = await import("../src/linear.js");
+      const config = { paperclipBaseUrl: "https://paperclip.example.com", teamId: "team-1" };
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.registeredWebhooks }, { old: "u1" });
+      harness.setConfig(config);
+      vi.mocked(registerWebhook).mockImplementationOnce(async (_fetch, _token, params) => {
+        params.owned!.created = params.url;
+        throw new Error("boom");
+      });
+
+      await plugin.definition.onConfigChanged?.(config);
+
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.registeredWebhooks })).toEqual({
+        old: "u1",
+        created: "https://paperclip.example.com/api/plugins/paperclip-plugin-linear/webhooks/linear-events",
+      });
+    });
+
+    it("registers no webhook when paperclipBaseUrl was never set", async () => {
+      const { registerWebhook } = await import("../src/linear.js");
+      vi.mocked(registerWebhook).mockClear();
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      harness.setConfig({ teamId: "team-1" });
+
+      await plugin.definition.onConfigChanged?.({ teamId: "team-1" });
+
+      expect(registerWebhook).not.toHaveBeenCalled();
     });
 
     it("redeems a state only for the company that created it", async () => {

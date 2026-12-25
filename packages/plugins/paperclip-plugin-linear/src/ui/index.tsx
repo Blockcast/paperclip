@@ -141,18 +141,21 @@ function useConnectionStatus() {
 // The server's PLUGIN_CONFIG_SECRET_MASK: a stored secret is returned as this, and posting it back keeps it.
 const SECRET_MASK = "__redacted__";
 
+// Saving must not store the default base URL: only a URL someone set registers a webhook.
+const { paperclipBaseUrl: _defaultBaseUrl, ...FORM_DEFAULTS } = DEFAULT_CONFIG;
+
 function useSettingsConfig(companyId: string | null) {
-  const [configJson, setConfigJson] = useState<Record<string, unknown>>({ ...DEFAULT_CONFIG });
+  const [configJson, setConfigJson] = useState<Record<string, unknown>>({ ...FORM_DEFAULTS });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [hasStoredSecret, setHasStoredSecret] = useState(false);
   // What the server last returned, without the unsaved edits on screen.
-  const storedRef = useRef<Record<string, unknown>>({ ...DEFAULT_CONFIG });
+  const storedRef = useRef<Record<string, unknown>>({ ...FORM_DEFAULTS });
 
   function applyStored(stored: Record<string, unknown> | undefined) {
-    storedRef.current = { ...DEFAULT_CONFIG, ...(stored ?? {}) };
+    storedRef.current = { ...FORM_DEFAULTS, ...(stored ?? {}) };
     setConfigJson(storedRef.current);
     setHasStoredSecret(stored?.linearWebhookSigningSecret === SECRET_MASK);
   }
@@ -214,7 +217,7 @@ function useSettingsConfig(companyId: string | null) {
   // Removing the secret must not also save the other fields' unsaved edits.
   function removeSecret() {
     return save({ ...storedRef.current, linearWebhookSigningSecret: "" }, (saved) => {
-      storedRef.current = { ...DEFAULT_CONFIG, ...saved };
+      storedRef.current = { ...FORM_DEFAULTS, ...saved };
       setConfigJson((c) => ({ ...c, linearWebhookSigningSecret: "" }));
       setHasStoredSecret(false);
     });

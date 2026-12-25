@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "paperclip-plugin-linear";
-export const PLUGIN_VERSION = "0.9.8";
+export const PLUGIN_VERSION = "0.9.9";
 
 /**
  * The originKind value the host stamps on issues created by this plugin.
@@ -89,6 +89,8 @@ export const STATE_KEYS = {
   commentWakes: "linear-comment-wakes",
   serverUrl: "server-url",
   connected: "connected",
+  /** Linear webhooks this instance registered: id -> URL. */
+  registeredWebhooks: "registered-webhooks",
   projectLinkPrefix: "project-link:",
   projectLinearPrefix: "project-linear:",
   periodicLinkSyncOffset: "periodic-sync-link-offset",
