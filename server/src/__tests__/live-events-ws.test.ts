@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
-import type { IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setupLiveEventsWebSocketServer } from "../realtime/live-events-ws.js";
@@ -186,5 +188,67 @@ describe("setupLiveEventsWebSocketServer — upgrade URL never reaches a log raw
       "failed websocket upgrade authorization",
     );
     expect(loggedText(logger.error as never)).not.toContain(TOKEN_SENTINEL);
+  });
+});
+
+describe("setupLiveEventsWebSocketServer — Host and Origin", () => {
+  const { WebSocket } = createRequire(import.meta.url)("ws");
+
+  // Resolves to 101 when the upgrade succeeds, else the refusal status.
+  async function upgrade(
+    headers: Record<string, string>,
+    opts: Partial<Parameters<typeof setupLiveEventsWebSocketServer>[2]> = {},
+  ) {
+    const server = createServer();
+    const wss = setupLiveEventsWebSocketServer(server, {} as never, { deploymentMode: "local_trusted", ...opts });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = new WebSocket(`ws://127.0.0.1:${port}/api/companies/company-1/events/ws`, { headers });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        client.on("open", () => resolve(101));
+        client.on("unexpected-response", (_req: unknown, res: IncomingMessage) => resolve(res.statusCode ?? 0));
+        client.on("error", reject);
+      });
+    } finally {
+      client.terminate();
+      wss.emit("close" as never);
+      server.close();
+    }
+  }
+
+  const privateHostnames = new Set(["paperclip.example"]);
+  const trustAll = { get: () => () => true };
+
+  it.each([
+    ["no Origin", { host: "localhost:3100" }, {}],
+    ["same origin", { host: "localhost:5173", origin: "http://localhost:5173" }, { privateHostnames }],
+    ["a TLS proxy that keeps Host", { host: "paperclip.example", origin: "https://paperclip.example:443" }, {}],
+    [
+      "the configured public URL",
+      { host: "localhost:3100", origin: "https://public.example" },
+      { publicUrls: ["https://public.example/app"] },
+    ],
+    [
+      "a trusted proxy's X-Forwarded-Host",
+      { host: "internal:3100", "x-forwarded-host": "paperclip.example", origin: "https://paperclip.example" },
+      { app: trustAll, privateHostnames },
+    ],
+  ])("accepts %s", async (_name, headers, opts) => {
+    await expect(upgrade(headers, opts)).resolves.toBe(101);
+  });
+
+  it.each([
+    ["a foreign Origin", { host: "localhost:3100", origin: "https://other.example" }, {}],
+    ["an opaque Origin", { host: "localhost:3100", origin: "null" }, {}],
+    ["another port on the same host", { host: "localhost:3100", origin: "http://localhost:4000" }, {}],
+    ["a host that is not allowed", { host: "other.example", origin: "http://other.example" }, { privateHostnames }],
+    [
+      "X-Forwarded-Host from an untrusted peer",
+      { host: "localhost:3100", "x-forwarded-host": "other.example", origin: "https://other.example" },
+      {},
+    ],
+  ])("refuses %s", async (_name, headers, opts) => {
+    await expect(upgrade(headers as Record<string, string>, opts)).resolves.toBe(403);
   });
 });

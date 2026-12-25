@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import type { Request, RequestHandler } from "express";
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -39,8 +40,10 @@ export function resolvePrivateHostnameAllowSet(opts: { allowedHostnames: string[
   const bindHost = opts.bindHost.trim().toLowerCase();
   const allowSet = new Set<string>(configuredAllow);
 
-  if (bindHost && bindHost !== "0.0.0.0") {
-    allowSet.add(bindHost);
+  if (bindHost && bindHost !== "0.0.0.0" && bindHost !== "::") {
+    // Match the shape of URL.hostname: IPv6 is bracketed and compressed. A zone id cannot be parsed.
+    const ipv6 = isIPv6(bindHost) && !bindHost.includes("%");
+    allowSet.add(ipv6 ? new URL(`http://[${bindHost}]`).hostname : bindHost);
   }
   allowSet.add("localhost");
   allowSet.add("127.0.0.1");
@@ -59,6 +62,13 @@ function blockedHostnameMessage(hostname: string): string {
     `Hostname '${hostname}' is not allowed for this Paperclip instance. ` +
     `If you want to allow this hostname, please run pnpm paperclipai allowed-hostname ${hostname}`
   );
+}
+
+/** The guard's rule for callers that have no Express request, such as a WebSocket upgrade. */
+export function isAllowedPrivateHost(host: string | undefined, allowSet: Set<string>): boolean {
+  if (!host || !URL.canParse(`http://${host}`)) return false;
+  const { hostname } = new URL(`http://${host}`);
+  return isLoopbackHostname(hostname) || allowSet.has(hostname);
 }
 
 export function privateHostnameGuard(opts: {
