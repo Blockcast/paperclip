@@ -147,35 +147,43 @@ export async function registerWebhook(
         team: { id: string } | null;
       }>;
     };
-    team?: { private: boolean };
   }>(fetch, token, `
-    query ExistingWebhooks($teamId: String!) {
+    query ExistingWebhooks {
       webhooks { nodes { id url label enabled allPublicTeams team { id } } }
-      team(id: $teamId) { private }
     }
-  `, { teamId: params.teamId });
+  `);
+  // Queried apart: an ID that no longer resolves must not stop the URL and secret refresh.
+  const team = await gql<{ team: { visibility: string } }>(fetch, token, `
+    query TeamVisibility($teamId: String!) {
+      team(id: $teamId) { visibility }
+    }
+  `, { teamId: params.teamId }).then(
+    (data) => data.team,
+    (err) => {
+      if (!/entity not found/i.test(String(err))) throw err;
+      return null;
+    },
+  );
+  // An allPublicTeams webhook sends nothing for a private or restricted team.
+  const allPublicCovers = !team || team.visibility === "public";
 
   // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
-  // An allPublicTeams webhook sends nothing for a private team.
   const covering = existing.webhooks.nodes.filter(
-    (w) => w.team?.id === params.teamId || (w.allPublicTeams && !existing.team?.private),
+    (w) => w.team?.id === params.teamId || (w.allPublicTeams && allPublicCovers),
   );
   // Exact URL first (server/src/linear-tunnel.ts shares the label), labelled first so the kept hook is stable.
   const match =
     covering.find((w) => w.url === params.url && w.label === label) ??
     covering.find((w) => w.url === params.url) ??
     covering.find((w) => w.label === label || w.url.includes("/api/plugins/"));
-  let webhook: { id: string; enabled: boolean };
-
-  if (match) {
-    // Update existing
-    const input: Record<string, unknown> = {
-      url: params.url,
-      label,
-      enabled: true,
-      resourceTypes,
-    };
-    if (params.secret?.trim()) input.secret = params.secret.trim();
+  const input: Record<string, unknown> = {
+    url: params.url,
+    label,
+    enabled: true,
+    resourceTypes,
+  };
+  if (params.secret?.trim()) input.secret = params.secret.trim();
+  const update = async (id: string) => {
     const updated = await gql<{
       webhookUpdate: { webhook: { id: string; enabled: boolean } };
     }>(fetch, token, `
@@ -184,8 +192,13 @@ export async function registerWebhook(
           webhook { id enabled }
         }
       }
-    `, { id: match.id, input });
-    webhook = updated.webhookUpdate.webhook;
+    `, { id, input });
+    return updated.webhookUpdate.webhook;
+  };
+  let webhook: { id: string; enabled: boolean };
+
+  if (match) {
+    webhook = await update(match.id);
   } else {
     const created = await gql<{
       webhookCreate: { webhook: { id: string; enabled: boolean } };
@@ -209,8 +222,14 @@ export async function registerWebhook(
   }
 
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
-  for (const w of existing.webhooks.nodes) {
+  // An unresolved team deletes nothing: the kept hook may not be the one delivering.
+  for (const w of team ? existing.webhooks.nodes : []) {
     if (w.url !== params.url || w.label !== label || w.id === webhook.id) continue;
+    // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
+    if (w.allPublicTeams && !allPublicCovers) {
+      await update(w.id).catch((err) => params.logger?.warn(`Failed to update Linear webhook ${w.id}: ${err}`));
+      continue;
+    }
     await deleteWebhook(fetch, token, w.id).then(
       () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
