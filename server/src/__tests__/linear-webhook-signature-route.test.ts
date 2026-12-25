@@ -137,14 +137,15 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   const activityCount = async (id: string) =>
     (await db.select().from(activityLog).where(eq(activityLog.entityId, id))).length;
 
-  it("answers 500 when processing fails and applies the retried delivery once", async () => {
+  // The outbox case also proves the plugin event commits or rolls back with the change.
+  it.each(["activity_log", "plugin_event_outbox"])("answers 500 when the %s write fails and applies the retried delivery once", async (table) => {
     const issue = await seedLinkedIssue(signingCompany);
     const event = update(issue.linearId, "2026-01-01T00:00:00.000Z", "from Linear");
     const sentAt = Date.now();
     // Fails after the issue row is written, so the whole change has to roll back.
     await db.execute(sql.raw(`
       create function fail_activity() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
-      create trigger fail_activity before insert on activity_log for each row execute function fail_activity();
+      create trigger fail_activity before insert on ${table} for each row execute function fail_activity();
     `));
     try {
       expect((await send(event, SECRET, sentAt)).status).toBe(500);
@@ -180,6 +181,23 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     };
     expect((await send(late, SECRET)).status).toBe(200);
     expect((await issueRow(issue.id)).status).toBe("cancelled");
+  });
+
+  it("applies a retried removal after a newer update, and only once", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+    expect((await send(remove, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("cancelled");
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
+    expect((await send(remove, SECRET, Date.now() + 1)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("todo");
+  });
+
+  it("treats a non-UUID link as no link instead of failing the delivery", async () => {
+    const linearId = randomUUID();
+    await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `linear:${linearId}`, valueJson: "undefined" });
+    expect((await send(update(linearId, "2026-01-01T00:00:00.000Z", "x"), SECRET)).status).toBe(200);
   });
 
   it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
