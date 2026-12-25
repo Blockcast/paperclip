@@ -307,6 +307,14 @@ function createAcceptedHumanInviteReplayDbStub() {
   return { db, updateValues };
 }
 
+const inviteeActor = {
+  type: "board",
+  source: "session",
+  userId: "invitee-user",
+  companyIds: [],
+  memberships: [],
+};
+
 describe("POST /invites/:token/accept", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -494,4 +502,23 @@ describe("POST /invites/:token/accept", () => {
       }),
     );
   });
+
+  it.each(["suspended", "archived"])(
+    "does not replay a consumed human invite over a %s membership",
+    async (status) => {
+      accessServiceMock.getMembership.mockResolvedValueOnce({ status, membershipRole: "viewer" });
+      const { db, updateValues } = createAcceptedHumanInviteReplayDbStub();
+      const app = createAppWithActor(db, inviteeActor);
+
+      const res = await request(app)
+        .post("/api/invites/pcp_invite_test/accept")
+        .send({ requestType: "human" });
+
+      expect(res.status).toBe(404);
+      expect(accessServiceMock.getMembership).toHaveBeenCalledWith("company-1", "user", "invitee-user");
+      expect(accessServiceMock.ensureMembership).not.toHaveBeenCalled();
+      expect(accessServiceMock.setPrincipalGrants).not.toHaveBeenCalled();
+      expect(updateValues).toEqual([]);
+    },
+  );
 });

@@ -3966,6 +3966,7 @@ export function accessRoutes(
         requestType === "human"
           ? req.actor.userId ?? "local-board"
           : null;
+      // A replay only fills in a missing membership; it never revives or rewrites one.
       const canReplayHumanInviteAccept =
         inviteAlreadyAccepted &&
         requestType === "human" &&
@@ -3975,7 +3976,12 @@ export function accessRoutes(
             requestingUserId: actorRequestingUserId,
             requestEmailSnapshot: actorEmail,
           })
-        );
+        ) &&
+        !(await access.getMembership(
+          companyId,
+          "user",
+          existingJoinRequestForInvite.requestingUserId ?? "",
+        ));
       const adapterType = req.body.adapterType ?? null;
       if (
         inviteAlreadyAccepted &&
