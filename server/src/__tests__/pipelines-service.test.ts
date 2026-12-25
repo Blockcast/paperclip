@@ -1415,6 +1415,68 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(crashLinks).toHaveLength(1);
   });
 
+  it("does not re-dispatch a failed attempt that a newer successful one superseded", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Superseded failure");
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "superseded-failure",
+      name: "Superseded failure",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "drafting", name: "Drafting", kind: "working", config: { onEnter: { type: "run_routine", routineId: routine.id } } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "superseded-failure",
+      title: "Superseded failure",
+      actor: userActor,
+    });
+    const entered = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "drafting",
+      expectedVersion: created.case.version,
+      actor: userActor,
+    });
+    const [event] = await db.insert(pipelineCaseEvents).values({
+      companyId: company.id,
+      caseId: created.case.id,
+      type: "transitioned",
+      actorType: "system",
+      toStageId: entered.case.stageId,
+      stageGeneration: entered.case.stageGeneration,
+      payload: { test: true },
+    }).returning();
+    await db.insert(pipelineAutomationExecutions).values({
+      companyId: company.id,
+      caseId: created.case.id,
+      automationId: entered.automationLedger!.automationId,
+      triggeringEventId: event!.id,
+      routineId: routine.id,
+      status: "failed",
+      stageId: entered.case.stageId,
+      stageGeneration: entered.case.stageGeneration,
+      error: "boom",
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+
+    const retried = await svc.retryAutomation({
+      companyId: company.id,
+      caseId: created.case.id,
+      automationId: entered.automationLedger!.automationId,
+      actor: userActor,
+    });
+
+    expect(retried).toMatchObject({ status: "succeeded", execution: { id: entered.automationLedger!.id } });
+    expect(await db.select().from(routineRuns)).toHaveLength(1);
+  });
+
   it("recovers a safely matchable pre-hardening pending stage-entry automation", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Legacy pending dispatch");
@@ -2490,7 +2552,9 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "direct", childGate: undefined },
     { shape: "nested", childGate: "done" },
     { shape: "chained", childGate: "verify" },
-  ])("does not auto-advance the retried case when retiring $shape descendants completes its rollup", async ({ childGate }) => {
+    // The retired child keeps an open grandchild, which finishes before the new attempt creates a child.
+    { shape: "kept-grandchild", childGate: undefined, keptGrandchild: true },
+  ])("does not auto-advance the retried case when retiring $shape descendants completes its rollup", async ({ childGate, keptGrandchild }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
     const pipeline = await svc.createPipeline({
@@ -2541,6 +2605,7 @@ describeEmbeddedPostgres("pipelineService", () => {
       });
       await ingest("grandchild", child.case.id);
     }
+    const kept = keptGrandchild ? await ingest("grandchild", child.case.id) : null;
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
@@ -2551,6 +2616,16 @@ describeEmbeddedPostgres("pipelineService", () => {
       cleanup: { retireDirectChildren: !childGate, retireDescendants: Boolean(childGate), cancelLinkedAutomationIssues: true },
       actor: userActor,
     });
+
+    if (kept) {
+      await svc.transitionCase({
+        companyId: company.id,
+        caseId: kept.case.id,
+        toStageKey: "done",
+        expectedVersion: kept.case.version,
+        actor: userActor,
+      });
+    }
 
     const events = await svc.listCaseEvents(company.id, created.case.id);
     expect(retry.retired.caseIds).toHaveLength(1);
@@ -2601,6 +2676,16 @@ describeEmbeddedPostgres("pipelineService", () => {
     const reviewIssueId = review.automationExecution.status === "succeeded"
       ? review.automationExecution.execution.executionIssueId!
       : "";
+
+    const plan = await svc.getAutomationRetryPlan({
+      companyId: company.id,
+      caseId: created.case.id,
+      scope: "previous_stage",
+      targetStageId: drafting.case.stageId,
+    });
+    expect(plan.effectCounts).toMatchObject({ linkedAutomationIssues: 0, exitedStageAutomationIssues: 1 });
+    const inPlace = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "current_stage" });
+    expect(inPlace.effectCounts.exitedStageAutomationIssues).toBe(0);
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
