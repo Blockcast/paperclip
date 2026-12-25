@@ -1028,6 +1028,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     const legacyRevisionId = await legacySave("second pipeline save");
     await svc.createTrigger(routine.id, schedule, {});
 
+    // The history view must show what restore applies.
+    const listed = (await svc.listRevisions(routine.id)).find((revision) => revision.id === legacyRevisionId);
+    expect(listed?.snapshot.triggers.map((trigger) => trigger.id)).toEqual([kept.trigger.id]);
+
     const restored = await svc.restoreRevision(routine.id, legacyRevisionId, {});
 
     expect(restored.revision.snapshot.triggers.map((trigger) => trigger.id)).toEqual([kept.trigger.id]);

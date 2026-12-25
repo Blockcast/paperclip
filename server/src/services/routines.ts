@@ -852,6 +852,46 @@ function routineCurrentFieldsMatch(left: RoutineRow, right: RoutineRow) {
   );
 }
 
+// Pipeline saves once stored `triggers: []` whatever the routine had. Each trigger change appends
+// its own revision, so the newest other revision before such a row holds the real list.
+const PIPELINE_SAVE_SUMMARIES = ["Created pipeline automation", "Updated pipeline automation", "Updated pipeline stage secrets"];
+
+/** `rows` must be one routine's revisions, newest first, without gaps. */
+async function fillLegacyPipelineTriggers(executor: Db, rows: (typeof routineRevisions.$inferSelect)[]) {
+  const filled = [...rows];
+  let known: RoutineRevisionSnapshotV1["triggers"] | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    const snapshot = row.snapshot as RoutineRevisionSnapshotV1;
+    if (snapshot.triggers.length > 0 || !PIPELINE_SAVE_SUMMARIES.includes(row.changeSummary ?? "")) {
+      known = snapshot.triggers;
+      continue;
+    }
+    if (!known) {
+      const [older] = await executor
+        .select({ snapshot: routineRevisions.snapshot })
+        .from(routineRevisions)
+        .where(
+          and(
+            eq(routineRevisions.companyId, row.companyId),
+            eq(routineRevisions.routineId, row.routineId),
+            lt(routineRevisions.revisionNumber, row.revisionNumber),
+            or(
+              sql`${routineRevisions.snapshot} -> 'triggers' <> '[]'`,
+              isNull(routineRevisions.changeSummary),
+              notInArray(routineRevisions.changeSummary, PIPELINE_SAVE_SUMMARIES),
+            ),
+          ),
+        )
+        .orderBy(desc(routineRevisions.revisionNumber))
+        .limit(1);
+      known = (older?.snapshot as RoutineRevisionSnapshotV1 | undefined)?.triggers ?? [];
+    }
+    filled[i] = { ...row, snapshot: { ...snapshot, triggers: known } };
+  }
+  return filled;
+}
+
 function mapRoutineRevision(row: typeof routineRevisions.$inferSelect): RoutineRevision {
   return {
     ...row,
@@ -3761,7 +3801,7 @@ export function routineService(
         .where(and(eq(routineRevisions.companyId, routine.companyId), eq(routineRevisions.routineId, routine.id)))
         .orderBy(desc(routineRevisions.revisionNumber), desc(routineRevisions.createdAt))
         .limit(MAX_ROUTINE_REVISIONS);
-      return rows.map(mapRoutineRevision);
+      return (await fillLegacyPipelineTriggers(db, rows)).map(mapRoutineRevision);
     },
 
     restoreRevision: async (
@@ -3790,33 +3830,8 @@ export function routineService(
         .then((rows) => rows[0] ?? null);
       if (!targetRevision) throw notFound("Routine revision not found");
 
-      const storedSnapshot = targetRevision.snapshot as RoutineRevisionSnapshotV1;
-      // Pipeline saves once stored `triggers: []` whatever the routine had. Each trigger change
-      // appends its own revision, so the newest other revision before it holds the real list.
-      const pipelineSummaries = ["Created pipeline automation", "Updated pipeline automation", "Updated pipeline stage secrets"];
-      let triggers = storedSnapshot.triggers;
-      if (triggers.length === 0 && pipelineSummaries.includes(targetRevision.changeSummary ?? "")) {
-        const known = await db
-          .select({ snapshot: routineRevisions.snapshot })
-          .from(routineRevisions)
-          .where(
-            and(
-              eq(routineRevisions.companyId, existingRoutine.companyId),
-              eq(routineRevisions.routineId, existingRoutine.id),
-              lt(routineRevisions.revisionNumber, targetRevision.revisionNumber),
-              or(
-                sql`${routineRevisions.snapshot} -> 'triggers' <> '[]'`,
-                isNull(routineRevisions.changeSummary),
-                notInArray(routineRevisions.changeSummary, pipelineSummaries),
-              ),
-            ),
-          )
-          .orderBy(desc(routineRevisions.revisionNumber))
-          .limit(1)
-          .then((rows) => rows[0] ?? null);
-        triggers = (known?.snapshot as RoutineRevisionSnapshotV1 | undefined)?.triggers ?? [];
-      }
-      const snapshot: RoutineRevisionSnapshotV1 = { ...storedSnapshot, triggers };
+      const [resolvedRevision] = await fillLegacyPipelineTriggers(db, [targetRevision]);
+      const snapshot = resolvedRevision!.snapshot as RoutineRevisionSnapshotV1;
       const routineSnapshot = snapshot.routine;
       await assertRestorableAssignee(existingRoutine.companyId, routineSnapshot.assigneeAgentId, actor);
 
