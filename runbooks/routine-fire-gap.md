@@ -44,8 +44,9 @@ A slot the scheduler skipped on purpose restarts them too (BLO-66882): a paused
 **project** restarts both, so it does not page and neither does its unpause. A
 quiet activity gate (`activity_gate_policy = 'require_external_activity'`)
 restarts the firing age, and the completion age only up to the oldest unfinished
-fire newer than the last fire that completed. So a gated routine whose fire died
-still pages. A project paused while an alert is already firing clears it at the
+fire newer than both the newest fire that completed and the latest resume or
+paused-project slot. So a gated routine whose fire died still pages, but a fire
+that died before a pause is forgiven. A project paused while an alert is already firing clears it at the
 next cron slot, not before.
 
 These do **not** restart the ages, so a page after one of them may not be a real
