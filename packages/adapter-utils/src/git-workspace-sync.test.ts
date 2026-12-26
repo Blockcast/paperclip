@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildRemoteGitDeltaBundleScript,
@@ -17,6 +17,14 @@ import {
   runLocalGit,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
+
+import { GitExecGuardError, guardGitArgs } from "./git-exec-guard.js";
+import { restoreWorkspaceFromSshExecution } from "./ssh.js";
+
+vi.mock("./git-exec-guard.js", async (original) => {
+  const real = await original<typeof import("./git-exec-guard.js")>();
+  return { ...real, guardGitArgs: vi.fn(real.guardGitArgs) };
+});
 
 const execFile = promisify(execFileCallback);
 
@@ -48,6 +56,101 @@ describe("git workspace sync", () => {
     return repo;
   }
 
+  it("reports a repository it could not read, and only calls a directory without one no repository", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-unread-"));
+    cleanupDirs.push(rootDir);
+    const restoreOverSsh = (localDir: string) =>
+      restoreWorkspaceFromSshExecution({
+        spec: {
+          host: "127.0.0.1",
+          port: 1,
+          username: "nobody",
+          remoteWorkspacePath: "/nowhere",
+          remoteCwd: "/nowhere",
+          privateKey: null,
+          knownHosts: null,
+          strictHostKeyChecking: false,
+        },
+        localDir,
+      });
+    await expect(readGitWorkspaceSnapshot(rootDir)).resolves.toBeNull();
+    await expect(readGitHead(rootDir)).resolves.toBeNull();
+
+    const repo = await createRepo(rootDir);
+    const refused = /its config sets "filter\.a=b\.clean"/;
+    await git(repo, ["config", "filter.a=b.clean", "cat"]);
+    await expect(readGitWorkspaceSnapshot(repo)).rejects.toThrow(refused);
+    await expect(readGitHead(repo)).rejects.toThrow(refused);
+    await expect(restoreOverSsh(repo)).rejects.toThrow(refused);
+    await git(repo, ["config", "--unset", "filter.a=b.clean"]);
+
+    // As for a timeout, git gave no answer.
+    await mkdir(path.join(rootDir, "bin"));
+    await writeFile(path.join(rootDir, "bin", "git"), "#!/bin/sh\nkill -KILL $$\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${path.join(rootDir, "bin")}${path.delimiter}${process.env.PATH}`);
+    try {
+      await expect(readGitWorkspaceSnapshot(repo)).rejects.toMatchObject({ signal: "SIGKILL" });
+      await expect(restoreOverSsh(repo)).rejects.toMatchObject({ signal: "SIGKILL" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lists more untracked and ignored files than one megabyte of names", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-names-"));
+    cleanupDirs.push(rootDir);
+    const repo = await createRepo(rootDir);
+    const long = "n".repeat(240);
+    await mkdir(path.join(repo, "many"));
+    await Promise.all(Array.from({ length: 4_500 }, (_, index) => writeFile(path.join(repo, "many", `${long}${index}`), "")));
+    expect((await readGitWorkspaceSnapshot(repo))?.overlayPaths).toHaveLength(4_500);
+  }, 60_000);
+
+  it.each(["rev-parse", "merge-base"])("leaves the host's history alone when the check before %s fails", async (verb) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-unasked-"));
+    cleanupDirs.push(rootDir);
+    const repo = await createRepo(rootDir);
+    const importedHead = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["commit", "--allow-empty", "-m", "host commit"]);
+    const hostHead = await git(repo, ["rev-parse", "HEAD"]);
+    const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+    vi.mocked(guardGitArgs).mockImplementation(async (args, ...rest) => {
+      if (args.includes(verb)) throw new GitExecGuardError("the check took too long", true);
+      return check(args, ...rest);
+    });
+    let result: Error | undefined;
+    try {
+      result = await integrateImportedGitHead({ localDir: repo, importedHead });
+    } finally {
+      vi.mocked(guardGitArgs).mockImplementation(check);
+    }
+    expect(result?.message).toBe(
+      "The workspace's git state could not be read, so the run's commits were not integrated: the check took too long",
+    );
+    // The host already has these commits, so there is nothing to merge.
+    expect(await git(repo, ["rev-parse", "HEAD"])).toBe(hostHead);
+  });
+
+  it.skipIf(process.platform === "win32")("gives a command only the time that the check before it left", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-deadline-"));
+    cleanupDirs.push(rootDir);
+    await writeFile(path.join(rootDir, "git"), "#!/bin/sh\nsleep 0.5\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${rootDir}${path.delimiter}${process.env.PATH}`);
+    try {
+      const slowCheck = (ms: number) =>
+        vi.mocked(guardGitArgs).mockImplementationOnce(async (args) => {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return [...args];
+        });
+      slowCheck(0);
+      await expect(runLocalGit(rootDir, ["status"], { timeout: 20_000 })).resolves.toMatchObject({ stdout: "" });
+      slowCheck(5_050);
+      await expect(runLocalGit(rootDir, ["status"], { timeout: 5_000 })).rejects.toMatchObject({ killed: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+
   it.skipIf(process.platform === "win32")("integrates run commits when an unrelated git read fails (BLO-66234)", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-head-"));
     cleanupDirs.push(rootDir);
@@ -59,7 +162,7 @@ describe("git workspace sync", () => {
     const { stdout: realGit } = await execFile("sh", ["-c", "command -v git"]);
     await writeFile(
       path.join(rootDir, "git"),
-      `#!/bin/sh\ncase "$*" in *status*|*ls-files*|*diff*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
+      `#!/bin/sh\ncase " $* " in *" status "*|*" ls-files "*|*" diff "*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
       { mode: 0o755 },
     );
     const originalPath = process.env.PATH;

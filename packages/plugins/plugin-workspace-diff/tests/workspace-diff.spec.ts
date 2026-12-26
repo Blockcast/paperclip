@@ -4,10 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type { WorkspaceDiffQueryOptions } from "../src/contracts.js";
 import { WORKSPACE_DIFF_CAPS, workspaceDiffService } from "../src/workspace-diff.js";
+
+vi.mock("@paperclipai/adapter-utils/git-exec-guard", async (original) => {
+  const real = await original<typeof import("@paperclipai/adapter-utils/git-exec-guard")>();
+  return { ...real, guardGitArgs: vi.fn(real.guardGitArgs) };
+});
 
 const execFileAsync = promisify(execFile);
 const tempDirs = new Set<string>();
@@ -68,6 +74,75 @@ afterEach(async () => {
 });
 
 describe("plugin workspace diff service", () => {
+  it("reads the git config as often for many files as for one", async () => {
+    const repoRoot = await createTempRepo();
+    const checksFor = async (files: string[]) => {
+      for (const file of files) await fs.appendFile(path.join(repoRoot, file), "more\n");
+      vi.mocked(guardGitArgs).mockClear();
+      const diff = await workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery());
+      expect(diff.files.map((file) => file.patches.length)).toEqual(diff.files.map(() => 1));
+      return { files: diff.files.length, checks: vi.mocked(guardGitArgs).mock.calls.length };
+    };
+    let time = 0;
+    let step = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (time += step));
+    try {
+      const one = await checksFor(["tracked-staged.txt"]);
+      const four = await checksFor(["tracked-unstaged.txt", "delete-me.txt", "rename-me.txt"]);
+      expect([one.files, four.files]).toEqual([1, 4]);
+      expect(four.checks).toBe(one.checks);
+      // It is read again once it is older than half a second: here for each of the two commands per file.
+      step = 501;
+      expect(await checksFor([])).toEqual({ files: 4, checks: one.checks + 2 * 4 - 1 });
+      // Its age counts from the end of the check, so a slow check is reused like a fast one.
+      step = 0;
+      const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+      vi.mocked(guardGitArgs).mockImplementation(async (...args) => {
+        const guarded = await check(...args);
+        time += 501;
+        return guarded;
+      });
+      try {
+        expect(await checksFor([])).toEqual({ files: 4, checks: one.checks });
+      } finally {
+        vi.mocked(guardGitArgs).mockImplementation(check);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each(["@{upstream}", "origin/main^{commit}"])("does not take a check that failed on %s for a missing base ref", async (ref) => {
+    const repoRoot = await createTempRepo();
+    await runGit(repoRoot, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    const headView = (baseRef: string | null = null) =>
+      workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery({ view: "head", baseRef }));
+    await expect(headView()).resolves.toMatchObject({ baseRef: "origin/main" });
+    const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+    vi.mocked(guardGitArgs).mockImplementation(async (args, ...rest) => {
+      if (args.includes(ref)) throw new GitExecGuardError("the check timed out", true);
+      return check(args, ...rest);
+    });
+    try {
+      await expect(headView()).rejects.toMatchObject({ code: "git_command_failed", message: "the check timed out" });
+      // The request names its base ref, so it does not need the default.
+      await expect(headView("main")).resolves.toMatchObject({ baseRef: "main", defaultBaseRef: null });
+      if (ref !== "@{upstream}") await expect(headView("origin/main")).rejects.toMatchObject({ code: "git_command_failed" });
+      // A base ref that comes first is used, whatever happens to a later one.
+      await runGit(repoRoot, ["update-ref", "refs/remotes/origin/master", "HEAD"]);
+      if (ref !== "@{upstream}") await expect(headView()).resolves.toMatchObject({ baseRef: "origin/master" });
+    } finally {
+      vi.mocked(guardGitArgs).mockImplementation(check);
+    }
+  });
+
+  it("names the setting when the server's git refuses the repository", async () => {
+    const repoRoot = await createTempRepo();
+    const refused = { status: 422, message: expect.stringContaining('its config sets "filter.a=b.clean"'), code: "git_command_failed" };
+    await runGit(repoRoot, ["config", "filter.a=b.clean", "cat"]);
+    await expect(workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery())).rejects.toMatchObject(refused);
+  });
+
   it("returns staged, unstaged, renamed, deleted, untracked, binary, and oversized working-tree changes", async () => {
     const repoRoot = await createTempRepo();
     await fs.writeFile(path.join(repoRoot, "tracked-staged.txt"), "alpha\nstaged\n", "utf8");

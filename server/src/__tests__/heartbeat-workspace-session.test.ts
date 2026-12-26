@@ -1330,6 +1330,34 @@ describe("assertGitWorktreeBaseWorkspaceReady", () => {
     }
   });
 
+  it("names the refused setting when the server's git does not use the resolved base", async () => {
+    const cwd = await createGitCheckout({ withRemote: false });
+    try {
+      await runGit(cwd, ["config", "filter.a=b.clean", "cat"]);
+      await expect(assertGitWorktreeBaseWorkspaceReady({
+        requestedExecutionWorkspaceMode: "isolated_workspace",
+        config: { workspaceStrategy: { type: "git_worktree" } },
+        issue: { id: "issue-1", identifier: "PAP-1", projectId: "project-1", projectWorkspaceId: "workspace-1" },
+        base: {
+          baseCwd: cwd,
+          source: "project_primary",
+          projectId: "project-1",
+          workspaceId: "workspace-1",
+          repoUrl: null,
+          repoRef: null,
+        },
+      })).rejects.toMatchObject({
+        code: "workspace_validation_failed",
+        message: expect.stringContaining('its config sets "filter.a=b.clean"'),
+        resultJson: {
+          workspaceValidation: expect.objectContaining({ reason: "git_repository_check_failed", issueId: "issue-1" }),
+        },
+      });
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("allows isolated git worktrees when the resolved base is a git checkout", async () => {
     const cwd = await createGitCheckout({ withRemote: false });
     try {
@@ -1449,6 +1477,31 @@ describe("assertPushCapabilityCheckoutValid", () => {
             issueId: "issue-1",
             executionWorkspaceCwd: cwd,
           }),
+        },
+      });
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not report a missing push remote when the server's git refuses the checkout", async () => {
+    const cwd = await createGitCheckout({ withRemote: true });
+    try {
+      await runGit(cwd, ["config", "filter.a=b.clean", "cat"]);
+      await expect(assertPushCapabilityCheckoutValid({
+        enabled: true,
+        issue: { id: "issue-1", identifier: "PAP-1" },
+        cwd,
+      })).rejects.toMatchObject({
+        code: "workspace_validation_failed",
+        message: expect.stringContaining('its config sets "filter.a=b.clean"'),
+        resultJson: {
+          workspaceValidation: {
+            reason: "git_repository_check_failed",
+            issueId: "issue-1",
+            issueIdentifier: "PAP-1",
+            executionWorkspaceCwd: cwd,
+          },
         },
       });
     } finally {

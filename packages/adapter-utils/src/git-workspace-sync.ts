@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { guardGitArgs } from "./git-exec-guard.js";
 import { type DirectoryMergeResult, runCopyLine } from "./workspace-restore-merge.js";
 
 export interface GitCommandResult {
@@ -34,12 +35,15 @@ export async function runLocalGit(
     maxBuffer?: number;
   } = {},
 ): Promise<GitCommandResult> {
+  const timeout = options.timeout ?? 15_000;
+  const deadline = Date.now() + timeout;
+  const guarded = await guardGitArgs(["-C", localDir, ...args], process.cwd(), timeout);
   return await new Promise<GitCommandResult>((resolve, reject) => {
     execFile(
       "git",
-      ["-C", localDir, ...args],
+      guarded,
       {
-        timeout: options.timeout ?? 15_000,
+        timeout: Math.max(1, deadline - Date.now()),
         maxBuffer: options.maxBuffer ?? 1024 * 128,
       },
       (error, stdout, stderr) => {
@@ -56,6 +60,29 @@ export async function runLocalGit(
   });
 }
 
+/** For a catch: null when git itself said no. Any other failure, such as a timeout, says nothing about the repository. */
+export function nullIfGitAnswered(error: unknown): null {
+  const { code, killed } = error as { code?: unknown; killed?: boolean };
+  if (typeof code === "number" && !killed) return null;
+  throw error;
+}
+
+/** The files can still be restored, so this is returned as the reason that the history was not. */
+export function gitStateNotRead(error: unknown): Error {
+  return new Error(
+    `The workspace's git state could not be read, so the run's commits were not integrated: ${error instanceof Error ? error.message : String(error)}`,
+    { cause: error },
+  );
+}
+
+/** Lists of paths. Without all of them the workspace cannot be read. */
+export const GIT_LISTING_MAX_BUFFER = 64 * 1024 * 1024;
+/**
+ * For reading a workspace before a run. It fails when the time is up, and the first `git status` of a
+ * large workspace on network storage took 50 s, so this only stops a read that hangs.
+ */
+export const GIT_READ_TIMEOUT_MS = 120_000;
+
 // `--abbrev-ref` prints `heads/<name>` when a tag shares the name, and `branch --show-current`
 // exits 128 for a HEAD outside refs/heads, so read the full ref.
 export function branchFromHeadRef(headRef: string): string | null {
@@ -66,7 +93,7 @@ export function branchFromHeadRef(headRef: string): string | null {
 export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWorkspaceSnapshot | null> {
   try {
     const insideWorkTree = await runLocalGit(localDir, ["rev-parse", "--is-inside-work-tree"], {
-      timeout: 10_000,
+      timeout: GIT_READ_TIMEOUT_MS,
       maxBuffer: 16 * 1024,
     });
     if (insideWorkTree.stdout.trim() !== "true") {
@@ -75,28 +102,28 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
 
     const [headCommitResult, branchResult, overlayDiffResult, untrackedResult, deletedResult, ignoredResult] = await Promise.all([
       runLocalGit(localDir, ["rev-parse", "HEAD"], {
-        timeout: 10_000,
+        timeout: GIT_READ_TIMEOUT_MS,
         maxBuffer: 16 * 1024,
       }),
       runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
-        timeout: 10_000,
+        timeout: GIT_READ_TIMEOUT_MS,
         maxBuffer: 16 * 1024,
       }),
       runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB", "HEAD", "--"], {
-        timeout: 10_000,
-        maxBuffer: 1024 * 1024,
+        timeout: GIT_READ_TIMEOUT_MS,
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
       }),
       runLocalGit(localDir, ["ls-files", "--others", "--exclude-standard", "-z"], {
-        timeout: 10_000,
-        maxBuffer: 1024 * 1024,
+        timeout: GIT_READ_TIMEOUT_MS,
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
       }),
       runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=D", "HEAD", "--"], {
-        timeout: 10_000,
-        maxBuffer: 256 * 1024,
+        timeout: GIT_READ_TIMEOUT_MS,
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
       }),
       runLocalGit(localDir, ["status", "--ignored", "--porcelain=v1", "-z", "--untracked-files=normal"], {
-        timeout: 10_000,
-        maxBuffer: 1024 * 1024,
+        timeout: GIT_READ_TIMEOUT_MS,
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
       }),
     ]);
 
@@ -114,8 +141,8 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
         .filter(Boolean)
         .sort((left, right) => left.localeCompare(right)),
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return nullIfGitAnswered(error);
   }
 }
 
@@ -124,14 +151,14 @@ export async function readGitHead(
   localDir: string,
 ): Promise<{ headCommit: string; branchName: string | null } | null> {
   const read = async (args: string[]) =>
-    (await runLocalGit(localDir, args, { timeout: 10_000, maxBuffer: 16 * 1024 })).stdout.trim();
+    (await runLocalGit(localDir, args, { timeout: GIT_READ_TIMEOUT_MS, maxBuffer: 16 * 1024 })).stdout.trim();
   try {
     const headCommit = await read(["rev-parse", "HEAD"]);
     // Fails for a HEAD outside refs/heads on purpose: `update-ref HEAD` would write through that symref.
     const branchName = await read(["branch", "--show-current"]);
     return { headCommit, branchName: branchName || null };
-  } catch {
-    return null;
+  } catch (error) {
+    return nullIfGitAnswered(error);
   }
 }
 
@@ -483,8 +510,8 @@ export async function hostDroppedBaseCommit(
 ): Promise<boolean> {
   if (!baseCommit) return false;
   return await runLocalGit(localDir, ["merge-base", "--is-ancestor", baseCommit, currentHead])
-    // Any failure counts: a commit the host no longer has (exit 128) was dropped too.
-    .then(() => false, () => true);
+    // Any answer but yes counts: a commit the host no longer has (exit 128) was dropped too.
+    .then(() => false, (error: unknown) => nullIfGitAnswered(error) === null);
 }
 
 // Returns the merged tree id, or an Error to report once the run's files are restored.
@@ -495,7 +522,9 @@ export async function mergeImportedGitTree(input: {
   baseCommit?: string;
 }): Promise<string | Error> {
   const { localDir, currentHead, importedHead, baseCommit } = input;
-  if (await hostDroppedBaseCommit(localDir, baseCommit, currentHead)) {
+  const dropped = await hostDroppedBaseCommit(localDir, baseCommit, currentHead).catch(gitStateNotRead);
+  if (dropped instanceof Error) return dropped;
+  if (dropped) {
     return await keepRunCommits(
       localDir,
       importedHead,
@@ -525,7 +554,8 @@ export async function integrateImportedGitHead(input: {
   };
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await readGitHead(input.localDir);
+    const snapshot = await readGitHead(input.localDir).catch(gitStateNotRead);
+    if (snapshot instanceof Error) return snapshot;
     if (!snapshot) return new Error("The workspace's git state could not be read (HEAD must be on a branch under refs/heads or detached), so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
@@ -535,14 +565,18 @@ export async function integrateImportedGitHead(input: {
     const mergeBase = await runLocalGit(input.localDir, ["merge-base", currentHead, input.importedHead], {
       timeout: 10_000,
       maxBuffer: 16 * 1024,
-    }).catch(() => null);
+    }).catch(nullIfGitAnswered).catch(gitStateNotRead);
+    if (mergeBase instanceof Error) return mergeBase;
     const mergeBaseHead = mergeBase?.stdout.trim() ?? "";
 
     if (mergeBaseHead === input.importedHead) {
       return;
     }
 
-    if (mergeBaseHead === currentHead && !(await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead))) {
+    const canFastForward = mergeBaseHead === currentHead
+      && await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead).then((dropped) => !dropped, gitStateNotRead);
+    if (canFastForward instanceof Error) return canFastForward;
+    if (canFastForward) {
       try {
         await runLocalGit(input.localDir, ["update-ref", headRef, input.importedHead, currentHead], {
           timeout: 10_000,

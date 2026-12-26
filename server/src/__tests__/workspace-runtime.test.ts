@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -938,9 +938,12 @@ describe("realizeExecutionWorkspace", () => {
     await fs.mkdir(path.dirname(lock), { recursive: true });
     const uploadPack = path.join(await makeTempDir("paperclip-upload-pack-"), "upload-pack.sh");
     await fs.writeFile(uploadPack, `#!/bin/sh\nLOCK='${lock}'\n${script}\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
-    await runGit(repoRoot, ["config", "remote.origin.uploadpack", uploadPack]);
+    // In the host's config, because the server refuses it in the repository's.
+    const hostConfig = `${uploadPack}.gitconfig`;
+    await runGit(repoRoot, ["config", "--file", hostConfig, "remote.origin.uploadpack", uploadPack]);
 
-    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", hostConfig);
+    const workspace = await realizeWorktreeForTest(repoRoot, "origin/master").finally(() => vi.unstubAllEnvs());
 
     expect(await baseRefRefreshFailures(await fs.realpath(repoRoot))).toBe(counted);
     expect(workspace.warnings).toEqual(counted ? [expect.stringContaining("cannot lock ref")] : []);
@@ -4177,7 +4180,7 @@ describe("realizeExecutionWorkspace", () => {
     // Dirty with quarantine repair on: the state in which a swallowed failure created `heads/<name>`.
     await fs.writeFile(path.join(worktreePath, "dirty.txt"), "dirty\n", "utf8");
     const stored = `heads/${expectedBranch}`;
-    const realGit = resolveServerGitInvocation([]).command;
+    const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
     const shimPath = path.join(await makeTempDir("paperclip-ref-lookup-shim-"), "git");
     await fs.writeFile(
       shimPath,
@@ -5173,6 +5176,70 @@ describe("realizeExecutionWorkspace", () => {
     expect(realized?.warnings).toEqual([]);
   });
 
+  it("keeps the checkout it has when the server's git refuses the managed checkout", async () => {
+    const repoUrl = "https://example.test/Blockcast/paperclip.git";
+    const paperclipHome = await makeTempDir("paperclip-managed-refused-home-");
+    vi.stubEnv("PAPERCLIP_HOME", paperclipHome);
+    vi.stubEnv("PAPERCLIP_INSTANCE_ID", "default");
+    try {
+      const managedCwd = path.resolve(paperclipHome, "instances", "default", "projects", "company-refused", "project-refused", "paperclip");
+      await fs.mkdir(managedCwd, { recursive: true });
+      await runGit(managedCwd, ["init"]);
+      await runGit(managedCwd, ["remote", "add", "origin", repoUrl]);
+      await runGit(managedCwd, ["config", "filter.a=b.clean", "cat"]);
+      const notUsed = `Managed checkout "${managedCwd}" was not used: git: refusing to use this repository: its config sets "filter.a=b.clean"`;
+      const repoRoot = await createTempRepo();
+      await runGit(repoRoot, ["remote", "add", "origin", repoUrl]);
+      const agent = { id: "agent-refused", name: "Codex Coder", companyId: "company-refused" };
+      const base = {
+        baseCwd: repoRoot,
+        source: "project_primary" as const,
+        projectId: "project-refused",
+        workspaceId: "workspace-refused",
+        repoUrl,
+        repoRef: "master",
+      };
+      const persisted = (cwd: string) =>
+        ensurePersistedExecutionWorkspaceAvailable({
+          base,
+          workspace: {
+            mode: "shared_workspace",
+            strategyType: "project_primary",
+            cwd,
+            providerRef: null,
+            projectId: "project-refused",
+            projectWorkspaceId: "workspace-refused",
+            repoUrl,
+            baseRef: "master",
+            branchName: null,
+          },
+          issue: null,
+          agent,
+        });
+      const fresh = () => realizeExecutionWorkspace({ base, config: {}, issue: null, agent });
+
+      for (const realized of [await persisted(repoRoot), await fresh()]) {
+        expect(realized?.cwd).toBe(repoRoot);
+        expect(realized?.warnings).toEqual([expect.stringContaining(notUsed)]);
+      }
+
+      // Neither can be used, so the error names both reasons.
+      await expect(persisted(await makeTempDir("paperclip-no-checkout-"))).rejects.toMatchObject({
+        name: "WorkspaceRepoMismatchError",
+        message: expect.stringMatching(/found no git repository in .* was not used: git: refusing/),
+      });
+      await runGit(repoRoot, ["remote", "set-url", "origin", "https://example.test/Blockcast/other.git"]);
+      for (const attempt of [() => persisted(repoRoot), fresh]) {
+        await expect(attempt()).rejects.toMatchObject({
+          name: "WorkspaceRepoMismatchError",
+          message: expect.stringMatching(/ is checked out from .* was not used: git: refusing/),
+        });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
   it("rebinds a reused shared project_primary cwd when its git origin is wrong and the managed checkout is verified", async () => {
     const repoRoot = await createTempRepo();
     await runGit(repoRoot, ["remote", "add", "origin", "https://example.test/Blockcast/Network-Operator-Portal.git"]);
@@ -5521,13 +5588,16 @@ describe("realizeExecutionWorkspace", () => {
 
       // Gitdirs left behind by an earlier checkout, built without `git submodule`.
       const repoRoot = await createTempRepo("main");
-      const codecGitDir = path.join(repoRoot, ".git/modules/vendor/codec");
       const scratch = await makeTempDir("paperclip-submodule-nested-scratch-");
       await fs.mkdir(path.join(repoRoot, ".git/modules/vendor"), { recursive: true });
-      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}`, codecRepo, "codec"]);
-      await runGit(scratch, ["--git-dir", codecGitDir, "config", "submodule.inner.url", oldInner]);
-      await fs.mkdir(path.join(codecGitDir, "modules"));
-      await runGit(scratch, ["clone", "-q", `--separate-git-dir=${codecGitDir}/modules/inner`, oldInner, "inner"]);
+      // Two parents with the same problem: repairing one must not look like no progress.
+      for (const parent of ["codec", "second"]) {
+        const gitDir = path.join(repoRoot, ".git/modules/vendor", parent);
+        await runGit(scratch, ["clone", "-q", `--separate-git-dir=${gitDir}`, codecRepo, parent]);
+        await runGit(scratch, ["--git-dir", gitDir, "config", "submodule.inner.url", oldInner]);
+        await fs.mkdir(path.join(gitDir, "modules"));
+        await runGit(scratch, ["clone", "-q", `--separate-git-dir=${gitDir}/modules/inner`, oldInner, `${parent}-inner`]);
+      }
 
       // A sibling that sorts after codec: cloned by the failing update, but not checked out by it.
       // Checked out but inactive, so git reports it missing too. Its edit must survive.
@@ -5538,13 +5608,16 @@ describe("realizeExecutionWorkspace", () => {
         path.join(repoRoot, ".gitmodules"),
         `[submodule "vendor/alpha"]\n\tpath = vendor/alpha\n\turl = ${zlibRepo}\n` +
           `[submodule "vendor/codec"]\n\tpath = vendor/codec\n\turl = ${codecRepo}\n` +
+          `[submodule "vendor/second"]\n\tpath = vendor/second\n\turl = ${codecRepo}\n` +
           `[submodule "vendor/zlib"]\n\tpath = vendor/zlib\n\turl = ${zlibRepo}\n`,
         "utf8",
       );
       await runGit(repoRoot, ["config", "submodule.vendor/codec.url", codecRepo]);
+      await runGit(repoRoot, ["config", "submodule.vendor/second.url", codecRepo]);
       await runGit(repoRoot, ["config", "submodule.vendor/zlib.url", zlibRepo]);
       await runGit(repoRoot, ["add", ".gitmodules"]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/codec`]);
+      await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${codecPin},vendor/second`]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/zlib`]);
       await runGit(repoRoot, ["update-index", "--add", "--cacheinfo", `160000,${zlibPin},vendor/alpha`]);
       await runGit(repoRoot, ["commit", "-m", "Pin codec and zlib"]);
@@ -5570,7 +5643,9 @@ describe("realizeExecutionWorkspace", () => {
         else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
       }
 
-      await expect(fs.readFile(path.join(repoRoot, "vendor/codec/inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+      for (const parent of ["codec", "second"]) {
+        await expect(fs.readFile(path.join(repoRoot, "vendor", parent, "inner/inner.txt"), "utf8")).resolves.toBe("inner fixture\n");
+      }
       await expect(fs.readFile(path.join(repoRoot, "vendor/zlib/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
       await expect(fs.readFile(path.join(repoRoot, "vendor/codec/zz/zlib.txt"), "utf8")).resolves.toBe("zlib fixture\n");
       await expect(fs.readFile(path.join(repoRoot, "vendor/alpha/zlib.txt"), "utf8")).resolves.toBe("uncommitted work\n");
@@ -5594,7 +5669,7 @@ describe("realizeExecutionWorkspace", () => {
       await runGit(repoRoot, ["commit", "-m", "Pin zlib"]);
 
       // The binary the server itself would run, so the shim forwards past the PATH wrapper.
-      const realGit = resolveServerGitInvocation([]).command;
+      const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
       const shimPath = path.join(await makeTempDir("paperclip-submodule-concurrent-shim-"), "git");
       const gitDir = path.join(repoRoot, ".git/modules/vendor/zlib");
       await fs.writeFile(
@@ -5751,7 +5826,7 @@ describe("realizeExecutionWorkspace", () => {
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
       await runGit(repoRoot, ["clone", "-q", "--no-checkout", "--separate-git-dir=.git/modules/vendor/zlib", zlib.repo, "vendor/zlib"]);
 
-      const realGit = resolveServerGitInvocation([]).command;
+      const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
       const shimPath = path.join(await makeTempDir("paperclip-submodule-checkout-shim-"), "git");
       await fs.writeFile(
         shimPath,
@@ -6000,6 +6075,56 @@ describe("realizeExecutionWorkspace", () => {
           Array.isArray(submodulePaths) &&
           submodulePaths.includes(submodulePath);
       })).toBe(true);
+    }, 120_000);
+
+    it("repairs nested submodules, also over a clone with its own config", async () => {
+      const root = await makeTempDir("paperclip-nested-submodule-");
+      const source = async (name: string, child?: string) => {
+        const dir = await createTempRepo("main");
+        await fs.writeFile(path.join(dir, `${name}.txt`), `${name}\n`);
+        await runGit(dir, ["add", "-A"]);
+        await runGit(dir, ["commit", "-m", name]);
+        if (child) {
+          // Enough entries after "n" that a listing cut to its last 256 KiB would lose it.
+          const blob = await readGit(dir, ["rev-parse", `HEAD:${name}.txt`]);
+          const entries = Array.from({ length: 3_000 }, (_, index) => `100644 ${blob}\tz/${"f".repeat(40)}${index}\n`).join("");
+          await fs.writeFile(path.join(root, "entries"), entries);
+          await execFileAsync("sh", ["-c", 'git update-index --index-info < "$1"', "sh", path.join(root, "entries")], { cwd: dir });
+          await runGit(dir, ["checkout", "--", "z"]);
+          await runGit(dir, ["-c", "protocol.file.allow=always", "submodule", "add", child, "n"]);
+          await runGit(dir, ["commit", "-m", "nested"]);
+        }
+        return dir;
+      };
+      const inner = await source("inner");
+      const repoRoot = await source("outer", await source("middle", inner));
+      const middle = path.join(repoRoot, "n");
+      await fs.rm(middle, { recursive: true });
+
+      // A clone with its own filter is already where the nested submodule goes.
+      const present = path.join(middle, "n");
+      await fs.mkdir(middle);
+      await runGit(root, ["clone", "-q", inner, present]);
+      await runGit(present, ["config", "filter.x.smudge", `touch '${root}/ran'; cat`]);
+      await fs.writeFile(path.join(present, ".git", "info", "attributes"), "*.txt filter=x\n");
+      await runGit(present, ["checkout", "-q", "--detach", "HEAD~1"]);
+
+      const previousGitAllowProtocol = process.env.GIT_ALLOW_PROTOCOL;
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      try {
+        const realized = await realizeExecutionWorkspace({
+          base: { baseCwd: repoRoot, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+          config: {},
+          issue: { id: "i", identifier: "PAP-NESTED", title: "Nested" },
+          agent: { id: "a", name: "Coder", companyId: "c" },
+        });
+        expect(realized.warnings).toEqual(["Initialized git submodules before starting: n"]);
+      } finally {
+        if (previousGitAllowProtocol === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+        else process.env.GIT_ALLOW_PROTOCOL = previousGitAllowProtocol;
+      }
+      await expect(fs.readFile(path.join(present, "inner.txt"), "utf8")).resolves.toBe("inner\n");
+      await expect(fs.readdir(root)).resolves.not.toContain("ran");
     }, 120_000);
 
     it("degrades to a warning instead of failing the run when submodule inspection times out", async () => {
@@ -9057,6 +9182,23 @@ describe("executeProcess (timeout classification)", () => {
     expect(result.stdout).toBe("ok\n");
   }, 15_000);
 
+  it("keeps a character that arrives in two parts, and counts its bytes", async () => {
+    const result = await executeProcessForTests({
+      command: "sh",
+      args: ["-c", "printf 'a\\303'; printf '\\303' >&2; sleep 0.3; printf '\\251b'; printf '\\251' >&2"],
+      cwd: os.tmpdir(),
+    });
+    expect(result).toMatchObject({ stdout: "a\u00e9b", stderr: "\u00e9", stdoutBytes: 4, stderrBytes: 2, stdoutTruncated: false });
+    const cut = await executeProcessForTests({
+      command: "sh",
+      args: ["-c", "printf 'aa\\303'; sleep 0.3; printf '\\251b'"],
+      cwd: os.tmpdir(),
+      maxStdoutBytes: 3,
+    });
+    expect(cut).toMatchObject({ stdoutTruncated: true, stdoutBytes: 5 });
+    expect(cut.stdout.split("\n")[1]).toBe("\u00e9b");
+  }, 15_000);
+
   it("settles within budget when a wedged direct child emits neither exit nor close (BLO-20047)", async () => {
     // The tests above all rely on `exit`/`close` eventually firing. A direct
     // child wedged in uninterruptible I/O (D state) on a stalled mount fires
@@ -9070,8 +9212,8 @@ describe("executeProcess (timeout classification)", () => {
     // `killTimer.unref()` restored so the timer cannot fire on its own),
     // this hangs until the surrounding test timeout kills the run.
     const listeners = new Map<string, (...args: unknown[]) => void>();
-    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
-    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
+    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
+    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
     const fakeChild: Record<string, unknown> = {
       pid: 999_999_999,
       stdout: fakeStdout,
@@ -9998,6 +10140,137 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]?.body).toContain("Interrupted operation: `git rebase`");
   }, 20_000);
+
+  it("clears an interrupted bisect without running the repository's hooks", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-457-recorded", "PAP-457-live"];
+    const repoRoot = await createTempRepo("master");
+    const worktreePath = path.join(repoRoot, ".paperclip", "worktrees", expectedBranch);
+    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+    await runGit(repoRoot, ["branch", expectedBranch]);
+    await runGit(repoRoot, ["worktree", "add", "-b", actualBranch, worktreePath]);
+    await runGit(worktreePath, ["commit", "--allow-empty", "-m", "live"]);
+    await runGit(worktreePath, ["bisect", "start"]);
+    await runGit(worktreePath, ["bisect", "bad"]);
+    await runGit(repoRoot, ["branch", "bystander"]);
+    await runGit(worktreePath, ["symbolic-ref", "refs/bisect/skip-link", "refs/heads/bystander"]);
+    await fs.writeFile(path.join(worktreePath, "README.md"), "dirty\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-457", claimant: "none",
+    });
+    const ran = path.join(repoRoot, "..", `${path.basename(repoRoot)}-hook-ran`);
+    await fs.writeFile(path.join(repoRoot, ".git/hooks/reference-transaction"), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+
+    const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+    try {
+      const restored = await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids, recorder });
+      expect(restored?.warnings.join()).toContain("An interrupted git bisect was also cleared");
+      expect(operations.map((operation) => operation.result.system).join()).toContain("state files of the interrupted git bisect");
+      expect(existsSync(ran)).toBe(false);
+    } finally {
+      await fs.rm(ran, { force: true });
+      await fs.rm(path.join(repoRoot, ".git/hooks/reference-transaction"), { force: true });
+    }
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(expectedBranch);
+    await expect(readGit(worktreePath, ["for-each-ref", "refs/bisect"])).resolves.toBe("");
+    await expect(readGit(repoRoot, ["branch", "--list", "bystander"])).resolves.toContain("bystander");
+    const gitDir = await readGit(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    expect((await fs.readdir(gitDir)).filter((name) => name.startsWith("BISECT"))).toEqual([]);
+  }, 60_000);
+
+  it("records that it cleared a bisect with nothing marked", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-458-recorded", "PAP-458-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(worktreePath, ["bisect", "start"]);
+    await expect(readGit(worktreePath, ["for-each-ref", "refs/bisect"])).resolves.toBe("");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-458", claimant: "none",
+    });
+    const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+    await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids, recorder });
+    const cleared = operations.filter((operation) => operation.metadata?.clearedInProgressOperation === "bisect");
+    expect(cleared.map((operation) => operation.result)).toEqual([
+      { status: "succeeded", system: expect.stringMatching(/^Removed the state files .*: .*BISECT_LOG.*BISECT_START\n$/) },
+    ]);
+  }, 60_000);
+
+  it("rescues a dirty worktree only when its changed files need no filter of the repository's own", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-459-recorded", "PAP-459-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["config", "filter.shout.clean", "tr a-z A-Z"]);
+    await fs.writeFile(path.join(repoRoot, ".git/info/attributes"), "*.sec filter=shout\n", "utf8");
+    // Committed through the filter and then deleted, so the rescue has nothing of it to store.
+    await fs.writeFile(path.join(worktreePath, "gone.sec"), "old\n", "utf8");
+    await runGit(worktreePath, ["add", "gone.sec"]);
+    await runGit(worktreePath, ["commit", "-m", "Filtered file"]);
+    await fs.rm(path.join(worktreePath, "gone.sec"));
+    await fs.writeFile(path.join(worktreePath, " new.sec"), "plain\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-459", claimant: "none",
+    });
+    const input = { repoRoot, worktreePath, expectedBranch, actualBranch, ids };
+
+    await expect(restoreDirtyQuarantine(input)).rejects.toMatchObject({
+      code: "workspace_validation_failed",
+      resultJson: {
+        workspaceValidation: expect.objectContaining({
+          safeRepair: expect.objectContaining({
+            succeeded: false,
+            reason: expect.stringContaining('only this repository\'s own config defines "shout"'),
+          }),
+        }),
+      },
+    });
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(actualBranch);
+    await expect(readGit(repoRoot, ["branch", "--list", "paperclip/rescue/*"])).resolves.toBe("");
+    await expect(fs.readFile(path.join(worktreePath, " new.sec"), "utf8")).resolves.toBe("plain\n");
+
+    await fs.rm(path.join(worktreePath, " new.sec"));
+    expect((await restoreDirtyQuarantine(input))?.branchName).toBe(expectedBranch);
+  }, 60_000);
+
+  it("finds a filter of the repository's own among more changed files than one check-attr output can hold", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-461-recorded", "PAP-461-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["config", "filter.shout.clean", "tr a-z A-Z"]);
+    // 17,000 paths, each printed with this long value, are more than 32 MiB.
+    const attributes = `bulk/* filter=${"n".repeat(2000)}\n*.sec filter=shout\n`;
+    await fs.writeFile(path.join(repoRoot, ".git/info/attributes"), attributes, "utf8");
+    await fs.mkdir(path.join(worktreePath, "bulk"));
+    for (let i = 0; i < 17_000; i += 1) writeFileSync(path.join(worktreePath, "bulk", String(i)), "");
+    await fs.writeFile(path.join(worktreePath, "zz.sec"), "plain\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-461", claimant: "none",
+    });
+    await expect(restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids })).rejects.toMatchObject({
+      resultJson: {
+        workspaceValidation: expect.objectContaining({
+          safeRepair: expect.objectContaining({
+            reason: expect.stringContaining('only this repository\'s own config defines "shout"'),
+          }),
+        }),
+      },
+    });
+  }, 60_000);
+
+  it("fails with the refused setting when the server's git does not use the workspace", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-460-recorded", "PAP-460-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-460", claimant: "none",
+    });
+    // For this worktree only, so the server can still use the clone it belongs to.
+    await runGit(repoRoot, ["config", "extensions.worktreeConfig", "true"]);
+    await runGit(worktreePath, ["config", "--worktree", "filter.a=b.clean", "cat"]);
+    const refused = {
+      message: expect.stringContaining('its config sets "filter.a=b.clean"'),
+      resultJson: { workspaceValidation: { reason: "git_repository_check_failed" } },
+    };
+    await expect(restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids })).rejects.toMatchObject(refused);
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: expectedBranch })).rejects.toMatchObject(refused);
+    // The finalize callers only record what they find.
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: expectedBranch, rethrowListStall: false }))
+      .resolves.toMatchObject({ valid: false });
+  }, 60_000);
 
   it("refuses dirty quarantine repair when the live branch has an active claimant", async () => {
     const expectedBranch = "PAP-456-recorded";
@@ -11434,11 +11707,10 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       sourceIdentifier: "PAP-460",
       claimant: "none",
     });
-    const hooksDirRaw = await readGit(worktreePath, ["config", "--path", "core.hooksPath"]);
-    const hooksDir = path.isAbsolute(hooksDirRaw) ? hooksDirRaw : path.resolve(worktreePath, hooksDirRaw);
-    const hookPath = path.join(hooksDir, "commit-msg");
-    await fs.mkdir(path.dirname(hookPath), { recursive: true });
-    await fs.writeFile(hookPath, "#!/bin/sh\necho rescue commit blocked >&2\nexit 1\n", { mode: 0o755 });
+    // Not a hook: the server's git runs none.
+    const gitDir = path.resolve(worktreePath, await readGit(worktreePath, ["rev-parse", "--git-dir"]));
+    await fs.rm(path.join(gitDir, "COMMIT_EDITMSG"), { force: true });
+    await fs.mkdir(path.join(gitDir, "COMMIT_EDITMSG"));
 
     await expect(restoreDirtyQuarantine({
       repoRoot,
@@ -11453,7 +11725,7 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
           safeRepair: expect.objectContaining({
             attempted: true,
             succeeded: false,
-            reason: expect.stringContaining("rescue commit blocked"),
+            reason: expect.stringContaining("COMMIT_EDITMSG"),
           }),
         }),
       },

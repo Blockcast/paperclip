@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type {
   WorkspaceDiffCaps,
@@ -62,9 +63,27 @@ function toErrorMessage(error: unknown) {
   return String(error);
 }
 
-async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER) {
+/** The guarded start of a `git diff` command. Reused for the next files of a request, but only for a short time. */
+type DiffStart = () => Promise<string[]>;
+const DIFF_START_MAX_AGE_MS = 500;
+
+function createDiffStart(cwd: string): DiffStart {
+  let start: string[] = [];
+  let readAt = -Infinity;
+  return async () => {
+    if (Date.now() - readAt > DIFF_START_MAX_AGE_MS) {
+      start = await guardGitArgs(["-C", cwd, "diff"], cwd);
+      // Dated after the check: one that takes longer than the limit would never be reused.
+      readAt = Date.now();
+    }
+    return start;
+  };
+}
+
+async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER, diffStart?: DiffStart) {
   try {
-    return await execFileAsync("git", ["-C", cwd, ...args], {
+    const guarded = diffStart ? [...await diffStart(), ...args.slice(1)] : await guardGitArgs(["-C", cwd, ...args], cwd);
+    return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer,
@@ -74,7 +93,7 @@ async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFF
       ? String((error as { stderr?: unknown }).stderr).trim()
       : "";
     const message = stderr || toErrorMessage(error);
-    throw workspaceDiffError("git_command_failed", message, { args });
+    throw Object.assign(workspaceDiffError("git_command_failed", message, { args }), { cause: error });
   }
 }
 
@@ -113,6 +132,8 @@ async function resolveWorkspacePaths(workspace: WorkspaceDiffTarget) {
   try {
     repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).stdout.trim();
   } catch (error: unknown) {
+    // Git was never asked, so this says nothing about the path.
+    if ((error as Error).cause instanceof GitExecGuardError) throw error;
     // Quote git's own stderr: this message asserts something about the repo,
     // and it is wrong whenever the probe itself was what failed (BLO-40279 —
     // a hidden secret mount made the `git` wrapper exit 1 before git ran).
@@ -302,7 +323,7 @@ function parseNumstat(output: string) {
   };
 }
 
-async function readNumstat(cwd: string, scopeArgs: string[], filePath: string) {
+async function readNumstat(cwd: string, scopeArgs: string[], filePath: string, diffStart: DiffStart) {
   const result = await runGit(cwd, [
     "diff",
     "--numstat",
@@ -311,7 +332,7 @@ async function readNumstat(cwd: string, scopeArgs: string[], filePath: string) {
     ...scopeArgs,
     "--",
     filePath,
-  ], 128 * 1024);
+  ], 128 * 1024, diffStart);
   return parseNumstat(result.stdout);
 }
 
@@ -357,9 +378,10 @@ function isMaxBufferError(error: unknown) {
     && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 }
 
-async function readPatchOutput(cwd: string, args: string[]) {
+async function readPatchOutput(cwd: string, args: string[], diffStart: DiffStart) {
   try {
-    return await execFileAsync("git", ["-C", cwd, ...args], {
+    const guarded = [...await diffStart(), ...args.slice(1)];
+    return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: WORKSPACE_DIFF_CAPS.maxPatchBytes + 64 * 1024,
@@ -400,10 +422,11 @@ async function buildTrackedPatch(input: {
   filePath: string;
   kind: WorkspaceDiffPatchKind;
   scopeArgs: string[];
+  diffStart: DiffStart;
   budget: PatchBudget;
 }): Promise<WorkspaceDiffFilePatch> {
   const warnings: WorkspaceDiffWarning[] = [];
-  const numstat = await readNumstat(input.cwd, input.scopeArgs, input.filePath);
+  const numstat = await readNumstat(input.cwd, input.scopeArgs, input.filePath, input.diffStart);
   const sizeBytes = await statWorkspaceFile(input.repoRoot, input.filePath);
 
   if (numstat.binary) {
@@ -442,7 +465,7 @@ async function buildTrackedPatch(input: {
     ...input.scopeArgs,
     "--",
     input.filePath,
-  ]);
+  ], input.diffStart);
   if (!patchOutput) {
     warnings.push(warning("patch_truncated", "File patch exceeded the per-file diff cap.", input.filePath));
     return {
@@ -658,47 +681,35 @@ async function resolveHeadSha(cwd: string) {
   }
 }
 
-async function resolveVerifiedGitRef(cwd: string, refName: string) {
-  const trimmed = refName.trim();
-  if (!trimmed) return null;
+/** Null when git said there is no such ref. A check that refused or ran out of time did not say that. */
+async function readRef(cwd: string, args: string[]) {
   try {
-    await execFileAsync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`], {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 128 * 1024,
-    });
-    return trimmed;
-  } catch {
-    return null;
+    return (await runGit(cwd, ["rev-parse", ...args], 128 * 1024)).stdout.trim() || null;
+  } catch (error) {
+    const { code, killed } = (error as { cause: { code?: unknown; killed?: boolean } }).cause;
+    if (typeof code === "number" && !killed) return null;
+    throw error;
   }
 }
 
+async function resolveVerifiedGitRef(cwd: string, refName: string) {
+  const trimmed = refName.trim();
+  if (!trimmed) return null;
+  return await readRef(cwd, ["--verify", "--quiet", `${trimmed}^{commit}`]) ? trimmed : null;
+}
+
 async function resolveGitUpstreamRef(cwd: string) {
-  try {
-    const upstream = (await execFileAsync(
-      "git",
-      ["-C", cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-      {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: 128 * 1024,
-      },
-    )).stdout.trim();
-    return upstream ? await resolveVerifiedGitRef(cwd, upstream) : null;
-  } catch {
-    return null;
-  }
+  const upstream = await readRef(cwd, ["--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
+  return upstream ? await resolveVerifiedGitRef(cwd, upstream) : null;
 }
 
 async function resolveInferredDefaultBaseRef(cwd: string) {
   const upstream = await resolveGitUpstreamRef(cwd);
   if (upstream) return upstream;
 
-  const candidates = ["origin/master", "origin/main", "master", "main"];
-  const resolvedCandidates = await Promise.all(
-    candidates.map((candidate) => resolveVerifiedGitRef(cwd, candidate)),
-  );
-  for (const resolved of resolvedCandidates) {
+  // One at a time, so a check that fails on a later candidate cannot discard an earlier one that is there.
+  for (const candidate of ["origin/master", "origin/main", "master", "main"]) {
+    const resolved = await resolveVerifiedGitRef(cwd, candidate);
     if (resolved) return resolved;
   }
 
@@ -718,13 +729,7 @@ async function resolveBaseRef(cwd: string, baseRef: string | null, workspace: Wo
       { workspaceId: workspace.id },
     );
   }
-  try {
-    await execFileAsync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${resolvedBaseRef}^{commit}`], {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 128 * 1024,
-    });
-  } catch {
+  if (!await readRef(cwd, ["--verify", "--quiet", `${resolvedBaseRef}^{commit}`])) {
     throw workspaceDiffError(
       "base_ref_invalid",
       `Could not resolve baseRef "${resolvedBaseRef}" in this workspace`,
@@ -769,7 +774,11 @@ export function workspaceDiffService() {
   return {
     async getDiff(workspace: WorkspaceDiffTarget, query: WorkspaceDiffQueryOptions): Promise<WorkspaceDiffResponse> {
       const { cwd, repoRoot } = await resolveWorkspacePaths(workspace);
-      const defaultBaseRef = await resolveDefaultDiffBaseRef(cwd, workspace);
+      const defaultBaseRef = await resolveDefaultDiffBaseRef(cwd, workspace).catch((error: unknown) => {
+        // The default is not used when the request names its own base ref.
+        if (query.view === "head" && query.baseRef) return null;
+        throw error;
+      });
       const workspaceWithDefaultBaseRef = { ...workspace, baseRef: defaultBaseRef };
       const paths = normalizePathFilters(query.paths);
       const warnings: WorkspaceDiffWarning[] = [];
@@ -789,6 +798,7 @@ export function workspaceDiffService() {
       }
 
       const patchBudget: PatchBudget = { totalPatchBytes: 0 };
+      const diffStart = createDiffStart(cwd);
       for (const file of cappedFiles) {
         if (query.view === "head") {
           const patch = await buildTrackedPatch({
@@ -797,6 +807,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "head",
             scopeArgs: [`${baseRef}...HEAD`],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));
@@ -810,6 +821,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "staged",
             scopeArgs: ["--cached"],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));
@@ -821,6 +833,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "unstaged",
             scopeArgs: [],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));

@@ -5,6 +5,7 @@ import net from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { GitExecGuardError, guardGitArgs, repositoryOnlyFilters } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { AdapterRuntimeServiceReport } from "@paperclipai/adapter-utils";
 import {
   gitGlobalOptions,
@@ -918,6 +919,7 @@ async function executeProcess(input: {
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  stdin?: string;
   timeoutMs?: number;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -954,7 +956,7 @@ async function executeProcess(input: {
     };
     const child = spawn(input.command, input.args, {
       cwd: input.cwd,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       env: input.env ?? process.env,
       // Lead a process group so a timeout can reap the whole tree. `git
       // submodule status --recursive` forks per submodule; signalling only the
@@ -1045,8 +1047,14 @@ async function executeProcess(input: {
         }, 5_000);
       }, timeoutMs);
     }
+    // Without this, a character split between two chunks is lost.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", onStdoutData);
     child.stderr?.on("data", onStderrData);
+    // A command that stops reading early says why in its exit code.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input.stdin);
     child.on("error", (error) => {
       if (settled) return;
       settled = true;
@@ -1256,11 +1264,15 @@ function assertServerGitDoesNotPublish(args: readonly string[]): void {
  * for a host with neither. `paths` exists
  * only so tests can drive both branches against real files; production passes
  * nothing.
+ *
+ * `cwd` is where the command runs. {@link guardGitArgs} makes git use the
+ * host's programs, not the repository's. The override skips this too.
  */
-export function resolveServerGitInvocation(
+export async function resolveServerGitInvocation(
   args: readonly string[],
-  paths: { gitBinary?: string; credentialHelper?: string } = {},
-): { command: string; args: string[] } {
+  cwd: string,
+  paths: { gitBinary?: string; credentialHelper?: string; timeoutMs?: number } = {},
+): Promise<{ command: string; args: string[] }> {
   // First, so the PAPERCLIP_SERVER_GIT test seam below is covered as well: the
   // invariant is about what this module asks git to do, not which binary runs it.
   assertServerGitDoesNotPublish(args);
@@ -1269,12 +1281,19 @@ export function resolveServerGitInvocation(
   const override = process.env.PAPERCLIP_SERVER_GIT?.trim();
   if (override) return { command: override, args: [...args] };
   const command = existsSync(gitBinary) ? gitBinary : "git";
+  const guard = (guarded: readonly string[]) =>
+    guardGitArgs(guarded, cwd, paths.timeoutMs || undefined).catch((error: unknown) => {
+      // The same stall as in the command itself, so callers retry or degrade as they do for that.
+      if (!(error instanceof GitExecGuardError) || !error.timedOut) throw error;
+      throw Object.assign(new GitCommandTimeoutError(`git ${args.join(" ")} timed out: ${error.message}`), { cause: error });
+    });
   if (command === "git" || !existsSync(credentialHelper)) {
-    return { command, args: [...args] };
+    return { command, args: await guard(args) };
   }
   return {
     command,
-    args: [
+    // The guard's own settings go first, so the helper list it may clear is rebuilt after it.
+    args: await guard([
       "-c",
       "credential.https://github.com.helper=",
       "-c",
@@ -1290,7 +1309,7 @@ export function resolveServerGitInvocation(
       "-c",
       "url.https://github.com/.insteadOf=git@github.com:",
       ...args,
-    ],
+    ]),
   };
 }
 
@@ -1399,11 +1418,29 @@ function salvageGitSubmoduleFaults(error: GitCommandTimeoutError): GitSubmoduleR
   return parseGitSubmoduleReadiness(lines.filter((line) => GIT_SUBMODULE_FAULT_LINE.test(line)).join("\n"));
 }
 
+/** Runs git for the server. The check before it and the command share one time limit. */
+async function executeServerGit(
+  args: readonly string[],
+  cwd: string,
+  options: Omit<Parameters<typeof executeProcess>[0], "command" | "args" | "cwd"> = {},
+) {
+  const started = Date.now();
+  const { timeoutMs } = options;
+  const invocation = await resolveServerGitInvocation(args, cwd, { timeoutMs });
+  return executeProcess({
+    ...invocation,
+    ...options,
+    cwd,
+    timeoutMs: timeoutMs ? Math.max(1, timeoutMs - (Date.now() - started)) : undefined,
+  });
+}
+
 async function runGit(
   args: string[],
   cwd: string,
   options: {
     env?: NodeJS.ProcessEnv;
+    stdin?: string;
     timeoutMs?: number;
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
@@ -1411,10 +1448,9 @@ async function runGit(
     rejectTruncatedStdout?: boolean;
   } = {},
 ): Promise<string> {
-  const proc = await executeProcess({
-    ...resolveServerGitInvocation(args),
-    cwd,
+  const proc = await executeServerGit(args, cwd, {
     env: options.env,
+    stdin: options.stdin,
     timeoutMs: options.timeoutMs,
     maxStdoutBytes: options.maxStdoutBytes,
     maxStderrBytes: options.maxStderrBytes,
@@ -1453,8 +1489,8 @@ async function runGit(
 }
 
 // `symbolic-ref --short` prints `heads/<name>` when a tag shares the branch name.
-async function readHeadBranch(cwd: string): Promise<string | null> {
-  const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], cwd).catch(() => null);
+async function readHeadBranch(cwd: string, onError: (error: unknown) => null = () => null): Promise<string | null> {
+  const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], cwd).catch(onError);
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
@@ -1503,9 +1539,9 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
   const remoteTracking = parseRemoteTrackingRef(baseRef);
   if (!remoteTracking) return [];
 
-  if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
-
   try {
+    if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
+
     const args = [
       "fetch",
       "--prune",
@@ -1541,15 +1577,31 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
 }
 
 async function wasRemoteBranchTracked(repoRoot: string, remote: string, branch: string): Promise<boolean> {
-  if (await resolveBaseRefSha(repoRoot, `refs/remotes/${remote}/${branch}`)) return true;
+  if (await resolveBaseRefSha(repoRoot, `refs/remotes/${remote}/${branch}`).catch(() => null)) return true;
   // The upstream config of a local branch survives `git fetch --prune`.
   // shortcut: a stale local branch with no upstream config is not counted; only the run warning shows it.
   const read = (key: string) => runGit(["config", "--get", `branch.${branch}.${key}`], repoRoot).catch(() => null);
   return await read("remote") === remote && await read("merge") === `refs/heads/${branch}`;
 }
 
+/**
+ * For a git question whose failure is the answer "no". When the check before the command failed or
+ * refused, git was never asked, so that is thrown instead, a refusal with the setting it names.
+ */
+function nullIfGitAnswered(error: unknown): null {
+  // Already converted by a call further in.
+  if (error instanceof WorkspaceRuntimeValidationFailure) throw error;
+  if (error instanceof GitExecGuardError) {
+    throw new WorkspaceRuntimeValidationFailure(error.message, {
+      workspaceValidation: { reason: "git_repository_check_failed" },
+    });
+  }
+  if (error instanceof GitCommandTimeoutError && error.cause instanceof GitExecGuardError) throw error;
+  return null;
+}
+
 async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<string | null> {
-  return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(() => null);
+  return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(nullIfGitAnswered);
 }
 
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
@@ -1576,7 +1628,7 @@ export async function inspectExecutionWorkspaceBaseDrift(input: {
   }
 
   const warnings = input.skipRefresh ? [] : await refreshRemoteTrackingBaseRef(input.repoRoot, baseRef);
-  const currentBaseRefSha = await resolveBaseRefSha(input.repoRoot, baseRef);
+  const currentBaseRefSha = await resolveBaseRefSha(input.repoRoot, baseRef).catch(() => null);
   if (!currentBaseRefSha) {
     warnings.push(`Could not resolve base ref ${baseRef} while checking execution workspace freshness.`);
     return { warnings, currentBaseRefSha: null, branchBaseRefSha: null };
@@ -1606,15 +1658,11 @@ export async function inspectExecutionWorkspaceBaseDrift(input: {
 }
 
 async function localBranchExists(repoRoot: string, branch: string): Promise<boolean> {
-  return runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], repoRoot)
-    .then(() => true)
-    .catch(() => false);
+  return (await runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], repoRoot).catch(nullIfGitAnswered)) !== null;
 }
 
 async function remoteExists(repoRoot: string, remote: string): Promise<boolean> {
-  return runGit(["remote", "get-url", remote], repoRoot)
-    .then(() => true)
-    .catch(() => false);
+  return (await runGit(["remote", "get-url", remote], repoRoot).catch(nullIfGitAnswered)) !== null;
 }
 
 const GIT_WORKTREE_BRANCH_INCOHERENCE_REASON = "git_worktree_branch_incoherence";
@@ -1676,13 +1724,37 @@ const GIT_IN_PROGRESS_OPERATION_LABELS: Record<GitWorktreeInProgressOperation, s
 
 // `--quit` clears the interrupted operation's state directory without touching
 // the working tree or moving HEAD, unlike `--abort` which resets both.
-const GIT_IN_PROGRESS_OPERATION_QUIT_ARGS: Record<GitWorktreeInProgressOperation, string[]> = {
+const GIT_IN_PROGRESS_OPERATION_QUIT_ARGS: Record<Exclude<GitWorktreeInProgressOperation, "bisect">, string[]> = {
   rebase: ["rebase", "--quit"],
   merge: ["merge", "--quit"],
   cherry_pick: ["cherry-pick", "--quit"],
   revert: ["revert", "--quit"],
-  bisect: ["bisect", "reset", "HEAD"],
 };
+
+/** What git removes when a bisect ends. `BISECT_START` comes last there too. */
+const GIT_BISECT_STATE_FILES = [
+  "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK", "BISECT_LOG", "BISECT_RUN", "BISECT_TERMS",
+  "BISECT_NAMES", "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_START",
+];
+
+/** `git bisect reset` always runs the repository's hooks, which the server does not use, so end it here. */
+async function clearGitBisectState(
+  worktreePath: string,
+  deleteRef: (ref: string) => Promise<unknown>,
+  recordFileRemoval: (files: string[]) => Promise<unknown>,
+) {
+  const refs = await runGit(["for-each-ref", "--format=%(refname)", "refs/bisect/"], worktreePath);
+  for (const ref of refs.split("\n").filter(Boolean)) await deleteRef(ref);
+  const paths = await runGit(["rev-parse", ...GIT_BISECT_STATE_FILES.flatMap((file) => ["--git-path", file])], worktreePath);
+  const removed: string[] = [];
+  for (const [index, file] of paths.split("\n").entries()) {
+    const target = path.resolve(worktreePath, file);
+    if (!await pathExists(target)) continue;
+    await fs.rm(target, { force: true });
+    removed.push(GIT_BISECT_STATE_FILES[index]!);
+  }
+  await recordFileRemoval(removed);
+}
 
 async function detectGitWorktreeInProgressOperation(
   worktreePath: string,
@@ -1693,7 +1765,7 @@ async function detectGitWorktreeInProgressOperation(
   const markerPaths = await runGit(
     ["rev-parse", ...GIT_IN_PROGRESS_OPERATION_MARKERS.flatMap(({ marker }) => ["--git-path", marker])],
     worktreePath,
-  ).then((stdout) => stdout.split("\n")).catch(() => null);
+  ).then((stdout) => stdout.split("\n")).catch(nullIfGitAnswered);
   if (!markerPaths || markerPaths.length !== GIT_IN_PROGRESS_OPERATION_MARKERS.length) return null;
   for (const [index, { operation }] of GIT_IN_PROGRESS_OPERATION_MARKERS.entries()) {
     if (await pathExists(path.resolve(worktreePath, markerPaths[index]))) return operation;
@@ -2370,10 +2442,12 @@ async function getGitWorktreeBranchAncestryVerdict(input: {
 }): Promise<GitWorktreeBranchAncestryVerdict> {
   if (!input.expectedHeadSha || !input.actualHeadSha) return "unknown";
 
-  const proc = await executeProcess({
-    ...resolveServerGitInvocation(["merge-base", "--is-ancestor", input.expectedHeadSha, input.actualHeadSha]),
-    cwd: input.repoRoot,
-  }).catch(() => null);
+  const proc = await resolveServerGitInvocation(
+    ["merge-base", "--is-ancestor", input.expectedHeadSha, input.actualHeadSha],
+    input.repoRoot,
+  )
+    .then((invocation) => executeProcess({ ...invocation, cwd: input.repoRoot }))
+    .catch(nullIfGitAnswered);
   if (!proc) return "unknown";
   if (proc.code === 0) return "ancestor";
   if (proc.code === 1) return "diverged";
@@ -2429,8 +2503,8 @@ async function inspectGitWorktreeBranchIncoherence(input: {
   const expectedHeadSha = await runGit(
     ["rev-parse", "--verify", `refs/heads/${input.expectedBranchName}^{commit}`],
     input.repoRoot,
-  ).catch(() => null);
-  const actualHeadSha = await runGit(["rev-parse", "HEAD"], input.worktreePath).catch(() => null);
+  ).catch(nullIfGitAnswered);
+  const actualHeadSha = await runGit(["rev-parse", "HEAD"], input.worktreePath).catch(nullIfGitAnswered);
   const actualBranchExists = input.actualBranchName
     ? await localBranchExists(input.repoRoot, input.actualBranchName)
     : null;
@@ -2911,12 +2985,45 @@ async function recordDirtyQuarantineOperation(input: {
   });
 }
 
+/**
+ * The filters among the files that `git add -A` reads here which only the repository defines. The
+ * server's git does not run those, so it would commit such a file as it is on disk.
+ */
+async function repositoryOnlyFiltersInUse(worktreePath: string): Promise<string[]> {
+  const notOnHost = await repositoryOnlyFilters(worktreePath);
+  if (notOnHost.size === 0) return [];
+  const bounds = { timeoutMs: 60_000, maxStdoutBytes: 32 * 1024 * 1024, rejectTruncatedStdout: true };
+  // Each path has a tag before it: `C` and `?` are changed and untracked, and `R` is one that is gone.
+  const listed = await runGit(
+    ["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], worktreePath, bounds,
+  );
+  if (listed.includes("\ufffd")) throw new Error("a changed file has a name that is not valid UTF-8, so its filter cannot be checked");
+  const entries = listed.split("\0").filter(Boolean);
+  const gone = new Set(entries.filter((entry) => entry.startsWith("R ")).map((entry) => entry.slice(2)));
+  const paths = entries.map((entry) => entry.slice(2)).filter((file) => !gone.has(file));
+  if (paths.length === 0) return [];
+  // It prints more than it is given, so it gets the paths in parts whose output cannot pass the limit.
+  // Three fields for each path: the path, `filter`, and its value, which is at most a line of 2048 bytes.
+  const used = new Set<string>();
+  for (let next = 0; next < paths.length;) {
+    let stdin = "";
+    for (let size = 0; next < paths.length; next += 1) {
+      size += Buffer.byteLength(paths[next]!) + "\0filter\0\0".length + 2048;
+      if (size > bounds.maxStdoutBytes) break;
+      stdin += `${paths[next]}\0`;
+    }
+    const fields = (await runGit(["check-attr", "-z", "--stdin", "filter"], worktreePath, { ...bounds, stdin })).split("\0");
+    fields.forEach((value, index) => { if (index % 3 === 2 && notOnHost.has(value)) used.add(value); });
+  }
+  return [...used];
+}
+
 async function isWorktreeRepairedTo(worktreePath: string, expectedBranchName: string) {
   const branch = await readHeadBranch(worktreePath);
   if (branch !== expectedBranchName) return false;
   const status = await runGit(["status", "--porcelain", "--untracked-files=all"], worktreePath).catch(() => null);
   if (status === null || status.trim().length > 0) return false;
-  return (await detectGitWorktreeInProgressOperation(worktreePath)) === null;
+  return (await detectGitWorktreeInProgressOperation(worktreePath).catch(() => undefined)) === null;
 }
 
 // Thrown only when our own rescue `checkout -b` collided with a peer's identically named rescue
@@ -2982,6 +3089,13 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
   let expectedBranchRestored = false;
   let creatingRescueBranch = false;
   try {
+    const filters = await repositoryOnlyFiltersInUse(input.worktreePath);
+    if (filters.length > 0) {
+      input.evidence.safeRepair.succeeded = false;
+      input.evidence.safeRepair.reason =
+        `dirty quarantine repair would commit files without their git filter: only this repository's own config defines ${filters.map((name) => `"${name}"`).join(", ")}, which the server does not run. Commit the changes in the worktree, or define the filter in the server's git config`;
+      throw branchIncoherenceValidationFailure(input.evidence);
+    }
     const quarantinedIndexLockPath = await ensureGitIndexIsUnlocked(input.worktreePath);
     creatingRescueBranch = true;
     await recordGitOperation(input.recorder, {
@@ -3050,8 +3164,7 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
     const lingeringOperation = await detectGitWorktreeInProgressOperation(input.worktreePath);
     if (lingeringOperation) {
       const operationLabel = GIT_IN_PROGRESS_OPERATION_LABELS[lingeringOperation];
-      const quitArgs = GIT_IN_PROGRESS_OPERATION_QUIT_ARGS[lingeringOperation];
-      await recordGitOperation(input.recorder, {
+      const runQuit = (quitArgs: string[]) => recordGitOperation(input.recorder, {
         phase: input.phase ?? "worktree_prepare",
         args: quitArgs,
         cwd: input.worktreePath,
@@ -3062,6 +3175,23 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
         successMessage: `Cleared interrupted git ${operationLabel} state after dirty workspace rescue ${rescueBranch}\n`,
         failureLabel: `git ${quitArgs.join(" ")}`,
       });
+      if (lingeringOperation === "bisect") {
+        await clearGitBisectState(
+          input.worktreePath,
+          (ref) => runQuit(["update-ref", "--no-deref", "-d", ref]),
+          async (files) => input.recorder?.recordOperation({
+            phase: input.phase ?? "worktree_prepare",
+            cwd: input.worktreePath,
+            metadata: { ...baseMetadata, clearedInProgressOperation: lingeringOperation },
+            run: async () => ({
+              status: "succeeded",
+              system: `Removed the state files of the interrupted git bisect after dirty workspace rescue ${rescueBranch}: ${files.join(", ")}\n`,
+            }),
+          }),
+        );
+      } else {
+        await runQuit(GIT_IN_PROGRESS_OPERATION_QUIT_ARGS[lingeringOperation]);
+      }
       const stillInProgress = await detectGitWorktreeInProgressOperation(input.worktreePath);
       if (stillInProgress) {
         input.evidence.safeRepair.succeeded = false;
@@ -3072,7 +3202,7 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
       clearedInProgressOperation = lingeringOperation;
     }
 
-    const repairedBranch = await readHeadBranch(input.worktreePath);
+    const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
     if (repairedBranch !== input.expectedBranchName) {
       input.evidence.safeRepair.succeeded = false;
       input.evidence.safeRepair.reason =
@@ -3328,7 +3458,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
   // BLO-47493: a worktree dir whose `.git` file is gone is still nested inside the
   // main checkout, so every git call below would walk up and read (and the repair
   // would commit and check out) the MAIN checkout. Refuse before any git runs there.
-  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], input.worktreePath).catch(() => null);
+  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], input.worktreePath).catch(nullIfGitAnswered);
   const resolvedWorktreePath = await resolvePathForWorktreeComparison(input.worktreePath);
   if (worktreeTopLevel && path.resolve(worktreeTopLevel) !== resolvedWorktreePath) {
     // BLO-49622: a husk whose registration survives is re-linked and re-checked
@@ -3359,7 +3489,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
 
   const currentBranch = input.actualBranchName !== undefined
     ? input.actualBranchName
-    : await readHeadBranch(input.worktreePath);
+    : await readHeadBranch(input.worktreePath, nullIfGitAnswered);
   if (currentBranch === expectedBranchName) {
     return { branchName: expectedBranchName, reconciledForward: false, warnings: [] };
   }
@@ -3606,7 +3736,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
       throw branchIncoherenceValidationFailure(evidence);
     }
 
-    const repairedBranch = await readHeadBranch(input.worktreePath);
+    const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
     if (repairedBranch !== expectedBranchName) {
       evidence.safeRepair.succeeded = false;
       evidence.safeRepair.reason = `reattach completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -3705,7 +3835,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
     throw branchIncoherenceValidationFailure(evidence);
   }
 
-  const repairedBranch = await readHeadBranch(input.worktreePath);
+  const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
   if (repairedBranch !== expectedBranchName) {
     evidence.safeRepair.succeeded = false;
     evidence.safeRepair.reason = `checkout completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -3775,7 +3905,7 @@ async function resolveAuthoritativeBaseRef(
     if (await resolveBaseRefSha(repoRoot, remoteCandidate)) {
       return { baseRef: remoteCandidate, warnings, refreshed: true };
     }
-    if (await remoteExists(repoRoot, "origin")) {
+    if (await remoteExists(repoRoot, "origin").catch(() => false)) {
       warnings.push(
         `Configured base ref "${configured}" is a local branch with no matching origin/${configured}; basing the execution workspace on the local ref, which may include unpushed commits.`,
       );
@@ -4057,7 +4187,7 @@ export async function probeGitCheckout(cwd: string): Promise<GitCheckoutProbe> {
 }
 
 async function isGitCheckout(cwd: string): Promise<boolean> {
-  return (await probeGitCheckout(cwd)).state === "checkout";
+  return Boolean(await runGit(["rev-parse", "--git-dir"], cwd).catch(nullIfGitAnswered));
 }
 
 /**
@@ -4104,6 +4234,8 @@ export function parseOriginUrlFromGitConfig(text: string): string | null | undef
 async function validateProjectPrimaryRepoOrigin(input: {
   cwd: string;
   expectedRepoUrl: string | null | undefined;
+  /** Why the managed checkout was not used instead, if it was there. */
+  managedUnusable: string | null;
 }) {
   // PEN-4188: the comparison and the normaliser both live in
   // `project-checkout-origin.ts` so the periodic reconciler cannot drift from
@@ -4127,7 +4259,7 @@ async function validateProjectPrimaryRepoOrigin(input: {
   // PEN-3633 item 3: the sentence is built from the shared marker module (via
   // `compareProjectCheckoutOrigin`) so the body-bucketed refusal metric cannot
   // drift from it.
-  throw new WorkspaceRepoMismatchError(verdict.message);
+  throw new WorkspaceRepoMismatchError([verdict.message, input.managedUnusable].filter(Boolean).join(" "));
 }
 
 async function findVerifiedManagedProjectPrimaryCheckout(input: {
@@ -4135,13 +4267,22 @@ async function findVerifiedManagedProjectPrimaryCheckout(input: {
   projectId: string;
   expectedRepoUrl: string;
   currentCwd: string;
+  /** Gets the reason when the checkout is there but the server's git does not use it. */
+  warnings: string[];
 }): Promise<string | null> {
   const managedCwd = resolveManagedProjectWorkspaceDir({
     companyId: input.companyId,
     projectId: input.projectId,
     repoName: deriveRepoNameFromRepoUrlForRuntime(input.expectedRepoUrl),
   });
-  if (managedCwd === path.resolve(input.currentCwd) || !await isGitCheckout(managedCwd)) return null;
+  if (managedCwd === path.resolve(input.currentCwd)) return null;
+  try {
+    if (!await isGitCheckout(managedCwd)) return null;
+  } catch (error) {
+    // Only a candidate: the run can still use the checkout it has.
+    input.warnings.push(`Managed checkout "${managedCwd}" was not used: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 
   const actualUrl = await readGitOriginUrl(managedCwd);
   if (normalizeRepoIdentity(actualUrl) !== normalizeRepoIdentity(input.expectedRepoUrl)) return null;
@@ -4552,10 +4693,11 @@ async function ensureGitSubmodulesReady(input: {
       },
       failureLabel: "git submodule init",
     });
-    // `sync` cannot see below a parent that is not checked out. A failed `--recursive` update
+    // `sync` cannot see below a parent that is not checked out. A failed update
     // leaves the parents it reached checked out, so go again while the failure moves (BLO-65659).
     let previousFailure = "";
     for (let attempt = 1; ; attempt++) {
+      let level = input.cwd;
       await recordGitOperation(input.recorder, {
         phase: "worktree_prepare",
         args: ["submodule", "sync", "--recursive", "--", ...missingPaths],
@@ -4578,46 +4720,55 @@ async function ensureGitSubmodulesReady(input: {
         await restore().catch((error) => {
           if (error instanceof GitCommandTimeoutError) throw error;
         });
-        await recordGitOperation(input.recorder, {
-          phase: "worktree_prepare",
-          args: [
-            "-c",
-            "protocol.version=2",
-            "submodule",
-            "update",
-            "--init",
-            "--recursive",
-            "--recommend-shallow",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--jobs",
-            "4",
-            "--",
-            ...missingPaths,
-          ],
-          cwd: input.cwd,
-          env,
-          timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
-          metadata: {
-            ...metadata,
-            action: "repair_uninitialized_submodules",
-            depth: 1,
-            filter: "blob:none",
-          },
-          successMessage: `Initialized git submodules for ${missingPaths.join(", ")}\n`,
-          failureLabel: "git submodule update",
-        });
+        // One level at a time, not `--recursive`: `guardGitArgs` reads each submodule's config, which it
+        // can do only once the parent is checked out.
+        const levels = [{ cwd: input.cwd, paths: missingPaths }];
+        for (const { cwd, paths } of levels) {
+          level = cwd;
+          await recordGitOperation(input.recorder, {
+            phase: "worktree_prepare",
+            args: [
+              "-c",
+              "protocol.version=2",
+              "submodule",
+              "update",
+              "--init",
+              "--recommend-shallow",
+              "--depth",
+              "1",
+              "--filter=blob:none",
+              "--jobs",
+              "4",
+              "--",
+              ...paths,
+            ],
+            cwd,
+            env,
+            timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
+            metadata: {
+              ...metadata,
+              action: "repair_uninitialized_submodules",
+              depth: 1,
+              filter: "blob:none",
+            },
+            successMessage: `Initialized git submodules for ${paths.join(", ")}\n`,
+            failureLabel: "git submodule update",
+          });
+          for (const nested of paths.map((submodule) => path.join(cwd, submodule))) {
+            const next = await listSubmodulePaths(nested, env);
+            if (next.length > 0) levels.push({ cwd: nested, paths: next });
+          }
+        }
         await restore();
         break;
       } catch (error) {
         if (attempt === 5 || error instanceof GitCommandTimeoutError) throw error;
         // Progress lines, curl's elapsed time and `--jobs` ordering vary between identical faults.
         const message = error instanceof Error ? error.message : String(error);
-        const failure = (message.match(/(?:fatal|error): .*/g) ?? [message])
+        // Git names a path as seen from the level it failed in.
+        const failure = [level, ...(message.match(/(?:fatal|error): .*/g) ?? [message])
           .map((line) => line.replace(/after \d+ (ms|milliseconds)/g, "after N $1"))
-          .sort()
-          .join("\n");
+          .sort()].join("\n");
         if (failure === previousFailure) throw error;
         previousFailure = failure;
       }
@@ -4686,8 +4837,9 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
       await refreshRemoteTrackingBaseRef(repoRoot, remoteHead, false);
       if (await resolveBaseRefSha(repoRoot, remoteHead)) return remoteHead;
     }
-  } catch {
+  } catch (error) {
     // Not set — fall through to heuristic
+    nullIfGitAnswered(error);
   }
 
   // Fallback: check for common default branch names on the remote
@@ -4696,8 +4848,9 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
       await refreshRemoteTrackingBaseRef(repoRoot, candidate, false);
       await runGit(["rev-parse", "--verify", `${candidate}^{commit}`], repoRoot);
       return candidate;
-    } catch {
+    } catch (error) {
       // Not found — try next
+      nullIfGitAnswered(error);
     }
   }
 
@@ -5123,10 +5276,11 @@ export async function inspectManagedGitWorktreeBranch(input: {
   repoRoot?: string | null;
   /**
    * Whether a stalled registration check is rethrown (default) so the run
-   * fails retryably. Finalize passes `false`: it runs after the adapter
-   * returned, where a retry could replay finished work, so it keeps the
-   * non-replaying `not_registered` verdict. A failed lookup of a stored
-   * `heads/<name>` record follows the same rule (`branch_lookup_failed`).
+   * fails retryably, and likewise a stall or refusal before git was asked.
+   * Finalize passes `false`: it runs after the adapter returned, where a retry
+   * could replay finished work, so it keeps the non-replaying verdict. A failed
+   * lookup of a stored `heads/<name>` record follows the same rule
+   * (`branch_lookup_failed`).
    */
   rethrowListStall?: boolean;
 }): Promise<ManagedGitWorktreeBranchInspection> {
@@ -5148,9 +5302,10 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
+  const nullIfAnswered = input.rethrowListStall === false ? () => null : nullIfGitAnswered;
   const repoRoot = input.repoRoot
     ? path.resolve(input.repoRoot)
-    : await resolveGitOwnerRepoRoot(worktreePath).catch(() => null);
+    : await resolveGitOwnerRepoRoot(worktreePath).catch(nullIfAnswered);
   if (!repoRoot) {
     return {
       ...base,
@@ -5193,7 +5348,7 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
-  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(() => null);
+  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(nullIfAnswered);
   if (!worktreeTopLevel || path.resolve(worktreeTopLevel) !== worktreePath) {
     return {
       ...base,
@@ -5204,7 +5359,7 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
-  const actualBranchName = await readHeadBranch(worktreePath);
+  const actualBranchName = await readHeadBranch(worktreePath, nullIfAnswered);
   try {
     base.expectedBranchName = expectedBranchName && await resolveRecordedBranchName(worktreePath, expectedBranchName);
   } catch (error) {
@@ -5428,12 +5583,7 @@ async function recordGitOperation(
     cwd: input.cwd,
     metadata: input.metadata ?? null,
     run: async () => {
-      const result = await executeProcess({
-        ...resolveServerGitInvocation(input.args),
-        cwd: input.cwd,
-        env: input.env,
-        timeoutMs: input.timeoutMs,
-      });
+      const result = await executeServerGit(input.args, input.cwd, { env: input.env, timeoutMs: input.timeoutMs });
       stdout = result.stdout;
       stderr = result.stderr;
       code = result.code;
@@ -5693,6 +5843,7 @@ async function rebindProjectPrimaryToManagedCheckout(input: {
   base: ExecutionWorkspaceInput;
   agent: ExecutionWorkspaceAgentRef;
   recorder: WorkspaceOperationRecorder | null;
+  warnings: string[];
 }): Promise<RealizedExecutionWorkspace | null> {
   const expectedRepoUrl = asString(input.base.repoUrl, "").trim();
   const projectId = asString(input.base.projectId, "").trim();
@@ -5703,10 +5854,15 @@ async function rebindProjectPrimaryToManagedCheckout(input: {
         projectId,
         expectedRepoUrl,
         currentCwd: input.base.baseCwd,
+        warnings: input.warnings,
       })
     : null;
   if (!managedCwd) {
-    await validateProjectPrimaryRepoOrigin({ cwd: input.base.baseCwd, expectedRepoUrl });
+    await validateProjectPrimaryRepoOrigin({
+      cwd: input.base.baseCwd,
+      expectedRepoUrl,
+      managedUnusable: input.warnings[0] ?? null,
+    });
     return null;
   }
   const submoduleWarnings = await ensureGitSubmodulesReady({
@@ -5746,20 +5902,21 @@ export async function realizeExecutionWorkspace(input: {
   const strategyType = asString(rawStrategy.type, "project_primary");
   if (strategyType !== "git_worktree") {
     const baseIsGitCheckout = await isGitCheckout(input.base.baseCwd);
-    let warnings: string[] = [];
+    const warnings: string[] = [];
     if (input.base.source === "project_primary" && baseIsGitCheckout) {
       const rebound = await rebindProjectPrimaryToManagedCheckout({
         base: input.base,
         agent: input.agent,
         recorder: input.recorder ?? null,
+        warnings,
       });
       if (rebound) return rebound;
     }
     if (baseIsGitCheckout) {
-      warnings = await ensureGitSubmodulesReady({
+      warnings.push(...await ensureGitSubmodulesReady({
         cwd: input.base.baseCwd,
         recorder: input.recorder ?? null,
-      });
+      }));
     }
     // The default strategy runs the agent directly in the base checkout, so this
     // is the identity seam for it — there is no worktree funnel on this path.
@@ -5929,7 +6086,7 @@ export async function realizeExecutionWorkspace(input: {
       repoRoot,
       worktreePath: reusablePath,
       expectedBranchName: branchName,
-    }).catch(() => null);
+    }).catch(nullIfGitAnswered);
     let validation = await validate();
     // BLO-49622: re-link a husk whose registration survives, then re-validate.
     if (validation && !validation.valid && validation.reasonCode === "wrong_repository_root"
@@ -5961,7 +6118,7 @@ export async function realizeExecutionWorkspace(input: {
         repoRoot,
         worktreePath: reusablePath,
         expectedBranchName: effectiveBranchName,
-      }).catch(() => null);
+      }).catch(nullIfGitAnswered);
       return {
         validation: nextValidation,
         branchName: effectiveBranchName,
@@ -6012,7 +6169,7 @@ export async function realizeExecutionWorkspace(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     // Not `currentBaseRefSha`: a fetch can move `baseRef` between that read and the add.
-    createdBaseRefSha = await resolveBaseRefSha(worktreePath, "HEAD") ?? currentBaseRefSha;
+    createdBaseRefSha = await resolveBaseRefSha(worktreePath, "HEAD").catch(() => null) ?? currentBaseRefSha;
   } catch (error) {
     if (gitErrorIncludes(error, "invalid reference")) {
       throw new WorkspaceBaseRefUnresolvableError(
@@ -6157,6 +6314,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
             projectId,
             expectedRepoUrl: repoUrl,
             currentCwd: cwd,
+            warnings: realized.warnings,
           })
         : null;
       if (managedCwd) {
@@ -6175,8 +6333,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           ],
         };
       }
+      const managedUnusable = realized.warnings[0] ?? null;
       if (cwdIsGitCheckout) {
-        await validateProjectPrimaryRepoOrigin({ cwd, expectedRepoUrl: repoUrl });
+        await validateProjectPrimaryRepoOrigin({ cwd, expectedRepoUrl: repoUrl, managedUnusable });
       } else if (repoUrl && projectId && companyId) {
         // PEN-3633: this branch never read `repoUrl` — it is reached solely
         // because the git probe did not return a checkout — so the refusal
@@ -6188,11 +6347,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         const probeReason = cwdGitProbe.reason ?? "no diagnostic available";
         throw new WorkspaceRepoMismatchError(
           // PEN-3633 item 3: same shared-marker rule as the origin refusal above.
-          formatGitProbeRefusal({
-            state: cwdGitProbe.state === "not_a_checkout" ? "not_a_checkout" : "indeterminate",
-            cwd,
-            probeReason,
-          }),
+          [
+            formatGitProbeRefusal({
+              state: cwdGitProbe.state === "not_a_checkout" ? "not_a_checkout" : "indeterminate",
+              cwd,
+              probeReason,
+            }),
+            managedUnusable,
+          ].filter(Boolean).join(" "),
         );
       }
     }
@@ -6276,7 +6438,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       : reuseBaseRef
         ? await refreshRemoteTrackingBaseRef(repoRoot, reuseBaseRef)
         : [];
-    const currentBaseRefSha = reuseBaseRef ? await resolveBaseRefSha(repoRoot, reuseBaseRef) : null;
+    // Without it the worktree is not moved to the base, and the check below warns.
+    const currentBaseRefSha = reuseBaseRef ? await resolveBaseRefSha(repoRoot, reuseBaseRef).catch(() => null) : null;
     const refresh = reuseBaseRef && currentBaseRefSha
       ? await refreshUnstartedWorktreeToBase({
           repoRoot,
@@ -6448,7 +6611,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     created = true;
-    const cutSha = await resolveBaseRefSha(worktreePath, "HEAD");
+    const cutSha = await resolveBaseRefSha(worktreePath, "HEAD").catch(() => null);
     if (cutSha && cutSha !== recreatedBaseRefSha) {
       recreatedBaseRefSha = cutSha;
       await recordBaseSha(cutSha);

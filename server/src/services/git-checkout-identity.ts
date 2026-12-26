@@ -45,6 +45,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { deriveAgentUrlKey } from "@paperclipai/shared";
 import { readLocalGitConfigValue } from "./git-local-config-file.js";
 
@@ -228,7 +229,7 @@ export function applyAgentGitIdentityToRuntimeConfig(input: {
 }
 
 async function defaultGitRunner(args: string[], cwd: string): Promise<string> {
-  const result = await execFile("git", args, {
+  const result = await execFile("git", await guardGitArgs(args, cwd, GIT_IDENTITY_COMMAND_TIMEOUT_MS), {
     cwd,
     timeout: GIT_IDENTITY_COMMAND_TIMEOUT_MS,
   });

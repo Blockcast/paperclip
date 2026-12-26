@@ -51,6 +51,7 @@
     "postpack": "if [ -f package.dev.json ]; then mv package.dev.json package.json; fi"
   },
   "dependencies": {
+    "@paperclipai/adapter-utils": "workspace:*",
     "@paperclipai/plugin-sdk": "workspace:*",
     "@pierre/diffs": "^1.2.11"
   },
