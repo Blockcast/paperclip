@@ -243,6 +243,11 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input).text).toBe(marker);
     }, 60_000);
 
+    it("scans a 16 MB run of quoted values", () => {
+      const input = uri("https", `u:pw@host?q="a${`="a`.repeat((1 << 24) / 3)}`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    }, 60_000);
+
     it("keeps code concatenated after a quoted URL", () => {
       const code = `"+encodeURIComponent(v)`;
       const input = `"${uri("https", "u:pw@host/x?q=")}${code}`;
@@ -250,22 +255,37 @@ describe("scrubGitHubEgressText", () => {
     });
 
     it.each([`"+searchQueryValue`, `".concat(searchQueryValue)`, `'+searchQueryValue`])(
-      "leaves the next assignment to its own rule: %s",
+      "takes the next assignment with a quoted value it cannot end: %s",
       (code) => {
         const quote = code[0]!;
         for (const host of ["u:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
-          const head = `${quote}${uri("https", `${host}/x?q=`)}`;
-          const input = `${head}${code},apiKey=${quote}${SYNTHETIC_OPAQUE_VALUE}${quote}`;
-          expect(scrubGitHubEgressText(input).text).toBe(
-            `${quote}${marker}${code},apiKey=${quote}${redactionMarker("high-entropy-assignment")}${quote}`,
-          );
+          const input = `${quote}${uri("https", `${host}/x?q=`)}${code},apiKey=${quote}${SYNTHETIC_OPAQUE_VALUE}${quote}`;
+          expect(scrubGitHubEgressText(input).text).toBe(`${quote}${marker}`);
         }
       },
     );
 
-    it("does not split a marker inside a quoted value it gives up", () => {
-      const rest = `"a${redactionMarker("private-key-block")}="b`;
-      expect(scrubGitHubEgressText(uri("https", `u:pw@host?q=${rest}`)).text).toBe(`${marker}${rest}`);
+    it.each([".", "/", "-", "a"])("redacts a quoted value ending in = with %s after its quote", (next) => {
+      for (const host of [":pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const input = uri("https", `${host}/db?secret="${SYNTHETIC_OPAQUE_VALUE}="${next}`);
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      }
+    });
+
+    it("redacts what follows a quoted value ending in =", () => {
+      const input = uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host?token="abc="${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
+    it("redacts a quoted value holding the start of a marker", () => {
+      const input = uri("https", `u:pw@host?token="${SYNTHETIC_OPAQUE_VALUE}[paperclip-egress-scrub x"`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker} x"`);
+    });
+
+    it("takes a marker inside a quoted value whole", () => {
+      const nested = redactionMarker("private-key-block");
+      const input = uri("https", `u:pw@host?q="a${nested}="b`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker} ${nested}`);
     });
 
     it("redacts a token userinfo followed by a placeholder host", () => {
