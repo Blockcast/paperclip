@@ -17,6 +17,7 @@
 // identifier_provider='linear' without configuring the plugin first), so
 // tightening the messages here is what shields operators from confusion.
 import { randomUUID } from "node:crypto";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   companies,
@@ -150,5 +151,22 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "x" }),
     ).rejects.toThrow(/is not authenticated for company/);
+  });
+
+  it("linear path keeps a non-UUID linearTokenRef out of the query and its error", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    const mispasted = "lin_api_mispasted_into_the_ref_setting";
+    await db.insert(pluginCompanySettings).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      settingsJson: { teamId: "team-1", linearTokenRef: mispasted },
+    });
+
+    const error = await allocateIdentifier({ db, companyId: company.id, title: "x" }).catch(
+      (e: unknown) => e,
+    );
+    expect(String(error)).toMatch(/linearTokenRef is not a secret ID/);
+    expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
   });
 });
