@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
@@ -351,8 +351,8 @@ describe("paperclip-plugin-linear", () => {
       })).toBe("app");
       expect(harness.getState({
         scopeKind: "instance",
-        stateKey: STATE_KEYS.oauthCompanyId,
-      })).toBe("comp-1");
+        stateKey: STATE_KEYS.oauthTokenOwner,
+      })).toEqual({ companyId: "comp-1", tokenSha256: createHash("sha256").update("lin_token_123").digest("hex") });
     });
 
     async function connectWithTeamId(teamId: string, storedTeamId = "team-old") {
@@ -515,8 +515,8 @@ describe("paperclip-plugin-linear", () => {
         "lin_token_123",
       );
       await harness.ctx.state.set(
-        { scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId },
-        "comp-1",
+        { scopeKind: "instance", stateKey: STATE_KEYS.oauthTokenOwner },
+        { companyId: "comp-1" },
       );
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.connected },
@@ -534,7 +534,7 @@ describe("paperclip-plugin-linear", () => {
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }),
       ).toBeUndefined();
       expect(
-        harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthCompanyId }),
+        harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTokenOwner }),
       ).toBeUndefined();
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.connected }),

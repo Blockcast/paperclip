@@ -210,9 +210,14 @@ async function linearApiToken(db: Db, pluginId: string, companyId: string) {
   const oauth = await svc.getByName(companyId, LINEAR_SECRET_NAME);
   if (oauth) return svc.resolveSecretValue(companyId, oauth.id, "latest");
   // Instance-wide: another company's webhook must not choose what is read with it.
-  if ((await readInstanceState(db, pluginId, "oauth-company-id")) !== companyId) return null;
+  const owner = (await readInstanceState(db, pluginId, "oauth-token-owner")) as
+    | { companyId?: string; tokenSha256?: string }
+    | null;
+  if (owner?.companyId !== companyId) return null;
   const stored = await readInstanceState(db, pluginId, "oauth-token");
-  return typeof stored === "string" && stored ? stored : null;
+  if (typeof stored !== "string" || !stored) return null;
+  // The token can be replaced without the owner (another connect, or an older image).
+  return crypto.createHash("sha256").update(stored).digest("hex") === owner.tokenSha256 ? stored : null;
 }
 
 /**
