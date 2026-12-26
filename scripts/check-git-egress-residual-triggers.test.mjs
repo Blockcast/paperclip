@@ -59,10 +59,10 @@ test("a real server warn is counted and its reason leg extracted", () => {
   assert.equal(only.runId, "run-1");
 });
 
-test("all three gate legs survive the round trip", () => {
-  // The leg is the remedy selector — `no_claim` and `foreign_claim` are fixed
-  // differently from `isolation_disabled` — so losing it degrades the page.
-  for (const reason of ["isolation_disabled", "no_claim", "foreign_claim"]) {
+test("both gate legs survive the round trip", () => {
+  // The leg is the remedy selector — `no_claim` is fixed differently from
+  // `isolation_disabled` — so losing it degrades the page.
+  for (const reason of ["isolation_disabled", "no_claim"]) {
     const line = JSON.stringify({ event: "claude_k8s.data_mount_broad_rw", reason, jobName: "j", runId: "r" });
     assert.equal(summariseEntries(stream(line))[0].reason, reason);
   }
