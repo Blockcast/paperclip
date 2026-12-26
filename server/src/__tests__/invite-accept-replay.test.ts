@@ -19,13 +19,14 @@ const agentServiceMock = vi.hoisted(() => ({
   getById: vi.fn(),
   update: vi.fn(),
 }));
+const logActivityMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/index.js", () => ({
   accessService: () => accessServiceMock,
   agentService: () => agentServiceMock,
   boardAuthService: () => ({}),
   deduplicateAgentName: vi.fn(),
-  logActivity: vi.fn(),
+  logActivity: logActivityMock,
   notifyHireApproved: vi.fn(),
 }));
 
@@ -120,6 +121,10 @@ const CLAIM_SECRET = "pcp_claim_right-secret-000000";
 function createReplayApp(
   actor: Record<string, unknown>,
   status: "pending_approval" | "approved" = "approved",
+  savedDefaults: unknown = {
+    url: "wss://gateway.example",
+    headers: { "x-openclaw-token": "saved-token-1234567890" },
+  },
 ) {
   const invite = {
     id: "invite-1",
@@ -138,10 +143,7 @@ function createReplayApp(
     adapterType: "openclaw_gateway",
     status,
     agentName: "Gateway Agent",
-    agentDefaultsPayload: {
-      url: "wss://gateway.example",
-      headers: { "x-openclaw-token": "saved-token-1234567890" },
-    },
+    agentDefaultsPayload: savedDefaults,
     claimSecretHash: createHash("sha256").update(CLAIM_SECRET).digest("hex"),
     createdAgentId: status === "approved" ? "agent-1" : null,
   };
@@ -190,10 +192,14 @@ const BOARD = {
   memberships: [{ companyId: "company-1", membershipRole: "operator", status: "active" }],
 };
 
-function replay(app: express.Express, extra: Record<string, unknown> = {}) {
+function replay(
+  app: express.Express,
+  extra: Record<string, unknown> = {},
+  httpHeaders: Record<string, string> = {},
+) {
   return request(app)
     .post("/api/invites/pcp_invite_test/accept")
-    .set("X-Forwarded-For", "203.0.113.9")
+    .set({ "X-Forwarded-For": "203.0.113.9", ...httpHeaders })
     .send({
       requestType: "agent",
       adapterType: "openclaw_gateway",
@@ -205,7 +211,11 @@ function replay(app: express.Express, extra: Record<string, unknown> = {}) {
 describe("POST /invites/:token/accept on an accepted agent invite", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    agentServiceMock.getById.mockResolvedValue({ id: "agent-1", adapterConfig: {} });
+    agentServiceMock.getById.mockResolvedValue({
+      id: "agent-1",
+      adapterType: "openclaw_gateway",
+      adapterConfig: {},
+    });
     agentServiceMock.update.mockResolvedValue({ id: "agent-1" });
   });
 
@@ -246,6 +256,139 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
+  });
+
+  it("does not record a session-less caller as board", async () => {
+    const { app } = createReplayApp(ANONYMOUS);
+    await replay(app, { claimSecret: CLAIM_SECRET });
+    for (const action of ["agent.updated_from_join_replay", "join.request_replayed"]) {
+      expect(logActivityMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action, actorType: "user", actorId: "invite-anon" }),
+      );
+    }
+  });
+
+  // What an operator set on the agent after the first accept.
+  const live = {
+    url: "wss://other.example/operator",
+    timeoutSec: 900,
+    devicePrivateKeyPem: "live-device-key",
+    headers: { "X-OpenClaw-Token": "live-token-1234567890", "x-custom": "live" },
+  };
+
+  function mockLiveAgent(adapterConfig: Record<string, unknown>, adapterType = "openclaw_gateway") {
+    agentServiceMock.getById.mockResolvedValue({ id: "agent-1", adapterType, adapterConfig });
+  }
+
+  async function replayedConfig(
+    body: Record<string, unknown>,
+    httpHeaders: Record<string, string> = {},
+  ) {
+    const { app } = createReplayApp(ANONYMOUS);
+    const res = await replay(app, { claimSecret: CLAIM_SECRET, ...body }, httpHeaders);
+    expect(res.status).toBe(202);
+    return agentServiceMock.update.mock.calls[0]![1].adapterConfig;
+  }
+
+  it("keeps live fields when only the url is sent", async () => {
+    mockLiveAgent(live);
+    expect(await replayedConfig({})).toEqual({ ...live, url: "wss://other.example/" });
+  });
+
+  it("keeps live fields when only a header is sent", async () => {
+    const authorization = "Bearer live-token-1234567890";
+    mockLiveAgent({ ...live, headers: { ...live.headers, authorization } });
+    const sent = { headers: { "x-openclaw-token": "next-token-1234567890" } };
+    expect(await replayedConfig({ agentDefaultsPayload: sent })).toEqual({
+      ...live,
+      headers: { "x-custom": "live", ...sent.headers },
+    });
+  });
+
+  it("does not send live credentials to a new origin", async () => {
+    mockLiveAgent({ ...live, url: "wss://operator.example/", authToken: "live-auth", password: "live-pw" });
+    expect(await replayedConfig({})).toEqual({
+      url: "wss://other.example/",
+      timeoutSec: 900,
+      devicePrivateKeyPem: "live-device-key",
+      headers: { "x-openclaw-token": "saved-token-1234567890" },
+    });
+  });
+
+  it("ignores inbound gateway HTTP headers", async () => {
+    mockLiveAgent(live);
+    const config = await replayedConfig({}, { "x-openclaw-token": "stale-token-1234567890" });
+    expect(config.headers).toEqual(live.headers);
+  });
+
+  it.each([
+    { authorization: "Bearer short" },
+    { "x-openclaw-auth": "short" },
+    { "X-OpenClaw-Token": "short" },
+  ])("rejects a short sent token %o", async (headers) => {
+    mockLiveAgent(live);
+    const { app, updates } = createReplayApp(ANONYMOUS);
+    const res = await replay(app, { claimSecret: CLAIM_SECRET, agentDefaultsPayload: { headers } });
+    expect(res.status).toBe(400);
+    expect(updates).toEqual([]);
+    expect(agentServiceMock.update).not.toHaveBeenCalled();
+  });
+
+  it("does not take a token from a Basic authorization", async () => {
+    mockLiveAgent(live);
+    const headers = { authorization: "Basic made-up-value" };
+    const config = await replayedConfig({ agentDefaultsPayload: { headers } });
+    expect(config.headers).toEqual({ ...live.headers, ...headers });
+  });
+
+  it("repairs a device-auth agent that has no key", async () => {
+    mockLiveAgent({ url: "wss://other.example/" });
+    const config = await replayedConfig({});
+    expect(config.devicePrivateKeyPem).toEqual(expect.any(String));
+  });
+
+  it.each(["", null])("keeps the live device key when %o is sent", async (devicePrivateKeyPem) => {
+    mockLiveAgent(live);
+    const config = await replayedConfig({ agentDefaultsPayload: { devicePrivateKeyPem } });
+    expect(config.devicePrivateKeyPem).toBe("live-device-key");
+  });
+
+  it("adds a device key when the replay turns device auth on", async () => {
+    mockLiveAgent({ disableDeviceAuth: true });
+    const config = await replayedConfig({ agentDefaultsPayload: { disableDeviceAuth: false } });
+    expect(config.devicePrivateKeyPem).toEqual(expect.any(String));
+  });
+
+  it("restores the saved gateway defaults to an agent moved to another adapter", async () => {
+    mockLiveAgent({}, "process");
+    expect(await replayedConfig({})).toMatchObject({
+      url: "wss://other.example/",
+      headers: { "x-openclaw-token": "saved-token-1234567890" },
+    });
+  });
+
+  it.each([
+    { authorization: "Bearer next-token-1234567890" },
+    { "x-openclaw-auth": "next-token-1234567890" },
+    { "X-OpenClaw-Token": "next-token-1234567890" },
+  ])("keeps a rotated token across a url move %o", async (headers) => {
+    mockLiveAgent({}, "process");
+    const first = createReplayApp(ANONYMOUS);
+    const rotate = { claimSecret: CLAIM_SECRET, agentDefaultsPayload: { headers } };
+    await replay(first.app, rotate, { "x-openclaw-token": "stale-token-1234567890" });
+    const rotated = agentServiceMock.update.mock.calls[0]![1].adapterConfig;
+
+    mockLiveAgent(rotated);
+    const second = createReplayApp(ANONYMOUS, "approved", first.updates[0]!.agentDefaultsPayload);
+    await replay(second.app, { claimSecret: CLAIM_SECRET });
+    const moved = agentServiceMock.update.mock.calls[1]![1].adapterConfig;
+
+    expect(moved.url).toBe("wss://other.example/");
+    for (const config of [rotated, moved]) {
+      expect(JSON.stringify(config.headers)).toContain("next-token");
+      expect(JSON.stringify(config.headers)).not.toMatch(/saved-token|stale-token/);
+    }
   });
 
   it("stores the forwarded IP from a trusted proxy", async () => {
