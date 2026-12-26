@@ -1348,6 +1348,20 @@ describe("merge commits (BLO-46233)", () => {
     expect(scanFillIn(template, file([a, b, c, "# new", "# one", "# two", d, e]))).toEqual([]);
   }, 60_000);
 
+  it("does not scan the text of unchanged comment lines", () => {
+    const old = `# old key: ${vendorKey()}`;
+    expect(scanFillIn(`${old}\nAAA=\n`, `${old}\nAAA=1\n`)).toEqual([]);
+  }, 60_000);
+
+  it("splits at a very long unchanged gap", () => {
+    const patch = ["@@@ -1 -1 +1 @@@", ...Array<string>(200_000).fill(" +# c"), "++added"].join("\n");
+    expect(addedLinesFromPatch(patch)).toBe("@@\nadded");
+  });
+
+  it("counts a blank context line printed empty (diff.suppressBlankEmpty)", () => {
+    expect(addedLinesFromPatch("@@ -1 +1,3 @@\n+one\n\n+two")).toBe("one\n\ntwo");
+  });
+
   it("accepts merging master in when the material is already on master", () => {
     withMergedBranch((git, dir) => {
       expect(scanTopicPush(git, dir)).toEqual([]);

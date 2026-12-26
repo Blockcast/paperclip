@@ -1373,18 +1373,22 @@ export function addedLinesFromPatch(patch: string): string {
       // and every parent is either published or scanned on its own (BLO-46233).
       if (marker === "+".repeat(width)) {
         if (gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push("@@");
-        else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) added.push(...gap);
+        else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
+          // Placeholders, not text: unchanged lines are already published. A longer gap splits anyway.
+          if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP) added.push("@@");
+          else for (const _ of gap) added.push("");
+        }
         gap = [];
         added.push(line.slice(width));
         continue;
       }
       // The rest of a hunk body: context, removals, mixed combined columns, the
-      // no-newline marker, and the bare empty line git emits for an empty
-      // context line.
+      // no-newline marker, and the bare empty line git emits for a blank context
+      // line under `diff.suppressBlankEmpty`.
       if (/^[ +-]*$/.test(marker) || line.startsWith("\\")) {
         // Never scanned as content: only what it does to a run matters. A CRLF
         // file's `\r` would hide a code line from the line regexes.
-        if (/^[ +]+$/.test(marker)) gap.push(line.slice(width).replace(/\r$/, ""));
+        if (/^[ +]*$/.test(marker)) gap.push(line.slice(width).replace(/\r$/, ""));
         continue;
       }
       // Anything else has left the body — a `diff --git` for the next file, or
