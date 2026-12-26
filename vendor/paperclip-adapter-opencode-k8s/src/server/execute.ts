@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRunIsolationDescriptor, sanitizeLabelValue } from "./job-manifest.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
+import { maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
 import type * as k8s from "@kubernetes/client-node";
 
 const POLL_INTERVAL_MS = 2000;
@@ -172,16 +173,6 @@ export function isK8s404(err: unknown): boolean {
 function secretCreateErrorCode(err: unknown, code: string): string {
   const status = (err as { code?: unknown } | null)?.code;
   return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
-}
-
-// A create the API refused (any 4xx, AlreadyExists included) made nothing, so deleting that name
-// could only remove another execution's Secret, possibly one a live Job mounts. With no status or a
-// 5xx the create may have landed, so the name is still deleted.
-// shortcut: a leftover from a crashed attempt stays and fails the create; adopt it as claude_k8s's
-// createOrAdoptRunSecret does (plus Job adoption) if that shows up.
-function secretCreateMayHaveLanded(err: unknown): boolean {
-  const status = (err as { code?: unknown } | null)?.code;
-  return !(typeof status === "number" && status >= 400 && status < 500);
 }
 
 // Map a bare model id (no `provider/` prefix) to a provider by name prefix.
@@ -1486,6 +1477,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const runIsolation = readRunIsolationDescriptor(ctx, config);
   const selfPod = await getSelfPodInfo(kubeconfigPath);
   const guardNamespace = asString(config.namespace, "") || selfPod.namespace;
+  await maybeSweepOrphanedRunSecrets({
+    namespace: guardNamespace,
+    coreApi: getCoreApi(kubeconfigPath),
+    batchApi: getBatchApi(kubeconfigPath),
+    onLog,
+  });
 
   // Serialize guard-check + job-create per shared-state slot to prevent TOCTOU
   // races. Shared/malformed isolation keeps the legacy per-agent mutex; isolated
@@ -1803,13 +1800,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const batchApi = getBatchApi(kubeconfigPath);
   const coreApi = getCoreApi(kubeconfigPath);
   const preparedSecretNames = new Set<string>();
-  const cleanupPreparedSecrets = async (additionalNames: Iterable<string | undefined> = []): Promise<void> => {
-    const names = new Set<string>([
-      ...preparedSecretNames,
-      ...Array.from(additionalNames).filter((name): name is string => Boolean(name)),
-    ]);
+  // Deletes only what this execution created. A failed create may name another execution's Secret,
+  // or may still have landed: it is left alone, and the orphan sweep collects it if no Job owns it.
+  const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
-      Array.from(names, (name) =>
+      Array.from(preparedSecretNames, (name) =>
         coreApi.deleteNamespacedSecret({ name, namespace }).catch(() => undefined),
       ),
     );
@@ -1835,7 +1830,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(promptSecretName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [promptSecretName] : []);
+      await cleanupPreparedSecrets();
       await onLog("stderr", `[paperclip] Failed to create prompt Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1865,7 +1860,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(envSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [envSecret.name] : []);
+      await cleanupPreparedSecrets();
       await onLog("stderr", `[paperclip] Failed to create env Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1898,7 +1893,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(mcpConfigSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [mcpConfigSecret.name] : []);
+      await cleanupPreparedSecrets();
       await onLog("stderr", `[paperclip] Failed to create mcp-config Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1940,7 +1935,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       preparedSecretNames.add(sharedDocsSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await cleanupPreparedSecrets(secretCreateMayHaveLanded(err) ? [sharedDocsSecret.name] : []);
+      await cleanupPreparedSecrets();
       await onLog("stderr", `[paperclip] Failed to create shared-docs Secret: ${msg}\n`);
       return {
         exitCode: null,
@@ -1957,7 +1952,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     createdJob = await batchApi.createNamespacedJob({ namespace, body: job });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await cleanupPreparedSecrets([promptSecretName, envSecret?.name, mcpConfigSecret?.name, sharedDocsSecret?.name]);
+    await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {
       exitCode: null,

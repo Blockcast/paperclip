@@ -420,6 +420,7 @@ function makeCoreApi(
         items: [{ metadata: { name: POD_NAME }, status: { phase: "Running" } }],
       })
       .mockResolvedValueOnce(exitCodePod),
+    listNamespacedSecret: vi.fn().mockResolvedValue({ items: [] }),
     createNamespacedSecret: vi.fn().mockResolvedValue({}),
     deleteNamespacedSecret: vi.fn().mockResolvedValue({}),
     patchNamespacedSecret: vi.fn().mockResolvedValue({}),
@@ -1293,6 +1294,19 @@ describe("execute — happy path", () => {
 });
 
 describe("execute — per-run Secret lifecycle", () => {
+  it("sweeps ownerless run Secrets before launching", async () => {
+    // Past the sweep interval that earlier runs in this file claimed.
+    vi.spyOn(Date, "now").mockReturnValue(new Date("2100-01-01").getTime());
+    const coreApi = makeCoreApi();
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(makeBatchApi() as unknown as ReturnType<typeof getBatchApi>);
+
+    await execute(makeCtx());
+    vi.mocked(Date.now).mockRestore();
+
+    expect(coreApi.listNamespacedSecret).toHaveBeenCalledWith(expect.objectContaining({ namespace: NAMESPACE }));
+  });
+
   it("creates env and MCP Secrets before the Job, patches both, and deletes both after success", async () => {
     mockManifestWithSecrets();
     const coreApi = makeCoreApi();
@@ -1340,14 +1354,13 @@ describe("execute — per-run Secret lifecycle", () => {
     expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
   });
 
-  // An "already exists" name belongs to another execution of this run; only a create that may
-  // have landed (5xx, no response) is ours to delete.
+  // A name whose create failed may be another execution's, whatever the status.
   it.each([
     ["env", 409, []],
     ["mcp", 409, ["env"]],
     ["shared-docs", 409, ["env", "mcp"]],
-    ["mcp", 500, ["env", "mcp"]],
-    ["shared-docs", undefined, ["env", "mcp", "shared-docs"]],
+    ["mcp", 500, ["env"]],
+    ["shared-docs", undefined, ["env", "mcp"]],
   ])("after a %s Secret create fails with HTTP %s deletes only %j", async (suffix, status, deleted) => {
     mockManifestWithSecrets();
     const manifest = vi.mocked(buildJobManifest).getMockImplementation()!(undefined as never);
