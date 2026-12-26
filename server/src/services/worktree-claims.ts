@@ -3,7 +3,7 @@ import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizz
 import type { Db, DbTransaction } from "@paperclipai/db";
 import { externalRuntimeReservations, heartbeatRuns, worktreeClaims } from "@paperclipai/db";
 import { BranchClaimConflictError } from "./branch-run-claims.js";
-import { resolveWorktreeClaimPath } from "./workspace-runtime.js";
+import { resolveWorktreeClaimPath, WORKTREE_CLAIM_PATH_NOT_READ } from "./workspace-runtime.js";
 
 /** Longer than the list and removal timeouts together, so only a crashed collector lets it lapse. */
 export const WORKTREE_COLLECTOR_LEASE_MS = 30 * 60 * 1000;
@@ -11,9 +11,13 @@ export const WORKTREE_COLLECTOR_LEASE_MS = 30 * 60 * 1000;
 /** A run that cannot claim its worktree yet. A subclass, so it is deferred like any claim conflict. */
 export class WorktreeClaimConflictError extends BranchClaimConflictError {
   /** `unreadable`: the path cannot be used. No lease ends that, so the caller has to stop retrying at some point. */
-  constructor(runId: string, readonly worktreePath: string, readonly unreadable = false) {
+  constructor(
+    runId: string,
+    readonly worktreePath: string,
+    readonly unreadable = false,
+    reason = unreadable ? "it is missing, not a directory, or unreadable" : "the collector is removing or has removed it",
+  ) {
     super(runId, worktreePath, null, null);
-    const reason = unreadable ? "it is missing, not a directory, or unreadable" : "the collector is removing or has removed it";
     this.message = `Run ${runId} cannot use worktree "${worktreePath}" yet: ${reason}`;
     this.name = "WorktreeClaimConflictError";
   }
@@ -47,7 +51,10 @@ export async function claimWorktreeForRun(
   db: Db,
   input: { companyId: string; runId: string; worktreePath: string; mustExist?: boolean },
 ): Promise<void> {
-  const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch(() => {
+  const realPath = await resolveWorktreeClaimPath(input.worktreePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === WORKTREE_CLAIM_PATH_NOT_READ) {
+      throw new WorktreeClaimConflictError(input.runId, input.worktreePath, false, "the filesystem beside it is stalled");
+    }
     throw new WorktreeClaimConflictError(input.runId, input.worktreePath, true);
   });
   await withClaimLock(db, input.companyId, async (tx) => {

@@ -16495,6 +16495,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   // BLO-66094: backoff for reattaches the adapter refused while the run's Job may still be
   // live, so a persistent refusal cannot add a lease, events and API calls on every tick.
   const refusedReattaches = new Map<string, { count: number; notBefore: number }>();
+  const backOffReattach = (runId: string) => {
+    const count = (refusedReattaches.get(runId)?.count ?? 0) + 1;
+    refusedReattaches.set(runId, { count, notBefore: Date.now() + Math.min(60_000 * 2 ** (count - 1), 2 * 60_000) });
+  };
   // Tracks the promises spawned by `void executeRun(...)` calls in the
   // dispatcher (startNextQueuedRunForAgent) so tests can await
   // fire-and-forget chains before TRUNCATE-based cleanup. Without this
@@ -38897,6 +38901,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // below). The run/reservation/lease are intentionally left untouched, so
     // the finally block below must not treat this exit as a completion.
     let abandonedForLiveOwnJob = false;
+    // A reattach: this run's Job may be live, so a claim refusal must not re-queue or fail it.
+    let reattachingLaunchedJob = false;
     let runScratch: HeartbeatRunScratch | null = null;
     // Set only while the restore-failed flag write has failed.
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
@@ -38954,6 +38960,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       if (!latestRun || TERMINAL_RUN_STATUSES.has(latestRun.status)) return;
       throw new Error(`External runtime run ${run.id} has no executable-capacity reservation`);
     }
+    reattachingLaunchedJob = Boolean(
+      externalRuntimeReservation?.state === "launched" &&
+        externalRuntimeReservation.jobName &&
+        externalRuntimeReservation.jobUid,
+    );
     if (externalRuntimeReservation) {
       context.paperclipExternalRuntimeReservation = {
         id: externalRuntimeReservation.id,
@@ -39975,7 +39986,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const claimWorktree = (worktreePath: string, mustExist?: boolean) =>
       claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath, mustExist }).catch((error) => {
         const failedReads = asNumber(context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY], 0) + 1;
-        const giveUp = error instanceof WorktreeClaimConflictError && error.unreadable
+        const giveUp = !reattachingLaunchedJob && error instanceof WorktreeClaimConflictError && error.unreadable
           && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;
         if (!giveUp) throw error;
         throw new WorkspaceValidationFailure(
@@ -42283,11 +42294,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             );
           }
           abandonedForLiveOwnJob = true;
-          const refusals = (refusedReattaches.get(run.id)?.count ?? 0) + 1;
-          refusedReattaches.set(run.id, {
-            count: refusals,
-            notBefore: Date.now() + Math.min(60_000 * 2 ** (refusals - 1), 2 * 60_000),
-          });
+          backOffReattach(run.id);
           // The refusal's own log lines are not progress: left stamped, each retry would
           // reset the silence reaper on a wedged Job. Nothing reads an unattached Job's
           // output either, so take progress from its transcript file, or the reaper
@@ -43427,6 +43434,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       });
     }
     } catch (outerErr) {
+          if (outerErr instanceof BranchClaimConflictError && reattachingLaunchedJob) {
+            abandonedForLiveOwnJob = true;
+            backOffReattach(run.id);
+            logger.warn(
+              { err: outerErr, runId },
+              "claim refused while reattaching; leaving the run running for a later reattach",
+            );
+            return;
+          }
           if (outerErr instanceof BranchClaimConflictError) {
             try {
               const deferredRun = await deferRunForBranchClaimConflict(run, outerErr);
@@ -43619,6 +43635,52 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         } finally {
           await retryRestoreFailureFlag?.();
           const latestRun = await getRun(run.id).catch(() => null);
+          // BLO-22984: end-of-run teardown for the execution workspace.
+          //
+          // Nothing used to touch this row when a run ended, so a worktree
+          // outlived every run that ever used it and `cleanup_eligible_at`
+          // was a field no query read. Stamped before the reservation release below,
+          // which drops the run's worktree claims. Stamping rather than removing inline
+          // is deliberate: removal is slow, can fail, and this `finally`
+          // must stay non-throwing (see the note below), so the collector
+          // owns the destructive half and this owns the decision. A reused
+          // workspace has the stamp cleared again at realization, so only a
+          // genuinely idle one — including every run-scoped one, which is
+          // never reused — reaches the collector.
+          if (!abandonedForLiveOwnJob && latestRun && isHeartbeatRunTerminalStatus(latestRun.status)) {
+            const endedExecutionWorkspaceId = asString(
+              parseObject(latestRun.contextSnapshot).executionWorkspaceId,
+              "",
+            ).trim();
+            if (endedExecutionWorkspaceId) {
+              await db
+                .update(executionWorkspaces)
+                .set({
+                  cleanupEligibleAt: new Date(Date.now() + EXECUTION_WORKSPACE_IDLE_GRACE_MS),
+                  cleanupReason: "run_ended",
+                  updatedAt: new Date(),
+                })
+                .where(and(
+                  eq(executionWorkspaces.id, endedExecutionWorkspaceId),
+                  eq(executionWorkspaces.companyId, run.companyId),
+                  // Linked git worktrees only: they are the population that
+                  // leaks, and they are the only thing the collector removes.
+                  // Stamping a shared `local_fs` row would write a field
+                  // nothing reads — the exact defect this fixes.
+                  eq(executionWorkspaces.providerType, "git_worktree"),
+                  // Never re-stamp a row somebody archived on purpose (e.g.
+                  // the workspace-validation quarantine, which nulls the
+                  // stamp precisely so its evidence is preserved).
+                  ne(executionWorkspaces.status, "archived"),
+                ))
+                .catch((error) => {
+                  logger.warn(
+                    { error, runId: run.id, executionWorkspaceId: endedExecutionWorkspaceId },
+                    "failed to stamp execution workspace cleanup eligibility at run end",
+                  );
+                });
+            }
+          }
           if (latestRun && TERMINAL_RUN_STATUSES.has(latestRun.status)) {
             await releaseExternalRuntimeReservationIfQuiesced(
               run.id,
@@ -43656,51 +43718,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               status: latestRun?.status,
               failureReason: latestRun?.error ?? undefined,
             }).catch(() => undefined);
-            // BLO-22984: end-of-run teardown for the execution workspace.
-            //
-            // Nothing used to touch this row when a run ended, so a worktree
-            // outlived every run that ever used it and `cleanup_eligible_at`
-            // was a field no query read. Stamping rather than removing inline
-            // is deliberate: removal is slow, can fail, and this `finally`
-            // must stay non-throwing (see the note above), so the collector
-            // owns the destructive half and this owns the decision. A reused
-            // workspace has the stamp cleared again at realization, so only a
-            // genuinely idle one — including every run-scoped one, which is
-            // never reused — reaches the collector.
-            if (latestRun && isHeartbeatRunTerminalStatus(latestRun.status)) {
-              const endedExecutionWorkspaceId = asString(
-                parseObject(latestRun.contextSnapshot).executionWorkspaceId,
-                "",
-              ).trim();
-              if (endedExecutionWorkspaceId) {
-                await db
-                  .update(executionWorkspaces)
-                  .set({
-                    cleanupEligibleAt: new Date(Date.now() + EXECUTION_WORKSPACE_IDLE_GRACE_MS),
-                    cleanupReason: "run_ended",
-                    updatedAt: new Date(),
-                  })
-                  .where(and(
-                    eq(executionWorkspaces.id, endedExecutionWorkspaceId),
-                    eq(executionWorkspaces.companyId, run.companyId),
-                    // Linked git worktrees only: they are the population that
-                    // leaks, and they are the only thing the collector removes.
-                    // Stamping a shared `local_fs` row would write a field
-                    // nothing reads — the exact defect this fixes.
-                    eq(executionWorkspaces.providerType, "git_worktree"),
-                    // Never re-stamp a row somebody archived on purpose (e.g.
-                    // the workspace-validation quarantine, which nulls the
-                    // stamp precisely so its evidence is preserved).
-                    ne(executionWorkspaces.status, "archived"),
-                  ))
-                  .catch((error) => {
-                    logger.warn(
-                      { error, runId: run.id, executionWorkspaceId: endedExecutionWorkspaceId },
-                      "failed to stamp execution workspace cleanup eligibility at run end",
-                    );
-                  });
-              }
-            }
             // After the stamp, so the collector never sees the old stamp without the claim.
             // Best-effort: a claim left behind goes when the run's runtime reservation is
             // released, or when the collector next looks at the path.
