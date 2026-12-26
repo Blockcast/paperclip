@@ -4055,10 +4055,11 @@ export function accessRoutes(
         if (refusal) throw badRequest(refusal);
       }
 
-      const persistedJoinDefaultsPayload =
+      // This can write secret rows, so a first accept runs it inside its transaction.
+      const persistJoinDefaults = async (executor: Db) =>
         requestType === "agent"
-          ? await prepareAgentDefaultsPayloadForJoinPersistence({
-              db,
+          ? prepareAgentDefaultsPayloadForJoinPersistence({
+              db: executor,
               companyId,
               adapterType,
               normalized: joinDefaults.normalized,
@@ -4125,9 +4126,8 @@ export function accessRoutes(
         }
       }
       let created = !inviteAlreadyAccepted
-        ? existingHumanJoinRequest
-          ? await db.transaction(async (tx) => {
-              await tx
+        ? await db.transaction(async (tx) => {
+              const consumed = await tx
                 .update(invites)
                 .set({ acceptedAt: new Date(), updatedAt: new Date() })
                 .where(
@@ -4136,20 +4136,12 @@ export function accessRoutes(
                     isNull(invites.acceptedAt),
                     isNull(invites.revokedAt)
                   )
-                );
-              return existingHumanJoinRequest;
-            })
-          : await db.transaction(async (tx) => {
-              await tx
-                .update(invites)
-                .set({ acceptedAt: new Date(), updatedAt: new Date() })
-                .where(
-                  and(
-                    eq(invites.id, invite.id),
-                    isNull(invites.acceptedAt),
-                    isNull(invites.revokedAt)
-                  )
-                );
+                )
+                .returning({ id: invites.id })
+                .then((rows) => rows[0]);
+              // Another accept or a revoke got there first.
+              if (!consumed) throw conflict("Invite is no longer available");
+              if (existingHumanJoinRequest) return existingHumanJoinRequest;
 
               const row = await tx
                 .insert(joinRequests)
@@ -4172,8 +4164,7 @@ export function accessRoutes(
                     requestType === "agent"
                       ? req.body.capabilities ?? null
                       : null,
-                  agentDefaultsPayload:
-                    requestType === "agent" ? persistedJoinDefaultsPayload : null,
+                  agentDefaultsPayload: await persistJoinDefaults(tx as unknown as Db),
                   claimSecretHash,
                   claimSecretExpiresAt
                 })
@@ -4198,8 +4189,7 @@ export function accessRoutes(
                     null
                   : null,
               adapterType: requestType === "agent" ? adapterType : null,
-              agentDefaultsPayload:
-                requestType === "agent" ? persistedJoinDefaultsPayload : null,
+              agentDefaultsPayload: await persistJoinDefaults(db),
               updatedAt: new Date()
             })
             .where(eq(joinRequests.id, replayJoinRequestId as string))

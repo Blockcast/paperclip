@@ -62,6 +62,7 @@
     "src/__tests__/hook-output-decoding.test.ts",
     "src/__tests__/http-metrics-transient-db-sqlstate.test.ts",
     "src/__tests__/http-request-duration-histogram.test.ts",
+    "src/__tests__/invite-accept-consume.test.ts",
     "src/__tests__/isolation-reclaim-claims.test.ts",
     "src/__tests__/isolation-reclaim-driver.test.ts",
     "src/__tests__/isolation-reclaim-job-port.test.ts",
