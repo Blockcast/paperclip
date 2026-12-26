@@ -876,10 +876,15 @@ export function scrubGitHubCliInvocation(
     // shortcut: high-entropy-assignment is skipped, as it fires on `?sha=<long branch name>`;
     // apply it too if the detector learns to tell a ref from a secret.
     if (!name) continue;
-    // GitHub decodes an endpoint, so check what it reads too, GraphQL escapes included.
+    // GitHub decodes an endpoint, so check what it reads too: GraphQL escapes included, NULs dropped.
     const decoded = subcommand === "api" ? decodeEndpoint(name) : name;
-    const readings = subcommand === "api" ? [name, decoded, unescapeLiterals(decoded)] : [name];
-    readings.some((text) => checkSent(field, text, refuse, gistNames[subcommand] ? undefined : "high-entropy-assignment"));
+    const unescaped = unescapeLiterals(decoded);
+    const readings = subcommand === "api" ? [name, decoded, unescaped, unescaped.replaceAll("\0", "")] : [name];
+    // An excerpt scrubs one reading, and can keep, still encoded, what only another sees: omit it then.
+    const report = readings.every((text) => text === name)
+      ? refuse
+      : (refusal: GitHubCliContentRefusal) => refuse({ ...refusal, locations: [] });
+    readings.some((text) => checkSent(field, text, report, gistNames[subcommand] ? undefined : "high-entropy-assignment"));
   }
   for (const { name, written, value } of flags) {
     if (REF_FLAGS.has(name)) checkSent(written, value, refuse, "high-entropy-assignment");

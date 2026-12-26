@@ -1003,6 +1003,20 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["credentialed-uri"]]);
     });
 
+    it("refuses a token split by an encoded NUL", () => {
+      const endpoint = `repos/o/r/contents/${token.slice(0, 6)}%00${token.slice(6)}`;
+      const result = scrubGitHubCliInvocation(["api", endpoint], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+    });
+
+    it("does not echo a second, encoded token beside a plain one", () => {
+      const result = scrubGitHubCliInvocation(["api", `repos/o/r/contents/${token}/${encoded}`], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(encoded);
+    });
+
     it("reads `+` as a space in an endpoint query", () => {
       const query = new URLSearchParams({ query: SYNTHETIC_PEM });
       const result = scrubGitHubCliInvocation(["api", `graphql?${query}`], makeIo());
