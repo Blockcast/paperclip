@@ -701,9 +701,14 @@ export function buildGitArgv(
   ];
 }
 
+// The scanned repository's config must not choose a program for these reads to run.
+const READ_CONFIG = ["log.showSignature=false", "core.fsmonitor=false", "diff.submodule=short"].flatMap(
+  (assignment) => ["-c", assignment],
+);
+
 export function makeGitReader(gitPath: string, cwd?: string): GitReader {
   return (args: string[]) => {
-    const result = spawnSync(gitPath, args, {
+    const result = spawnSync(gitPath, [...READ_CONFIG, ...args], {
       cwd,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,

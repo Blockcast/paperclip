@@ -21,7 +21,7 @@ import {
   runGitEgressRuntime,
   runPrePushHook,
 } from "./github-git-egress-runtime.js";
-import { classifyForcePush, commitsForRefUpdate, type GitReader } from "./github-git-egress-shim.js";
+import { classifyForcePush, commitsForRefUpdate, scanCommit, type GitReader } from "./github-git-egress-shim.js";
 
 // Every fixture repo is registered here when created and removed when the file
 // finishes, so test runs do not leave throwaway repos behind in $TMPDIR (BLO-44941).
@@ -903,6 +903,49 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
     };
   }
+
+  it("runs no program the repository's config names while it reads a commit", () => {
+    const repo = tempDir("git-egress-exec-");
+    const marker = path.join(repo, ".git", "ran");
+    const program = path.join(repo, ".git", "program");
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", input }).trim();
+    const init = (dir: string) => {
+      execFileSync("git", ["init", "-q", dir]);
+      execFileSync("git", ["-C", dir, "config", "user.email", "t@example.invalid"]);
+      execFileSync("git", ["-C", dir, "config", "user.name", "T"]);
+    };
+    init(repo);
+    writeFileSync(program, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const sub = path.join(repo, "sub");
+    init(sub);
+    const subCommit = () => {
+      execFileSync("git", ["-C", sub, "commit", "-qm", "s", "--allow-empty"]);
+      return execFileSync("git", ["-C", sub, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    };
+    for (const target of [subCommit(), subCommit()]) {
+      git(["update-index", "--add", "--cacheinfo", `160000,${target},sub`]);
+      git(["commit", "-qm", "gitlink"]);
+    }
+    const gitlinkMove = git(["rev-parse", "HEAD"]);
+    const signed = git(
+      ["hash-object", "-t", "commit", "-w", "--stdin"],
+      `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${gitlinkMove}\n` +
+        "author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n" +
+        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n",
+    );
+    git(["config", "log.showSignature", "true"]);
+    git(["config", "gpg.program", program]);
+    git(["config", "core.fsmonitor", program]);
+    git(["config", "diff.submodule", "diff"]);
+    execFileSync("git", ["-C", sub, "config", "diff.external", program]);
+
+    const runGit = makeGitReader("git", repo);
+    scanCommit(signed, runGit);
+    scanCommit(gitlinkMove, runGit);
+
+    expect(existsSync(marker)).toBe(false);
+  });
 
   async function refusals(files: Record<string, string | Buffer>): Promise<string> {
     const { runGit, input } = repoWithCommit(files);
