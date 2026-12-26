@@ -5,7 +5,8 @@
  *
  * The probe below mirrors the correlated subquery in
  * server/src/services/routine-fire-gap-metrics.ts BY HAND, including the
- * LITERAL statuses. Re-check that file when this one changes.
+ * LITERAL statuses. The bound's resume term, which reads only routine_revisions,
+ * is left out. Re-check that file when this one changes.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import postgres from "postgres";
@@ -48,12 +49,22 @@ describeEmbeddedPostgres("routine_runs unfinished partial index (migration 0284)
       EXPLAIN SELECT created_at FROM routine_runs
        WHERE company_id = '${COMPANY_ID}' AND routine_id = '${ROUTINE_ID}'
          AND status NOT IN ('skipped', 'coalesced', 'completed')
-         AND created_at > coalesce((
-           SELECT created_at FROM routine_runs
-            WHERE routine_id = '${ROUTINE_ID}' AND status = 'completed'
-            ORDER BY completed_at DESC
-            LIMIT 1
-         ), '-infinity')
+         AND created_at > coalesce(greatest((
+           SELECT max(done.created_at) FROM (
+             SELECT created_at FROM routine_runs
+              WHERE routine_id = '${ROUTINE_ID}' AND status = 'completed'
+              ORDER BY completed_at DESC
+              LIMIT 10
+           ) done
+         ), (
+           SELECT max(recent.created_at) FROM (
+             SELECT created_at, source, status, failure_reason FROM routine_runs
+              WHERE company_id = '${COMPANY_ID}' AND routine_id = '${ROUTINE_ID}'
+              ORDER BY created_at DESC
+              LIMIT 10
+           ) recent
+            WHERE recent.source = 'schedule' AND recent.status = 'skipped' AND recent.failure_reason = 'paused'
+         )), '-infinity')
        ORDER BY created_at
        LIMIT 1
     `)).map((row) => row["QUERY PLAN"]).join("\n");

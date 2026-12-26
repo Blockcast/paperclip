@@ -81,6 +81,39 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
     where recent.source = 'schedule' and recent.status = 'skipped' and recent.failure_reason = ${reason}
   )`;
 
+  // The first revision after the newest one that could not fire on a
+  // schedule (not active, BLO-65870, or no enabled schedule trigger,
+  // BLO-66073), or null if there is none. Pipeline saves once stored
+  // `triggers: []` whatever the routine had, so such a row reads as the last
+  // list before it. Handled here, not by backfill: old pods still write
+  // them during a rollout.
+  const resumedAt = sql<Date | string | null>`(
+    select min(resumed.created_at) from ${routineRevisions} resumed
+    where resumed.routine_id = ${routines.id} and resumed.revision_number > (
+      select max(stopped.revision_number) from ${routineRevisions} stopped
+      where stopped.routine_id = ${routines.id}
+        and (
+          stopped.snapshot #>> '{routine,status}' <> 'active'
+          or not coalesce((
+            select known.snapshot -> 'triggers' from ${routineRevisions} known
+            where known.routine_id = stopped.routine_id
+              and known.revision_number <= stopped.revision_number
+              and not (
+                known.snapshot -> 'triggers' = '[]'
+                and coalesce(known.change_summary, '') in (
+                  'Created pipeline automation',
+                  'Updated pipeline automation',
+                  'Updated pipeline stage secrets'
+                )
+              )
+            order by known.revision_number desc
+            limit 1
+          ), '[]') @> '[{"kind":"schedule","enabled":true}]'
+        )
+    )
+  )`;
+  const pausedSlotAt = lastSkippedSlotAt("paused");
+
   return db
     .select({
       routineId: routines.id,
@@ -89,52 +122,27 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       triggerKind: routineTriggers.kind,
       cronExpression: routineTriggers.cronExpression,
       timezone: routineTriggers.timezone,
-      // The first revision after the newest one that could not fire on a
-      // schedule (not active, BLO-65870, or no enabled schedule trigger,
-      // BLO-66073), or null if there is none. Pipeline saves once stored
-      // `triggers: []` whatever the routine had, so such a row reads as the last
-      // list before it. Handled here, not by backfill: old pods still write
-      // them during a rollout.
-      resumedAt: sql<Date | string | null>`(
-        select min(resumed.created_at) from ${routineRevisions} resumed
-        where resumed.routine_id = ${routines.id} and resumed.revision_number > (
-          select max(stopped.revision_number) from ${routineRevisions} stopped
-          where stopped.routine_id = ${routines.id}
-            and (
-              stopped.snapshot #>> '{routine,status}' <> 'active'
-              or not coalesce((
-                select known.snapshot -> 'triggers' from ${routineRevisions} known
-                where known.routine_id = stopped.routine_id
-                  and known.revision_number <= stopped.revision_number
-                  and not (
-                    known.snapshot -> 'triggers' = '[]'
-                    and coalesce(known.change_summary, '') in (
-                      'Created pipeline automation',
-                      'Updated pipeline automation',
-                      'Updated pipeline stage secrets'
-                    )
-                  )
-                order by known.revision_number desc
-                limit 1
-              ), '[]') @> '[{"kind":"schedule","enabled":true}]'
-            )
-        )
-      )`,
-      pausedSlotAt: lastSkippedSlotAt("paused"),
+      resumedAt,
+      pausedSlotAt,
       quietSlotAt: lastSkippedSlotAt("no_external_activity"),
-      // The oldest unfinished fire newer than the last fire that completed. Bounded by that run's
-      // created_at, not its completed_at: a late completion must not hide a newer fire that died.
+      // The oldest unfinished fire newer than the latest restart and than the newest fire that completed.
+      // Compared on created_at, not completed_at: a late completion must not hide a newer fire that
+      // died, nor bring back one that a later fire already succeeded past.
+      // shortcut: the newest fire is taken from the 10 latest completions, so 10 older runs completing
+      // after it hide it. If that ever pages, index max(created_at) over completed rows.
       // Backed by `routine_runs_routine_unfinished_idx` (migration 0284).
       unfinishedSince: sql<Date | string | null>`(
         select ${routineRuns.createdAt} from ${routineRuns}
         where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
           and ${routineRuns.status} not in ('skipped', 'coalesced', 'completed')
-          and ${routineRuns.createdAt} > coalesce((
-            select ${routineRuns.createdAt} from ${routineRuns}
-            where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
-            order by ${routineRuns.completedAt} desc
-            limit 1
-          ), '-infinity')
+          and ${routineRuns.createdAt} > coalesce(greatest((
+            select max(done.created_at) from (
+              select ${routineRuns.createdAt} from ${routineRuns}
+              where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
+              order by ${routineRuns.completedAt} desc
+              limit 10
+            ) done
+          ), ${resumedAt}, ${pausedSlotAt}), '-infinity')
         order by ${routineRuns.createdAt}
         limit 1
       )`,
