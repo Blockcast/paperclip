@@ -398,7 +398,7 @@ export async function pruneOwnStaleGitWorktree(input: {
   worktreePath: string;
   token: GitWorktreeOwnerToken;
   normalizePath: (value: string) => Promise<string>;
-  /** For callers that hold no branch claim: keep a lock whose run has not ended. */
+  /** For callers that may hold no branch claim: keep a lock whose run has not ended. */
   isRunLive?: (runId: string) => Promise<boolean>;
 }): Promise<WorktreeCleanupOutcome> {
   let registration: GitWorktreeRegistration | null = null;
@@ -452,7 +452,7 @@ export async function pruneOwnStaleGitWorktree(input: {
         warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": run ${lockRunId} is still live.`],
       };
     }
-    // Another run may have re-added this path during the await. This narrows that race, it does not close it.
+    // Another run may have re-added this path during the await. Issue runs are held off by the branch claim.
     const unchanged = await Promise.all([findGitWorktreeRegistration(input), directoryExists(input.worktreePath)])
       .then(([current, exists]) => !exists && current?.lockReason === registration.lockReason)
       .catch(() => false);

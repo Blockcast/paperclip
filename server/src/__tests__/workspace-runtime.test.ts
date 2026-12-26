@@ -642,9 +642,15 @@ async function advanceRemoteMaster(sourceRepo: string, remotePath: string, fileN
   return readGit(sourceRepo, ["rev-parse", "master"]);
 }
 
-function realizeWorktreeForTest(repoRoot: string, repoRef: string | null, db?: Db) {
+function realizeWorktreeForTest(
+  repoRoot: string,
+  repoRef: string | null,
+  db?: Db | null,
+  claimBranch?: (branchName: string) => Promise<void>,
+) {
   return realizeExecutionWorkspace({
     db,
+    claimBranch,
     base: {
       baseCwd: repoRoot,
       source: "project_primary",
@@ -949,6 +955,16 @@ describe("realizeExecutionWorkspace", () => {
     await expect(realizeWorktreeForTest(stale.repoRoot, "main")).rejects.toThrow("locked worktree");
 
     expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked held by a person");
+  });
+
+  it("claims the branch before it removes a stale registration (BLO-67159)", async () => {
+    const stale = await createLockedMissingWorktree("paperclip-owned branch={branch} workspace=- run=-", "zero");
+    const claimBranch = vi.fn().mockRejectedValue(new Error("branch is claimed"));
+
+    await expect(realizeWorktreeForTest(stale.repoRoot, "main", null, claimBranch)).rejects.toThrow("branch is claimed");
+
+    expect(claimBranch).toHaveBeenCalledWith(stale.branchName);
+    expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked paperclip-owned");
   });
 
   it("counts a failed base-ref fetch, so a silently stale base can page (BLO-64231)", async () => {
