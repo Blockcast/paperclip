@@ -248,10 +248,9 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 // not of this list — moving this guard adapter-side would have to re-establish
 // it explicitly (PEN-5027 constraint 1).
 //
-// ⚠ Not pinned when the broker is OFF. The refusal above does not depend on
-// the broker, so it does not explain that condition. Whether an issue should
-// be able to choose the data volume at all is a wider question about the
-// override surface; it is deliberately not answered here.
+// ⚠ Not pinned when the broker is OFF. Whether an issue should be able to
+// choose the data volume at all is a wider question about the override
+// surface; it is deliberately not answered here.
 //
 // ⚠ The cost, stated: an issue override cannot request docker, or choose the
 // data volume, on a broker-enabled agent. That is a real capability loss. It

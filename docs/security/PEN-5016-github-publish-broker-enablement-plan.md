@@ -219,7 +219,7 @@ Two properties make staging possible, and both were verified in the source rathe
 | [#3089](https://github.com/Blockcast/paperclip/pull/3089) `d4f8aa383` | refuse to render the broker when an env-delivered credential would land on the agent | **MERGED** 17:26:01Z (`99905d39b`, on `master`) | §7.4 decided this refusal **stays**. Before it landed, enabling the gate would have rendered the broker *and* left an env credential in the agent container for any seat-bound agent — the boundary would silently not hold, reporting success. That is why it had to precede the first flip, and why §7 records that stage 1 must never be re-sequenced ahead of it. |
 | [#3098](https://github.com/Blockcast/paperclip/pull/3098) `d2158387c` | the §8 measurement, trigger-4 firing, count 28 | **OPEN**, `BEHIND` | Not a technical blocker for the broker, but it is the change that puts the fired count into §7.1. Until it lands, §7.1 must not be cited (PEN-4989's own framing). **The CTO disposition of 2026-10-29 names it in stage 1's precondition set** (§7), so it gates the flip even though nothing in the gate's behaviour depends on it. Its red check is infrastructure — a cancelled `Install dependencies` on one shard — and needs a **job re-run, not a push**. |
 | [#3112](https://github.com/Blockcast/paperclip/pull/3112) `7cea4d40b` | §3.2's remedy: `AGENT_SCOPE_ONLY_CONFIG_KEYS`, the `brokerImage` provenance fix, the conditional `enableDocker`/`dockerImage` pin, §3.3's schema field — **and, since #3121 merged into it, §3.5b's `workspaceVolumeClaim` pin** | **OPEN**, `CLEAN` | §3.2 is the only §3 item that is a *defect in the gate itself*. Until this merges, setting the gate `true` at agent scope ships a boundary the constrained principal can decline per-issue. **It now carries two preconditions, not one** — see §1 on why it must be merged rather than closed. |
-| [#3121](https://github.com/Blockcast/paperclip/pull/3121) `16db213ad` | pins `workspaceVolumeClaim` to agent scope while the gate is on (PEN-5027) | **MERGED** 19:46:53Z — ⛔ **into #3112's branch, not `master`** | Availability, not confidentiality: without it a per-issue claim makes `buildJobManifest` throw once the gate is on (§3.5b). **No longer a PR to track; it is now a commit inside #3112** (`7cea4d40b`). Track #3112 for it, and do not count it as cleared on its own. |
+| [#3121](https://github.com/Blockcast/paperclip/pull/3121) `16db213ad` | pins `workspaceVolumeClaim` to agent scope while the gate is on (PEN-5027) | **MERGED** 19:46:53Z — ⛔ **into #3112's branch, not `master`** | Availability, not confidentiality: without it a per-issue claim can make `buildJobManifest` refuse dispatch (§3.5b). **No longer a PR to track; it is now a commit inside #3112** (`7cea4d40b`). Track #3112 for it, and do not count it as cleared on its own. |
 | [#3123](https://github.com/Blockcast/paperclip/pull/3123) `44069aa2f` | refuses a brokered pod carrying privilege outside the broker (PEN-5026, §7.6) | **OPEN**, `CLEAN` | Closes the agent-scope half of the composition problem that #3112 closes only at issue scope (§3.5a). Based on `master` and **carries cherry-picks of #3112's first four commits — but not its fifth**, which is PEN-5027. So #3112 and #3123 must not both merge without a rebase in between, **and #3123 merging does not make #3112 redundant**. |
 
 📌 **The live ledger is §11.1; this table is revision 3's snapshot.** The warning below is the plan's
@@ -472,8 +472,8 @@ inside #3112 and is not separately trackable.
 > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` precisely because of it.
 
 **What (a) and (b) together do to §6:** the set of "the agent cannot run, and that is a control
-working correctly" grows from two members to three. §6's rollback evidence item 3 is updated to
-match, because all three present identically to whoever is woken up.
+working correctly" grows from two members to four. §6's rollback evidence item 3 is updated to
+match, because all four present identically to whoever is woken up.
 
 ## 4. The broad-data-mount interaction — measured, not assumed
 
@@ -753,9 +753,10 @@ than on the volume of the complaint:
    is as likely to be that agent's workspace as the broker.
 2. A statement of which door failed (`git` / `gh` / MCP) — §5.2's asymmetry means "publishing is
    broken" is not yet a diagnosis.
-3. Confirmation that the failure is not one of the **three refusals that are working as designed**:
-   the broad data-mount refusal (§4), the env-credential refusal (§3.1, merged as #3089), and the
-   privilege-beside-the-broker refusal (§3.5a, #3123). All three present identically as "the agent
+3. Confirmation that the failure is not one of the **four refusals that are working as designed**:
+   the broad data-mount refusal (§4), the env-credential refusal (§3.1, merged as #3089), the
+   privilege-beside-the-broker refusal (§3.5a, #3123), and the refusal to dispatch a server-realized
+   workspace on a claim that is not the server's own (§3.5b, PEN-5234). All four present identically as "the agent
    cannot run", and none is a broker defect. **Rolling back on any of them would be rolling back a
    control that correctly refused.** Each names its own leg in the thrown message — read the message
    before reading the gate as the cause.
