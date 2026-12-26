@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  appendCapped,
   extractTarConflictPaths,
   prepareWorkspaceForSshExecution,
   restoreWorkspaceFromSshExecution,
@@ -60,6 +61,14 @@ describe.skipIf(process.platform === "win32")("ssh workspace transfer stderr cap
     await fakeBin("ssh", FLOOD);
     await fakeBin("tar", "cat >/dev/null");
     expectCapped(await errorMessage(syncDirectoryFromSsh({ spec, remoteDir: "/r", localDir })));
+  });
+
+  it("does not split a surrogate pair at either cut", () => {
+    // The leading "a" and trailing "z" put both cuts in the middle of a pair.
+    const capped = appendCapped("", `a${"\u{1F600}".repeat(300_000)}z`);
+    expect(capped).not.toMatch(/\p{Cs}/u);
+    expect(capped.startsWith("a\u{1F600}")).toBe(true);
+    expect(capped.endsWith("\u{1F600}z")).toBe(true);
   });
 
   it("caps tar stderr", async () => {

@@ -2746,6 +2746,34 @@ describe("refreshPaperclipWorkspaceEnvForExecution", () => {
   });
 });
 
+describe("runChildProcess output decoding", () => {
+  it("keeps a multibyte character split across stdout and stderr chunks", async () => {
+    // "\u20ac" is e2 82 ac: write one byte, wait, then write the rest.
+    const script = `
+      const euro = Buffer.from("\u20ac", "utf8");
+      process.stdout.write(euro.subarray(0, 1));
+      process.stderr.write(euro.subarray(0, 1));
+      setTimeout(() => {
+        process.stdout.write(euro.subarray(1));
+        process.stderr.write(euro.subarray(1));
+      }, 200);
+    `;
+    const logged = { stdout: "", stderr: "" };
+    const result = await runChildProcess(randomUUID(), process.execPath, ["-e", script], {
+      cwd: os.tmpdir(),
+      env: {},
+      timeoutSec: 30,
+      graceSec: 1,
+      onLog: async (stream, chunk) => {
+        logged[stream] += chunk;
+      },
+    });
+
+    expect({ stdout: result.stdout, stderr: result.stderr }).toEqual({ stdout: "\u20ac", stderr: "\u20ac" });
+    expect(logged).toEqual({ stdout: "\u20ac", stderr: "\u20ac" });
+  });
+});
+
 describe("appendWithByteCap", () => {
   it("keeps valid UTF-8 when trimming through multibyte text", () => {
     const output = appendWithByteCap("prefix ", "hello — world", 7);

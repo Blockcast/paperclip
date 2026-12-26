@@ -1167,10 +1167,13 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
 // 128 KiB of tail rebuilds once per 128 KiB of output, not once per chunk.
 const STDERR_CAP_BYTES = 512 * 1024;
 const STDERR_CUT = "\n[stderr truncated: middle omitted]\n";
-function appendCapped(current: string, chunk: unknown): string {
+export function appendCapped(current: string, chunk: unknown): string {
   const next = current + String(chunk);
   if (next.length <= STDERR_CAP_BYTES) return next;
-  return next.slice(0, STDERR_CAP_BYTES / 2) + STDERR_CUT + next.slice(STDERR_CUT.length - STDERR_CAP_BYTES / 4);
+  // Neither cut may leave half of a surrogate pair.
+  const head = next.slice(0, STDERR_CAP_BYTES / 2).replace(/[\uD800-\uDBFF]$/, "");
+  const tail = next.slice(STDERR_CUT.length - STDERR_CAP_BYTES / 4).replace(/^[\uDC00-\uDFFF]/, "");
+  return head + STDERR_CUT + tail;
 }
 
 async function streamLocalFileToSsh(input: {
