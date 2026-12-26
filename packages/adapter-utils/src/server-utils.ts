@@ -717,6 +717,7 @@ type PaperclipWakePayload = {
   taskWatchdog: PaperclipWakeTaskWatchdogContext | null;
   interactionKind: string | null;
   interactionStatus: string | null;
+  acceptedPlanContinuation: boolean;
   checkboxSelection: PaperclipWakeCheckboxSelection | null;
   executionWorkspace: PaperclipWakeExecutionWorkspace | null;
   annotationDeltas: PaperclipWakeAnnotationDelta[];
@@ -1432,6 +1433,7 @@ export function normalizePaperclipWakePayload(value: unknown): PaperclipWakePayl
     taskWatchdog,
     interactionKind: asString(payload.interactionKind, "").trim() || null,
     interactionStatus: asString(payload.interactionStatus, "").trim() || null,
+    acceptedPlanContinuation: asBoolean(payload.acceptedPlanContinuation, false),
     checkboxSelection,
     executionWorkspace,
     childIssueSummaries,
@@ -1650,7 +1652,8 @@ export function renderPaperclipWakePrompt(
     const hasWakeComments = normalized.comments.length > 0;
     const acceptedPlanContinuation =
       !hasWakeComments &&
-      normalized.interactionKind === "request_confirmation" && normalized.interactionStatus === "accepted";
+      (normalized.acceptedPlanContinuation ||
+        (normalized.interactionKind === "request_confirmation" && normalized.interactionStatus === "accepted"));
     let directive = "Make the plan only. Do not write code or perform implementation work.";
     if (hasWakeComments) {
       directive = "Update the plan only. Do not write code or perform implementation work.";

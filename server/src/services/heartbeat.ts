@@ -11555,6 +11555,14 @@ export function mergeCoalescedContextSnapshot(
   return merged;
 }
 
+// One read of the retained plan acceptance, so the wake payload and the task markdown agree.
+export function isAcceptedPlanRefreshContext(context: Record<string, unknown>) {
+  return (
+    readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation" &&
+    Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0
+  );
+}
+
 export async function buildPaperclipWakePayload(input: {
   db: Db;
   companyId: string;
@@ -11880,6 +11888,7 @@ export async function buildPaperclipWakePayload(input: {
       : null,
     interactionKind,
     interactionStatus,
+    acceptedPlanContinuation: isAcceptedPlanRefreshContext(input.contextSnapshot),
     checkboxSelection: Object.keys(checkboxSelection).length > 0 ? checkboxSelection : null,
     checkedOutByHarness: input.contextSnapshot[PAPERCLIP_HARNESS_CHECKOUT_KEY] === true,
     dependencyBlockedInteraction: input.contextSnapshot.dependencyBlockedInteraction === true,
@@ -39269,9 +39278,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         status: readNonEmptyString(context.interactionStatus),
       },
       prReview: paperclipPrReview,
-      acceptedPlanContinuation:
-        readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation"
-        && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
+      acceptedPlanContinuation: isAcceptedPlanRefreshContext(context),
       // PEN-3275: read from this run's persisted `contextSnapshot` (the `context` this function
       // parsed off the run row), not from the pre-merge wake payload. `mergeCoalescedContextSnapshot`
       // runs at enqueue and writes its result to that row, so by execution time the guard tuple
