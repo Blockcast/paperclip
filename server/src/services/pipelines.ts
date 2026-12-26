@@ -4280,9 +4280,11 @@ export function pipelineService(
   // True once a retry of this stage visit retired a direct child, until a newer child is live or the
   // case reports a breakdown newer than the visit's latest attempt.
   async function awaitsRetryChildren(tx: PipelineDb, companyId: string, caseRow: typeof pipelineCases.$inferSelect) {
+    const madeBy = alias(pipelineAutomationExecutions, "made_by");
     const children = await tx
       .select({
-        createdAt: pipelineCases.createdAt,
+        // A child ingested by one of this item's attempts is as old as that attempt, however late it arrives.
+        workFrom: sql`coalesce(${madeBy.createdAt}, ${pipelineCases.createdAt})`.mapWith(pipelineCases.createdAt),
         retiredAt: pipelineCases.retiredAt,
         retriedAt: pipelineAutomationExecutions.createdAt,
       })
@@ -4293,12 +4295,13 @@ export function pipelineService(
         eq(pipelineAutomationExecutions.stageId, caseRow.stageId),
         eq(pipelineAutomationExecutions.stageGeneration, caseRow.stageGeneration),
       ))
+      .leftJoin(madeBy, and(eq(madeBy.id, pipelineCases.automationAttemptId), eq(madeBy.caseId, caseRow.id)))
       .where(and(eq(pipelineCases.companyId, companyId), eq(pipelineCases.parentCaseId, caseRow.id)));
     const retries = children.flatMap((child) => child.retriedAt ?? []);
     if (retries.length === 0) return false;
     // A child that survived the retry is not the new attempt's work, so only a newer one ends the hold.
     const retriedAt = Math.max(...retries.map(Number));
-    if (children.some((child) => !child.retiredAt && Number(child.createdAt) >= retriedAt)) return false;
+    if (children.some((child) => !child.retiredAt && Number(child.workFrom) >= retriedAt)) return false;
     const latestAttemptAt = sql`(
       select max(attempt.created_at) from ${pipelineAutomationExecutions} attempt
       where attempt.case_id = ${caseRow.id} and attempt.stage_id = ${caseRow.stageId}
@@ -4337,8 +4340,12 @@ export function pipelineService(
     } = {},
   ) {
     const ancestors = await getAncestorCases(tx, companyId, parentCaseId);
-    for (const ancestor of ancestors) {
-      if (ancestor.case.id === options.holdCaseId) continue;
+    for (const { case: { id } } of ancestors) {
+      if (id === options.holdCaseId) continue;
+      // Work anywhere below an item takes turns here, so the later writer reads what the earlier one committed.
+      // Not "for update": that also blocks the foreign-key lock of a child being ingested, and can deadlock.
+      await tx.execute(sql`select id from pipeline_cases where company_id = ${companyId} and id = ${id} for no key update`);
+      const ancestor = await getCaseWithStageOrThrow(tx, companyId, id);
       // A retried item waits for the new attempt's children, unless that attempt reported none.
       if (await awaitsRetryChildren(tx, companyId, ancestor.case)) continue;
       const rollup = await computeCaseRollup(tx, companyId, ancestor.case.id);
