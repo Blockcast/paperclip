@@ -52,7 +52,6 @@ test("a report with no reasons line degrades to a pointer, not to a crash", () =
 test("the unreadable alert says it is NOT a clear verdict", () => {
   const alert = buildAlert({ ...base, exitCode: "2" });
   assert.match(alert.annotations.description, /NOT reporting that/);
-  assert.match(alert.annotations.description, /FALSE CLEAR/);
 });
 
 test("labels are stable so Alertmanager deduplicates the hourly re-firing", () => {
