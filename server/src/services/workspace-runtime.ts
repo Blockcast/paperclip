@@ -806,7 +806,11 @@ function formatCommandForDisplay(command: string, args: string[]) {
 function trimToLastBytes(value: string, limit: number) {
   const byteLength = Buffer.byteLength(value, "utf8");
   if (byteLength <= limit) return value;
-  return Buffer.from(value, "utf8").subarray(byteLength - limit).toString("utf8");
+  const bytes = Buffer.from(value, "utf8");
+  let start = byteLength - limit;
+  // Do not start inside a multibyte character: skip its continuation bytes.
+  while ((bytes[start]! & 0xc0) === 0x80) start += 1;
+  return bytes.subarray(start).toString("utf8");
 }
 
 function createProcessOutputCapture(maxBytes: number): ProcessOutputAccumulator {

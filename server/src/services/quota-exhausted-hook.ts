@@ -108,9 +108,10 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
     child.once("close", forgetHook);
 
     const timer = setTimeout(() => {
-      timedOut = true;
-      // No `close` while a left-behind helper holds the pipes: report the timeout now.
-      if (!killRunningHook("SIGKILL")) onClose(child.exitCode);
+      // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
+      timedOut = killRunningHook("SIGKILL");
+      // Settle now: `close` waits for every pipe holder, including ones the kill cannot reach (`setsid`).
+      onClose(child.exitCode);
       forgetHook();
     }, HOOK_TIMEOUT_MS);
 

@@ -81,9 +81,13 @@ function runCommand(
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch {
-          // Process group already exited.
+          // No process group (Windows) or it already exited.
+          child.kill("SIGKILL");
         }
       }
+      // `close` waits for every pipe holder, so drop ones the kill cannot reach (`setsid`, Windows grandchildren).
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk: Buffer) => {
