@@ -23,7 +23,12 @@ import {
   restoreFailure,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
-import { MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline, removeStagingDir } from "./workspace-restore-merge.js";
+import {
+  isCopyable,
+  MAKE_OWNER_READABLE_COMMAND,
+  mergeDirectoryWithBaseline,
+  removeStagingDir,
+} from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
@@ -1117,6 +1122,7 @@ async function copyDirectoryContents(sourceDir: string, targetDir: string): Prom
       recursive: true,
       force: true,
       preserveTimestamps: true,
+      filter: isCopyable,
     });
   }));
   const failed = results.find((result) => result.status === "rejected");
