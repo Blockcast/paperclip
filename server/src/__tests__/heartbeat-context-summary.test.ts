@@ -3138,6 +3138,20 @@ describe("mergeCoalescedContextSnapshot", () => {
     expect(markdown).toContain("Create child issues from the approved plan only.");
   });
 
+  it("ends a queued plan acceptance only when a later plan card is rejected", () => {
+    const queued = { interactionId: "plan-v1", workspaceRefreshReason: "accepted_plan_confirmation" };
+    const rejection = { interactionKind: "request_confirmation", interactionStatus: "rejected" };
+    const rejectedPlan = mergeCoalescedContextSnapshot(queued, {
+      ...rejection,
+      interactionId: "plan-v2",
+      planReviewInteraction: { id: "plan-v2", status: "rejected" },
+    });
+    const rejectedOther = mergeCoalescedContextSnapshot(queued, { ...rejection, interactionId: "other-card" });
+
+    expect(isAcceptedPlanRefreshContext(rejectedPlan)).toBe(false);
+    expect(isAcceptedPlanRefreshContext(rejectedOther)).toBe(true);
+  });
+
   it("preserves resolved interaction state for the interaction wake itself", () => {
     const merged = mergeCoalescedContextSnapshot(
       {
