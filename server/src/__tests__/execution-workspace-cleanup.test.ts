@@ -669,6 +669,16 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     return { repo, worktreePath, id };
   }
 
+  function realizeDueWorktree(repo: string, worktreePath: string, claimWorktree: (path: string) => Promise<void>) {
+    return realizeExecutionWorkspace({
+      base: { baseCwd: repo, source: "project_primary", projectId, workspaceId: null, repoUrl: null, repoRef: "main" },
+      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: path.basename(worktreePath), worktreeParentDir: path.dirname(worktreePath) } },
+      issue: null,
+      agent: { id: randomUUID(), name: "Runner", companyId },
+      claimWorktree,
+    });
+  }
+
   const kept = { collected: 0, skipped: 1, failed: 0 };
 
   // The end of one run stamps a row that another run still uses.
@@ -748,13 +758,7 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
   it("turns away a run that arrives during the last check, then lets it rebuild the worktree", async () => {
     const { repo, worktreePath } = await seedDueWorktree("wt-late");
     const late = await seedRunningRun();
-    const realize = () => realizeExecutionWorkspace({
-      base: { baseCwd: repo, source: "project_primary", projectId, workspaceId: null, repoUrl: null, repoRef: "main" },
-      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "wt-late", worktreeParentDir: path.dirname(worktreePath) } },
-      issue: null,
-      agent: { id: randomUUID(), name: "Runner", companyId },
-      claimWorktree: late.claim,
-    });
+    const realize = () => realizeDueWorktree(repo, worktreePath, late.claim);
     let refused: unknown[] = [];
     const racingDb = dbWithHookAfterSelect(2, async () => {
       refused = await Promise.all([late.claim(worktreePath), realize()].map((p) => p.then(() => null, (err) => err)));
@@ -842,7 +846,9 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
       if (previous === undefined) delete process.env.PAPERCLIP_SERVER_GIT;
       else process.env.PAPERCLIP_SERVER_GIT = previous;
     }
-    await expect(late.claim(worktreePath)).resolves.toBeUndefined();
+    // The deferred run tries again and gets its directory back.
+    expect((await realizeDueWorktree(repo, worktreePath, late.claim)).cwd).toBe(worktreePath);
+    expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
   });
 
   it("lets a run past a collector claim that has expired, and not past a live one", async () => {

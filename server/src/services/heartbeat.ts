@@ -16499,6 +16499,29 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const count = (refusedReattaches.get(runId)?.count ?? 0) + 1;
     refusedReattaches.set(runId, { count, notBefore: Date.now() + Math.min(60_000 * 2 ** (count - 1), 2 * 60_000) });
   };
+  // Nothing reads an unattached Job's output, so a refused reattach takes progress from the
+  // Job's transcript file, or the reaper stale-kills a working Job. Matching `stampedAt`
+  // leaves a newer write from the original invocation alone.
+  // shortcut: needs the transcript on a volume this process mounts (claude_k8s,
+  // shared data claim); read pod-log timestamps too once Jobs get their own claim.
+  const takeReattachProgress = async (
+    run: typeof heartbeatRuns.$inferSelect,
+    podLogPath: string | null | undefined,
+    stampedAt: Date | null,
+  ) => {
+    const wroteAt = podLogPath ? await fs.stat(podLogPath).then((stats) => stats.mtime, () => null) : null;
+    const later = (at: Date | null) => (wroteAt && (!at || wroteAt > at) ? wroteAt : at);
+    await db
+      .update(heartbeatRuns)
+      .set({ lastOutputAt: later(run.lastOutputAt), lastUsefulActionAt: later(run.lastUsefulActionAt) })
+      .where(and(
+        eq(heartbeatRuns.id, run.id),
+        stampedAt ? eq(heartbeatRuns.lastOutputAt, stampedAt) : isNull(heartbeatRuns.lastOutputAt),
+      ))
+      .catch((error) => {
+        logger.warn({ error, runId: run.id }, "failed to restore run progress after a refused reattach");
+      });
+  };
   // Tracks the promises spawned by `void executeRun(...)` calls in the
   // dispatcher (startNextQueuedRunForAgent) so tests can await
   // fire-and-forget chains before TRUNCATE-based cleanup. Without this
@@ -38901,8 +38924,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // below). The run/reservation/lease are intentionally left untouched, so
     // the finally block below must not treat this exit as a completion.
     let abandonedForLiveOwnJob = false;
-    // A reattach: this run's Job may be live, so a claim refusal must not re-queue or fail it.
-    let reattachingLaunchedJob = false;
+    // Set on a reattach: that Job may be live, so a claim refusal must not re-queue or fail the run.
+    let reattachingJob: { name: string; uid: string } | null = null;
     let runScratch: HeartbeatRunScratch | null = null;
     // Set only while the restore-failed flag write has failed.
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
@@ -38960,11 +38983,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       if (!latestRun || TERMINAL_RUN_STATUSES.has(latestRun.status)) return;
       throw new Error(`External runtime run ${run.id} has no executable-capacity reservation`);
     }
-    reattachingLaunchedJob = Boolean(
+    if (
       externalRuntimeReservation?.state === "launched" &&
-        externalRuntimeReservation.jobName &&
-        externalRuntimeReservation.jobUid,
-    );
+      externalRuntimeReservation.jobName &&
+      externalRuntimeReservation.jobUid
+    ) {
+      reattachingJob = { name: externalRuntimeReservation.jobName, uid: externalRuntimeReservation.jobUid };
+    }
     if (externalRuntimeReservation) {
       context.paperclipExternalRuntimeReservation = {
         id: externalRuntimeReservation.id,
@@ -39986,7 +40011,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const claimWorktree = (worktreePath: string, mustExist?: boolean) =>
       claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath, mustExist }).catch((error) => {
         const failedReads = asNumber(context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY], 0) + 1;
-        const giveUp = !reattachingLaunchedJob && error instanceof WorktreeClaimConflictError && error.unreadable
+        const giveUp = !reattachingJob && error instanceof WorktreeClaimConflictError && error.unreadable
           && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;
         if (!giveUp) throw error;
         throw new WorkspaceValidationFailure(
@@ -42296,25 +42321,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           abandonedForLiveOwnJob = true;
           backOffReattach(run.id);
           // The refusal's own log lines are not progress: left stamped, each retry would
-          // reset the silence reaper on a wedged Job. Nothing reads an unattached Job's
-          // output either, so take progress from its transcript file, or the reaper
-          // stale-kills a working Job. Matching our own stamp leaves a newer write from
-          // the original invocation alone.
-          // shortcut: needs the transcript on a volume this process mounts (claude_k8s,
-          // shared data claim); read pod-log timestamps too once Jobs get their own claim.
-          if (lastOutputFlushAt) {
-            const wroteAt = ownJobStatus?.podLogPath
-              ? await fs.stat(ownJobStatus.podLogPath).then((stats) => stats.mtime, () => null)
-              : null;
-            const later = (at: Date | null) => (wroteAt && (!at || wroteAt > at) ? wroteAt : at);
-            await db
-              .update(heartbeatRuns)
-              .set({ lastOutputAt: later(run.lastOutputAt), lastUsefulActionAt: later(run.lastUsefulActionAt) })
-              .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.lastOutputAt, lastOutputFlushAt)))
-              .catch((error) => {
-                logger.warn({ error, runId: run.id }, "failed to restore run progress after a refused reattach");
-              });
-          }
+          // reset the silence reaper on a wedged Job.
+          if (lastOutputFlushAt) await takeReattachProgress(run, ownJobStatus?.podLogPath, lastOutputFlushAt);
           return;
         }
         await revokeRunGatewayTokens();
@@ -43434,13 +43442,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       });
     }
     } catch (outerErr) {
-          if (outerErr instanceof BranchClaimConflictError && reattachingLaunchedJob) {
+          if (outerErr instanceof BranchClaimConflictError && reattachingJob) {
+            const status = (await getRun(run.id).catch(() => null))?.status;
+            // A run cancelled meanwhile is over: the finally cleans it up.
+            if (status && TERMINAL_RUN_STATUSES.has(status)) return;
             abandonedForLiveOwnJob = true;
             backOffReattach(run.id);
             logger.warn(
               { err: outerErr, runId },
               "claim refused while reattaching; leaving the run running for a later reattach",
             );
+            const job = await readAgentJobRunStatusByName(reattachingJob.name).catch(() => null);
+            if (job && job.phase !== "missing" && job.uid === reattachingJob.uid) await takeReattachProgress(run, job.podLogPath, run.lastOutputAt);
             return;
           }
           if (outerErr instanceof BranchClaimConflictError) {

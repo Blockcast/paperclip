@@ -4750,6 +4750,9 @@ const SETTLED_REALPATH_ERRORS = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM",
 /** The error code of a claim path that was not read at all, which says nothing against it. */
 export const WORKTREE_CLAIM_PATH_NOT_READ = "EPAPERCLIP_PATH_NOT_READ";
 
+/** Claim-path reads in flight beside a stall: each may hold a thread before it times out. */
+let reclaimFsReadsBesideStall = 0;
+
 /**
  * For a worktree claim key: throws where `resolvePathForWorktreeComparison`
  * falls back to the lexical path, because two spellings must not get two keys.
@@ -4760,10 +4763,19 @@ export async function resolveWorktreeClaimPath(value: string): Promise<string> {
     throw Object.assign(new Error(`filesystem stalled at ${resolved}`), { code: "ETIMEDOUT" });
   }
   // A stalled neighbour says nothing about this path, so read it, unless that could hold too many threads.
-  if (isReclaimFsWedgedDir(path.dirname(resolved)) && reclaimFsOutstandingCount() >= RECLAIM_FS_OUTSTANDING_LIMIT) {
+  const besideStall = isReclaimFsWedgedDir(path.dirname(resolved));
+  if (besideStall && reclaimFsOutstandingCount() + reclaimFsReadsBesideStall >= RECLAIM_FS_OUTSTANDING_LIMIT) {
     throw Object.assign(new Error(`filesystem stalled beside ${resolved}`), { code: WORKTREE_CLAIM_PATH_NOT_READ });
   }
-  return withReclaimFsDeadline(walkToRealPath(resolved, (code) => SETTLED_REALPATH_ERRORS.has(code)), resolved);
+  const read = () =>
+    withReclaimFsDeadline(walkToRealPath(resolved, (code) => SETTLED_REALPATH_ERRORS.has(code)), resolved);
+  if (!besideStall) return read();
+  reclaimFsReadsBesideStall += 1;
+  try {
+    return await read();
+  } finally {
+    reclaimFsReadsBesideStall -= 1;
+  }
 }
 
 /** Exported for the registry-walk ceiling test; the runtime injects it as `normalizePath`. */
