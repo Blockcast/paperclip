@@ -1323,6 +1323,7 @@ describe("merge commits (BLO-46233)", () => {
     ["a blank and a comment line", ["", "# section"], true],
     ["an unchanged assignment", ["KEPT=1"], true],
     ["a line of code", ["run_step"], false],
+    ["three unchanged assignments", ["A=1", "B=2", "C=3"], false],
     ["three comment lines", ["# a", "# b", "# c"], false],
     ["a comment line in a merge resolution", ["# section"], true, { merge: true }],
     ["a line of code in a merge resolution", ["run_step"], false, { merge: true }],
@@ -1337,6 +1338,18 @@ describe("merge commits (BLO-46233)", () => {
       expect(scanFillIn(file(filledValues.map(blank)), file(filledValues), merge)).toEqual(
         refused ? ["environment-dump"] : [],
       );
+    },
+    60_000,
+  );
+
+  it.each([false, true])(
+    "scans assignments filled in around unchanged ones that a removed line breaks up (merge: %s)",
+    (merge) => {
+      const [a, b, c, d, e] = filledValues as [string, string, string, string, string];
+      const file = (lines: string[]) => lines.join("\n") + "\n";
+      const template = file(["KEPT_ONE=1", "KEPT_TWO=2", "run_obsolete", "KEPT_THREE=3"]);
+      const filled = file([a, b, c, "KEPT_ONE=1", "KEPT_TWO=2", "KEPT_THREE=3", d, e]);
+      expect(scanFillIn(template, filled, merge)).toEqual(["environment-dump"]);
     },
     60_000,
   );

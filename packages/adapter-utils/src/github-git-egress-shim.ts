@@ -1360,11 +1360,11 @@ const KEY_ARMOR_LINE_RE = /^[ \t]*(?:(?:Version|Comment|MessageID|Hash|Charset|P
  * author can read, and the cost of a dropped one is a credential on the remote.
  *
  * A `@@` line marks where an environment-dump run ends: between hunks, at an
- * unchanged line of real code inside one, and at any gap of more than
- * ENVIRONMENT_DUMP_MAX_INERT_GAP unchanged lines.
+ * unchanged line of real code inside one, and where more than
+ * ENVIRONMENT_DUMP_MAX_INERT_GAP lines in a row are unchanged in every column.
  * Unchanged blank and comment lines there count toward the gap, unless the gap
  * also holds an unchanged assignment, which is dropped along with them.
- * shortcut: longer gaps always split; reading the new blob would close that, if
+ * shortcut: longer unchanged stretches always split; reading the new blob would close that, if
  * a dump ever slips through that way.
  */
 export function addedLinesFromPatch(patch: string): string {
@@ -1375,6 +1375,9 @@ export function addedLinesFromPatch(patch: string): string {
   let width = 0;
   // Unchanged new-file lines since the last added one.
   let gap: string[] = [];
+  // Lines in a row unchanged in every column, and whether such a stretch since the last added line was too long.
+  let still = 0;
+  let apart = false;
   // An unchanged private-key BEGIN line is still open here.
   let openKey = false;
   for (const line of patch.split("\n")) {
@@ -1384,13 +1387,15 @@ export function addedLinesFromPatch(patch: string): string {
       // A combined line with any ` ` or `-` column is already on that parent,
       // and every parent is either published or scanned on its own (BLO-46233).
       if (marker === "+".repeat(width)) {
-        if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP || gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) {
-          added.push("@@");
-        } else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
-          // Placeholders, not text: unchanged lines are already published.
-          for (const _ of gap) added.push("");
+        if (apart || gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push("@@");
+        else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
+          // Placeholders, not text: unchanged lines are already published. A longer gap splits anyway.
+          if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP) added.push("@@");
+          else for (const _ of gap) added.push("");
         }
         gap = [];
+        still = 0;
+        apart = false;
         const text = line.slice(width);
         if (openKey && KEY_BODY_LINE_RE.test(text)) {
           added.push(["-----BEGIN", "PRIVATE KEY-----"].join(" "));
@@ -1403,6 +1408,8 @@ export function addedLinesFromPatch(patch: string): string {
       // no-newline marker, and the bare empty line git emits for a blank context
       // line under `diff.suppressBlankEmpty`.
       if (/^[ +-]*$/.test(marker) || line.startsWith("\\")) {
+        if (marker.trim() !== "") still = 0;
+        else if (++still > ENVIRONMENT_DUMP_MAX_INERT_GAP) apart = true;
         // Never scanned as content: only what it does to a run matters. A CRLF
         // file's `\r` would hide a code line from the line regexes.
         if (/^[ +]*$/.test(marker)) {
@@ -1420,6 +1427,8 @@ export function addedLinesFromPatch(patch: string): string {
     if (line.startsWith("@@")) {
       width = /^@+/.exec(line)![0].length - 1;
       gap = [];
+      still = 0;
+      apart = false;
       openKey = false;
       if (added.length > 0) added.push("@@");
       continue;
@@ -1517,7 +1526,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // with binary resolutions start refusing on parent content in practice.
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
   // Four context lines, so a key header stays in the hunk past its armor lines. `addedLinesFromPatch`
-  // splits environment runs at gaps over ENVIRONMENT_DUMP_MAX_INERT_GAP, however wide the hunk.
+  // splits environment runs at unchanged stretches over ENVIRONMENT_DUMP_MAX_INERT_GAP, however wide the hunk.
   const hunkArgs = ["--unified=4", "--inter-hunk-context=0"];
   let patch = readGit(
     runGit,
