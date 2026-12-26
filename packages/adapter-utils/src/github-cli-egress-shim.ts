@@ -925,6 +925,8 @@ export function scrubGitHubCliInvocation(
     if (UNSENT_VALUE_FLAGS.has(name) || name.startsWith("--remove")) continue;
     // The credential a request signs in with is not published.
     if (name === "--header" && /^\s*authorization:/i.test(value)) continue;
+    // Elsewhere `--template` is a local format string or a template's file name.
+    if (name === "--template" && commandName !== "repo create") continue;
     checkSent(written, value, refuse, "high-entropy-assignment");
   }
 
