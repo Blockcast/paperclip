@@ -5264,22 +5264,24 @@ export function pipelineService(
           config,
         },
       };
-      // Not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
-      if (!replayingCompletedBreakdown) await writeCaseEvent(db, report);
-      if (items.length === 0 &&
-        (replayingCompletedBreakdown || (config.waitForPieces && config.whenFinishedMoveTo))) {
+      // A report can end a retry hold without creating a child, after the other children already finished.
+      const held = await awaitsRetryChildren(db, input.companyId, parent);
+      // Otherwise not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
+      if (!replayingCompletedBreakdown && !held) await writeCaseEvent(db, report);
+      if (held ||
+        (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo)) {
         const runningRunIdsToCancel = new Set<string>();
         const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
         await db.transaction(async (tx) => {
-          if (replayingCompletedBreakdown) {
-            // A replay stage records an empty report only while a retry holds the item, and commits it
-            // with the gate so that an interrupted request can be sent again.
+          if (held) {
+            // Commit the report with the gate, so that an interrupted request can be sent again.
             const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
-            if (!(await awaitsRetryChildren(tx, input.companyId, locked))) return;
+            // A replay stage records a report only while a retry holds the item.
+            if (replayingCompletedBreakdown && !(await awaitsRetryChildren(tx, input.companyId, locked))) return;
             await writeCaseEvent(tx, report);
           }
           await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
-            allowExplicitZeroChildrenPass: true,
+            allowExplicitZeroChildrenPass: items.length === 0,
             runningRunIdsToCancel,
           });
         });

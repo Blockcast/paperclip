@@ -2564,12 +2564,16 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "replayed-report", childGate: undefined, report: "replay", advances: true },
     { shape: "replayed-report-resent", childGate: undefined, report: "replay", interrupted: true, advances: true },
     // "sibling": a finished child the retry does not own, so it survives the retry.
-    { shape: "kept-grandchild-done-sibling", childGate: undefined, keptGrandchild: true, sibling: true },
-    { shape: "kept-grandchild-reports-sibling", childGate: undefined, keptGrandchild: true, sibling: true, report: "sibling", advances: true },
+    { shape: "kept-grandchild-done-sibling", childGate: undefined, keptGrandchild: true, sibling: "done" },
+    { shape: "kept-grandchild-reports-sibling", childGate: undefined, keptGrandchild: true, sibling: "done", report: "sibling", advances: true },
     // A current_stage retry first, then a previous_stage one before any new child exists.
     { shape: "kept-grandchild-retried-twice", childGate: undefined, keptGrandchild: true, twice: true },
     { shape: "same-stage-moved", childGate: undefined, report: "same-stage" },
-  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported", async ({ childGate, keptGrandchild, report, interrupted, sibling, twice, advances = false }) => {
+    // "late": the surviving child finishes while the retry holds the item, so only the report can advance it.
+    { shape: "late-sibling-report", childGate: undefined, sibling: "late", report: "sibling", advances: true },
+    { shape: "late-sibling-report-resent", childGate: undefined, sibling: "late", report: "sibling", interrupted: true, advances: true },
+    { shape: "late-sibling-replay", childGate: undefined, sibling: "late", report: "replay", replayKeys: ["sibling"], advances: true },
+  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported", async ({ childGate, keptGrandchild, report, replayKeys = [], interrupted, sibling, twice, advances = false }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
     const pieces = await svc.createPipeline({ companyId: company.id, key: "retry-mid-pieces", name: "Pieces", actor: userActor });
@@ -2622,16 +2626,26 @@ describeEmbeddedPostgres("pipelineService", () => {
       await ingest("grandchild", child.case.id);
     }
     const kept = keptGrandchild ? await ingest("grandchild", child.case.id) : null;
-    if (sibling) {
-      const added = await ingest("sibling", created.case.id, "piece:sibling");
-      await svc.transitionCase({
-        companyId: company.id,
-        caseId: added.case.id,
-        toStageKey: "done",
-        expectedVersion: added.case.version,
-        actor: userActor,
-      });
-    }
+    const added = sibling ? await ingest("sibling", created.case.id, "piece:sibling") : null;
+    const finishSibling = () => svc.transitionCase({
+      companyId: company.id,
+      caseId: added!.case.id,
+      toStageKey: "done",
+      expectedVersion: added!.case.version,
+      actor: userActor,
+    });
+    if (sibling === "done") await finishSibling();
+    const send = async (call: () => Promise<unknown>) => {
+      if (interrupted) {
+        await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
+        await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
+          for each row when (new.type = 'children_terminal') execute function fail_gate()`);
+        const failure = await call().then(() => null, (error) => error);
+        await db.execute(sql`drop function fail_gate cascade`);
+        expect(failure).toBeInstanceOf(Error);
+      }
+      await call();
+    };
     // Configured just before the report: on a retry's target stage it would also need write access to "pieces".
     const reportNone = async (caseId: string, whenFinishedMoveTo: string, actor: PipelineActor = userActor, keys: string[] = []) => {
       const [row] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, caseId));
@@ -2654,7 +2668,8 @@ describeEmbeddedPostgres("pipelineService", () => {
     const first = await retryFrom(twice ? "current_stage" : "previous_stage", parent.case.version);
     const retry = twice ? await retryFrom("previous_stage", first.case.version) : first;
 
-    if (report === "sibling") await reportNone(created.case.id, "review", userActor, ["sibling"]);
+    if (sibling === "late") await finishSibling();
+    if (report === "sibling") await send(() => reportNone(created.case.id, "review", userActor, ["sibling"]));
     if (report === "same-stage") {
       const [stage] = await db.select().from(pipelineStages).where(eq(pipelineStages.id, created.case.stageId));
       await db.update(pipelineStages)
@@ -2690,16 +2705,12 @@ describeEmbeddedPostgres("pipelineService", () => {
       await db.update(pipelineStages)
         .set({ config: { autoAdvanceOnChildrenTerminal: "review" } })
         .where(eq(pipelineStages.id, created.case.stageId));
-      const replay = () => svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
-      if (interrupted) {
-        await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
-        await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
-          for each row when (new.type = 'children_terminal') execute function fail_gate()`);
-        const failure = await replay().then(() => null, (error) => error);
-        await db.execute(sql`drop function fail_gate cascade`);
-        expect(failure).toBeInstanceOf(Error);
-      }
-      await replay();
+      await send(() => svc.breakdownCase({
+        companyId: company.id,
+        caseId: created.case.id,
+        items: replayKeys.map((key) => ({ key, title: key })),
+        actor: userActor,
+      }));
     }
     if (kept && report === "grandchild") {
       // The grandchild enters a breakdown stage and finishes by reporting that it has no pieces itself.
