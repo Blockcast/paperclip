@@ -1559,13 +1559,22 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     }
   };
 
-  const stop = async () => {
+  const stop = async (execTimeoutMs?: number) => {
+    const cleanupTimeoutMs = execTimeoutMs ?? timeoutMs;
+    const cleanupClient = execTimeoutMs === undefined
+      ? client
+      : createCommandManagedSandboxCallbackBridgeQueueClient({
+        runner,
+        remoteCwd: target.remoteCwd,
+        timeoutMs: execTimeoutMs,
+        shellCommand,
+      });
     stopping = true;
     if (pollTimer) clearTimeout(pollTimer);
     for (const liveSocket of liveSockets) liveSocket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve())).catch(() => undefined);
     await stdinWriteChain.catch(() => undefined);
-    await client.writeTextFile(
+    await cleanupClient.writeTextFile(
       path.posix.join(stdinDir, `${String(stdinSeq + 1).padStart(12, "0")}.json`),
       jsonLine({ type: "stdinEnd" }),
     ).catch(() => undefined);
@@ -1591,10 +1600,10 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
         PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
       },
       // The script alone can take 7s; a short run timeout must not cut it off.
-      timeoutMs: timeoutMs === undefined ? undefined : Math.max(timeoutMs, 15_000),
+      timeoutMs: cleanupTimeoutMs === undefined ? undefined : Math.max(cleanupTimeoutMs, 15_000),
     }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
     if (ended) {
-      await client.remove(sessionDir).catch(() => undefined);
+      await cleanupClient.remove(sessionDir).catch(() => undefined);
     } else {
       // Keep the directory: its stdinEnd file is what still ends the wrapper.
       await onLog("stderr", `[paperclip] ACP process session bridge did not confirm exit; kept ${sessionDir}.\n`)
@@ -1612,7 +1621,8 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
           `PAPERCLIP_PROCESS_SESSION_DIR=${shellQuote(sessionDir)} ` +
             `PAPERCLIP_PROCESS_SESSION_COMMAND_B64=${shellQuote(commandPayload)} ` +
             `nohup node ${shellQuote(remoteScriptPath)} >/dev/null 2>&1 < /dev/null &`,
-          `printf '%s\\n' "$!" > ${shellQuote(pidPath)}`,
+          // Without its pid stop() cannot signal the wrapper, so end it here.
+          `printf '%s\\n' "$!" > ${shellQuote(pidPath)} || { kill "$!"; exit 1; }`,
         ].join("\n"),
       ),
       cwd: target.remoteCwd,
@@ -1631,7 +1641,8 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     pollTimer.unref?.();
     return { agentCommand, stop };
   } catch (error) {
-    await stop();
+    // A sandbox that stalled the launch would stall each cleanup exec for the whole run timeout too.
+    await stop(15_000);
     throw error;
   }
 }
@@ -1710,8 +1721,9 @@ function writeEvent(event) {
     await fs.writeFile(file + ".tmp", JSON.stringify(event) + "\\n", "utf8");
     await fs.rename(file + ".tmp", file);
   });
-  writeChain = write.catch(() => undefined);
-  return write;
+  // A lost event corrupts the stream: end the agent, and keep the wrapper to report its exit.
+  writeChain = write.catch(() => signalGroup("SIGKILL"));
+  return writeChain;
 }
 
 // Registered before spawn so a signal cannot land between the two.
@@ -1734,7 +1746,11 @@ const child = spawn(config.command, Array.isArray(config.args) ? config.args : [
   detached: true,
 });
 // An agent that closes stdin with input still queued must not end the wrapper (EPIPE).
-child.stdin.on("error", () => {});
+child.stdin.on("error", (error) => void writeEvent({
+  type: "data",
+  stream: "stderr",
+  data: Buffer.from("[paperclip] Agent stdin write failed: " + error.message + "\\n").toString("base64"),
+}));
 
 function signalGroup(signal) {
   if (!child.pid) return;
