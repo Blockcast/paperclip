@@ -4227,6 +4227,8 @@ export function pipelineService(
     if (!toStageKey) return;
     const visited = input.visitedStageIds ?? new Set<string>();
     if (visited.has(input.stage.id)) return;
+    // A same-stage transition after a retry must not count the retired children as finished work.
+    if (await awaitsRetryChildren(tx, input.companyId, input.caseRow)) return;
     const rollup = await computeCaseRollup(tx, input.companyId, input.caseRow.id);
     if (!rollup.complete || (rollup.total === 0 && !gate.explicitZeroChildrenPass)) return;
     const toStage = await getStageByKeyOrThrow(tx, input.caseRow.pipelineId, toStageKey);
@@ -4254,11 +4256,15 @@ export function pipelineService(
     }
   }
 
-  // True while every direct child is retired and a retry of this stage visit retired at least one,
-  // until the case reports an empty breakdown newer than the visit's latest attempt.
+  // True once a retry of this stage visit retired a direct child, until a newer child is live or the
+  // case reports a breakdown newer than the visit's latest attempt.
   async function awaitsRetryChildren(tx: PipelineDb, companyId: string, caseRow: typeof pipelineCases.$inferSelect) {
     const children = await tx
-      .select({ retiredAt: pipelineCases.retiredAt, retryId: pipelineAutomationExecutions.id })
+      .select({
+        createdAt: pipelineCases.createdAt,
+        retiredAt: pipelineCases.retiredAt,
+        retriedAt: pipelineAutomationExecutions.createdAt,
+      })
       .from(pipelineCases)
       .leftJoin(pipelineAutomationExecutions, and(
         eq(pipelineAutomationExecutions.id, pipelineCases.retiredByAttemptId),
@@ -4267,13 +4273,17 @@ export function pipelineService(
         eq(pipelineAutomationExecutions.stageGeneration, caseRow.stageGeneration),
       ))
       .where(and(eq(pipelineCases.companyId, companyId), eq(pipelineCases.parentCaseId, caseRow.id)));
-    if (!children.every((child) => child.retiredAt) || !children.some((child) => child.retryId)) return false;
+    const retries = children.flatMap((child) => child.retriedAt ?? []);
+    if (retries.length === 0) return false;
+    // A child that survived the retry is not the new attempt's work, so only a newer one ends the hold.
+    const retriedAt = Math.max(...retries.map(Number));
+    if (children.some((child) => !child.retiredAt && Number(child.createdAt) >= retriedAt)) return false;
     const latestAttemptAt = sql`(
       select max(attempt.created_at) from ${pipelineAutomationExecutions} attempt
       where attempt.case_id = ${caseRow.id} and attempt.stage_id = ${caseRow.stageId}
         and attempt.stage_generation = ${caseRow.stageGeneration}
     )`;
-    const reportedNone = await tx
+    const reported = await tx
       .select({ id: pipelineCaseEvents.id })
       .from(pipelineCaseEvents)
       .where(and(
@@ -4281,7 +4291,6 @@ export function pipelineService(
         eq(pipelineCaseEvents.caseId, caseRow.id),
         eq(pipelineCaseEvents.type, "updated"),
         sql`${pipelineCaseEvents.payload}->>'kind' = 'breakdown_created'`,
-        sql`${pipelineCaseEvents.payload}->>'itemCount' = '0'`,
         sql`${pipelineCaseEvents.createdAt} > ${latestAttemptAt}`,
         // A superseded attempt's run can report late. A run that serves no attempt of this item counts.
         sql`coalesce((
@@ -4292,7 +4301,7 @@ export function pipelineService(
         ), ${latestAttemptAt}) >= ${latestAttemptAt}`,
       ))
       .limit(1);
-    return reportedNone.length === 0;
+    return reported.length === 0;
   }
 
   async function handleChildrenTerminal(
@@ -5255,22 +5264,24 @@ export function pipelineService(
           config,
         },
       };
-      // Not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
-      if (!replayingCompletedBreakdown) await writeCaseEvent(db, report);
-      if (items.length === 0 &&
-        (replayingCompletedBreakdown || (config.waitForPieces && config.whenFinishedMoveTo))) {
+      // A report can end a retry hold without creating a child, after the other children already finished.
+      const held = await awaitsRetryChildren(db, input.companyId, parent);
+      // Otherwise not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
+      if (!replayingCompletedBreakdown && !held) await writeCaseEvent(db, report);
+      if (held ||
+        (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo)) {
         const runningRunIdsToCancel = new Set<string>();
         const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
         await db.transaction(async (tx) => {
-          if (replayingCompletedBreakdown) {
-            // A replay stage records an empty report only while a retry holds the item, and commits it
-            // with the gate so that an interrupted request can be sent again.
+          if (held) {
+            // Commit the report with the gate, so that an interrupted request can be sent again.
             const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
-            if (!(await awaitsRetryChildren(tx, input.companyId, locked))) return;
+            // A replay stage records a report only while a retry holds the item.
+            if (replayingCompletedBreakdown && !(await awaitsRetryChildren(tx, input.companyId, locked))) return;
             await writeCaseEvent(tx, report);
           }
           await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
-            allowExplicitZeroChildrenPass: true,
+            allowExplicitZeroChildrenPass: items.length === 0,
             runningRunIdsToCancel,
           });
         });
@@ -5606,6 +5617,18 @@ export function pipelineService(
               isNull(pipelineCases.retiredAt),
             ))
           : [];
+        // A retry that moves the item starts a new stage visit, so carry a pending hold onto it.
+        if (targetStageGeneration !== detail.case.stageGeneration
+          && await awaitsRetryChildren(tx, input.companyId, detail.case)) {
+          await tx
+            .update(pipelineCases)
+            .set({ retiredByAttemptId: ledger.id })
+            .where(and(
+              eq(pipelineCases.companyId, input.companyId),
+              eq(pipelineCases.parentCaseId, input.caseId),
+              eq(pipelineCases.retiredReason, "automation_retry"),
+            ));
+        }
         if (uniqueRetireCaseIds.length > 0) {
           await tx
             .update(pipelineCases)
@@ -5637,7 +5660,7 @@ export function pipelineService(
           });
           // The retry re-runs this case's work, so retiring its children must not advance it.
           // Nothing re-runs the gate later: without new children the item needs an explicit move.
-          // After this retry, awaitsRetryChildren keeps it held until the new attempt has a child or reports none.
+          // After this retry, awaitsRetryChildren keeps it held until the new attempt has a child or reports.
           await handleChildrenTerminal(tx, input.companyId, parentCaseId, automationLedgers, {
             runningRunIdsToCancel,
             holdCaseId: input.caseId,
