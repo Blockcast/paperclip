@@ -3249,6 +3249,30 @@ describe("paperclip-plugin-linear", () => {
         expect(create.mock.calls[0]![0]).not.toHaveProperty("projectId");
       });
 
+      it.each([
+        ["keeps the project of a filed issue", "proj-x", undefined],
+        ["gives an unfiled issue the default project", undefined, "proj-default"],
+      ])("a relink under another company's project link %s", async (_name, filedIn, moved) => {
+        await connect();
+        harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", defaultProjectId: "proj-default" });
+        const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Their issue", projectId: filedIn });
+        vi.spyOn(harness.ctx.issues, "getByLinearIssueId").mockResolvedValue(issue);
+        const { listOpenIssues } = await import("../src/linear.js");
+        vi.mocked(listOpenIssues).mockResolvedValueOnce({
+          issues: [Object.assign(openIssue("lin-theirs", "Their issue"), { project: { id: "lin-proj-1", name: "Theirs" } })],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        syncModule.getProjectLinkByLinear.mockResolvedValue(
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2" });
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        const update = vi.spyOn(harness.ctx.issues, "update");
+
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+
+        expect(update.mock.calls[0]![1].projectId).toBe(moved);
+      });
+
       it("a relink back-link carries the title Linear just wrote", async () => {
         await connect();
         harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", paperclipBaseUrl: "https://pc.example.test" });
