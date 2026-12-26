@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@paperclipai/db";
 
@@ -37,6 +40,13 @@ function configureHooks(command: string) {
 
 // "€" is e2 82 ac: write one byte, wait, then write the rest.
 const splitEuro = "printf '\\342'; printf '\\342' >&2; sleep 0.2; printf '\\202\\254'; printf '\\202\\254' >&2";
+
+// Shrinks only the hook's 60s timeout.
+function shrinkHookTimeout(to: number) {
+  const realSetTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
+    realSetTimeout(fn, ms === 60_000 ? to : ms)) as unknown as typeof setTimeout);
+}
 
 async function failedServiceStart(command: string, onLog?: (stream: string, chunk: string) => Promise<void>) {
   const cwd = os.tmpdir();
@@ -121,10 +131,7 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
   });
 
   it("kills the whole process group when the quota hook times out", async () => {
-    const realSetTimeout = globalThis.setTimeout;
-    // Shrink only the hook's 60s timeout.
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
-      realSetTimeout(fn, ms === 60_000 ? 200 : ms)) as unknown as typeof setTimeout);
+    shrinkHookTimeout(200);
     // The backgrounded sleep inherits the pipes, so `close` waits for it unless it is killed too.
     configureHooks("sleep 4 & wait");
 
@@ -132,5 +139,40 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
 
     expect(result?.timedOut).toBe(true);
     expect(result?.durationMs).toBeLessThan(3000);
+  });
+
+  it("leaves a helper running when the hook shell has already exited at the timeout", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const marker = path.join(dir, "helper-survived");
+    const exitListeners = process.listeners("exit");
+    shrinkHookTimeout(500);
+    configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+
+    const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+
+    expect(result).toMatchObject({ ok: false, timedOut: true, exitCode: 0 });
+    expect(result?.durationMs).toBeLessThan(1500);
+    expect(process.listeners("exit")).toEqual(exitListeners);
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 4000 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("kills a running quota hook when the server process exits", async () => {
+    const exitListeners = process.listeners("exit");
+    configureHooks("sleep 4 & wait");
+
+    const run = runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+    // Call only the hook's listener: emitting `exit` would run the test runner's too.
+    const onExit = await vi.waitFor(() => {
+      const [added] = process.listeners("exit").filter((listener) => !exitListeners.includes(listener));
+      expect(added).toBeDefined();
+      return added!;
+    });
+    onExit(0);
+
+    const { result } = await run;
+    expect(result).toMatchObject({ ok: false, timedOut: false });
+    expect(result?.durationMs).toBeLessThan(3000);
+    expect(process.listeners("exit")).toEqual(exitListeners);
   });
 });
