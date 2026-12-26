@@ -853,6 +853,10 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       otherActiveClaimIdentifier: "PAP-9302",
     }));
     expect(adapterInput.context.paperclipTaskMarkdown).toContain("Make the plan only.");
+    expect(adapterInput.context.paperclipTaskMarkdown).toContain(
+      "in-flight plan decomposition claim on \"PAP-9302\"",
+    );
+    expect(adapterInput.context.paperclipWake).toMatchObject({ acceptedPlanDeferredFor: "PAP-9302" });
     expect(adapterInput.context.paperclipTaskMarkdown).not.toContain("Create child issues from the approved plan only");
   }, 120_000);
 
@@ -1019,6 +1023,10 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       otherActiveClaimIdentifier: "PAP-9402",
     }));
     expect(adapterInput.context.paperclipTaskMarkdown).toContain("Issue: \"PAP-9401\"");
+    expect(adapterInput.context.paperclipTaskMarkdown).toContain(
+      "in-flight plan decomposition claim on \"PAP-9402\"",
+    );
+    expect(adapterInput.context.paperclipWake).toMatchObject({ acceptedPlanDeferredFor: "PAP-9402" });
     expect(adapterInput.context.paperclipTaskMarkdown).not.toContain("Create child issues from the approved plan only");
   }, 120_000);
 
