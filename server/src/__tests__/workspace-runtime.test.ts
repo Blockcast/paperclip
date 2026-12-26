@@ -5858,16 +5858,20 @@ describe("realizeExecutionWorkspace", () => {
       await expect(readGit(submodule, ["rev-parse", "HEAD"])).resolves.toBe(commit);
     }, 120_000);
 
-    it("waits for another repair to release the saved ref", async () => {
+    it.each(["files", "reftable"])("waits for another repair to release the saved ref (%s)", async (format) => {
+      vi.stubEnv("GIT_DEFAULT_REF_FORMAT", format);
       const { repoRoot, submodule, gitDir, commit } = await detachedCommitToRepair();
-      const refs = path.join(gitDir, "refs/paperclip/repair-saved");
-      const lock = JSON.stringify(path.join(refs, `${commit}.lock`));
+      const lockPath = path.join(
+        gitDir,
+        format === "files" ? `refs/paperclip/repair-saved/${commit}.lock` : "reftable/tables.list.lock",
+      );
+      const lock = JSON.stringify(lockPath);
       const shimPath = path.join(await makeTempDir("paperclip-submodule-lock-shim-"), "git");
       await fs.writeFile(
         shimPath,
         [
           "#!/bin/sh",
-          `case "$*" in *update-ref*) mkdir -p ${JSON.stringify(refs)}; : > ${lock}; (sleep 1; rm -f ${lock}) >/dev/null 2>&1 & ;; esac`,
+          `case "$*" in *update-ref*) mkdir -p ${JSON.stringify(path.dirname(lockPath))}; : > ${lock}; (sleep 1; rm -f ${lock}) >/dev/null 2>&1 & ;; esac`,
           `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
           "",
         ].join("\n"),
@@ -5893,6 +5897,37 @@ describe("realizeExecutionWorkspace", () => {
         await realizeSubmodules(repoRoot);
 
         await expect(savedRefs(submodule, commit)).resolves.toBe(`refs/paperclip/repair-saved/${commit}`);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }, 120_000);
+
+    it("stops the repair when a reftable HEAD cannot be read", async () => {
+      vi.stubEnv("GIT_DEFAULT_REF_FORMAT", "reftable");
+      try {
+        const { repoRoot, submodule, gitDir, commit } = await detachedCommitToRepair();
+        const tables = path.join(gitDir, "reftable/tables.list");
+        const shimDir = await makeTempDir("paperclip-submodule-reftable-shim-");
+        const shimPath = path.join(shimDir, "git");
+        const real = JSON.stringify(resolveServerGitInvocation([]).command);
+        const aside = JSON.stringify(path.join(shimDir, "tables.list"));
+        // A transient fault: the table list is unreadable for the first HEAD lookup only.
+        await fs.writeFile(
+          shimPath,
+          [
+            "#!/bin/sh",
+            `case "$*" in *--work-tree=.*HEAD*) if [ ! -e ${aside} ]; then cp ${JSON.stringify(tables)} ${aside}; echo broken > ${JSON.stringify(tables)}; ${real} "$@"; rc=$?; cp ${aside} ${JSON.stringify(tables)}; exit $rc; fi ;; esac`,
+            `exec ${real} "$@"`,
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        await fs.chmod(shimPath, 0o755);
+        process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+        await expect(realizeSubmodules(repoRoot)).rejects.toThrow("No such ref: HEAD");
+        vi.unstubAllEnvs();
+        await expect(readGit(submodule, ["rev-parse", "HEAD"])).resolves.toBe(commit);
       } finally {
         vi.unstubAllEnvs();
       }

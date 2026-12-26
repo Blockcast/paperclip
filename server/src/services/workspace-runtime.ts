@@ -4410,9 +4410,9 @@ async function keepDetachedSubmoduleHeads(cwd: string, paths: string[], env: Nod
 // Walks the gitdirs, not the checkouts: a de-initialised submodule keeps its HEAD there too.
 async function keepDetachedHeadsIn(dir: string, env: NodeJS.ProcessEnv) {
   // `--work-tree`: the recorded one may be gone, and git would fail trying to enter it.
-  // The ref lock wait covers another repair of this workspace writing the same ref.
+  // The ref lock waits (one per ref format) cover another repair of this workspace writing the same ref.
   const git = (args: string[]) => runGit(
-    ["-c", "core.filesRefLockTimeout=5000", `--git-dir=${dir}`, "--work-tree=.", ...args],
+    ["-c", "core.filesRefLockTimeout=5000", "-c", "reftable.lockTimeout=5000", `--git-dir=${dir}`, "--work-tree=.", ...args],
     dir,
     { env, timeoutMs: 60_000 },
   );
@@ -4420,11 +4420,11 @@ async function keepDetachedHeadsIn(dir: string, env: NodeJS.ProcessEnv) {
   const isGitDir = head !== "";
   // A reftable gitdir keeps this stub in the file, so only git knows what HEAD holds.
   if (head === "ref: refs/heads/.invalid") {
-    head = await git(["rev-parse", "--symbolic-full-name", "HEAD"]).then(
-      (name) => (name === "HEAD" ? git(["rev-parse", "HEAD"]) : ""),
+    // Success means a branch, born or unborn. An unreadable table fails differently from a detached HEAD.
+    head = await git(["symbolic-ref", "HEAD"]).then(
+      () => "",
       (error) => {
-        // Unborn or broken: nothing to keep.
-        if (gitErrorIncludes(error, "unknown revision")) return "";
+        if (gitErrorIncludes(error, "is not a symbolic ref")) return git(["rev-parse", "HEAD"]);
         throw error;
       },
     );
