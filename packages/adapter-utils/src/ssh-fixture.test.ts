@@ -95,6 +95,8 @@ describe("ssh env-lab fixture", () => {
     while (cleanupDirs.length > 0) {
       const dir = cleanupDirs.pop();
       if (!dir) continue;
+      // sshd is detached: it outlives the run unless stopped before its state file is removed.
+      await stopSshEnvLabFixture(path.join(dir, "state.json"));
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
