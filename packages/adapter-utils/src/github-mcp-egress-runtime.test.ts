@@ -3,12 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { redactionMarker } from "./github-egress-scrub.js";
 import {
   MAX_FRAME_BYTES,
   createFrameReader,
+  reportRuntimeError,
   splitFrames,
   transformFrame,
 } from "./github-mcp-egress-runtime.js";
@@ -338,5 +339,21 @@ describe("github MCP egress runtime", () => {
       expect(status).not.toBe(0);
       expect(stderr).toContain("refusing to forward it unscrubbed");
     });
+  });
+});
+
+describe("the MCP door's error reporter (BLO-67020)", () => {
+  it("scrubs the message", () => {
+    // Assembled at runtime, so no key-shaped literal sits in the source.
+    const key = ["gh", `p_${"Ab1c".repeat(10)}`].join("");
+    const written = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exitCode = process.exitCode;
+    try {
+      reportRuntimeError(new Error(`cannot open ${key}`));
+      expect(written.mock.calls).toEqual([[`paperclip-github-mcp-egress: cannot open ${redactionMarker("vendor-key")}`]]);
+    } finally {
+      process.exitCode = exitCode;
+      written.mockRestore();
+    }
   });
 });

@@ -418,6 +418,13 @@ describe("scrubGitHubEgressText", () => {
       expect(text).not.toContain(token);
     });
 
+    it.each(["-F", "-pF"])("redacts a key joined to the short flag %s", (flag) => {
+      for (const token of tokens) {
+        const { text } = scrubGitHubEgressText(`refusing \`${flag}${token}\``);
+        expect(text).toBe(`refusing \`${flag}${redactionMarker("vendor-key")}\``);
+      }
+    });
+
     it.each([
       ["SSL_CTX_set", "psk", "use_session_callback"],
       ["wpa", "psk", "passphrase_file_path"],

@@ -34,6 +34,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
+import { scrubGitHubEgressText } from "./github-egress-scrub.js";
 import {
   GitHubMcpEgressFrameError,
   scrubGitHubMcpClientFrame,
@@ -369,10 +370,10 @@ function spawnScrubbedServer(
   });
 }
 
-function reportRuntimeError(error: unknown): void {
+export function reportRuntimeError(error: unknown): void {
   const message = error instanceof Error ? error.message : "unexpected preparation failure";
   const exitCode = error instanceof GitHubMcpEgressRuntimeError ? error.exitCode : 1;
-  console.error(`paperclip-github-mcp-egress: ${message}`);
+  console.error(`paperclip-github-mcp-egress: ${scrubGitHubEgressText(message).text}`);
   process.exitCode = exitCode;
 }
 

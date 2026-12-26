@@ -6,6 +6,7 @@
 import { createServer, request as httpRequest, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 
+import { scrubGitHubEgressText } from "./github-egress-scrub.js";
 import {
   DEFAULT_TOKEN_FILE,
   isTrustedLoopbackClient,
@@ -58,7 +59,7 @@ export function startBrokerFetchProxy(options: {
     }
     const token = readRotatingToken(tokenFile);
     if (!token.ok) return refuse(res, 503, token.reason);
-    if (match[1]) log(req.url!);
+    if (match[1]) log(scrubGitHubEgressText(req.url!).text);
 
     const authorization = `Basic ${Buffer.from(`x-access-token:${token.token}`).toString("base64")}`;
     const upstream = send(
