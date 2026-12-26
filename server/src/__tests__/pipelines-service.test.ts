@@ -2696,6 +2696,67 @@ describeEmbeddedPostgres("pipelineService", () => {
       (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(advances ? 1 : 0);
   });
 
+  it("re-runs the gate when an empty report with advanceTo is sent again after the gate failed", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Resend advance");
+    const pieces = await svc.createPipeline({ companyId: company.id, key: "resend-pieces", name: "Pieces", actor: userActor });
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "resend-advance",
+      name: "Resend advance",
+      actor: userActor,
+      stages: [
+        {
+          key: "plan",
+          name: "Plan",
+          kind: "working",
+          config: {
+            breakdown: {
+              targetPipelineId: pieces.id,
+              targetStageKey: "intake",
+              advanceTo: "waiting",
+              waitForPieces: true,
+              whenFinishedMoveTo: "review",
+            },
+          },
+        },
+        {
+          key: "waiting",
+          name: "Waiting",
+          kind: "working",
+          config: { autoAdvanceOnChildrenTerminal: "review", onEnter: { type: "run_routine", routineId: routine.id } },
+        },
+        { key: "review", name: "Review", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "parent",
+      title: "Parent",
+      actor: userActor,
+    });
+    const report = () => svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+    await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
+    await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
+      for each row when (new.type = 'children_terminal') execute function fail_gate()`);
+    const failure = await report().then(() => null, (error) => error);
+    await db.execute(sql`drop function fail_gate cascade`);
+    expect(failure).toBeInstanceOf(Error);
+
+    const resent = await report();
+
+    const stages = await svc.listStages(company.id, pipeline.id);
+    expect(resent.parentCase.stageId).toBe(stages.find((stage) => stage.key === "review")!.id);
+    // The gate skips past "waiting" in the same transaction, so its automation is never dispatched.
+    const executions = await db.select().from(pipelineAutomationExecutions)
+      .where(eq(pipelineAutomationExecutions.caseId, created.case.id));
+    expect(executions.map(({ status, error }) => ({ status, error })))
+      .toEqual([{ status: "failed", error: "stage_exited_before_dispatch" }]);
+  });
+
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry previous stage");

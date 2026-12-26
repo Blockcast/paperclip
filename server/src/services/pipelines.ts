@@ -5225,20 +5225,6 @@ export function pipelineService(
         throw new HttpError(status, message, failed.error.details);
       }
 
-      let parent = detail.case;
-      if (!replayingCompletedBreakdown && config.advanceTo) {
-        const transitioned = await service.transitionCase({
-          companyId: input.companyId,
-          caseId: detail.case.id,
-          toStageKey: config.advanceTo,
-          expectedVersion: detail.case.version,
-          actor: input.actor,
-          reason: "breakdown",
-          skipChildrenTerminalGate: true,
-        });
-        parent = transitioned.case;
-      }
-
       const report = {
         companyId: input.companyId,
         caseId: detail.case.id,
@@ -5255,29 +5241,44 @@ export function pipelineService(
           config,
         },
       };
-      // Not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
-      if (!replayingCompletedBreakdown) await writeCaseEvent(db, report);
-      if (items.length === 0 &&
-        (replayingCompletedBreakdown || (config.waitForPieces && config.whenFinishedMoveTo))) {
-        const runningRunIdsToCancel = new Set<string>();
-        const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
-        await db.transaction(async (tx) => {
-          if (replayingCompletedBreakdown) {
-            // A replay stage records an empty report only while a retry holds the item, and commits it
-            // with the gate so that an interrupted request can be sent again.
-            const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
-            if (!(await awaitsRetryChildren(tx, input.companyId, locked))) return;
-            await writeCaseEvent(tx, report);
+      const runGate = items.length === 0 &&
+        (replayingCompletedBreakdown || (config.waitForPieces && Boolean(config.whenFinishedMoveTo)));
+      const runningRunIdsToCancel = new Set<string>();
+      const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
+      // One transaction: a failed gate undoes the advance and the report, so the same report can be sent again.
+      await db.transaction(async (tx) => {
+        if (!replayingCompletedBreakdown) {
+          if (config.advanceTo) {
+            await transitionCaseInTransaction(tx, {
+              companyId: input.companyId,
+              caseId: detail.case.id,
+              toStageKey: config.advanceTo,
+              expectedVersion: detail.case.version,
+              actor: input.actor,
+              reason: "breakdown",
+              skipChildrenTerminalGate: true,
+              automationLedgers,
+              runningRunIdsToCancel,
+            });
           }
+          await writeCaseEvent(tx, report);
+        } else {
+          if (!runGate) return;
+          // A replay stage records an empty report only while a retry holds the item.
+          const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
+          if (!(await awaitsRetryChildren(tx, input.companyId, locked))) return;
+          await writeCaseEvent(tx, report);
+        }
+        if (runGate) {
           await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
             allowExplicitZeroChildrenPass: true,
             runningRunIdsToCancel,
           });
-        });
-        await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
-        await executeAutomationLedgers(automationLedgers, { type: "system" });
-        parent = await getCaseOrThrow(db, input.companyId, detail.case.id);
-      }
+        }
+      });
+      await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
+      await executeAutomationLedgers(automationLedgers, { type: "system" });
+      const parent = await getCaseOrThrow(db, input.companyId, detail.case.id);
 
       return {
         parentCase: parent,
