@@ -450,7 +450,7 @@ describeEmbeddedPostgres("environment runtime driver contract", () => {
   });
 
   it("SSH satisfies the acquire/release host contract", async () => {
-    if (!sshFixtureSupport.supported) {
+    if (!sshFixtureSupport.supported && !process.env.CI) {
       console.warn(`Skipping SSH driver contract test: ${sshFixtureSupport.reason ?? "unsupported environment"}`);
       return;
     }

@@ -1,0 +1,13 @@
+name: Setup sshd
+# The SSH fixture tests need a real sshd, which the runner images do not ship (BLO-67679).
+description: Install openssh-server if sshd is missing.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if ! command -v sshd >/dev/null; then
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends openssh-server
+        fi
+        command -v sshd
