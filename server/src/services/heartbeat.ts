@@ -2355,9 +2355,10 @@ export function shouldScheduleAutomaticRunRetry(
   // mirroring, rather than re-deriving a class, is the rule applied.
   //
   // BLO-66094: the five per-run Secret-create codes are also returned before the
-  // Job is created. Some causes are deterministic (size, quota, invalid data);
-  // those spend the bounded attempts without a model call. `k8s_job_create_failed`
-  // stays out: a timed-out create can still have landed a Job.
+  // Job is created. Some causes are deterministic (RBAC, quota); those spend
+  // the bounded attempts without a model call. `k8s_job_create_failed` stays
+  // out: a timed-out create can still have landed a Job, and a Secret the API
+  // rejects as invalid on create (400, 413, 422) would be rejected again.
   if (run.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(run.errorCode)) {
     return isIssueRun || isPrReviewRetryContext(contextSnapshot);
   }
