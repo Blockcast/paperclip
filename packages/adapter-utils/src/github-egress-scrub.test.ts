@@ -316,6 +316,7 @@ describe("scrubGitHubEgressText", () => {
           ["API_TOKEN", "=="],
           ["API_TOKEN", '="='],
           ["SERVICE_ACCOUNT_REFRESH_TOKEN_FOR_STAGING_USE", "="],
+          ["SECRET", "="],
         ]) {
           const result = scrubGitHubEgressText(`${prefix}${name}${operator}${value}`);
           expect(result.classes).toEqual(["jwt", "high-entropy-assignment"]);
@@ -323,6 +324,17 @@ describe("scrubGitHubEgressText", () => {
           expect(result.text).not.toContain(value);
         }
       }
+      // Nothing the assignment pass would redact follows, so the last part is a signature or tag.
+      const plain = "a".repeat(20);
+      for (const token of [
+        `${header}.${claims}.${Buffer.alloc(32, 7).toString("base64url")}`,
+        `${jweHeader}..abcdefgh.abcdefgh.${Buffer.alloc(16, 7).toString("base64url")}`,
+      ]) {
+        expect(scrubGitHubEgressText(`${token}=${plain}`).text).toBe(`${marker}=${plain}`);
+      }
+      // A value longer than the lookahead reads still keeps its name.
+      const long = scrubGitHubEgressText(`${header}.${claims}.API_TOKEN=${"a".repeat(200)}${value.repeat(20)}`);
+      expect(long.text).toBe(`${marker}.API_TOKEN=${redactionMarker("high-entropy-assignment")}`);
       // Too short for the assignment pass, so nothing is kept for it.
       expect(scrubGitHubEgressText(`${header}.${claims}.API_TOKEN=short`).text).toBe(`${marker}=short`);
     });
