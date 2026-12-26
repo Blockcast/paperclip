@@ -717,6 +717,74 @@ describe("startServer feedback export wiring", () => {
     }
   });
 
+  it("sweeps productivity reviews every 5 minutes even while the recovery chain is stuck (BLO-65713)", async () => {
+    const schedulerIntervalMs = 30000;
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      heartbeatSchedulerEnabled: true,
+      heartbeatSchedulerIntervalMs: schedulerIntervalMs,
+    }));
+    let intervalCallback: (() => void) | null = null;
+    const setIntervalSpy = vi
+      .spyOn(globalThis, "setInterval")
+      .mockImplementation(((callback: () => void, delay?: number) => {
+        if (delay === schedulerIntervalMs) intervalCallback = callback;
+        return 1 as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval);
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let releaseChain: () => void = () => {};
+    let releaseSweep: () => void = () => {};
+    const sweep = heartbeatServiceMock.reconcileProductivityReviews;
+    const dispatch = heartbeatServiceMock.resumeQueuedRuns;
+    // Dispatch resumes late in a tick, so waiting on it means the tick has run.
+    const tick = async (advanceMs: number) => {
+      now += advanceMs;
+      dispatch.mockClear();
+      intervalCallback!();
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    try {
+      await startServer();
+      await vi.waitFor(() => {
+        expect(heartbeatServiceMock.reconcileFailedWakeDispatches).toHaveBeenCalled();
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      sweep.mockClear();
+      heartbeatServiceMock.reconcileStrandedAssignedIssues.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => {
+          releaseChain = () => reject(new Error("released"));
+        }),
+      );
+
+      await tick(0);
+      expect(sweep).toHaveBeenCalledTimes(1);
+      await tick(5 * 60_000 - 1);
+      expect(sweep).toHaveBeenCalledTimes(1);
+      sweep.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          releaseSweep = () => resolve({ created: 0, updated: 0, failed: 0 });
+        }),
+      );
+      await tick(1);
+      expect(sweep).toHaveBeenCalledTimes(2);
+      // Still in flight: the next interval must not start a second one.
+      await tick(5 * 60_000);
+      expect(sweep).toHaveBeenCalledTimes(2);
+      releaseSweep();
+      // Let the sweep's `.finally` release the latch before the next tick reads it.
+      await new Promise((resolve) => setImmediate(resolve));
+      await tick(0);
+      expect(sweep).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseSweep();
+      releaseChain();
+      nowSpy.mockRestore();
+      setIntervalSpy.mockRestore();
+    }
+  });
+
   it("publishes both wake-dispatch gauges on an unsuppressed tick whose reconcile pass rejects", async () => {
     const schedulerIntervalMs = 30000;
     loadConfigMock.mockReturnValue(buildTestConfig({

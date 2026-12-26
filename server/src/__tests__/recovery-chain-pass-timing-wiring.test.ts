@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 /**
  * Static guard on the recovery chain's per-pass timing wiring (PEN-4381).
  *
- * The chain in `index.ts` is nine sequential `.then()` passes, and its own
+ * The chain in `index.ts` is eight sequential `.then()` passes, and its own
  * comment already records that it is written as a block rather than an early
  * `return` precisely so that "a pass appended after it still runs". That is the
  * hazard this file exists for: a further pass can be appended, work correctly,
@@ -65,18 +65,17 @@ describe("recovery chain per-pass timing wiring (PEN-4381)", () => {
     const timed = [...body.matchAll(/\.(?:time|pass)\(\s*(\d+)\s*,\s*"([A-Za-z]+)"/g)]
       .map((m) => ({ index: Number(m[1]), name: m[2] }));
 
-    expect(timed.length).toBe(9);
-    expect(timed.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(timed.length).toBe(8);
+    expect(timed.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(timed.map((t) => t.name)).toEqual([
       "reconcileStrandedAssignedIssues",
       "reconcileIssueGraphLiveness",
       "reconcileTaskWatchdogs",
       "scanSilentActiveRuns",
-      "reconcileProductivityReviews",
       "reconcileResolvedBlockerDependents",
       "reconcileFailedWakeDispatches",
       "reconcileContendedPrReviewerWakes",
-      // PEN-4385. The ninth pass this file's docblock anticipated: it was
+      // PEN-4385. The appended pass this file's docblock anticipated: it was
       // appended, worked, and was caught here before it could run untimed.
       "reapUnclaimableQueuedRuns",
     ]);
