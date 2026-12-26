@@ -3349,7 +3349,8 @@ const plugin = definePlugin({
     ctx.logger.info(`Webhook: type=${type} action=${action} id=${data.id}`);
 
     try {
-      await handleWebhookEvent(ctx, type, action, data);
+      // body.createdAt is Linear's time of the change; NaN when a payload has none.
+      await handleWebhookEvent(ctx, type, action, data, Date.parse(String(body.createdAt)));
     } catch (err) {
       ctx.logger.error("Webhook handler error", { error: String(err) });
     }
@@ -3399,11 +3400,39 @@ const plugin = definePlugin({
 // Webhook event processing
 // ---------------------------------------------------------------------------
 
+/**
+ * False when either webhook already applied a newer change to this Linear issue.
+ * The server route's watermark is only read: writing it would make the server skip
+ * its own apply of this same event. Until that route records one, only the
+ * plugin's own watermark can skip.
+ * A state error answers true: an unordered apply beats dropping the change, which Linear will not resend.
+ */
+async function claimIssueEvent(ctx: PluginContext, linearIssueId: string, eventAt: number): Promise<boolean> {
+  if (Number.isNaN(eventAt)) return true;
+  const key = (namespace: string) => ({ scopeKind: "instance" as const, namespace, stateKey: linearIssueId });
+  try {
+    const applied = await Promise.all(
+      ["linear-webhook-applied", "linear-plugin-webhook-applied"].map((namespace) => ctx.state.get(key(namespace))),
+    );
+    if (applied.some((at) => Number(at) > eventAt)) return false;
+    // shortcut: read-then-write, so two deliveries in flight together can both pass; needs compare-and-set in plugin state.
+    // shortcut: claimed before the apply, so if the apply then fails, an older update arriving late is still skipped
+    // until a newer webhook (the full sync does not repair estimate or due date); to close, restore the old
+    // watermark when nothing was written.
+    // Capped at now: a far-future time must not block later updates.
+    await ctx.state.set(key("linear-plugin-webhook-applied"), Math.min(eventAt, Date.now()));
+  } catch (err) {
+    ctx.logger.warn(`Webhook could not check or record the event time for ${linearIssueId}: ${String(err)}`);
+  }
+  return true;
+}
+
 async function handleWebhookEvent(
   ctx: PluginContext,
   type: string,
   action: string,
   data: Record<string, unknown>,
+  eventAt: number,
 ): Promise<void> {
   const linearIssueId = data.id as string;
 
@@ -3412,6 +3441,10 @@ async function handleWebhookEvent(
     if (action === "update") {
       const link = await sync.getLinkByLinear(ctx, linearIssueId);
       if (!link) return;
+      if (!(await claimIssueEvent(ctx, linearIssueId, eventAt))) {
+        ctx.logger.info(`Webhook skipped issue update older than one applied: ${link.linearIdentifier}`);
+        return;
+      }
 
       // Build a fake LinearIssue from webhook data for syncFromLinear
       const state = data.state as Record<string, unknown> | undefined;
@@ -3748,6 +3781,8 @@ async function handleWebhookEvent(
       // Issue deleted in Linear → cancel in Paperclip
       const link = await sync.getLinkByLinear(ctx, linearIssueId);
       if (!link || link.syncDirection === "paperclip-to-linear") return;
+      // Recorded so an older update cannot follow the removal; the removal itself always applies.
+      await claimIssueEvent(ctx, linearIssueId, eventAt);
 
       await ctx.issues.update(link.paperclipIssueId, {
         status: "cancelled" as any,
