@@ -924,20 +924,6 @@ export function scrubGitHubCliInvocation(
     }
   }
 
-  // `--fork-name` names a new repo, though its command is pass-through. An attached `--flag=value` of a
-  // flag we do not list is sent like the operand its spaced form parses as.
-  const publishes = !SELECTING_COMMANDS.test(subcommand) && !PASSTHROUGH_COMMANDS.test(subcommand);
-  const listed = new Set([
-    ...LONG_VALUE_FLAGS,
-    ...COMMAND_TEXT_FLAGS,
-    ...Object.values(SHORTHANDS[subcommand] ?? COMMON_SHORTHANDS),
-  ]);
-  for (const { name, written, value } of flags) {
-    if (name === "--fork-name" || (publishes && !listed.has(name))) {
-      checkSent(written, value, "high-entropy-assignment");
-    }
-  }
-
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
   if (labelMutation && /(^|\/)graphql$/.test(endpoint)) refusals.push(...rewrites.splice(0));
 

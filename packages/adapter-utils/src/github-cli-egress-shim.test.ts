@@ -1035,9 +1035,6 @@ describe("scrubGitHubCliInvocation", () => {
       ["run", "list", "--branch", token],
       ["release", "download", "--dir", token],
       ["label", "edit", token, "--name", "new"],
-      // An attached value follows its command: nothing is published by these.
-      ["run", "list", `--branch=${token}`],
-      ["repo", "clone", "o/r", `--upstream-remote-name=${token}`],
     ])("allows %s %s %s", (...argv) => {
       expect(scrubGitHubCliInvocation(argv, makeIo({ [`${token}/build.zip`]: "hi" })).refusals).toEqual([]);
     });
