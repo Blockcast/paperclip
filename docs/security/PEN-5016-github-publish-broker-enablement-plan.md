@@ -424,7 +424,7 @@ this container".
 
 Both are new since revision 1, both are **correct**, and both change the stage *population* rather
 than the design. (a) is not reachable today: it is conditional on the gate being on. (b)'s refusal
-does not read the gate and applies with it off too; only its pin is conditional on the gate.
+does not read the gate and applies with it off too; its pin no longer depends on the gate either (BLO-67549).
 
 #### (a) A brokered pod may not carry privilege outside the broker — PEN-5026, PEN-3183 §7.6, [#3123](https://github.com/Blockcast/paperclip/pull/3123)
 
