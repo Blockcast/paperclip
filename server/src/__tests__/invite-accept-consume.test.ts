@@ -6,7 +6,7 @@ import express from "express";
 import request from "supertest";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, companySecrets, createDb, invites, joinRequests } from "@paperclipai/db";
+import { companies, companyMemberships, companySecrets, createDb, invites, joinRequests, type DbTransaction } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { accessRoutes } from "../routes/access.js";
 import { errorHandler } from "../middleware/index.js";
@@ -103,7 +103,7 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     inviteId: string,
     blocked: number,
     start: () => Promise<T>[],
-    beforeRelease?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<unknown>,
+    beforeRelease?: (tx: DbTransaction) => Promise<unknown>,
   ) {
     let pending: Promise<T>[] = [];
     await db.transaction(async (tx) => {
