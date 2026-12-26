@@ -403,11 +403,15 @@ export function projectRoutes(db: Db) {
       }
       const held = holdsBoardCommands(existing.executionWorkspacePolicy, stored);
       const primaryHeld = projectHoldsBoardCommands(existing);
+      // Flagging a row demotes every other, so it is a move even on a flagged row that is not the primary.
+      const flagsAnother = req.body.isPrimary === true && stored.id !== existing.primaryWorkspace?.id;
       assertNoAgentWorkspaceMove(
         req,
         (["cwd", "repoUrl", "sourceType", "isPrimary"] as const).filter(
           (key) =>
-            req.body[key] !== undefined && req.body[key] !== stored[key] && (key === "isPrimary" ? primaryHeld : held),
+            req.body[key] !== undefined
+            && (req.body[key] !== stored[key] || (key === "isPrimary" && flagsAnother))
+            && (key === "isPrimary" ? primaryHeld : held),
         ),
       );
       const patch = { ...req.body };
@@ -742,7 +746,8 @@ export function projectRoutes(db: Db) {
         return;
       }
       // With no workspace flagged, `primaryWorkspace` is the one inferred to be primary.
-      const selected = stored.id === existing.primaryWorkspace?.id
+      const selected = stored.isPrimary
+        || stored.id === existing.primaryWorkspace?.id
         || stored.id === existing.executionWorkspacePolicy?.defaultProjectWorkspaceId?.toLowerCase();
       // A delete takes the workspace's commands with it, and moves its issues, the primary or the default.
       if (

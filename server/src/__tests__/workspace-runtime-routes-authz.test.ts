@@ -831,7 +831,7 @@ describe.sequential("workspace runtime service route authorization", () => {
           metadata: null,
           runtimeConfig: null,
         };
-        mockProjectService.getById.mockResolvedValue({ ...project, workspaces: [workspace] });
+        mockProjectService.getById.mockResolvedValue({ ...project, workspaces: [workspace], primaryWorkspace: workspace });
         mockProjectService.listWorkspaces.mockResolvedValue([workspace]);
         for (const write of [
           mockProjectService.createWorkspace,
@@ -920,6 +920,13 @@ describe.sequential("workspace runtime service route authorization", () => {
       policy = { enabled: true, defaultProjectWorkspaceId: ownId.toUpperCase() };
       expect((await call("delete", `/workspaces/${ownId}`)).status).toBe(403);
       expect(mockProjectService.removeWorkspace).not.toHaveBeenCalled();
+
+      // Two rows can both be flagged. The second is still protected, and flagging it demotes the first.
+      policy = { enabled: true };
+      workspaces = [workspaceRow(ownId, true, "make clean"), workspaceRow(siblingId, true, null)];
+      expect((await call("delete", `/workspaces/${siblingId}`)).status).toBe(403);
+      expect((await call("patch", `/workspaces/${siblingId}`, { isPrimary: true })).status).toBe(403);
+      expect((await call("patch", `/workspaces/${ownId}`, { isPrimary: true })).status).toBe(200);
     });
 
     it("refuses an agent that repoints the workspace, and accepts the same location", async () => {

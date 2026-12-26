@@ -14,6 +14,7 @@ import {
   costEvents,
   createDb,
   executionWorkspaces,
+  goals,
   heartbeatRunEvents,
   heartbeatRuns,
   issueComments,
@@ -82,6 +83,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.delete(executionWorkspaces);
     await db.delete(pluginManagedResources);
     await db.delete(projects);
+    await db.delete(goals);
     await db.delete(plugins);
     await db.delete(agents);
     await db.delete(pluginEventOutbox);
@@ -151,6 +153,28 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     const safe = { ...next, workspaceStrategy: { ...next.workspaceStrategy, baseRef: "main" } };
     await update({ executionWorkspacePolicy: safe });
     expect(await storedPolicy()).toEqual(safe);
+  });
+
+  it("does not let a plugin patch set server-owned fields", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    const projectId = randomUUID();
+    await db.insert(projects).values({ id: projectId, companyId, name: "p" });
+    const goal = await services.goals.create({ companyId, title: "g" } as any);
+    const issue = await services.issues.create({ companyId, title: "i" } as any);
+    const elsewhere = randomUUID();
+
+    for (const patch of [{ companyId: elsewhere }, { env: {} }, { pausedAt: null }]) {
+      await expect(services.projects.update({ companyId, projectId, patch })).rejects.toThrow(/cannot set these fields/);
+    }
+    await expect(services.goals.update({ companyId, goalId: goal.id, patch: { companyId: elsewhere } } as any))
+      .rejects.toThrow(/cannot set these fields/);
+    for (const patch of [{ companyId: elsewhere }, { id: elsewhere }]) {
+      await expect(services.issues.update({ companyId, issueId: issue.id, patch } as any))
+        .rejects.toThrow(/id or company/);
+    }
+    await services.goals.update({ companyId, goalId: goal.id, patch: { title: "renamed" } } as any);
+    await services.issues.update({ companyId, issueId: issue.id, patch: { companyId, title: "renamed" } } as any);
   });
 
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
