@@ -45,6 +45,39 @@ describeEmbeddedPostgres("agent service clearError", () => {
     await tempDb?.cleanup();
   });
 
+  it("keeps a paused agent paused for a keepPaused update", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "paused",
+      pauseReason: "manual",
+      pausedAt: new Date("2026-06-07T00:00:00.000Z"),
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    for (const patch of [{ status: "idle" }, { pauseReason: "budget" }, { pausedAt: null }]) {
+      await expect(agentService(db).update(agentId, patch, { keepPaused: true })).rejects.toMatchObject({
+        status: 403,
+      });
+    }
+    await expect(agentService(db).update(agentId, { title: "Still paused" }, { keepPaused: true })).resolves.toMatchObject(
+      { status: "paused", pauseReason: "manual", title: "Still paused" },
+    );
+  });
+
   it("moves an error agent to idle without deleting run history or runtime diagnostics", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();

@@ -295,3 +295,4 @@ sequenceDiagram
 - `GET /api/invites/:token/logo` still rejects accepted invites, so accepted-invite reload states may fall back to the generated company icon even though the summary payload still carries `companyLogoUrl`.
 - Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`.
 - `bootstrap_ceo` invites are one-time and do not create join requests.
+- An approved agent join starts `idle` for `openclaw_gateway` and `hermes_gateway`. Any other adapter type starts `paused` until an operator has configured and resumed it.

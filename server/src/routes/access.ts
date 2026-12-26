@@ -4513,11 +4513,16 @@ export function accessRoutes(
           }))
         );
 
+        // A gateway join runs remotely with its own connection settings. Anything else stays
+        // paused until an operator has configured and resumed it.
+        const runnable =
+          existing.adapterType === "openclaw_gateway" || existing.adapterType === "hermes_gateway";
         const created = await agents.create(companyId, {
           name: agentName,
           role: "general",
           title: null,
-          status: "idle",
+          status: runnable ? "idle" : "paused",
+          ...(runnable ? {} : { pauseReason: "manual", pausedAt: new Date() }),
           reportsTo: managerId,
           capabilities: existing.capabilities ?? null,
           adapterType: existing.adapterType ?? "process",

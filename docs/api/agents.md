@@ -77,6 +77,8 @@ PATCH /api/agents/{agentId}
 }
 ```
 
+An agent API key cannot change the status or pause fields of a `paused` agent, its own included. A board user resumes it.
+
 ## Pause Agent
 
 ```
