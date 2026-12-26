@@ -60,8 +60,6 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '     loki.monitoring.svc.cluster.local:3100). The runner reaches it in-cluster, so this',
         '     usually means Loki, not the network.',
         '  2. Loki answered with a non-success status — a malformed query or a rejected range.',
-        '  3. WINDOW_MINUTES was set to something non-numeric. Refused deliberately: a NaN range',
-        '     returns an empty result, which is a confident FALSE CLEAR. Only a manual dispatch sets it.',
         '',
         'Until it runs again the residual acceptance is unwatched. That is the condition this',
         'alert exists to make visible, not an incidental CI failure.',
