@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler } from "express";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -644,8 +644,8 @@ export async function resolveCloudTenantActor(db: Db, req: Request): Promise<Exp
         membershipRole,
         updatedAt: now,
       },
-      // A suspended row is left as it is, and then nothing is returned below.
-      setWhere: ne(companyMemberships.status, "suspended"),
+      // A suspended or pending row is left as it is, and then nothing is returned below.
+      setWhere: notInArray(companyMemberships.status, ["suspended", "pending"]),
     })
     // Projected rather than bare: this row is a `company_memberships` whole-row
     // read in all but name, and the fields below are all the caller uses.

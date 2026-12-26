@@ -84,6 +84,27 @@ describeEmbeddedPostgres("access service", () => {
     await tempDb?.cleanup();
   });
 
+  it("company access re-seeds role default grants when it restores a member", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const { company: otherCompany } = await createCompanyWithOwner(db);
+    const userId = `restored-${randomUUID()}`;
+    const access = accessService(db);
+    const grantCompanyIds = () =>
+      db
+        .select()
+        .from(principalPermissionGrants)
+        .where(eq(principalPermissionGrants.principalId, userId))
+        .then((rows) => rows.map((row) => row.companyId).sort());
+
+    await access.setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId });
+    await access.setUserCompanyAccess(userId, [], { actorUserId: owner.principalId });
+    expect(await grantCompanyIds()).toEqual([]);
+
+    await access.setUserCompanyAccess(userId, [company.id, otherCompany.id], { actorUserId: owner.principalId });
+
+    expect(await grantCompanyIds()).toEqual([company.id, otherCompany.id].sort());
+  });
+
   it("refuses manual join approval for a suspended member and leaves the membership as it was", async () => {
     const { company } = await createCompanyWithOwner(db);
     const userId = `suspended-${randomUUID()}`;

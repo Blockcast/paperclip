@@ -590,25 +590,27 @@ export function accessService(db: Db) {
 
       for (const companyId of target) {
         const existingMembership = existingByCompany.get(companyId);
+        if (existingMembership?.status === "active") continue;
+        const membershipRole = existingMembership?.membershipRole ?? "operator";
         if (existingMembership) {
-          if (existingMembership.status !== "active") {
-            await tx
-              .update(companyMemberships)
-              .set({
-                status: "active",
-                membershipRole: existingMembership.membershipRole ?? "operator",
-                updatedAt: new Date(),
-              })
-              .where(eq(companyMemberships.id, existingMembership.id));
-          }
-          continue;
+          await tx
+            .update(companyMemberships)
+            .set({ status: "active", membershipRole, updatedAt: new Date() })
+            .where(eq(companyMemberships.id, existingMembership.id));
+        } else {
+          await tx.insert(companyMemberships).values({
+            companyId,
+            principalType: "user",
+            principalId: userId,
+            status: "active",
+            membershipRole,
+          });
         }
-        await tx.insert(companyMemberships).values({
+        await ensureHumanRoleDefaultGrants(tx as unknown as Db, {
           companyId,
-          principalType: "user",
           principalId: userId,
-          status: "active",
-          membershipRole: "operator",
+          membershipRole,
+          grantedByUserId: options.actorUserId ?? null,
         });
       }
     });

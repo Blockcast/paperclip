@@ -113,7 +113,9 @@ describe("reconcileDexUser (mocked db)", () => {
         }),
       })),
       insert: vi.fn().mockImplementation((table: any) => ({
-        values: vi.fn().mockImplementation(async (row: any) => {
+        values: vi.fn().mockImplementation((row: any) => {
+          // Role default grants are inserted with a conflict clause.
+          if (Array.isArray(row)) return { onConflictDoNothing: () => ({ returning: async () => [] }) };
           const id = `id-${(store.memberships.length + store.approvals.length + 1)}`;
           if (table === companyMembershipsTable) {
             store.memberships.push({ id, ...row });
@@ -155,7 +157,8 @@ describe("reconcileDexUser (mocked db)", () => {
     const result = await reconcileDexUser(db, "user-1", ["g-ssh"], cfg);
     expect(result.addedMembership).toBe(true);
     expect(result.pendingAdminElevation).toBe(false);
-    expect(db.insert).toHaveBeenCalledTimes(1);
+    // The membership row and its role default grants.
+    expect(db.insert).toHaveBeenCalledTimes(2);
   });
 
   it("does not re-insert when the operator membership already exists and is active", async () => {
@@ -253,6 +256,6 @@ describe("reconcileDexUser (mocked db)", () => {
     );
     expect(result.addedMembership).toBe(true);
     expect(result.pendingAdminElevation).toBe(false);
-    expect(db.insert).toHaveBeenCalledTimes(1);
+    expect(db.insert).toHaveBeenCalledTimes(2);
   });
 });

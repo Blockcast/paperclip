@@ -12,7 +12,7 @@ import { resolveCloudTenantActor } from "../middleware/auth.js";
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
-describeEmbeddedPostgres("sign-in paths and suspended memberships", () => {
+describeEmbeddedPostgres("sign-in paths and existing memberships", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
@@ -33,63 +33,85 @@ describeEmbeddedPostgres("sign-in paths and suspended memberships", () => {
       .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
       .then((rows) => rows[0]!);
 
-  const suspend = (userId: string) =>
+  const setStatus = (userId: string, status: string) =>
     db
       .update(companyMemberships)
-      .set({ status: "suspended" })
+      .set({ status })
       .where(eq(companyMemberships.principalId, userId));
 
-  it("operator-group reconciliation leaves a suspended membership unchanged", async () => {
-    const company = await db
+  const grantKeysOf = (userId: string) =>
+    db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, userId))
+      .then((rows) => rows.map((row) => row.permissionKey));
+
+  const dexConfig = async (issuePrefix: string) => ({
+    providerId: "dex",
+    blockcastCompanyId: await db
       .insert(companies)
-      .values({ name: "Dex Co", issuePrefix: "DEXCO" })
+      .values({ name: issuePrefix, issuePrefix })
       .returning()
-      .then((rows) => rows[0]!);
-    const config = {
-      providerId: "dex",
-      blockcastCompanyId: company.id,
-      operatorGroupId: "operators",
-      adminGroupId: null,
-      adminApprovalType: "dex_admin_elevation",
-      payloadSource: "dex_groups_claim",
-    };
-    await reconcileDexUser(db, "dex-user", ["operators"], config);
-    await suspend("dex-user");
-    const before = await membershipOf("dex-user");
-
-    const result = await reconcileDexUser(db, "dex-user", ["operators"], config);
-
-    expect(result.addedMembership).toBe(false);
-    expect(await membershipOf("dex-user")).toEqual(before);
+      .then((rows) => rows[0]!.id),
+    operatorGroupId: "operators",
+    adminGroupId: null,
+    adminApprovalType: "dex_admin_elevation",
+    payloadSource: "dex_groups_claim",
   });
 
-  it("cloud tenant sign-in leaves a suspended membership unchanged and grants no company", async () => {
+  it("operator-group reconciliation seeds grants on join and on reactivation", async () => {
+    const config = await dexConfig("DEXSEED");
+    await reconcileDexUser(db, "dex-new", ["operators"], config);
+    expect(await grantKeysOf("dex-new")).toEqual(["tasks:assign"]);
+
+    // What archiving a member leaves behind.
+    await setStatus("dex-new", "archived");
+    await db.delete(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, "dex-new"));
+
+    await reconcileDexUser(db, "dex-new", ["operators"], config);
+
+    expect((await membershipOf("dex-new")).status).toBe("active");
+    expect(await grantKeysOf("dex-new")).toEqual(["tasks:assign"]);
+  });
+
+  it.each(["suspended", "pending"])("operator-group reconciliation keeps a %s member", async (status) => {
+    const config = await dexConfig(`DEX${status.toUpperCase()}`);
+    const userId = `dex-${status}`;
+    await reconcileDexUser(db, userId, ["operators"], config);
+    await setStatus(userId, status);
+    const before = await membershipOf(userId);
+
+    const result = await reconcileDexUser(db, userId, ["operators"], config);
+
+    expect(result.addedMembership).toBe(false);
+    expect(await membershipOf(userId)).toEqual(before);
+  });
+
+  it.each(["suspended", "pending"])("cloud tenant sign-in keeps a %s member", async (status) => {
+    const userId = `cloud-${status}`;
     vi.stubEnv("PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN", "test-server-token");
     const signIn = (role: string) => {
       const headers: Record<string, string> = {
         "x-paperclip-cloud-tenant-token": "test-server-token",
-        "x-paperclip-cloud-user-id": "cloud-user",
-        "x-paperclip-cloud-user-email": "cloud-user@example.com",
-        "x-paperclip-cloud-stack-id": "stack-suspended",
+        "x-paperclip-cloud-user-id": userId,
+        "x-paperclip-cloud-user-email": `${userId}@example.com`,
+        "x-paperclip-cloud-stack-id": `stack-${status}`,
         "x-paperclip-cloud-stack-role": role,
       };
       return resolveCloudTenantActor(db, { header: (name: string) => headers[name] } as unknown as Request);
     };
     expect((await signIn("member"))!.companyIds).toHaveLength(1);
-    await suspend("cloud-user");
-    const before = await membershipOf("cloud-user");
+    await setStatus(userId, status);
+    const before = await membershipOf(userId);
     const grantsBefore = await db.select().from(principalPermissionGrants);
 
     const actor = await signIn("owner");
 
     expect(actor).toMatchObject({ companyIds: [], memberships: [] });
-    expect(await membershipOf("cloud-user")).toEqual(before);
+    expect(await membershipOf(userId)).toEqual(before);
     expect(await db.select().from(principalPermissionGrants)).toEqual(grantsBefore);
 
-    await db
-      .update(companyMemberships)
-      .set({ status: "archived" })
-      .where(eq(companyMemberships.principalId, "cloud-user"));
+    await setStatus(userId, "archived");
     expect((await signIn("member"))!.companyIds).toHaveLength(1);
   });
 });
