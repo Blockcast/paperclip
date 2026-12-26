@@ -164,7 +164,8 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     const marker = path.join(dir, "helper-survived");
     const exitListeners = process.listeners("exit");
     shrinkHookTimeout(500);
-    configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+    // The late write proves the helper kept its pipes.
+    configureHooks(`{ sleep 2; echo late && : > '${marker}'; } &`);
 
     const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
 
@@ -177,14 +178,34 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
 
   // `setsid` is Linux-only.
   it.skipIf(process.platform !== "linux")("settles a timed-out quota hook whose descendant left the group", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const pipeClosed = path.join(dir, "pipe-closed");
     shrinkHookTimeout(200);
-    configureHooks("setsid sleep 4 & echo $!; wait");
+    // The write fails only if the server dropped its end of the pipe.
+    configureHooks(`setsid sh -c 'trap "" PIPE; sleep 2; echo late || : > "${pipeClosed}"' & wait`);
 
     const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
-    reap(result?.stdout);
 
     expect(result).toMatchObject({ ok: false, timedOut: true });
-    expect(result?.durationMs).toBeLessThan(3000);
+    expect(result?.durationMs).toBeLessThan(1500);
+    await vi.waitFor(() => expect(existsSync(pipeClosed)).toBe(true), { timeout: 4000 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["quota", 60_000, () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
+    ["lifecycle", 30_000, () => runLifecycleHook({ ...input, kind: "preRun" })],
+  ])("keeps %s hook output still unread when the timeout fires", async (_name, timeout, runHook) => {
+    shrinkHookTimeout(200, timeout);
+    configureHooks("echo before; sleep 4");
+
+    const run = runHook();
+    await new Promise((resolve) => setImmediate(resolve));
+    // Stall the event loop across the deadline, so the timer runs before the pipe is read.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    const { result } = await run;
+
+    expect(result).toMatchObject({ timedOut: true, stdout: "before\n" });
   });
 
   it("kills a hung lifecycle hook when there is no process group to signal", async () => {
