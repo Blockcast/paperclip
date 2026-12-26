@@ -150,14 +150,20 @@ export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
   return lines.join("\n");
 }
 
+// Loki's query queue can stay backed up for over 20 minutes. The job's
+// timeout-minutes must outlast these, or a timed-out job never sends the alert.
+export const ATTEMPTS = 5;
+export const RETRY_DELAY_MS = 5 * 60_000;
+export const ATTEMPT_TIMEOUT_MS = 45_000;
+
 /**
  * One dropped request used to page `critical` as "nothing is watching", and left
  * the part of the window no other run covers unread. 4xx is a bad query: no retry.
  */
-export async function queryLoki(url, { fetchImpl = fetch, attempts = 3, delayMs = 10_000 } = {}) {
+export async function queryLoki(url, { fetchImpl = fetch, attempts = ATTEMPTS, delayMs = RETRY_DELAY_MS } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(45_000) });
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS) });
       if (response.ok) return await response.json();
       const error = new Error(`Loki returned ${response.status}`);
       error.retryable = response.status >= 500 || response.status === 429;
