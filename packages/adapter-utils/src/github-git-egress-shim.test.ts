@@ -23,7 +23,7 @@ import {
   type GitPushFinding,
   type GitReader,
 } from "./github-git-egress-shim.js";
-import { ENVIRONMENT_DUMP_MIN_RUN } from "./github-egress-scrub.js";
+import { ENVIRONMENT_DUMP_MIN_RUN, scrubGitHubEgressText } from "./github-egress-scrub.js";
 import { IDENTIFIER_CLASS_DECISION_URL } from "./security-decision-records.js";
 
 /**
@@ -578,7 +578,7 @@ describe("addedLinesFromPatch", () => {
     ].join("\n");
     // Neither `+++ b/a.txt` nor `+++ b/b.txt` is content; the last line is, and
     // it survives even though it is spelled exactly like a header.
-    expect(addedLinesFromPatch(patch)).toBe("plain\n++ two-plus-space");
+    expect(addedLinesFromPatch(patch)).toBe("plain\n@@\n++ two-plus-space");
   });
 
   it("keeps a line-anchored detector working through a diff", () => {
@@ -601,6 +601,19 @@ describe("addedLinesFromPatch", () => {
     );
     expect(findings.map((f) => f.where)).toEqual(["content"]);
     expect(findings[0]!.classes).toContain("environment-dump");
+  });
+
+  it.each([
+    ["two hunks", "@@ -20,0 +25 @@"],
+    ["two files", "diff --git a/b.sh b/b.sh\n--- a/b.sh\n+++ b/b.sh\n@@ -0,0 +1 @@"],
+  ])("does not join added lines from %s into one environment dump", (_name, boundary) => {
+    const lines = environmentDump().split("\n").map((line) => `+${line}`);
+    const oneBlock = ["@@ -10,0 +11,5 @@", ...lines];
+    const split = ["@@ -10,0 +11,4 @@", ...lines.slice(0, 4), boundary, ...lines.slice(4)];
+
+    const scan = (patch: string[]) => scrubGitHubEgressText(addedLinesFromPatch(patch.join("\n")));
+    expect(scan(split).classes).toEqual([]);
+    expect(scan(oneBlock).classes).toEqual(["environment-dump"]);
   });
 });
 
