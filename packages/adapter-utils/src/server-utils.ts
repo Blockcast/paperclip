@@ -426,7 +426,8 @@ export function parseJson(value: string): Record<string, unknown> | null {
 
 export function appendWithCap(prev: string, chunk: string, cap = MAX_CAPTURE_BYTES) {
   const combined = prev + chunk;
-  return combined.length > cap ? combined.slice(combined.length - cap) : combined;
+  // The cut must not leave the low half of a surrogate pair.
+  return combined.length > cap ? combined.slice(combined.length - cap).replace(/^[\uDC00-\uDFFF]/, "") : combined;
 }
 
 export function appendWithByteCap(prev: string, chunk: string, cap = MAX_CAPTURE_BYTES) {

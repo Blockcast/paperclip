@@ -526,12 +526,13 @@ function parseProbeHttpStatus(stdout: string): number | null {
   return status === 0 ? null : status;
 }
 
-function tailString(value: string | null | undefined, bytes: number): string | null {
+export function tailString(value: string | null | undefined, bytes: number): string | null {
   if (!value) return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
   if (trimmed.length <= bytes) return trimmed;
-  return `…${trimmed.slice(-bytes)}`;
+  // The cut must not leave the low half of a surrogate pair.
+  return `…${trimmed.slice(-bytes).replace(/^[\uDC00-\uDFFF]/, "")}`;
 }
 
 function dedupeCandidates(...sources: ReadonlyArray<readonly string[]>): string[] {
