@@ -177,6 +177,18 @@ describeEmbeddedPostgres("pipelineService", () => {
     return count ?? 0;
   }
 
+  // Each commit that wrote a case event stays open for a second, so writers started together overlap.
+  async function withSlowCommits(run: () => Promise<unknown>) {
+    await db.execute(sql`create function slow_commit() returns trigger language plpgsql as $$ begin perform pg_sleep(1); return null; end $$`);
+    await db.execute(sql`create constraint trigger slow_commit after insert on pipeline_case_events
+      deferrable initially deferred for each row execute function slow_commit()`);
+    try {
+      await run();
+    } finally {
+      await db.execute(sql`drop function slow_commit cascade`);
+    }
+  }
+
   async function seedLinkedIssue(input: {
     companyId: string;
     caseId: string;
@@ -1091,6 +1103,59 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]!.authorType).toBe("system");
     expect(comments[0]!.body).toContain("All child cases");
+  });
+
+  it("emits children_terminal when grandchildren under different children finish together", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const finish = (row: { id: string; version: number }) =>
+      svc.transitionCase({ companyId: company.id, caseId: row.id, toStageKey: "done", expectedVersion: row.version, actor: userActor });
+    const root = await ingest("root");
+    const grandchildren = [];
+    for (const key of ["a", "b"]) {
+      const child = await ingest(`child-${key}`, root.id);
+      grandchildren.push(await ingest(`grandchild-${key}`, child.id));
+      await finish((await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.id)))[0]!);
+    }
+
+    await withSlowCommits(() => Promise.all(grandchildren.map(finish)));
+
+    const events = await svc.listCaseEvents(company.id, root.id);
+    expect(events.filter((event) => event.type === "children_terminal")).toHaveLength(1);
+  });
+
+  it("applies the gate of the stage an item enters while its last grandchild finishes", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "moved-while-finishing",
+      name: "Moved while finishing",
+      actor: userActor,
+      stages: [
+        { key: "plan", name: "Plan", kind: "working" },
+        { key: "build", name: "Build", kind: "working", config: { autoAdvanceOnChildrenTerminal: "done" } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const move = (row: { id: string; version: number }, toStageKey: string) =>
+      svc.transitionCase({ companyId: company.id, caseId: row.id, toStageKey, expectedVersion: row.version, actor: userActor });
+    const root = await ingest("root");
+    const child = await ingest("child", root.id);
+    const grandchild = await ingest("grandchild", child.id);
+    await move((await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.id)))[0]!, "done");
+
+    // The item's move starts first, so the completion has to wait for it and then read the new stage.
+    await withSlowCommits(() => Promise.all([
+      move(root, "build"),
+      new Promise((resolve) => setTimeout(resolve, 300)).then(() => move(grandchild, "done")),
+    ]));
+
+    const [moved] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, root.id));
+    expect(moved!.terminalKind).toBe("done");
   });
 
   it("auto-advances a parent when all descendants are terminal", async () => {
@@ -2560,6 +2625,11 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "kept-grandchild-new-report", childGate: undefined, keptGrandchild: true, report: "after-retry", advances: true },
     { shape: "kept-grandchild-late-old-run", childGate: undefined, keptGrandchild: true, report: "old-run" },
     { shape: "kept-grandchild-new-run", childGate: undefined, keptGrandchild: true, report: "new-run", advances: true },
+    // "-child": an agent run of that attempt ingests a child after the retry, which then finishes.
+    { shape: "kept-grandchild-late-old-child", childGate: undefined, keptGrandchild: true, report: "old-run-child" },
+    { shape: "kept-grandchild-new-child", childGate: undefined, keptGrandchild: true, report: "new-run-child", advances: true },
+    // The report and the last completion are written together, so neither sees the other uncommitted.
+    { shape: "kept-grandchild-report-race", childGate: undefined, keptGrandchild: true, report: "after-retry", together: true, advances: true },
     // The retried stage has no breakdown of its own, so the report replays the earlier stage's one.
     { shape: "replayed-report", childGate: undefined, report: "replay", advances: true },
     { shape: "replayed-report-resent", childGate: undefined, report: "replay", interrupted: true, advances: true },
@@ -2573,7 +2643,7 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "late-sibling-report", childGate: undefined, sibling: "late", report: "sibling", advances: true },
     { shape: "late-sibling-report-resent", childGate: undefined, sibling: "late", report: "sibling", interrupted: true, advances: true },
     { shape: "late-sibling-replay", childGate: undefined, sibling: "late", report: "replay", replayKeys: ["sibling"], advances: true },
-  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported", async ({ childGate, keptGrandchild, report, replayKeys = [], interrupted, sibling, twice, advances = false }) => {
+  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported", async ({ childGate, keptGrandchild, report, replayKeys = [], interrupted, sibling, twice, together, advances = false }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
     const pieces = await svc.createPipeline({ companyId: company.id, key: "retry-mid-pieces", name: "Pieces", actor: userActor });
@@ -2670,11 +2740,14 @@ describeEmbeddedPostgres("pipelineService", () => {
 
     if (sibling === "late") await finishSibling();
     if (report === "sibling") await send(() => reportNone(created.case.id, "review", userActor, ["sibling"]));
-    if (report === "same-stage") {
+    const gateOnChildren = async () => {
       const [stage] = await db.select().from(pipelineStages).where(eq(pipelineStages.id, created.case.stageId));
       await db.update(pipelineStages)
         .set({ config: { ...stage!.config, autoAdvanceOnChildrenTerminal: "review" } })
         .where(eq(pipelineStages.id, stage!.id));
+    };
+    if (report === "same-stage") {
+      await gateOnChildren();
       await svc.transitionCase({
         companyId: company.id,
         caseId: created.case.id,
@@ -2684,12 +2757,8 @@ describeEmbeddedPostgres("pipelineService", () => {
       });
     }
 
-    if (report === "after-retry") await reportNone(created.case.id, "review");
-    if (report === "old-run" || report === "new-run") {
-      const [attempt] = await db.select().from(pipelineAutomationExecutions).where(eq(
-        pipelineAutomationExecutions.id,
-        report === "old-run" ? attemptId : retry.automationLedger.id,
-      ));
+    const attemptRun = async (id: string): Promise<PipelineActor> => {
+      const [attempt] = await db.select().from(pipelineAutomationExecutions).where(eq(pipelineAutomationExecutions.id, id));
       const runId = randomUUID();
       await db.insert(heartbeatRuns).values({
         id: runId,
@@ -2699,7 +2768,31 @@ describeEmbeddedPostgres("pipelineService", () => {
         invocationSource: "assignment",
         contextSnapshot: { issueId: attempt!.executionIssueId! },
       });
-      await reportNone(created.case.id, "review", { type: "agent", agentId: routine.assigneeAgentId!, runId });
+      return { type: "agent", agentId: routine.assigneeAgentId!, runId };
+    };
+    if (report === "after-retry" && !together) await reportNone(created.case.id, "review");
+    if (report === "old-run" || report === "new-run") {
+      const actor = await attemptRun(report === "old-run" ? attemptId : retry.automationLedger.id);
+      await reportNone(created.case.id, "review", actor);
+    }
+    if (report === "old-run-child" || report === "new-run-child") {
+      await gateOnChildren();
+      const actor = await attemptRun(report === "old-run-child" ? attemptId : retry.automationLedger.id);
+      const made = await svc.ingestCase({
+        companyId: company.id,
+        pipelineId: pipeline.id,
+        caseKey: "made",
+        title: "made",
+        parentCaseId: created.case.id,
+        actor,
+      });
+      await svc.transitionCase({
+        companyId: company.id,
+        caseId: made.case.id,
+        toStageKey: "done",
+        expectedVersion: made.case.version,
+        actor: userActor,
+      });
     }
     if (report === "replay") {
       await db.update(pipelineStages)
@@ -2723,13 +2816,15 @@ describeEmbeddedPostgres("pipelineService", () => {
       });
       await reportNone(kept.case.id, "done");
     } else if (kept) {
-      await svc.transitionCase({
+      const finishKept = () => svc.transitionCase({
         companyId: company.id,
         caseId: kept.case.id,
         toStageKey: "done",
         expectedVersion: kept.case.version,
         actor: userActor,
       });
+      if (together) await withSlowCommits(() => Promise.all([reportNone(created.case.id, "review"), finishKept()]));
+      else await finishKept();
     }
 
     const events = await svc.listCaseEvents(company.id, created.case.id);
