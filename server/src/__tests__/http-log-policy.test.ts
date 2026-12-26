@@ -423,6 +423,44 @@ describe("httpLogger over a real webhook rejection", () => {
     expect(entry.reqBody).toEqual({ title: "x", password: "[REDACTED]" });
   });
 
+  it("reports an unparsed webhook body by its byte length, with no index keys", async () => {
+    const { logger, lines } = captureLogger();
+    const app = express();
+    registerBodyParsers(app);
+    app.use(createHttpLogger(logger));
+    app.post("/api/plugins/:pluginId/webhooks/:endpointKey", (_req, res) => {
+      res.status(400).json({ error: "bad" });
+    });
+    const body = `marker ${SENTINEL} é`;
+
+    await request(app)
+      .post("/api/plugins/slack/webhooks/slack-events")
+      .set("content-type", "text/plain")
+      .send(body)
+      .expect(400);
+
+    const entry = await httpLine(lines);
+    expect(entry.reqBodyBytes).toBe(Buffer.byteLength(body));
+    expect(entry).not.toHaveProperty("reqBodyKeys");
+    expect(lines.join("")).not.toContain(SENTINEL);
+  });
+
+  it("does not enumerate the indices of an unparsed body", () => {
+    const body = Buffer.from(SENTINEL);
+    const keys = vi.spyOn(Object, "keys");
+    const entries = vi.spyOn(Object, "entries");
+    try {
+      for (const originalUrl of ["/api/issues", "/api/plugins/slack/webhooks/slack-events"]) {
+        buildHttpLogProps({ originalUrl, body }, { statusCode: 400 });
+      }
+      expect(keys.mock.calls.map(([value]) => value)).not.toContain(body);
+      expect(entries.mock.calls.map(([value]) => value)).not.toContain(body);
+    } finally {
+      keys.mockRestore();
+      entries.mockRestore();
+    }
+  });
+
   // Both routes into `reqBody`: straight from `req`, and via the error context.
   for (const [statusCode, viaErrorContext] of [[400, false], [500, true]] as const) {
     it(`logs only the size of an unparsed body on a ${statusCode}`, async () => {
