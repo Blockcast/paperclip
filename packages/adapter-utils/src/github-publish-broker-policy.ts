@@ -545,8 +545,13 @@ export function filePathCandidates(token: string): string[] {
   };
   // `-F/tmp/b.md`, `-cF/tmp/b.md`: a short flag's value needs no separator.
   const letters = /^-[A-Za-z]+/.exec(token)?.[0].length ?? 0;
-  // Nothing longer than PATH_MAX can be opened, which keeps a long letter run linear.
-  for (let i = Math.max(2, token.length - PATH_MAX); i <= letters && i < token.length; i += 1) {
+  const used = new Set<string>();
+  for (let i = 2; i <= letters && i < token.length; i += 1) {
+    // The first letter that takes a value gets the rest, so a value of any length follows a letter's first use.
+    // Elsewhere only values of up to PATH_MAX are tried, which keeps a long letter run linear.
+    const firstUse = !used.has(token[i - 1]!);
+    used.add(token[i - 1]!);
+    if (!firstUse && i < token.length - PATH_MAX) continue;
     // The trailing slash of attached prose (`-bDone/`) would otherwise name `/`.
     if (i === 2 || !/^\/+$/.test(token.slice(i))) push(token.slice(i));
   }
@@ -568,7 +573,8 @@ export function filePathCandidates(token: string): string[] {
       if (form[hash - 1] !== "/") push(form.slice(0, hash));
     }
   }
-  return out.filter((c) => c.length > 0 && c !== "-");
+  // Forms can coincide (every suffix of `-ab@x` holds the same `@x`), and each costs a walk.
+  return [...new Set(out)].filter((c) => c.length > 0 && c !== "-");
 }
 
 export interface FilePathConfinement {
