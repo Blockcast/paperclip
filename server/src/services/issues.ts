@@ -1492,6 +1492,8 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId"> & {
   labelIds?: string[];
   blockedByIssueIds?: string[];
   inheritExecutionWorkspaceFromIssueId?: string | null;
+  /** The source above came from the caller's run, not from the caller. */
+  runDerivedWorkspaceInheritance?: boolean;
   /**
    * Mirror-create signal from Linear-side imports (webhook, manual import,
    * bulk-import). Plumbs to allocateIdentifier so the linear-provider path
@@ -11434,7 +11436,8 @@ export function issueService(db: Db) {
           : {}),
         ...(inheritStrategyOnly
           ? { skipExecutionWorkspaceInheritance: true }
-          : { inheritExecutionWorkspaceFromIssueId: parent.id }),
+          // null: inherit through parentId, which create() treats as not asked for.
+          : { inheritExecutionWorkspaceFromIssueId: null }),
       });
 
       if (blockParentUntilDone) {
@@ -11741,6 +11744,7 @@ export function issueService(db: Db) {
         labelIds: inputLabelIds,
         blockedByIssueIds,
         inheritExecutionWorkspaceFromIssueId,
+        runDerivedWorkspaceInheritance,
         linkedLinearIssue,
         skipExecutionWorkspaceInheritance,
         watchdog,
@@ -12072,13 +12076,17 @@ export function issueService(db: Db) {
               .select({
                 id: executionWorkspaces.id,
                 mode: executionWorkspaces.mode,
+                strategyType: executionWorkspaces.strategyType,
               })
               .from(executionWorkspaces)
               .where(eq(executionWorkspaces.id, workspaceSource.executionWorkspaceId))
               .then((rows) => rows[0] ?? null);
             if (sourceWorkspace) {
               executionWorkspaceId = sourceWorkspace.id;
-              executionWorkspacePreference = "reuse_existing";
+              // BLO-67460: "inherit" marks a worktree nobody asked for, so dispatch can leave it once it moves branch.
+              const askedFor = Boolean(inheritExecutionWorkspaceFromIssueId) && !runDerivedWorkspaceInheritance;
+              executionWorkspacePreference =
+                !askedFor && sourceWorkspace.strategyType === "git_worktree" ? "inherit" : "reuse_existing";
               executionWorkspaceSettings = {
                 ...((workspaceSource.executionWorkspaceSettings as Record<string, unknown> | null | undefined) ?? {}),
                 mode: issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode),
