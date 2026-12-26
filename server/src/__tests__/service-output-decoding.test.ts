@@ -41,11 +41,17 @@ function configureHooks(command: string) {
 // "€" is e2 82 ac: write one byte, wait, then write the rest.
 const splitEuro = "printf '\\342'; printf '\\342' >&2; sleep 0.2; printf '\\202\\254'; printf '\\202\\254' >&2";
 
-// Shrinks only the hook's 60s timeout.
-function shrinkHookTimeout(to: number) {
+// Shrinks only a hook's own timeout: 60s for the quota hook, 30s for preRun.
+function shrinkHookTimeout(to: number, from = 60_000) {
   const realSetTimeout = globalThis.setTimeout;
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
-    realSetTimeout(fn, ms === 60_000 ? to : ms)) as unknown as typeof setTimeout);
+    realSetTimeout(fn, ms === from ? to : ms)) as unknown as typeof setTimeout);
+}
+
+// Kills a process the test left behind on purpose; its pid is the hook's first output line.
+function reap(stdout: string | undefined) {
+  const pid = Number(stdout?.split("\n")[0]);
+  if (pid > 0) process.kill(pid, "SIGKILL");
 }
 
 async function failedServiceStart(command: string, onLog?: (stream: string, chunk: string) => Promise<void>) {
@@ -113,6 +119,18 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     expect(message.split("| stderr: ")[1]).toBe("a".repeat(4095));
   });
 
+  it("does not start truncated command output inside a multibyte character", async () => {
+    // "€abc" is 6 bytes: keeping the last 5 cuts into the "€".
+    const result = await executeProcessForTests({
+      command: "sh",
+      args: ["-c", "printf '\\342\\202\\254abc'"],
+      cwd: os.tmpdir(),
+      maxStdoutBytes: 5,
+    });
+
+    expect(result.stdout).toBe("[output truncated to last 5 bytes; total 6 bytes]\nabc");
+  });
+
   it("does not end an activity preview with half of a surrogate pair", async () => {
     // 1023 "a" then a 4-byte emoji: the 1024 cap lands between its two UTF-16 halves.
     const emit = "{ head -c 1023 /dev/zero | tr '\\0' a; printf '\\360\\237\\230\\200'; }";
@@ -150,11 +168,41 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
 
     const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
 
-    expect(result).toMatchObject({ ok: false, timedOut: true, exitCode: 0 });
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
     expect(result?.durationMs).toBeLessThan(1500);
     expect(process.listeners("exit")).toEqual(exitListeners);
     await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 4000 });
     await rm(dir, { recursive: true, force: true });
+  });
+
+  // `setsid` is Linux-only.
+  it.skipIf(process.platform !== "linux")("settles a timed-out quota hook whose descendant left the group", async () => {
+    shrinkHookTimeout(200);
+    configureHooks("setsid sleep 4 & echo $!; wait");
+
+    const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+    reap(result?.stdout);
+
+    expect(result).toMatchObject({ ok: false, timedOut: true });
+    expect(result?.durationMs).toBeLessThan(3000);
+  });
+
+  it("kills a hung lifecycle hook when there is no process group to signal", async () => {
+    // As on Windows: the group kill throws, and `child.kill` reaches only the shell.
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals) => {
+      if (pid < 0) throw new Error("kill ESRCH");
+      return realKill(pid, signal);
+    }) as typeof process.kill);
+    shrinkHookTimeout(200, 30_000);
+    configureHooks("sleep 4 & echo $!; wait");
+
+    const { result } = await runLifecycleHook({ ...input, kind: "preRun" });
+    reap(result?.stdout);
+
+    // A null exit code means the shell was killed rather than left to finish.
+    expect(result).toMatchObject({ ok: false, timedOut: true, exitCode: null });
+    expect(result?.durationMs).toBeLessThan(3000);
   });
 
   it("sends SIGTERM to a running quota hook when the server process exits", async () => {
