@@ -880,6 +880,11 @@ export function scrubGitHubCliInvocation(
   if (parsed.command.join(" ") === "agent-task create") {
     for (const index of parsed.positionalIndexes) {
       const value = argv[index] as string;
+      // As for `--body`: a cut-off key is refused, not shortened and sent.
+      if (hasSplitPrivateKey(value)) {
+        refuse({ field: "task description", path: null, classes: [], locations: [], splitKey: true });
+        continue;
+      }
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
       out[index] = scrubbed.text;
@@ -943,6 +948,8 @@ export function scrubGitHubCliInvocation(
   }
   for (const { name, written, value } of flags) {
     if (REF_FLAGS.has(name)) checkSent(written, value, refuse, "high-entropy-assignment");
+    // Here these name a branch and an agent: `-b` is not `--body`, so it is refused, not rewritten.
+    if (commandName === "agent-task create" && /^--(base|custom-agent)$/.test(name)) checkSent(written, value, refuse);
   }
   // Sent like the operand its spaced form parses as. The letter may be a switch grouped before the
   // flag that takes the value, and no key pattern matches with a letter glued to its front.

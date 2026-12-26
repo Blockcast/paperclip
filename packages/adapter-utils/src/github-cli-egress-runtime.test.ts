@@ -1163,15 +1163,36 @@ describe("gh argv spellings (BLO-64621)", () => {
       },
     );
 
-  it.each(["agent-task create x -b", "agent create x --base", "agents create x -a", "agent-tasks create x --custom-agent"])(
-    "leaves branch and agent names alone: gh %s",
-    (command) => {
-      const result = run(() => [...command.split(" "), syntheticCredential]);
+  const agentTaskNames = [
+    "agent-task create x -b ",
+    "agent create x --base ",
+    "agents create x -a=",
+    "agent-tasks create x --custom-agent=",
+  ];
 
-      expect(result.status).toBe(0);
-      expect(result.seen).toContain(syntheticCredential);
-    },
-  );
+  it.each(agentTaskNames)("passes an ordinary branch or agent name: gh %s", (command) => {
+    const args = `${command}release/1.2`.split(" ");
+    const result = run(() => args);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toBe(args.join("\n"));
+  });
+
+  it.each(agentTaskNames)("refuses a secret as a branch or agent name: gh %s", (command) => {
+    const result = run(() => `${command}${syntheticCredential}`.split(" "));
+
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
+
+  it("refuses a task description holding a cut-off private key", () => {
+    const result = run(() => ["agent-task", "create", `fix -----BEGIN ${"PRIVATE"} KEY-----\nabc`]);
+
+    expect(result.stderr).toMatch(/private-key header/);
+    expect(result.status).not.toBe(0);
+    expect(result.seen).toBeNull();
+  });
 
   // Letters inside another flag's value are not flags.
   it.each([
