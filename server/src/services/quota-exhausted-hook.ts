@@ -97,7 +97,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       return true;
     };
     // A detached group misses the server's terminal signals, so take it down with the server.
-    // SIGTERM, not SIGKILL, so a TERM handler can clean up, if it redirects output first (the pipes die with us).
+    // SIGTERM, not SIGKILL, so a TERM handler can clean up. The pipes die with us: the command must survive failed writes.
     const onServerExit = () => {
       killRunningHook("SIGTERM");
     };

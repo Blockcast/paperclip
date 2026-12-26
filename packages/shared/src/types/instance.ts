@@ -50,9 +50,11 @@ export interface InstanceGeneralSettings {
    * Typical use: `ccrotate next --yes` to rotate to a non-rate-limited account.
    * Reactive — runs after the failure surfaces. Debounced to once per 60s,
    * killed after 60s. If the server exits first, the command gets SIGTERM and no
-   * further timeout, and writing to stdout/stderr can then kill it: a TERM handler
-   * should start with `exec >/dev/null 2>&1`, and the command should limit its own
-   * runtime. Where the server is the container's main process, it ends with the container.
+   * further timeout, and writing to stdout/stderr can then kill it. Start the command
+   * with `trap '' PIPE` so such a write fails instead (a command that treats a failed
+   * write as fatal, e.g. under `set -e`, must still handle that), start a TERM handler
+   * with `exec >/dev/null 2>&1`, and limit the command's own runtime. Where the server
+   * is the container's main process, it ends with the container.
    */
   quotaExhaustedCmd: string | null;
   /**
