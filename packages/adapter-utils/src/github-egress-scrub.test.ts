@@ -308,11 +308,23 @@ describe("scrubGitHubEgressText", () => {
       }
 
       const value = "q7Rk2mXp9Lw4Tz8Vb3Nc6Jd1Hs5Gf0Ya";
-      for (const prefix of [`${header}..`, `${header}.v1.`, `${header}.${encode('{"sub":"1"}')}.`]) {
-        const result = scrubGitHubEgressText(`${prefix}API_TOKEN=${value}`);
-        expect(result.classes).toEqual(["high-entropy-assignment"]);
-        expect(result.text).not.toContain(value);
+      const claims = encode('{"sub":"1"}');
+      const jweHeader = encode(JSON.stringify({ alg: "dir", enc: "A256GCM" }));
+      for (const prefix of [`${header}..`, `${header}.v1.`, `${header}.${claims}.`, `${jweHeader}.v1.abcdefgh.`]) {
+        for (const [name, operator] of [
+          ["API_TOKEN", "="],
+          ["API_TOKEN", "=="],
+          ["API_TOKEN", '="='],
+          ["SERVICE_ACCOUNT_REFRESH_TOKEN_FOR_STAGING_USE", "="],
+        ]) {
+          const result = scrubGitHubEgressText(`${prefix}${name}${operator}${value}`);
+          expect(result.classes).toEqual(["jwt", "high-entropy-assignment"]);
+          expect(result.text).toContain(`${marker}.${name}=`);
+          expect(result.text).not.toContain(value);
+        }
       }
+      // Too short for the assignment pass, so nothing is kept for it.
+      expect(scrubGitHubEgressText(`${header}.${claims}.API_TOKEN=short`).text).toBe(`${marker}=short`);
     });
 
     it("finds a joined header whose JSON has nested objects and quoted braces", () => {
