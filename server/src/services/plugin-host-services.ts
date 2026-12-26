@@ -3374,9 +3374,11 @@ export function buildHostServices(
         const revoked = await db
           .update(invites)
           .set({ revokedAt: new Date(), updatedAt: new Date() })
-          .where(eq(invites.id, invite.id))
+          // An accept can land after the check above.
+          .where(and(eq(invites.id, invite.id), isNull(invites.acceptedAt)))
           .returning()
-          .then((rows) => rows[0] ?? invite);
+          .then((rows) => rows[0]);
+        if (!revoked) throw new Error("Invite already consumed");
         await logPluginActivity({
           companyId,
           action: "invite.revoked_by_plugin",
