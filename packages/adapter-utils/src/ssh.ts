@@ -12,7 +12,11 @@ import {
   buildRemoteGitOpenCheckScript,
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
+  GIT_LISTING_MAX_BUFFER,
+  GIT_READ_TIMEOUT_MS,
+  gitStateNotRead,
   hostDroppedBaseCommit,
+  nullIfGitAnswered,
   deleteImportedGitRef,
   keepUnintegratedRunCommits,
   mergeImportedGitTree,
@@ -1116,7 +1120,7 @@ async function copyDirectoryContents(sourceDir: string, targetDir: string): Prom
 async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGitWorkspaceSnapshot | null> {
   try {
     const insideWorkTree = await runLocalGit(localDir, ["rev-parse", "--is-inside-work-tree"], {
-      timeout: 10_000,
+      timeout: GIT_READ_TIMEOUT_MS,
       maxBuffer: 16 * 1024,
     });
     if (insideWorkTree.stdout.trim() !== "true") {
@@ -1125,16 +1129,16 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
 
     const [headCommitResult, branchResult, deletedResult] = await Promise.all([
       runLocalGit(localDir, ["rev-parse", "HEAD"], {
-        timeout: 10_000,
+        timeout: GIT_READ_TIMEOUT_MS,
         maxBuffer: 16 * 1024,
       }),
       runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
-        timeout: 10_000,
+        timeout: GIT_READ_TIMEOUT_MS,
         maxBuffer: 16 * 1024,
       }),
       runLocalGit(localDir, ["ls-files", "--deleted", "-z"], {
-        timeout: 10_000,
-        maxBuffer: 256 * 1024,
+        timeout: GIT_READ_TIMEOUT_MS,
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
       }),
     ]);
 
@@ -1146,8 +1150,8 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
         .map((entry) => entry.trim())
         .filter(Boolean),
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return nullIfGitAnswered(error);
   }
 }
 
@@ -1477,7 +1481,8 @@ async function integrateImportedGitHead(input: {
   };
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await readGitHead(input.localDir);
+    const snapshot = await readGitHead(input.localDir).catch(gitStateNotRead);
+    if (snapshot instanceof Error) return snapshot;
     if (!snapshot) return new Error("The workspace's git state could not be read (HEAD must be on a branch under refs/heads or detached), so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
@@ -1487,14 +1492,18 @@ async function integrateImportedGitHead(input: {
     const mergeBase = await runLocalGit(input.localDir, ["merge-base", currentHead, input.importedHead], {
       timeout: 10_000,
       maxBuffer: 16 * 1024,
-    }).catch(() => null);
+    }).catch(nullIfGitAnswered).catch(gitStateNotRead);
+    if (mergeBase instanceof Error) return mergeBase;
     const mergeBaseHead = mergeBase?.stdout.trim() ?? "";
 
     if (mergeBaseHead === input.importedHead) {
       return;
     }
 
-    if (mergeBaseHead === currentHead && !(await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead))) {
+    const canFastForward = mergeBaseHead === currentHead
+      && await hostDroppedBaseCommit(input.localDir, input.baseCommit, currentHead).then((dropped) => !dropped, gitStateNotRead);
+    if (canFastForward instanceof Error) return canFastForward;
+    if (canFastForward) {
       try {
         await runLocalGit(input.localDir, ["update-ref", headRef, input.importedHead, currentHead], {
           timeout: 10_000,

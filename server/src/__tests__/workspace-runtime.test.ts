@@ -5176,6 +5176,70 @@ describe("realizeExecutionWorkspace", () => {
     expect(realized?.warnings).toEqual([]);
   });
 
+  it("keeps the checkout it has when the server's git refuses the managed checkout", async () => {
+    const repoUrl = "https://example.test/Blockcast/paperclip.git";
+    const paperclipHome = await makeTempDir("paperclip-managed-refused-home-");
+    vi.stubEnv("PAPERCLIP_HOME", paperclipHome);
+    vi.stubEnv("PAPERCLIP_INSTANCE_ID", "default");
+    try {
+      const managedCwd = path.resolve(paperclipHome, "instances", "default", "projects", "company-refused", "project-refused", "paperclip");
+      await fs.mkdir(managedCwd, { recursive: true });
+      await runGit(managedCwd, ["init"]);
+      await runGit(managedCwd, ["remote", "add", "origin", repoUrl]);
+      await runGit(managedCwd, ["config", "filter.a=b.clean", "cat"]);
+      const notUsed = `Managed checkout "${managedCwd}" was not used: git: refusing to use this repository: its config sets "filter.a=b.clean"`;
+      const repoRoot = await createTempRepo();
+      await runGit(repoRoot, ["remote", "add", "origin", repoUrl]);
+      const agent = { id: "agent-refused", name: "Codex Coder", companyId: "company-refused" };
+      const base = {
+        baseCwd: repoRoot,
+        source: "project_primary" as const,
+        projectId: "project-refused",
+        workspaceId: "workspace-refused",
+        repoUrl,
+        repoRef: "master",
+      };
+      const persisted = (cwd: string) =>
+        ensurePersistedExecutionWorkspaceAvailable({
+          base,
+          workspace: {
+            mode: "shared_workspace",
+            strategyType: "project_primary",
+            cwd,
+            providerRef: null,
+            projectId: "project-refused",
+            projectWorkspaceId: "workspace-refused",
+            repoUrl,
+            baseRef: "master",
+            branchName: null,
+          },
+          issue: null,
+          agent,
+        });
+      const fresh = () => realizeExecutionWorkspace({ base, config: {}, issue: null, agent });
+
+      for (const realized of [await persisted(repoRoot), await fresh()]) {
+        expect(realized?.cwd).toBe(repoRoot);
+        expect(realized?.warnings).toEqual([expect.stringContaining(notUsed)]);
+      }
+
+      // Neither can be used, so the error names both reasons.
+      await expect(persisted(await makeTempDir("paperclip-no-checkout-"))).rejects.toMatchObject({
+        name: "WorkspaceRepoMismatchError",
+        message: expect.stringMatching(/found no git repository in .* was not used: git: refusing/),
+      });
+      await runGit(repoRoot, ["remote", "set-url", "origin", "https://example.test/Blockcast/other.git"]);
+      for (const attempt of [() => persisted(repoRoot), fresh]) {
+        await expect(attempt()).rejects.toMatchObject({
+          name: "WorkspaceRepoMismatchError",
+          message: expect.stringMatching(/ is checked out from .* was not used: git: refusing/),
+        });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
   it("rebinds a reused shared project_primary cwd when its git origin is wrong and the managed checkout is verified", async () => {
     const repoRoot = await createTempRepo();
     await runGit(repoRoot, ["remote", "add", "origin", "https://example.test/Blockcast/Network-Operator-Portal.git"]);
@@ -9118,6 +9182,23 @@ describe("executeProcess (timeout classification)", () => {
     expect(result.stdout).toBe("ok\n");
   }, 15_000);
 
+  it("keeps a character that arrives in two parts, and counts its bytes", async () => {
+    const result = await executeProcessForTests({
+      command: "sh",
+      args: ["-c", "printf 'a\\303'; printf '\\303' >&2; sleep 0.3; printf '\\251b'; printf '\\251' >&2"],
+      cwd: os.tmpdir(),
+    });
+    expect(result).toMatchObject({ stdout: "a\u00e9b", stderr: "\u00e9", stdoutBytes: 4, stderrBytes: 2, stdoutTruncated: false });
+    const cut = await executeProcessForTests({
+      command: "sh",
+      args: ["-c", "printf 'aa\\303'; sleep 0.3; printf '\\251b'"],
+      cwd: os.tmpdir(),
+      maxStdoutBytes: 3,
+    });
+    expect(cut).toMatchObject({ stdoutTruncated: true, stdoutBytes: 5 });
+    expect(cut.stdout.split("\n")[1]).toBe("\u00e9b");
+  }, 15_000);
+
   it("settles within budget when a wedged direct child emits neither exit nor close (BLO-20047)", async () => {
     // The tests above all rely on `exit`/`close` eventually firing. A direct
     // child wedged in uninterruptible I/O (D state) on a stalled mount fires
@@ -9131,8 +9212,8 @@ describe("executeProcess (timeout classification)", () => {
     // `killTimer.unref()` restored so the timer cannot fire on its own),
     // this hangs until the surrounding test timeout kills the run.
     const listeners = new Map<string, (...args: unknown[]) => void>();
-    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
-    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
+    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
+    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
     const fakeChild: Record<string, unknown> = {
       pid: 999_999_999,
       stdout: fakeStdout,

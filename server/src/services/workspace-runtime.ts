@@ -1047,6 +1047,9 @@ async function executeProcess(input: {
         }, 5_000);
       }, timeoutMs);
     }
+    // Without this, a character split between two chunks is lost.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", onStdoutData);
     child.stderr?.on("data", onStderrData);
     // A command that stops reading early says why in its exit code.
@@ -1415,6 +1418,23 @@ function salvageGitSubmoduleFaults(error: GitCommandTimeoutError): GitSubmoduleR
   return parseGitSubmoduleReadiness(lines.filter((line) => GIT_SUBMODULE_FAULT_LINE.test(line)).join("\n"));
 }
 
+/** Runs git for the server. The check before it and the command share one time limit. */
+async function executeServerGit(
+  args: readonly string[],
+  cwd: string,
+  options: Omit<Parameters<typeof executeProcess>[0], "command" | "args" | "cwd"> = {},
+) {
+  const started = Date.now();
+  const { timeoutMs } = options;
+  const invocation = await resolveServerGitInvocation(args, cwd, { timeoutMs });
+  return executeProcess({
+    ...invocation,
+    ...options,
+    cwd,
+    timeoutMs: timeoutMs ? Math.max(1, timeoutMs - (Date.now() - started)) : undefined,
+  });
+}
+
 async function runGit(
   args: string[],
   cwd: string,
@@ -1428,9 +1448,7 @@ async function runGit(
     rejectTruncatedStdout?: boolean;
   } = {},
 ): Promise<string> {
-  const proc = await executeProcess({
-    ...(await resolveServerGitInvocation(args, cwd, { timeoutMs: options.timeoutMs })),
-    cwd,
+  const proc = await executeServerGit(args, cwd, {
     env: options.env,
     stdin: options.stdin,
     timeoutMs: options.timeoutMs,
@@ -1521,9 +1539,9 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
   const remoteTracking = parseRemoteTrackingRef(baseRef);
   if (!remoteTracking) return [];
 
-  if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
-
   try {
+    if (!await remoteExists(repoRoot, remoteTracking.remote)) return [];
+
     const args = [
       "fetch",
       "--prune",
@@ -1571,6 +1589,8 @@ async function wasRemoteBranchTracked(repoRoot: string, remote: string, branch: 
  * refused, git was never asked, so that is thrown instead, a refusal with the setting it names.
  */
 function nullIfGitAnswered(error: unknown): null {
+  // Already converted by a call further in.
+  if (error instanceof WorkspaceRuntimeValidationFailure) throw error;
   if (error instanceof GitExecGuardError) {
     throw new WorkspaceRuntimeValidationFailure(error.message, {
       workspaceValidation: { reason: "git_repository_check_failed" },
@@ -1642,9 +1662,7 @@ async function localBranchExists(repoRoot: string, branch: string): Promise<bool
 }
 
 async function remoteExists(repoRoot: string, remote: string): Promise<boolean> {
-  return runGit(["remote", "get-url", remote], repoRoot)
-    .then(() => true)
-    .catch(() => false);
+  return (await runGit(["remote", "get-url", remote], repoRoot).catch(nullIfGitAnswered)) !== null;
 }
 
 const GIT_WORKTREE_BRANCH_INCOHERENCE_REASON = "git_worktree_branch_incoherence";
@@ -1747,7 +1765,7 @@ async function detectGitWorktreeInProgressOperation(
   const markerPaths = await runGit(
     ["rev-parse", ...GIT_IN_PROGRESS_OPERATION_MARKERS.flatMap(({ marker }) => ["--git-path", marker])],
     worktreePath,
-  ).then((stdout) => stdout.split("\n")).catch(() => null);
+  ).then((stdout) => stdout.split("\n")).catch(nullIfGitAnswered);
   if (!markerPaths || markerPaths.length !== GIT_IN_PROGRESS_OPERATION_MARKERS.length) return null;
   for (const [index, { operation }] of GIT_IN_PROGRESS_OPERATION_MARKERS.entries()) {
     if (await pathExists(path.resolve(worktreePath, markerPaths[index]))) return operation;
@@ -2486,7 +2504,7 @@ async function inspectGitWorktreeBranchIncoherence(input: {
     ["rev-parse", "--verify", `refs/heads/${input.expectedBranchName}^{commit}`],
     input.repoRoot,
   ).catch(nullIfGitAnswered);
-  const actualHeadSha = await runGit(["rev-parse", "HEAD"], input.worktreePath).catch(() => null);
+  const actualHeadSha = await runGit(["rev-parse", "HEAD"], input.worktreePath).catch(nullIfGitAnswered);
   const actualBranchExists = input.actualBranchName
     ? await localBranchExists(input.repoRoot, input.actualBranchName)
     : null;
@@ -2974,7 +2992,7 @@ async function recordDirtyQuarantineOperation(input: {
 async function repositoryOnlyFiltersInUse(worktreePath: string): Promise<string[]> {
   const notOnHost = await repositoryOnlyFilters(worktreePath);
   if (notOnHost.size === 0) return [];
-  const bounds = { timeoutMs: 60_000, maxStdoutBytes: 256 * 1024 * 1024, rejectTruncatedStdout: true };
+  const bounds = { timeoutMs: 60_000, maxStdoutBytes: 32 * 1024 * 1024, rejectTruncatedStdout: true };
   // Each path has a tag before it: `C` and `?` are changed and untracked, and `R` is one that is gone.
   const listed = await runGit(
     ["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], worktreePath, bounds,
@@ -2994,7 +3012,7 @@ async function isWorktreeRepairedTo(worktreePath: string, expectedBranchName: st
   if (branch !== expectedBranchName) return false;
   const status = await runGit(["status", "--porcelain", "--untracked-files=all"], worktreePath).catch(() => null);
   if (status === null || status.trim().length > 0) return false;
-  return (await detectGitWorktreeInProgressOperation(worktreePath)) === null;
+  return (await detectGitWorktreeInProgressOperation(worktreePath).catch(() => undefined)) === null;
 }
 
 // Thrown only when our own rescue `checkout -b` collided with a peer's identically named rescue
@@ -3173,7 +3191,7 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
       clearedInProgressOperation = lingeringOperation;
     }
 
-    const repairedBranch = await readHeadBranch(input.worktreePath);
+    const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
     if (repairedBranch !== input.expectedBranchName) {
       input.evidence.safeRepair.succeeded = false;
       input.evidence.safeRepair.reason =
@@ -3707,7 +3725,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
       throw branchIncoherenceValidationFailure(evidence);
     }
 
-    const repairedBranch = await readHeadBranch(input.worktreePath);
+    const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
     if (repairedBranch !== expectedBranchName) {
       evidence.safeRepair.succeeded = false;
       evidence.safeRepair.reason = `reattach completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -3806,7 +3824,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
     throw branchIncoherenceValidationFailure(evidence);
   }
 
-  const repairedBranch = await readHeadBranch(input.worktreePath);
+  const repairedBranch = await readHeadBranch(input.worktreePath, nullIfGitAnswered);
   if (repairedBranch !== expectedBranchName) {
     evidence.safeRepair.succeeded = false;
     evidence.safeRepair.reason = `checkout completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -3876,7 +3894,7 @@ async function resolveAuthoritativeBaseRef(
     if (await resolveBaseRefSha(repoRoot, remoteCandidate)) {
       return { baseRef: remoteCandidate, warnings, refreshed: true };
     }
-    if (await remoteExists(repoRoot, "origin")) {
+    if (await remoteExists(repoRoot, "origin").catch(() => false)) {
       warnings.push(
         `Configured base ref "${configured}" is a local branch with no matching origin/${configured}; basing the execution workspace on the local ref, which may include unpushed commits.`,
       );
@@ -4205,6 +4223,8 @@ export function parseOriginUrlFromGitConfig(text: string): string | null | undef
 async function validateProjectPrimaryRepoOrigin(input: {
   cwd: string;
   expectedRepoUrl: string | null | undefined;
+  /** Why the managed checkout was not used instead, if it was there. */
+  managedUnusable: string | null;
 }) {
   // PEN-4188: the comparison and the normaliser both live in
   // `project-checkout-origin.ts` so the periodic reconciler cannot drift from
@@ -4228,7 +4248,7 @@ async function validateProjectPrimaryRepoOrigin(input: {
   // PEN-3633 item 3: the sentence is built from the shared marker module (via
   // `compareProjectCheckoutOrigin`) so the body-bucketed refusal metric cannot
   // drift from it.
-  throw new WorkspaceRepoMismatchError(verdict.message);
+  throw new WorkspaceRepoMismatchError([verdict.message, input.managedUnusable].filter(Boolean).join(" "));
 }
 
 async function findVerifiedManagedProjectPrimaryCheckout(input: {
@@ -4236,13 +4256,22 @@ async function findVerifiedManagedProjectPrimaryCheckout(input: {
   projectId: string;
   expectedRepoUrl: string;
   currentCwd: string;
+  /** Gets the reason when the checkout is there but the server's git does not use it. */
+  warnings: string[];
 }): Promise<string | null> {
   const managedCwd = resolveManagedProjectWorkspaceDir({
     companyId: input.companyId,
     projectId: input.projectId,
     repoName: deriveRepoNameFromRepoUrlForRuntime(input.expectedRepoUrl),
   });
-  if (managedCwd === path.resolve(input.currentCwd) || !await isGitCheckout(managedCwd)) return null;
+  if (managedCwd === path.resolve(input.currentCwd)) return null;
+  try {
+    if (!await isGitCheckout(managedCwd)) return null;
+  } catch (error) {
+    // Only a candidate: the run can still use the checkout it has.
+    input.warnings.push(`Managed checkout "${managedCwd}" was not used: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 
   const actualUrl = await readGitOriginUrl(managedCwd);
   if (normalizeRepoIdentity(actualUrl) !== normalizeRepoIdentity(input.expectedRepoUrl)) return null;
@@ -5543,12 +5572,7 @@ async function recordGitOperation(
     cwd: input.cwd,
     metadata: input.metadata ?? null,
     run: async () => {
-      const result = await executeProcess({
-        ...(await resolveServerGitInvocation(input.args, input.cwd, { timeoutMs: input.timeoutMs })),
-        cwd: input.cwd,
-        env: input.env,
-        timeoutMs: input.timeoutMs,
-      });
+      const result = await executeServerGit(input.args, input.cwd, { env: input.env, timeoutMs: input.timeoutMs });
       stdout = result.stdout;
       stderr = result.stderr;
       code = result.code;
@@ -5808,6 +5832,7 @@ async function rebindProjectPrimaryToManagedCheckout(input: {
   base: ExecutionWorkspaceInput;
   agent: ExecutionWorkspaceAgentRef;
   recorder: WorkspaceOperationRecorder | null;
+  warnings: string[];
 }): Promise<RealizedExecutionWorkspace | null> {
   const expectedRepoUrl = asString(input.base.repoUrl, "").trim();
   const projectId = asString(input.base.projectId, "").trim();
@@ -5818,10 +5843,15 @@ async function rebindProjectPrimaryToManagedCheckout(input: {
         projectId,
         expectedRepoUrl,
         currentCwd: input.base.baseCwd,
+        warnings: input.warnings,
       })
     : null;
   if (!managedCwd) {
-    await validateProjectPrimaryRepoOrigin({ cwd: input.base.baseCwd, expectedRepoUrl });
+    await validateProjectPrimaryRepoOrigin({
+      cwd: input.base.baseCwd,
+      expectedRepoUrl,
+      managedUnusable: input.warnings[0] ?? null,
+    });
     return null;
   }
   const submoduleWarnings = await ensureGitSubmodulesReady({
@@ -5861,20 +5891,21 @@ export async function realizeExecutionWorkspace(input: {
   const strategyType = asString(rawStrategy.type, "project_primary");
   if (strategyType !== "git_worktree") {
     const baseIsGitCheckout = await isGitCheckout(input.base.baseCwd);
-    let warnings: string[] = [];
+    const warnings: string[] = [];
     if (input.base.source === "project_primary" && baseIsGitCheckout) {
       const rebound = await rebindProjectPrimaryToManagedCheckout({
         base: input.base,
         agent: input.agent,
         recorder: input.recorder ?? null,
+        warnings,
       });
       if (rebound) return rebound;
     }
     if (baseIsGitCheckout) {
-      warnings = await ensureGitSubmodulesReady({
+      warnings.push(...await ensureGitSubmodulesReady({
         cwd: input.base.baseCwd,
         recorder: input.recorder ?? null,
-      });
+      }));
     }
     // The default strategy runs the agent directly in the base checkout, so this
     // is the identity seam for it — there is no worktree funnel on this path.
@@ -6044,7 +6075,7 @@ export async function realizeExecutionWorkspace(input: {
       repoRoot,
       worktreePath: reusablePath,
       expectedBranchName: branchName,
-    }).catch(() => null);
+    }).catch(nullIfGitAnswered);
     let validation = await validate();
     // BLO-49622: re-link a husk whose registration survives, then re-validate.
     if (validation && !validation.valid && validation.reasonCode === "wrong_repository_root"
@@ -6076,7 +6107,7 @@ export async function realizeExecutionWorkspace(input: {
         repoRoot,
         worktreePath: reusablePath,
         expectedBranchName: effectiveBranchName,
-      }).catch(() => null);
+      }).catch(nullIfGitAnswered);
       return {
         validation: nextValidation,
         branchName: effectiveBranchName,
@@ -6127,7 +6158,7 @@ export async function realizeExecutionWorkspace(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     // Not `currentBaseRefSha`: a fetch can move `baseRef` between that read and the add.
-    createdBaseRefSha = await resolveBaseRefSha(worktreePath, "HEAD") ?? currentBaseRefSha;
+    createdBaseRefSha = await resolveBaseRefSha(worktreePath, "HEAD").catch(() => null) ?? currentBaseRefSha;
   } catch (error) {
     if (gitErrorIncludes(error, "invalid reference")) {
       throw new WorkspaceBaseRefUnresolvableError(
@@ -6272,6 +6303,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
             projectId,
             expectedRepoUrl: repoUrl,
             currentCwd: cwd,
+            warnings: realized.warnings,
           })
         : null;
       if (managedCwd) {
@@ -6290,8 +6322,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           ],
         };
       }
+      const managedUnusable = realized.warnings[0] ?? null;
       if (cwdIsGitCheckout) {
-        await validateProjectPrimaryRepoOrigin({ cwd, expectedRepoUrl: repoUrl });
+        await validateProjectPrimaryRepoOrigin({ cwd, expectedRepoUrl: repoUrl, managedUnusable });
       } else if (repoUrl && projectId && companyId) {
         // PEN-3633: this branch never read `repoUrl` — it is reached solely
         // because the git probe did not return a checkout — so the refusal
@@ -6303,11 +6336,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
         const probeReason = cwdGitProbe.reason ?? "no diagnostic available";
         throw new WorkspaceRepoMismatchError(
           // PEN-3633 item 3: same shared-marker rule as the origin refusal above.
-          formatGitProbeRefusal({
-            state: cwdGitProbe.state === "not_a_checkout" ? "not_a_checkout" : "indeterminate",
-            cwd,
-            probeReason,
-          }),
+          [
+            formatGitProbeRefusal({
+              state: cwdGitProbe.state === "not_a_checkout" ? "not_a_checkout" : "indeterminate",
+              cwd,
+              probeReason,
+            }),
+            managedUnusable,
+          ].filter(Boolean).join(" "),
         );
       }
     }
@@ -6391,7 +6427,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       : reuseBaseRef
         ? await refreshRemoteTrackingBaseRef(repoRoot, reuseBaseRef)
         : [];
-    const currentBaseRefSha = reuseBaseRef ? await resolveBaseRefSha(repoRoot, reuseBaseRef) : null;
+    // Without it the worktree is not moved to the base, and the check below warns.
+    const currentBaseRefSha = reuseBaseRef ? await resolveBaseRefSha(repoRoot, reuseBaseRef).catch(() => null) : null;
     const refresh = reuseBaseRef && currentBaseRefSha
       ? await refreshUnstartedWorktreeToBase({
           repoRoot,
@@ -6563,7 +6600,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
     created = true;
-    const cutSha = await resolveBaseRefSha(worktreePath, "HEAD");
+    const cutSha = await resolveBaseRefSha(worktreePath, "HEAD").catch(() => null);
     if (cutSha && cutSha !== recreatedBaseRefSha) {
       recreatedBaseRefSha = cutSha;
       await recordBaseSha(cutSha);

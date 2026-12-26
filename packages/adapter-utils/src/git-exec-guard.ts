@@ -49,7 +49,7 @@ function extraFlags(verb: string, rest: readonly string[]): string[] {
 /** Verbs that can start git inside a submodule's working tree. */
 const SUBMODULE_VERBS = new Set(["add", "checkout", "commit", "diff", "merge-tree", "reset", "status", "submodule"]);
 
-/** Below `.git/modules`. A git directory has up to 256 directories of objects, and those of its refs. */
+/** Below `.git/modules`, without the directories of loose objects. */
 const MAX_MODULE_DIRECTORIES = 100_000;
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -81,7 +81,10 @@ function exact(latin1: string): string {
 }
 
 /** The repository or directory is not there. The command itself will say so. */
-const NOTHING_THERE = /^fatal: (?:not a git repository|this operation must be run in a work tree|cannot change to)/m;
+const NOTHING_THERE =
+  /^fatal: (?:not a git repository|this operation must be run in a work tree|cannot change to [^]*: (?:No such file or directory|Not a directory)\s*(?![^]))/m;
+/** Any other reason, such as a permission or an I/O error, can be gone when the command runs. */
+const CANNOT_ENTER = /^fatal: cannot change to /m;
 
 /** Git's answer, one character per byte: see {@link exact}. Empty when there is no repository to ask. */
 async function ask(place: Place, args: string[]): Promise<string> {
@@ -102,7 +105,7 @@ async function ask(place: Place, args: string[]): Promise<string> {
         if (!error) return resolve(stdout);
         if (NOTHING_THERE.test(stderr)) return resolve("");
         const reason = stderr.trim() || error.message;
-        reject(new GitExecGuardError(`git: could not read the config of the repository in ${place.cwd}: ${reason}`, error.killed, error.code === 128));
+        reject(new GitExecGuardError(`git: could not read the config of the repository in ${place.cwd}: ${reason}`, error.killed, error.code === 128 && !CANNOT_ENTER.test(stderr)));
       },
     );
   });
@@ -223,9 +226,13 @@ async function moduleGitDirs(place: Place): Promise<Place[]> {
   const found: Place[] = [];
   // Real paths, so that a directory that links lead to again is not walked again.
   const pending = new Set<string>();
+  let objectDirs = 0;
   const add = (dir: string) => {
+    if (pending.has(dir)) return;
     pending.add(dir);
-    if (pending.size > MAX_MODULE_DIRECTORIES) {
+    // Walked like any other, but a repository has up to 256 of them. They only have a limit to bound memory.
+    if (/\/objects\/[0-9a-f]{2}$/.test(dir)) objectDirs += 1;
+    if (pending.size - objectDirs > MAX_MODULE_DIRECTORIES || objectDirs > 10 * MAX_MODULE_DIRECTORIES) {
       throw new GitExecGuardError(`git: more than ${MAX_MODULE_DIRECTORIES} directories in ${gitDir}/modules`);
     }
   };

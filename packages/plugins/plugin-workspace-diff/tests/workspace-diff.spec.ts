@@ -83,10 +83,27 @@ describe("plugin workspace diff service", () => {
       expect(diff.files.map((file) => file.patches.length)).toEqual(diff.files.map(() => 1));
       return { files: diff.files.length, checks: vi.mocked(guardGitArgs).mock.calls.length };
     };
-    const one = await checksFor(["tracked-staged.txt"]);
-    const four = await checksFor(["tracked-unstaged.txt", "delete-me.txt", "rename-me.txt"]);
-    expect([one.files, four.files]).toEqual([1, 4]);
-    expect(four.checks).toBe(one.checks);
+    let time = 0;
+    let step = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (time += step));
+    try {
+      const one = await checksFor(["tracked-staged.txt"]);
+      const four = await checksFor(["tracked-unstaged.txt", "delete-me.txt", "rename-me.txt"]);
+      expect([one.files, four.files]).toEqual([1, 4]);
+      expect(four.checks).toBe(one.checks);
+      // It is read again once it is older than half a second: here for each of the two commands per file.
+      step = 501;
+      expect(await checksFor([])).toEqual({ files: 4, checks: one.checks + 2 * 4 - 1 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("names the setting when the server's git refuses the repository", async () => {
+    const repoRoot = await createTempRepo();
+    const refused = { status: 422, message: expect.stringContaining('its config sets "filter.a=b.clean"'), code: "git_command_failed" };
+    await runGit(repoRoot, ["config", "filter.a=b.clean", "cat"]);
+    await expect(workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery())).rejects.toMatchObject(refused);
   });
 
   it("returns staged, unstaged, renamed, deleted, untracked, binary, and oversized working-tree changes", async () => {
