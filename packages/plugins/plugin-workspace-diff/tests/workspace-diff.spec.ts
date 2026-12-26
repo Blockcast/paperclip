@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type { WorkspaceDiffQueryOptions } from "../src/contracts.js";
@@ -94,8 +94,38 @@ describe("plugin workspace diff service", () => {
       // It is read again once it is older than half a second: here for each of the two commands per file.
       step = 501;
       expect(await checksFor([])).toEqual({ files: 4, checks: one.checks + 2 * 4 - 1 });
+      // Its age counts from the end of the check, so a slow check is reused like a fast one.
+      step = 0;
+      const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+      vi.mocked(guardGitArgs).mockImplementation(async (...args) => {
+        const guarded = await check(...args);
+        time += 501;
+        return guarded;
+      });
+      try {
+        expect(await checksFor([])).toEqual({ files: 4, checks: one.checks });
+      } finally {
+        vi.mocked(guardGitArgs).mockImplementation(check);
+      }
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it.each(["@{upstream}", "origin/main^{commit}"])("does not take a check that failed on %s for a missing base ref", async (ref) => {
+    const repoRoot = await createTempRepo();
+    await runGit(repoRoot, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    const headView = () => workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery({ view: "head" }));
+    await expect(headView()).resolves.toMatchObject({ baseRef: "origin/main" });
+    const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+    vi.mocked(guardGitArgs).mockImplementation(async (args, ...rest) => {
+      if (args.includes(ref)) throw new GitExecGuardError("the check timed out", true);
+      return check(args, ...rest);
+    });
+    try {
+      await expect(headView()).rejects.toMatchObject({ code: "git_command_failed", message: "the check timed out" });
+    } finally {
+      vi.mocked(guardGitArgs).mockImplementation(check);
     }
   });
 
