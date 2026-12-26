@@ -3330,6 +3330,7 @@ export function accessRoutes(
   }
 
   async function approveHumanJoinRequestFromInvite(input: {
+    db: Db;
     req: Request;
     invite: typeof invites.$inferSelect;
     joinRequest: typeof joinRequests.$inferSelect;
@@ -3345,6 +3346,7 @@ export function accessRoutes(
     const membershipRole = resolveHumanInviteRole(
       input.invite.defaultsPayload as Record<string, unknown> | null,
     );
+    const access = accessService(input.db);
     await access.ensureMembership(
       input.companyId,
       "user",
@@ -3371,7 +3373,7 @@ export function accessRoutes(
     const approvedAt = new Date();
     const approvedByUserId =
       input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
-    const approved = await db
+    const approved = await input.db
       .update(joinRequests)
       .set({
         status: "approved",
@@ -3382,20 +3384,6 @@ export function accessRoutes(
       .where(eq(joinRequests.id, input.joinRequest.id))
       .returning()
       .then((rows) => rows[0] ?? null);
-
-    await logActivity(db, {
-      companyId: input.companyId,
-      actorType: "user",
-      actorId: approvedByUserId ?? "board",
-      action: "join.approved",
-      entityType: "join_request",
-      entityId: input.joinRequest.id,
-      details: {
-        requestType: "human",
-        inviteId: input.invite.id,
-        source: "human_invite_accept",
-      },
-    });
 
     return approved ?? {
       ...input.joinRequest,
@@ -4109,7 +4097,23 @@ export function accessRoutes(
           throw forbidden("Your membership in this company is suspended");
         }
       }
+      let approvedNow = false;
+      const approveHumanJoin = async (
+        executor: Db,
+        joinRequest: typeof joinRequests.$inferSelect,
+      ) => {
+        const approved = await approveHumanJoinRequestFromInvite({
+          db: executor,
+          req,
+          invite,
+          joinRequest,
+          companyId,
+        });
+        if (joinRequest.status !== "approved") approvedNow = true;
+        return approved;
+      };
       let created = !inviteAlreadyAccepted
+        // A first human accept is approved here, so a failed write leaves the invite unused.
         ? await db.transaction(async (tx) => {
               const consumed = await tx
                 .update(invites)
@@ -4125,7 +4129,9 @@ export function accessRoutes(
                 .then((rows) => rows[0]);
               // Another accept or a revoke got there first.
               if (!consumed) throw conflict("Invite is no longer available");
-              if (existingHumanJoinRequest) return existingHumanJoinRequest;
+              if (existingHumanJoinRequest) {
+                return approveHumanJoin(tx as unknown as Db, existingHumanJoinRequest);
+              }
 
               const row = await tx
                 .insert(joinRequests)
@@ -4154,7 +4160,7 @@ export function accessRoutes(
                 })
                 .returning()
                 .then((rows) => rows[0]);
-              return row;
+              return requestType === "human" ? approveHumanJoin(tx as unknown as Db, row) : row;
             })
         : await db
             .update(joinRequests)
@@ -4307,12 +4313,22 @@ export function accessRoutes(
         }
       });
 
-      if (requestType === "human") {
-        created = await approveHumanJoinRequestFromInvite({
-          req,
-          invite,
-          joinRequest: created,
+      if (requestType === "human" && inviteAlreadyAccepted) {
+        created = await approveHumanJoin(db, created);
+      }
+      if (approvedNow) {
+        await logActivity(db, {
           companyId,
+          actorType: "user",
+          actorId: created.approvedByUserId ?? "board",
+          action: "join.approved",
+          entityType: "join_request",
+          entityId: created.id,
+          details: {
+            requestType: "human",
+            inviteId: invite.id,
+            source: "human_invite_accept",
+          },
         });
       }
 
