@@ -1672,9 +1672,29 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       await override({ model: "m" });
       // A board user moves the agent off the server. Clearing must not bring it back.
       await db.update(agents).set({ adapterType: "claude_k8s" }).where(eq(agents.id, agentId));
-      await expect(override(null)).rejects.toThrow(/adapter type "process"/);
+      await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapter type "process"/);
       expect((await db.select().from(agents).where(eq(agents.id, agentId)))[0]!.adapterType).toBe("claude_k8s");
       await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } });
+    });
+
+    it("clears a model override on a server agent whose stored env has the older form, but not an env override", async () => {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const setConfig = (adapterConfig: Record<string, unknown>) =>
+        db.update(agents).set({ adapterConfig }).where(eq(agents.id, agentId));
+      await setConfig({ command: "true", env: { A: "1" } });
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+      const override = (overrides: Record<string, unknown> | null) =>
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides });
+
+      await override({ model: "m" });
+      const stored = { command: "true", env: { A: { type: "plain", value: "1" } } };
+      expect((await override(null)).adapterConfig).toEqual(stored);
+
+      // An `env` override from before plugins were refused one here is the board's to remove.
+      const overridden = { ...stored, env: { A: { type: "plain", value: "2" } }, model: "m" };
+      await setConfig(overridden);
+      await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapterConfig\.env/);
+      expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
     });
 
     it("is an idempotent no-op when clearing with no prior override", async () => {

@@ -76,7 +76,7 @@ curl -sS "$PAPERCLIP_API_URL/llms/agent-icons.txt" \
 - role / title / name
 - icon (required in practice; pick from `/llms/agent-icons.txt`)
 - reporting line (`reportsTo`)
-- adapter type. Only a board user can create an agent whose adapter can run programs on the Paperclip server (`claude_local`, `codex_local` and the other local adapters, `process`, `http`), or set `command`, `args`, `agentCommand` or `cwd`. Leave those keys out, and name them in the hire comment if the role needs them
+- adapter type: `claude_k8s`, `opencode_k8s`, `cursor_cloud`, `openclaw_gateway` or `hermes_gateway`, whichever this instance has. Only a board user can create an agent whose adapter can run programs on the Paperclip server (`claude_local`, `codex_local` and the other local adapters, `process`, `http`), or set `command`, `args`, `agentCommand` or `cwd`. Leave those keys out, and name them in the hire comment if the role needs them
 - `desiredSkills` from the company skill library when this role needs installed skills on day one
 - if any `desiredSkills` or adapter settings expand browser access, external-system reach, filesystem scope, or secret-handling capability, justify each one in the hire comment
 - adapter and runtime config aligned to this environment

@@ -545,13 +545,43 @@ describe("POST /invites/:token/accept", () => {
       expect(res.body.error).toContain(`(${path})`);
     }
     // Approval creates a `process` agent when the request names no type.
-    for (const [type, message] of [["process", "process"], ["claude_local", "claude_local"], [null, "process"]] as const) {
-      const res = await join({ command: "sh" }, type);
+    for (const type of ["process", "claude_local", null]) {
+      const res = await join({ command: "sh", env: { PATH: "/tmp" } }, type);
       expect(res.status).toBe(400);
-      expect(res.body.error).toContain(`adapter type "${message}"`);
+      expect(res.body.error).toContain("adapterConfig.command");
+      expect(res.body.error).toContain("adapterConfig.env");
     }
     expect((await join({ command: "sh" })).body.error).toContain("(adapterConfig.command)");
     expect((await join({ image: "x" })).body.error).toContain("cannot set image");
     expect((await join({ model: "m" })).body.error ?? "").not.toMatch(/commands the server runs|adapter type|program/);
+  });
+
+  it("lets a join request name a type that runs on the server, and only a board user approve it", async () => {
+    const { db } = createDbStub();
+    const agentInvite = { ...(await db.select().from().where())[0], allowedJoinTypes: "agent", defaultsPayload: null };
+    db.select = () => ({ from: () => ({ where: () => Promise.resolve([agentInvite]) }) }) as never;
+    const joined = await request(createAppWithActor(db as any, { type: "none", source: "none" }))
+      .post("/api/invites/pcp_invite_test/accept")
+      .send({ requestType: "agent", agentName: "A", adapterType: "claude_local" });
+    expect(joined.status).not.toBe(400);
+
+    accessServiceMock.hasPermission.mockResolvedValue(true);
+    accessServiceMock.canUser.mockResolvedValue(true);
+    const approve = (adapterType: string | null, actor: Record<string, unknown>) => {
+      const joinRequest = { id: "join-1", companyId: "company-1", inviteId: "invite-1", status: "pending_approval", requestType: "agent", adapterType, agentDefaultsPayload: null };
+      const rows = [[joinRequest], [agentInvite]];
+      const queued = { select: () => createQuery(rows.shift() ?? []) };
+      return request(createAppWithActor(queued, actor)).post("/api/companies/company-1/join-requests/join-1/approve").send({});
+    };
+    const agentActor = { type: "agent", source: "agent_key", agentId: "agent-1", companyId: "company-1" };
+    const boardActor = { type: "board", source: "session", userId: "user-1", companyIds: ["company-1"], memberships: [{ companyId: "company-1", membershipRole: "owner", status: "active" }] };
+    for (const [type, message] of [["claude_local", "claude_local"], [null, "process"]] as const) {
+      const refused = await approve(type, agentActor);
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toContain(`adapter type "${message}"`);
+      // The mocked agent service has no `list`, so an approval that is let through ends in a 500.
+      expect((await approve(type, boardActor)).status).toBe(500);
+    }
+    expect((await approve("claude_k8s", agentActor)).status).toBe(500);
   });
 });

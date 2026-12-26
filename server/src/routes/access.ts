@@ -4044,11 +4044,14 @@ export function accessRoutes(
       if (requestType === "agent") {
         const pinned = changedAgentActorUnwritableConfigKeys({}, joinDefaults.normalized ?? {});
         if (pinned.length > 0) throw badRequest(`agentDefaultsPayload cannot set ${pinned.join(", ")}`);
-        // `process` is what approval falls back to.
-        const refusal = refuseHostExecutionChange("Join requests", null, {
-          adapterType: adapterType ?? "process",
-          adapterConfig: joinDefaults.normalized,
-        });
+        // The approver decides on the type, so only the keys are checked here. `process` is what
+        // approval falls back to.
+        const joinType = adapterType ?? "process";
+        const refusal = refuseHostExecutionChange(
+          "Join requests",
+          { adapterType: joinType },
+          { adapterType: joinType, adapterConfig: joinDefaults.normalized },
+        );
         if (refusal) throw badRequest(refusal);
       }
 
@@ -4459,6 +4462,13 @@ export function accessRoutes(
         .where(eq(invites.id, existing.inviteId))
         .then((rows) => rows[0] ?? null);
       if (!invite) throw notFound("Invite not found");
+      if (existing.requestType === "agent" && req.actor.type === "agent") {
+        const refusal = refuseHostExecutionChange("Agents", null, {
+          adapterType: existing.adapterType ?? "process",
+          adapterConfig: existing.agentDefaultsPayload,
+        });
+        if (refusal) throw forbidden(refusal);
+      }
 
       let createdAgentId: string | null = existing.createdAgentId ?? null;
       if (existing.requestType === "human") {

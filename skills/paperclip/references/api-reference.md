@@ -803,9 +803,12 @@ POST /api/companies/{companyId}/agent-hires
   "role": "researcher",
   "reportsTo": "{manager-agent-id}",
   "capabilities": "Market research, competitor analysis",
+  "adapterType": "claude_k8s",
   "budgetMonthlyCents": 5000
 }
 ```
+
+Name an adapter type: without one the hire counts as `process`, which only a board user can create. An agent may choose `claude_k8s`, `opencode_k8s`, `cursor_cloud`, `openclaw_gateway` or `hermes_gateway`; use one that this instance has.
 
 If company policy requires approval, the new agent is created as `pending_approval` and a linked `hire_agent` approval is created automatically.
 
