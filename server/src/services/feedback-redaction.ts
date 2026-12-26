@@ -20,7 +20,7 @@ type RedactionPattern = {
 };
 
 const SECRET_ASSIGNMENT_RE =
-  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
+  /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
 
 const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
@@ -40,12 +40,12 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "github_token",
-    regex: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}\b/g,
     replacement: "[REDACTED_GITHUB_TOKEN]",
   },
   {
     kind: "provider_api_key",
-    regex: /\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
   {
@@ -55,7 +55,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "dsn",
-    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/[^\s<>'")]+/gi,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/[^\s<>'")]+/gi,
     replacement: "[REDACTED_CONNECTION_STRING]",
   },
   {

@@ -1,6 +1,7 @@
 import { CREDENTIAL_VALUE_RES } from "@paperclipai/shared";
 import { describe, expect, it } from "vitest";
 import { sanitizeRunLogChunkForStorage } from "../services/heartbeat.js";
+import { createFeedbackRedactionState, sanitizeFeedbackText } from "../services/feedback-redaction.js";
 
 /**
  * PEN-3139 — run-log transcripts retained vendor credential shapes that the
@@ -285,4 +286,32 @@ describe("PEN-3139: widening the free-text scrub does not blank benign identifie
       expect(sanitized).toContain(value);
     });
   }
+});
+
+describe("BLO-67473: serialized input", () => {
+  const body = "NOTAREAL0123456789abcdefghijklmn";
+
+  it("run-log storage", () => {
+    const line = JSON.stringify({ text: `got\nAIza${body} \u001bghp_${body}` });
+    const stored = sanitizeRunLogChunkForStorage(line, { enabled: false }, []);
+
+    expect(stored).not.toContain(body);
+    expect(() => JSON.parse(stored)).not.toThrow();
+  });
+
+  it("feedback export text, name and URL rules", () => {
+    const url = ["postgres://u", `${body}@h/db`].join(":");
+    for (const text of [`got\npassword: ${body}`, `got\n${url}`]) {
+      const out = sanitizeFeedbackText(JSON.stringify({ text }), createFeedbackRedactionState(), "log", 10_000);
+      expect(out).not.toContain(body);
+    }
+  });
+
+  it("feedback export text", () => {
+    const line = JSON.stringify({ text: `got\nghp_${body} \u001bsk-${body}` });
+    const out = sanitizeFeedbackText(line, createFeedbackRedactionState(), "log", 10_000);
+
+    expect(out).not.toContain(body);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
 });

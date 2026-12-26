@@ -10,7 +10,7 @@ const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
 const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
+  String.raw`((?<=\B|\\[bfnrt]|\\u[0-9a-fA-F]{4})-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
@@ -18,7 +18,7 @@ const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
-  String.raw`(\bAuthorization\s*:\s*Bearer\s+)${UNQUOTED_VALUE}`,
+  String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${UNQUOTED_VALUE}`,
   "gi",
 );
 
@@ -47,7 +47,7 @@ const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
  * over unstructured text, so nothing may rely on it to decide who reads a
  * transcript.
  */
-const COMMAND_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
+const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]{12,}\b/g;
 // SELF-SUFFICIENT (BLO-29553). The `(?:\.…)*` tail means this rule consumes a
 // whole composite `ghs_<seg>.<b64>.<b64>` on its own, without depending on
 // COMMAND_JWT_RE to cover the dotted remainder. That dependency was the leak:
@@ -70,7 +70,7 @@ const COMMAND_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
 // either (its `ab` segment is under 8 chars).
 // Widen the body class in step with any such change, and re-run
 // blo29553-composite-token-redaction.test.ts.
-const COMMAND_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
 /**
  * Fine-grained PAT. Deliberately its own rule rather than widening the class in
  * COMMAND_GITHUB_TOKEN_RE: that pattern is `gh[pousr]_`, and `github_pat_` has
@@ -80,16 +80,16 @@ const COMMAND_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]
  * Landed ahead of this change by PEN-3139 (#1736), which copied it from the
  * BLO-29553 branch; the two are byte-identical here.
  */
-const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
 /**
  * `AKIA` (long-lived) and `ASIA` (STS session) are the two AWS prefixes that
  * denote an *access key ID*. The other `A…A` prefixes (`AIDA`, `AROA`, …) are
  * unique IDs for users and roles — identifiers, not credentials — and blanking
  * them would be the benign-identifier over-redaction this file warns about.
  */
-const COMMAND_AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const COMMAND_GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{20,}/g;
-const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
+const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})AIza[0-9A-Za-z_-]{20,}/g;
+const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})xox[baprs]-[A-Za-z0-9-]{10,}/g;
 /**
  * Matches the header, the base64 body, and the footer when one is present.
  *
