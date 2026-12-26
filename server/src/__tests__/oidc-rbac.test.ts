@@ -123,7 +123,9 @@ describe("reconcileDexUser (mocked db)", () => {
         }),
       })),
       update: vi.fn().mockImplementation(() => ({
-        set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+        set: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: "existing" }]) }),
+        }),
       })),
       _store: store,
     } as any;
