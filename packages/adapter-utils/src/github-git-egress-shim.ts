@@ -23,6 +23,7 @@ import {
   ENVIRONMENT_DUMP_MIN_RUN,
   ENVIRONMENT_RUN_LINE_RE,
   type GitHubEgressScrubClass,
+  hasSplitPrivateKey,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 import { IDENTIFIER_CLASS_DECISION_URL } from "./security-decision-records.js";
@@ -1308,6 +1309,10 @@ export function commitsForRefUpdate(
     .filter((line) => line.length > 0);
 }
 
+// A key body line (PEM wraps at 64, OpenSSH at 70), and the armor lines that may precede the body.
+const KEY_BODY_LINE_RE = /^[ \t]*[A-Za-z0-9+/]{32,}={0,2}[ \t\r]*$/;
+const KEY_ARMOR_LINE_RE = /^[ \t]*(?:(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*)?\r?$/;
+
 /**
  * Reduce a unified diff to just the content it ADDS, with the `+` markers
  * removed.
@@ -1323,6 +1328,11 @@ export function commitsForRefUpdate(
  * Only added lines are kept. Context and removed lines are, by definition,
  * already on the remote; reporting them would refuse a push for material the
  * author cannot remove by amending anything in this range.
+ *
+ * One thing is inferred from unchanged lines: added key body directly under an
+ * unchanged private-key BEGIN line gets a stand-in header, so it is recognised.
+ * shortcut: only armor and body lines may sit between, within the hunk context;
+ * reading the new blob would close that.
  *
  * The parse is a hunk-state machine rather than a prefix test, and that is the
  * fix for a measured blind spot. Skipping every line starting with `+++` — the
@@ -1349,9 +1359,9 @@ export function commitsForRefUpdate(
  * scanning more, because the cost of a spurious line is a false refusal the
  * author can read, and the cost of a dropped one is a credential on the remote.
  *
- * A `@@` line marks where an environment-dump run ends: between hunks, and at an
- * unchanged line of real code inside one. One line of diff context keeps gaps of
- * up to ENVIRONMENT_DUMP_MAX_INERT_GAP lines inside a hunk, merges included.
+ * A `@@` line marks where an environment-dump run ends: between hunks, at an
+ * unchanged line of real code inside one, and at any gap of more than
+ * ENVIRONMENT_DUMP_MAX_INERT_GAP unchanged lines.
  * Unchanged blank and comment lines there count toward the gap, unless the gap
  * also holds an unchanged assignment, which is dropped along with them.
  * shortcut: longer gaps always split; reading the new blob would close that, if
@@ -1365,6 +1375,8 @@ export function addedLinesFromPatch(patch: string): string {
   let width = 0;
   // Unchanged new-file lines since the last added one.
   let gap: string[] = [];
+  // An unchanged private-key BEGIN line is still open here.
+  let openKey = false;
   for (const line of patch.split("\n")) {
     if (width > 0) {
       const marker = line.slice(0, width);
@@ -1372,14 +1384,19 @@ export function addedLinesFromPatch(patch: string): string {
       // A combined line with any ` ` or `-` column is already on that parent,
       // and every parent is either published or scanned on its own (BLO-46233).
       if (marker === "+".repeat(width)) {
-        if (gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push("@@");
-        else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
-          // Placeholders, not text: unchanged lines are already published. A longer gap splits anyway.
-          if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP) added.push("@@");
-          else for (const _ of gap) added.push("");
+        if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP || gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) {
+          added.push("@@");
+        } else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
+          // Placeholders, not text: unchanged lines are already published.
+          for (const _ of gap) added.push("");
         }
         gap = [];
-        added.push(line.slice(width));
+        const text = line.slice(width);
+        if (openKey && KEY_BODY_LINE_RE.test(text)) {
+          added.push(["-----BEGIN", "PRIVATE KEY-----"].join(" "));
+          openKey = false;
+        } else if (!KEY_ARMOR_LINE_RE.test(text)) openKey = false;
+        added.push(text);
         continue;
       }
       // The rest of a hunk body: context, removals, mixed combined columns, the
@@ -1388,7 +1405,12 @@ export function addedLinesFromPatch(patch: string): string {
       if (/^[ +-]*$/.test(marker) || line.startsWith("\\")) {
         // Never scanned as content: only what it does to a run matters. A CRLF
         // file's `\r` would hide a code line from the line regexes.
-        if (/^[ +]*$/.test(marker)) gap.push(line.slice(width).replace(/\r$/, ""));
+        if (/^[ +]*$/.test(marker)) {
+          const text = line.slice(width).replace(/\r$/, "");
+          gap.push(text);
+          if (hasSplitPrivateKey(text)) openKey = true;
+          else if (!KEY_BODY_LINE_RE.test(text) && !KEY_ARMOR_LINE_RE.test(text)) openKey = false;
+        }
         continue;
       }
       // Anything else has left the body — a `diff --git` for the next file, or
@@ -1398,6 +1420,7 @@ export function addedLinesFromPatch(patch: string): string {
     if (line.startsWith("@@")) {
       width = /^@+/.exec(line)![0].length - 1;
       gap = [];
+      openKey = false;
       if (added.length > 0) added.push("@@");
       continue;
     }
@@ -1493,8 +1516,9 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // ponytail: whole-commit fallback; narrow it to the binary paths if merges
   // with binary resolutions start refusing on parent content in practice.
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
-  // One context line each side: a combined diff ignores `--inter-hunk-context`.
-  const hunkArgs = ["--unified=1", `--inter-hunk-context=${ENVIRONMENT_DUMP_MAX_INERT_GAP - 2}`];
+  // Four context lines, so a key header stays in the hunk past its armor lines. `addedLinesFromPatch`
+  // splits environment runs at gaps over ENVIRONMENT_DUMP_MAX_INERT_GAP, however wide the hunk.
+  const hunkArgs = ["--unified=4", "--inter-hunk-context=0"];
   let patch = readGit(
     runGit,
     ["show", "--format=", "--no-color", "--cc", ...hunkArgs, "--text", "--no-textconv", commit],
