@@ -1281,7 +1281,8 @@ export function projectService(db: Db) {
               ),
             )
             .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
-            // Only a demotion moves the primary off this row. With none flagged, keep the oldest.
+            // Only a demotion moves the primary off this row. With none flagged, keep the oldest,
+            // so an inferred primary cannot be demoted this way.
             .then((rows) => rows.find((candidate) => !existing.isPrimary || candidate.id !== row.id) ?? null);
 
           await ensureSinglePrimaryWorkspace(tx, {
