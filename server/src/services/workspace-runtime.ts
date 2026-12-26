@@ -4339,20 +4339,26 @@ async function recordSubmoduleInspectionDegradation(
   }
 }
 
+// `[name, path]` of each submodule that `.gitmodules` declares at one of `paths`.
+async function listSubmoduleNames(cwd: string, paths: string[], env: NodeJS.ProcessEnv) {
+  const args = ["config", "-f", ".gitmodules", "--get-regexp", "\\.path$"];
+  return (await runGit(args, cwd, { env, timeoutMs: 60_000 })).split("\n").flatMap((line) => {
+    const match = /^submodule\.(.+)\.path (.+)$/.exec(line);
+    // git ignores a name with a `..` component; using it would leave `modules/`.
+    if (!match || !paths.includes(match[2]) || match[1].split(/[\\/]/).includes("..")) return [];
+    return [[match[1], match[2]]];
+  });
+}
+
 // `submodule sync` rewrites the remote of a checked-out submodule only. A de-initialised
 // one keeps its old gitdir, and `update` fetches from that gitdir's stale URL (BLO-65444).
 async function repointSubmoduleGitDirs(cwd: string, paths: string[], env: NodeJS.ProcessEnv) {
   const git = (args: string[]) => runGit(args, cwd, { env, timeoutMs: 60_000 });
-  const declared = await git(["config", "-f", ".gitmodules", "--get-regexp", "\\.path$"]);
-  for (const line of declared.split("\n")) {
-    const match = /^submodule\.(.+)\.path (.+)$/.exec(line);
-    if (!match || !paths.includes(match[2])) continue;
-    // git ignores a name with a `..` component; using it would leave `modules/`.
-    if (match[1].split(/[\\/]/).includes("..")) continue;
-    const gitDir = await git(["rev-parse", "--git-path", `modules/${match[1]}`]);
+  for (const [name] of await listSubmoduleNames(cwd, paths, env)) {
+    const gitDir = await git(["rev-parse", "--git-path", `modules/${name}`]);
     const config = path.resolve(cwd, gitDir, "config");
     if (!(await fs.stat(config).then(() => true, () => false))) continue;
-    const url = await git(["config", "--get", `submodule.${match[1]}.url`]);
+    const url = await git(["config", "--get", `submodule.${name}.url`]);
     await git(["config", "--file", config, "remote.origin.url", url]);
   }
 }
@@ -4371,6 +4377,73 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
     .split("\0")
     .filter((entry) => entry.startsWith("160000 "))
     .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+}
+
+// For `.catch`: these codes only mean there is nothing there. Any other failure must stop the repair.
+const absentOn = (...codes: string[]) => (error: NodeJS.ErrnoException) => {
+  if (codes.includes(error.code ?? "")) return "";
+  throw error;
+};
+
+// A repair moves HEAD to the pin, which would leave commits only a detached HEAD held to the reflog.
+// Only the gitdirs of `paths` can be moved, so damage in any other one does not stop the repair.
+async function keepDetachedSubmoduleHeads(cwd: string, paths: string[], env: NodeJS.ProcessEnv) {
+  const modules = path.resolve(cwd, await runGit(["rev-parse", "--git-path", "modules"], cwd, { env, timeoutMs: 60_000 }));
+  const root = await fs.realpath(modules).catch(absentOn("ENOENT", "ENOTDIR"));
+  if (!root) return;
+  const candidates = (await listSubmoduleNames(cwd, paths, env)).map(([name]) => path.join(modules, name));
+  // A checkout keeps using the gitdir its `.git` file names, e.g. after a rename in `.gitmodules`.
+  for (const submodule of paths) {
+    const checkout = path.join(cwd, submodule);
+    const pointer = await fs.readFile(path.join(checkout, ".git"), "utf8")
+      .catch(absentOn("ENOENT", "ENOTDIR", "EISDIR"));
+    const target = /^gitdir: (.+)$/m.exec(pointer)?.[1];
+    if (target) candidates.push(path.resolve(checkout, target));
+  }
+  for (const candidate of candidates) {
+    // A `.git` file can point anywhere, so a ref is only written under `modules/`.
+    const dir = await fs.realpath(candidate).catch(absentOn("ENOENT", "ENOTDIR"));
+    if (dir.startsWith(root + path.sep)) await keepDetachedHeadsIn(dir, env);
+  }
+}
+
+// Walks the gitdirs, not the checkouts: a de-initialised submodule keeps its HEAD there too.
+async function keepDetachedHeadsIn(dir: string, env: NodeJS.ProcessEnv) {
+  // `--work-tree`: the recorded one may be gone, and git would fail trying to enter it.
+  // The ref lock waits (one per ref format) cover another repair of this workspace writing the same ref.
+  const git = (args: string[]) => runGit(
+    ["-c", "core.filesRefLockTimeout=5000", "-c", "reftable.lockTimeout=5000", `--git-dir=${dir}`, "--work-tree=.", ...args],
+    dir,
+    { env, timeoutMs: 60_000 },
+  );
+  let head = (await fs.readFile(path.join(dir, "HEAD"), "utf8").catch(absentOn("ENOENT", "ENOTDIR", "EISDIR"))).trim();
+  const isGitDir = head !== "";
+  // A reftable gitdir keeps this stub in the file, so only git knows what HEAD holds.
+  if (head === "ref: refs/heads/.invalid") {
+    // Success means a branch, born or unborn. An unreadable table fails differently from a detached HEAD.
+    head = await git(["symbolic-ref", "HEAD"]).then(
+      () => "",
+      (error) => {
+        if (gitErrorIncludes(error, "is not a symbolic ref")) return git(["rev-parse", "HEAD"]);
+        throw error;
+      },
+    );
+  }
+  if (/^[0-9a-f]{40,64}$/.test(head)) {
+    await git(["update-ref", `refs/paperclip/repair-saved/${head}`, head]).catch((error) => {
+      // A HEAD whose commit is gone holds nothing to keep.
+      if (!gitErrorIncludes(error, "nonexistent object")) throw error;
+    });
+  }
+  // In a gitdir only `modules/` holds more of them; above one, a submodule name may contain `/`.
+  const parent = isGitDir ? path.join(dir, "modules") : dir;
+  const entries = await fs.readdir(parent, { withFileTypes: true }).catch((error) => {
+    absentOn("ENOENT", "ENOTDIR")(error);
+    return [];
+  });
+  for (const entry of entries) {
+    if (entry.isDirectory()) await keepDetachedHeadsIn(path.join(parent, entry.name), env);
+  }
 }
 
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
@@ -4611,7 +4684,9 @@ async function ensureGitSubmodulesReady(input: {
   };
 
   try {
-    await fs.writeFile(marker, missingPaths.join("\0"), "utf8");
+    const claim = missingPaths.join("\0");
+    await fs.writeFile(marker, claim, "utf8");
+    await keepDetachedSubmoduleHeads(input.cwd, missingPaths, env);
     // `sync` skips submodules that were never initialised, so register them first.
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -4695,7 +4770,8 @@ async function ensureGitSubmodulesReady(input: {
         previousFailure = failure;
       }
     }
-    await fs.rm(marker, { force: true });
+    // A run sharing this workspace may have recorded a different list since; that one is its to remove.
+    if ((await fs.readFile(marker, "utf8").catch(() => null)) === claim) await fs.rm(marker, { force: true });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
