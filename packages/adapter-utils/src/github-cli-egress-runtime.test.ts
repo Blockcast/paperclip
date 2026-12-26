@@ -1043,6 +1043,9 @@ describe("gh argv spellings (BLO-64621)", () => {
     "pr comment 1 --body-file=-",
     "issue create -t x -F-",
     "pr create -t x -F-",
+    "agent-task create --from-file -",
+    "agent-task create --from-file=-",
+    "agent-task create -F -",
     "pr create -t x -fF-",
     "pr review 1 --approve -F-",
     "pr review 1 -aF -",
@@ -1094,6 +1097,13 @@ describe("gh argv spellings (BLO-64621)", () => {
     ["repo edit --template is a switch", () => ["repo", "edit", "--template", "-d", syntheticCredential]],
     ["repo edit --template then long flag", () => ["repo", "edit", "--template", "--description", syntheticCredential]],
     ["pr review --comment is a switch", () => ["pr", "review", "1", "--comment", "--body", syntheticCredential]],
+    ["agent-task --from-file", (d) => ["agent-task", "create", "--from-file", body(d)]],
+    ["agent-task -F", (d) => ["agent-task", "create", "-F", body(d)]],
+    ["agent-task description", () => ["agent-task", "create", syntheticCredential]],
+    ["agent alias, after a flag value", () => ["agents", "create", "-a", "x", syntheticCredential]],
+    ["agent-task description after --", () => ["agent", "create", "--", syntheticCredential]],
+    ["agent-task --follow before --", () => ["agent-task", "create", "--follow", "--", `- ${syntheticCredential}`]],
+    ["project item-edit --text", () => ["project", "item-edit", "--id", "x", "--text", syntheticCredential]],
   ])("scrubs like the plain form: %s", (_name, args) => {
     const result = run(args, { file: `text ${syntheticCredential}` });
 
@@ -1150,6 +1160,16 @@ describe("gh argv spellings (BLO-64621)", () => {
       expect(result.stderr).not.toContain(syntheticCredential);
       expect(result.status).not.toBe(0);
       expect(result.seen).toBeNull();
+      },
+    );
+
+  it.each(["agent-task create x -b", "agent create x --base", "agents create x -a", "agent-tasks create x --custom-agent"])(
+    "leaves branch and agent names alone: gh %s",
+    (command) => {
+      const result = run(() => [...command.split(" "), syntheticCredential]);
+
+      expect(result.status).toBe(0);
+      expect(result.seen).toContain(syntheticCredential);
     },
   );
 

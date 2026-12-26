@@ -79,7 +79,7 @@ const INLINE_TEXT_FLAGS = new Set([
 /** Flags whose value is a path to a file holding agent-authored text. This is
  *  the form that carried the PEN-2526 review body: `gh pr review --body-file`.
  *  `gh api --input` is the generic request-body equivalent. */
-const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input"]);
+const FILE_TEXT_FLAGS = new Set(["--body-file", "--notes-file", "--input", "--from-file"]);
 
 /** Published text only some commands take as a value (`pr review --comment` is
  *  a switch), so these stay out of LONG_VALUE_FLAGS: the command's shorthand
@@ -164,6 +164,7 @@ const COMMON_SHORTHANDS: Record<string, string> = {
 const RELEASE_SHORTHANDS = { F: "--notes-file", n: "--notes", t: "--title", R: "--repo" };
 const CLOSE_SHORTHANDS = { c: "--comment", R: "--repo" };
 const SHORTHANDS: Record<string, Record<string, string>> = {
+  "agent-task create": { b: "--base", a: "--custom-agent", F: "--from-file", R: "--repo" },
   api: { F: "--field", f: "--raw-field", H: "--header", q: "--jq", X: "--method", p: "--preview", t: "--template" },
   "workflow run": { F: "--field", f: "--raw-field", r: "--ref", R: "--repo" },
   "pr create": {
@@ -252,6 +253,7 @@ const LONG_SWITCHES: Record<string, string> = {
   "release edit": "--draft --latest --prerelease --verify-tag",
   "release upload": "--clobber",
   "discussion comment": "--delete --edit --yes",
+  "agent-task create": "--follow",
   "gist create": "--public --web",
   "label create": "--force",
   "repo create":
@@ -310,6 +312,8 @@ export interface GitHubCliArgv {
   positionals: string[];
   /** Text attached to a short flag the command's tables do not list: `-nTEXT`. */
   unlisted: Array<{ written: string; value: string }>;
+  /** The argv element holding each positional. */
+  positionalIndexes: number[];
   /** `--help` or `-h` was given as a flag, not as another flag's value. */
   help: boolean;
 }
@@ -339,6 +343,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     }
   }
   if (command[1] === "new") command[1] = "create";
+  if (command[1] === "create" && /^(agent|agents|agent-tasks)$/.test(command[0] as string)) command[0] = "agent-task";
 
   const shorthands = SHORTHANDS[command.join(" ")] ?? COMMON_SHORTHANDS;
   const switches = SWITCHES[command.join(" ")] ?? "";
@@ -347,6 +352,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
   const flags: GitHubCliFlag[] = [];
   const positionals: string[] = [];
   const unlisted: GitHubCliArgv["unlisted"] = [];
+  const positionalIndexes: number[] = [];
   let help = false;
   const rest = [...argv.keys()].filter((index) => !commandIndexes.has(index));
 
@@ -364,6 +370,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
 
     if (arg === "--") {
       if (mayBeValue && !passThrough) continue; // ending here would leave a later --body unread
+      positionalIndexes.push(...rest.slice(r + 1));
       positionals.push(...rest.slice(r + 1).map((i) => argv[i] as string));
       break;
     } else if (arg.startsWith("--")) {
@@ -399,6 +406,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
         break;
       }
     } else {
+      positionalIndexes.push(index);
       positionals.push(arg);
     }
     if (!name) {
@@ -422,7 +430,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     flags.push({ name, written, index, prefix: element.slice(0, from), value: element.slice(from) });
   }
 
-  return { command, flags, positionals, unlisted, help };
+  return { command, flags, positionals, positionalIndexes, unlisted, help };
 }
 
 /** BLO-33171: request fields that carry REPOSITORY FILE BYTES rather than
@@ -868,6 +876,22 @@ export function scrubGitHubCliInvocation(
     }
   }
 
+  // `gh agent-task create` takes its task description as a positional.
+  if (parsed.command.join(" ") === "agent-task create") {
+    for (const index of parsed.positionalIndexes) {
+      const value = argv[index] as string;
+      const scrubbed = scrubGitHubEgressText(value);
+      if (!scrubbed.redacted) continue;
+      out[index] = scrubbed.text;
+      record({
+        field: "task description",
+        path: null,
+        classes: scrubbed.classes,
+        locations: locateContent(null, value),
+      });
+    }
+  }
+
   for (const path of gistUploads(parsed)) {
     if (path === "-") continue; // The runtime rejects stdin before this.
     // `gist create` expands patterns itself, so the name here is not the file it reads.
@@ -906,7 +930,8 @@ export function scrubGitHubCliInvocation(
   // Every other positional is sent too: a name, a tag or a query. `checkUploads` covers upload files.
   const sent =
     gistNames[subcommand] ??
-    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand) || subcommand === "label create" // checked above
+    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand) ||
+    /^(label|agent-task) create$/.test(subcommand) // checked above
       ? []
       : positionals.slice(PR_SELECTOR_COMMANDS.test(subcommand) ? 1 : 0, uploadFileStart(parsed)));
   // The subcommand is not echoed: for a one-word command its second part is an argument.
