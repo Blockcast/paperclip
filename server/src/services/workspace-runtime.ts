@@ -5920,6 +5920,27 @@ export async function realizeExecutionWorkspace(input: {
     throw new Error(`Configured worktree path "${worktreePath}" already exists and is not a reusable git worktree${reason}.`);
   }
 
+  // A locked registration whose directory is gone fails both the branch lookup and `worktree add` below.
+  const stalePrune = await pruneOwnStaleGitWorktree({
+    ...gitWorktreeOwnershipContext(repoRoot),
+    worktreePath,
+    token: {
+      branchName,
+      executionWorkspaceId: input.executionWorkspaceId ?? null,
+      runId: input.heartbeatRunId ?? null,
+    },
+    isRunLive: async (runId) => {
+      if (!input.db) return false;
+      const live = await input.db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, runId), notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES)));
+      return live.length > 0;
+    },
+  });
+  // A declined cleanup is followed by a git error that does not say why.
+  for (const warning of stalePrune.warnings) logger.warn({ worktreePath, branchName }, warning);
+
   const registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
   if (registeredBranchWorktree) {
     const reusable = await validateReusableWorktree(registeredBranchWorktree);

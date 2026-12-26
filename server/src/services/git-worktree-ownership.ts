@@ -387,6 +387,8 @@ export async function pruneOwnStaleGitWorktree(input: {
   worktreePath: string;
   token: GitWorktreeOwnerToken;
   normalizePath: (value: string) => Promise<string>;
+  /** For callers that hold no branch claim: keep a lock whose run has not ended. */
+  isRunLive?: (runId: string) => Promise<boolean>;
 }): Promise<WorktreeCleanupOutcome> {
   let registration: GitWorktreeRegistration | null = null;
   try {
@@ -418,6 +420,14 @@ export async function pruneOwnStaleGitWorktree(input: {
     // Still materialized — reuse and validation own this case; removing it here
     // would discard a working tree that may hold uncommitted work.
     return { removed: false, warnings: [] };
+  }
+
+  const lockRunId = parseWorktreeOwnerLockReason(registration.lockReason)?.runId;
+  if (lockRunId && lockRunId !== input.token.runId && await input.isRunLive?.(lockRunId)) {
+    return {
+      removed: false,
+      warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": run ${lockRunId} is still live.`],
+    };
   }
 
   try {
