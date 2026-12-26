@@ -9030,7 +9030,7 @@ function ensureRegistry(): {
         + "Both nonetheless carry a linked_issue_id (the row they stood down behind), so the age "
         + "comes off runs that are neither -- see the 0266 partial index. A dispatch that failed "
         + "before creating its issue carries no link and likewise does not count. A routine that "
-        + "has NEVER dispatched ages from routines.created_at (or its last resume, if later) rather than going absent, for the "
+        + "has NEVER dispatched ages from routines.created_at (or its last resume or skipped slot, if later) rather than going absent, for the "
         + "reason on the sibling gauge: absent and `nothing is wrong` render identically.",
       labelNames: ["routine_id", "company_id"],
       registers: [registry],

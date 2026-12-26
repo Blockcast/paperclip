@@ -263,7 +263,7 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
         continue;
       }
       // A routine that has never completed a fire ages from its own created_at
-      // (or its latest resume). It must NOT be an absent series: absent and "nothing is
+      // (or its latest resume or skipped slot). It must NOT be an absent series: absent and "nothing is
       // wrong" render identically on a dashboard, and a routine that was
       // broken from the day it was created is exactly the case worth
       // catching. BLO-21092 already named this for a sibling gauge.
