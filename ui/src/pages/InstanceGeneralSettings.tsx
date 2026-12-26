@@ -197,9 +197,11 @@ export function InstanceGeneralSettings() {
             </p>
             <p className="max-w-2xl text-sm text-muted-foreground">
               If the server exits while the command is running, the command gets{" "}
-              <code>SIGTERM</code> and no further timeout, and writing output can then kill it. Start a{" "}
-              <code>TERM</code> handler with <code>exec &gt;/dev/null 2&gt;&amp;1</code> and limit the
-              command's own runtime. Where the server is the container's main process, the command
+              <code>SIGTERM</code> and no further timeout, and writing output can then kill it. Start the
+              command with <code>trap &apos;&apos; PIPE</code> so such a write fails instead (a command that
+              treats a failed write as fatal, such as under <code>set -e</code>, must still handle that),
+              start a <code>TERM</code> handler with <code>exec &gt;/dev/null 2&gt;&amp;1</code>, and limit
+              the command's own runtime. Where the server is the container's main process, the command
               ends with the container.
             </p>
             <p className="max-w-2xl text-xs text-destructive">
