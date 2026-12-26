@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { readlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildSshSpawnTarget,
   buildSshEnvLabFixtureConfig,
@@ -122,6 +123,46 @@ describe("ssh env-lab fixture", () => {
     const stopped = await readSshEnvLabFixtureStatus(statePath);
     expect(stopped.running).toBe(false);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  // A stand-in `ssh` runs the remote script locally, so this runs where there is no sshd, as in CI.
+  it.skipIf(process.platform === "win32")("keeps relative symlink targets through an SSH restore (BLO-67671)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
+    cleanupDirs.push(rootDir);
+    const localDir = path.join(rootDir, "local");
+    const remoteDir = path.join(rootDir, "remote");
+    await mkdir(localDir);
+    await mkdir(path.join(remoteDir, "sub"), { recursive: true });
+    await writeFile(path.join(localDir, "file"), "hi\n");
+    await symlink("file", path.join(localDir, "untouched"));
+    const baselineSnapshot = await captureDirectorySnapshot(localDir, { exclude: [] });
+    await writeFile(path.join(remoteDir, "file"), "hi\n");
+    await symlink("file", path.join(remoteDir, "untouched"));
+    await symlink("../file", path.join(remoteDir, "sub", "added"));
+    await writeFile(path.join(rootDir, "ssh"), '#!/bin/sh\nfor script; do :; done\nexec sh -c "$script"\n', { mode: 0o755 });
+    vi.stubEnv("PATH", `${rootDir}${path.delimiter}${process.env.PATH}`);
+    const spec = {
+      host: "stand-in",
+      port: 22,
+      username: "u",
+      remoteCwd: remoteDir,
+      remoteWorkspacePath: remoteDir,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+
+    try {
+      await restoreWorkspaceFromSshExecution({ spec, localDir, baselineSnapshot });
+      expect(await readlink(path.join(localDir, "untouched"))).toBe("file");
+      expect(await readlink(path.join(localDir, "sub", "added"))).toBe("../file");
+
+      // Without a baseline the restore copies straight over the local folder.
+      await restoreWorkspaceFromSshExecution({ spec, localDir });
+      expect(await readlink(path.join(localDir, "untouched"))).toBe("file");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("forwards stdin to remote SSH commands", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
