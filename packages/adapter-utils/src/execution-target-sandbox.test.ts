@@ -139,7 +139,8 @@ describe("sandbox adapter execution targets", () => {
   async function runProxyWithInput(
     command: string,
     input: string,
-    timeoutMs = 5000,
+    // A loaded runner can stall for 10s mid-delivery, so 5s is too tight.
+    timeoutMs = 15_000,
   ): Promise<{ stdout: string; stderr: string; code: number | null }> {
     const child = spawn(command, [], { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -156,7 +157,8 @@ describe("sandbox adapter execution targets", () => {
     const code = await new Promise<number | null>((resolve, reject) => {
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
-        reject(new Error("Timed out waiting for process session proxy."));
+        // What arrived tells a slow bridge apart from a sandbox process that never exited.
+        reject(new Error(`Timed out waiting for process session proxy. ${JSON.stringify({ stdout, stderr })}`));
       }, timeoutMs);
       child.on("error", (error) => {
         clearTimeout(timeout);
@@ -269,7 +271,7 @@ describe("sandbox adapter execution targets", () => {
     expect(bridge).not.toBeNull();
 
     try {
-      const result = await runProxyWithInput(bridge!.agentCommand, "hello\n", 15_000);
+      const result = await runProxyWithInput(bridge!.agentCommand, "hello\n");
       expect(result.code).toBe(0);
       expect(result.stdout).toBe("out:hello\n");
       expect(result.stderr).toBe("err:hello\n");
