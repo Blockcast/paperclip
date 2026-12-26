@@ -663,7 +663,7 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
   /** A clean, pushed worktree with one due row. */
   async function seedDueWorktree(branchName: string) {
     const { repo } = createRepoWithRemote();
-    const worktreePath = path.join(path.dirname(repo), branchName);
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", branchName);
     const id = await insertWorkspace({ worktreePath, branchName, cleanupEligibleAt: hourAgo(), lastUsedAt: hourAgo() });
     await addOwnedWorktree({ repo, worktreePath, branchName, executionWorkspaceId: id });
     return { repo, worktreePath, id };
@@ -750,7 +750,7 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
     const late = await seedRunningRun();
     const realize = () => realizeExecutionWorkspace({
       base: { baseCwd: repo, source: "project_primary", projectId, workspaceId: null, repoUrl: null, repoRef: "main" },
-      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "wt-late", worktreeParentDir: path.dirname(repo) } },
+      config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "wt-late", worktreeParentDir: path.dirname(worktreePath) } },
       issue: null,
       agent: { id: randomUUID(), name: "Runner", companyId },
       claimWorktree: late.claim,
@@ -808,7 +808,7 @@ describeEmbeddedPostgres("reconcileExecutionWorkspaceCleanup", () => {
         workspaceStrategy: {
           type: "git_worktree",
           branchTemplate: "wt-elsewhere",
-          worktreeParentDir: path.join(path.dirname(repo), "moved-parent"),
+          worktreeParentDir: path.join(path.dirname(worktreePath), "moved-parent"),
         },
       },
       issue: null,
