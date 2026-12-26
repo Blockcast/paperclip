@@ -143,6 +143,14 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     const next = { ...policy, defaultMode: "isolated_workspace" };
     await update({ executionWorkspacePolicy: next });
     expect(await storedPolicy()).toEqual(next);
+
+    // A board's unusual `baseRef` may be replaced with a safe one, but not dropped.
+    const unusual = { ...next, workspaceStrategy: { ...next.workspaceStrategy, baseRef: "HEAD~1" } };
+    await db.update(projects).set({ executionWorkspacePolicy: unusual }).where(eq(projects.id, projectId));
+    await expect(update({ executionWorkspacePolicy: next })).rejects.toThrow(/workspaceStrategy\.baseRef/);
+    const safe = { ...next, workspaceStrategy: { ...next.workspaceStrategy, baseRef: "main" } };
+    await update({ executionWorkspacePolicy: safe });
+    expect(await storedPolicy()).toEqual(safe);
   });
 
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {

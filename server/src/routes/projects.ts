@@ -741,10 +741,13 @@ export function projectRoutes(db: Db) {
         res.status(404).json({ error: "Project workspace not found" });
         return;
       }
-      // A delete takes the workspace's commands with it, and moves its issues or the primary.
+      // With no workspace flagged, `primaryWorkspace` is the one inferred to be primary.
+      const selected = stored.id === existing.primaryWorkspace?.id
+        || stored.id === existing.executionWorkspacePolicy?.defaultProjectWorkspaceId?.toLowerCase();
+      // A delete takes the workspace's commands with it, and moves its issues, the primary or the default.
       if (
         holdsBoardCommands(existing.executionWorkspacePolicy, stored)
-        || (stored.isPrimary && projectHoldsBoardCommands(existing))
+        || (selected && projectHoldsBoardCommands(existing))
       ) {
         assertNoAgentWorkspaceMove(req, ["deleted workspace"]);
       }

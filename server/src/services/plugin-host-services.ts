@@ -1891,12 +1891,15 @@ export function buildHostServices(
         if (policy !== undefined) {
           const stored = existing.executionWorkspacePolicy;
           const parsed = parseProjectExecutionWorkspacePolicy(policy);
+          const keptStrategy: Record<string, unknown> = { ...parsed?.workspaceStrategy };
           assertNoPluginHostCommands([
-            // A command equal to the stored one is not a change.
+            // A strategy command equal to the stored one is not a change.
             ...collectProjectExecutionWorkspaceCommandPaths(policy, stored),
             // The patch replaces the policy, so a command that is left out, or that the parser drops, is removed.
+            // A key still there holds a safe value, which the check above allows.
             ...collectRemovedCommandPaths<unknown>(stored, parsed, (value) =>
-              collectProjectExecutionWorkspaceCommandPaths(value)),
+              collectProjectExecutionWorkspaceCommandPaths(value))
+              .filter((path) => keptStrategy[path.slice(path.lastIndexOf(".") + 1)] == null),
             ...(projectHoldsBoardCommands(existing)
               && (parsed?.defaultProjectWorkspaceId ?? null) !== (stored?.defaultProjectWorkspaceId ?? null)
               ? ["executionWorkspacePolicy.defaultProjectWorkspaceId"]

@@ -871,7 +871,12 @@ describe.sequential("workspace runtime service route authorization", () => {
       let workspaces = [workspaceRow(ownId, true, "make clean"), workspaceRow(siblingId, false, null)];
       let policy: Record<string, unknown> = { enabled: true, defaultProjectWorkspaceId: ownId };
       async function call(method: "patch" | "post" | "delete", path: string, body: Record<string, unknown> = {}) {
-        mockProjectService.getById.mockImplementation(async () => ({ ...base, executionWorkspacePolicy: policy, workspaces }));
+        mockProjectService.getById.mockImplementation(async () => ({
+          ...base,
+          executionWorkspacePolicy: policy,
+          workspaces,
+          primaryWorkspace: workspaces.find((row) => row.isPrimary) ?? workspaces[0],
+        }));
         mockProjectService.listWorkspaces.mockResolvedValue(workspaces);
         mockProjectService.update.mockResolvedValue(base);
         for (const write of [
@@ -900,6 +905,21 @@ describe.sequential("workspace runtime service route authorization", () => {
       policy = {};
       expect((await call("delete", `/workspaces/${siblingId}`)).status).toBe(403);
       expect((await call("delete", `/workspaces/${ownId}`)).status).toBe(403);
+
+      // No workspace flagged primary: the oldest one is inferred, and stays protected.
+      workspaces = [workspaceRow(ownId, false, null), workspaceRow(siblingId, false, "make clean")];
+      expect((await call("delete", `/workspaces/${ownId}`)).status).toBe(403);
+
+      // The default is protected too, in whatever case the policy stores it.
+      const primaryId = "cccccccc-3333-4333-8333-333333333333";
+      workspaces = [
+        workspaceRow(primaryId, true, null),
+        workspaceRow(ownId, false, null),
+        workspaceRow(siblingId, false, "make clean"),
+      ];
+      policy = { enabled: true, defaultProjectWorkspaceId: ownId.toUpperCase() };
+      expect((await call("delete", `/workspaces/${ownId}`)).status).toBe(403);
+      expect(mockProjectService.removeWorkspace).not.toHaveBeenCalled();
     });
 
     it("refuses an agent that repoints the workspace, and accepts the same location", async () => {

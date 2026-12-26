@@ -210,6 +210,14 @@ describeEmbeddedPostgres("project primary-workspace provenance", () => {
       const healed = await projects.getById(created.id);
       expect(healed?.primaryWorkspaceSource).toBe("explicit");
       expect(healed?.workspaces.filter((w) => w.isPrimary)).toHaveLength(1);
+
+      // Writing the inferred primary itself must not hand the primary to another row.
+      await db
+        .update(projectWorkspaces)
+        .set({ isPrimary: false })
+        .where(eq(projectWorkspaces.projectId, created.id));
+      await projects.updateWorkspace(created.id, a!.id, { name: "renamed-a" });
+      expect((await projects.getById(created.id))?.primaryWorkspace?.id).toBe(a!.id);
     },
   );
 });
