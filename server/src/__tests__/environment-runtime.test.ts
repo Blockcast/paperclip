@@ -497,7 +497,7 @@ describeEmbeddedPostgres("environmentRuntimeService", () => {
   });
 
   it("acquires and releases an SSH run lease through the runtime seam", async () => {
-    if (!sshFixtureSupport.supported) {
+    if (!sshFixtureSupport.supported && !process.env.CI) {
       console.warn(
         `Skipping SSH runtime fixture test: ${sshFixtureSupport.reason ?? "unsupported environment"}`,
       );
@@ -571,7 +571,7 @@ describeEmbeddedPostgres("environmentRuntimeService", () => {
   });
 
   it("acquires an SSH lease across a transient 503-then-200 health blip (BLO-1489)", async () => {
-    if (!sshFixtureSupport.supported) {
+    if (!sshFixtureSupport.supported && !process.env.CI) {
       console.warn(
         `Skipping SSH 503-then-200 retry test: ${sshFixtureSupport.reason ?? "unsupported environment"}`,
       );
@@ -656,7 +656,7 @@ describeEmbeddedPostgres("environmentRuntimeService", () => {
   });
 
   it("short-circuits to the last-good Paperclip API URL on the next acquireRunLease (BLO-1489 cache)", async () => {
-    if (!sshFixtureSupport.supported) {
+    if (!sshFixtureSupport.supported && !process.env.CI) {
       console.warn(
         `Skipping SSH cache short-circuit test: ${sshFixtureSupport.reason ?? "unsupported environment"}`,
       );

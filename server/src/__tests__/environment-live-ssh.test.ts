@@ -82,7 +82,9 @@ async function startEnvLabForTest(): Promise<{
         await stopSshEnvLabFixture(statePath);
       },
     };
-  } catch {
+  } catch (error) {
+    // A skip counts as a pass, so in CI a broken sshd has to fail (BLO-67679).
+    if (process.env.CI) throw error;
     return null;
   }
 }

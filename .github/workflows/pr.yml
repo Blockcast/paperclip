@@ -2961,6 +2961,10 @@ jobs:
         if: steps.select.outputs.run == 'true'
         uses: ./.github/actions/plugin-build-deps
 
+      - name: Setup sshd
+        if: steps.select.outputs.run == 'true'
+        uses: ./.github/actions/setup-sshd
+
       - name: Run grouped general test suites
         if: steps.select.outputs.run == 'true'
         run: |

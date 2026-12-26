@@ -363,6 +363,9 @@ jobs:
         with:
           save: ${{ matrix.shard_index == 0 }}
 
+      - name: Setup sshd
+        uses: ./.github/actions/setup-sshd
+
       - name: Run grouped general test suites
         run: |
           args=(--group '${{ matrix.group }}')
@@ -420,6 +423,9 @@ jobs:
 
       - name: Restore plugin build deps
         uses: ./.github/actions/plugin-build-deps
+
+      - name: Setup sshd
+        uses: ./.github/actions/setup-sshd
 
       - name: Run grouped general test suites
         run: pnpm test:run:general -- --group '${{ matrix.group }}'
