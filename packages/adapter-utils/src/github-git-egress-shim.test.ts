@@ -596,7 +596,7 @@ describe("addedLinesFromPatch", () => {
       fakeGit({
         "log -1 --format=%s deadbeefcafe0000": "add config",
         "log -1 --format=%B deadbeefcafe0000": "add config\n",
-        "show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv deadbeefcafe0000": patch,
+        "show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv deadbeefcafe0000": patch,
       }),
     );
     expect(findings.map((f) => f.where)).toEqual(["content"]);
@@ -626,7 +626,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "wip",
         [`log -1 --format=%B ${sha}`]: `wip\n\n${environmentDump()}\n`,
-        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toHaveLength(1);
@@ -647,7 +647,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: subject,
         [`log -1 --format=%B ${sha}`]: `${subject}\n`,
-        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toHaveLength(1);
@@ -668,7 +668,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "docs: bump the multicast reference",
         [`log -1 --format=%B ${sha}`]: "docs: bump the multicast reference\n",
-        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]:
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]:
           // Derived — see github-egress-scrub.test.ts on why.
           `+  <seriesInfo name='Internet-Draft' value='${["draft", "ramadan", "moq", "multicast", "00"].join("-")}'/>\n`,
       }),
@@ -682,7 +682,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "fix: tidy the readme",
         [`log -1 --format=%B ${sha}`]: "fix: tidy the readme\n",
-        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+Hello, world.\n",
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+Hello, world.\n",
       }),
     );
     expect(findings).toEqual([]);
@@ -695,7 +695,7 @@ describe("scanCommit", () => {
     const complete: Record<string, string> = {
       [`log -1 --format=%s ${sha}`]: "wip",
       [`log -1 --format=%B ${sha}`]: "wip\n",
-      [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+clean\n",
+      [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+clean\n",
     };
     for (const omitted of Object.keys(complete)) {
       const responses = { ...complete };
@@ -713,7 +713,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "",
         [`log -1 --format=%B ${sha}`]: "",
-        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toEqual([]);
@@ -1361,6 +1361,34 @@ describe("merge commits (BLO-46233)", () => {
   it("counts a blank context line printed empty (diff.suppressBlankEmpty)", () => {
     expect(addedLinesFromPatch("@@ -1 +1,3 @@\n+one\n\n+two")).toBe("one\n\ntwo");
   });
+
+  // Assembled, so this file is not itself read as key material.
+  const pem = (kind: "BEGIN" | "END", label = "PRIVATE KEY") => `-----${kind} ${label}-----`;
+  const body = "Ab3+".repeat(16);
+  const begin = pem("BEGIN");
+  const end = pem("END");
+  const pgp = pem("BEGIN", "PGP PRIVATE KEY BLOCK");
+
+  it.each([
+    ["into an empty block", [begin, end], [begin, body, end], true],
+    ["over a placeholder", [begin, "REPLACE_ME", end], [begin, body, end], true],
+    ["under published body lines", [begin, body, end], [begin, body, body, end], true],
+    ["in an indented block", [`  ${begin}`, `  ${end}`], [`  ${begin}`, `  ${body}`, `  ${end}`], true],
+    ["past a PGP armor blank line", [pgp, "", end], [pgp, "", body, end], true],
+    ["past encryption headers", [begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00", "", end], [begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00", "", body, end], true],
+    ["in a merge resolution", [begin, end], [begin, body, end], true, { merge: true }],
+    ["in a CRLF file", [begin, end], [begin, body, end], true, { eol: "\r\n" }],
+    ["as code under a header constant", [`const H = "${begin}";`], [`const H = "${begin}";`, "const next = 1;"], false],
+    ["past a line of code", [`const H = "${begin}";`, "run();"], [`const H = "${begin}";`, "run();", body], false],
+    ["after the END line", [begin, body, end], [begin, body, end, body], false],
+  ] as [string, string[], string[], boolean, { merge?: boolean; eol?: string }?][])(
+    "scans key body added %s",
+    (_name, before, after, refused, { merge, eol = "\n" } = {}) => {
+      const file = (lines: string[]) => lines.join(eol) + eol;
+      expect(scanFillIn(file(before), file(after), merge)).toEqual(refused ? ["private-key-block"] : []);
+    },
+    60_000,
+  );
 
   it("accepts merging master in when the material is already on master", () => {
     withMergedBranch((git, dir) => {
