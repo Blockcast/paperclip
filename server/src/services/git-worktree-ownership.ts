@@ -400,6 +400,8 @@ export async function pruneOwnStaleGitWorktree(input: {
   normalizePath: (value: string) => Promise<string>;
   /** For callers that hold no branch claim: keep a lock whose run has not ended. */
   isRunLive?: (runId: string) => Promise<boolean>;
+  /** For paths the caller did not compute: an unlocked entry is not provably ours. */
+  lockedOnly?: boolean;
 }): Promise<WorktreeCleanupOutcome> {
   let registration: GitWorktreeRegistration | null = null;
   try {
@@ -411,6 +413,7 @@ export async function pruneOwnStaleGitWorktree(input: {
     };
   }
   if (!registration) return { removed: true, warnings: [] };
+  if (input.lockedOnly && !registration.locked) return { removed: false, warnings: [] };
 
   const verdict = classifyWorktreeOwnership(registration, input.token);
   let worktreePathExists: boolean;

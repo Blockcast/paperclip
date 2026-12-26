@@ -5921,27 +5921,39 @@ export async function realizeExecutionWorkspace(input: {
   }
 
   // A locked registration whose directory is gone fails both the branch lookup and `worktree add` below.
-  const stalePrune = await pruneOwnStaleGitWorktree({
-    ...gitWorktreeOwnershipContext(repoRoot),
-    worktreePath,
-    token: {
-      branchName,
-      executionWorkspaceId: input.executionWorkspaceId ?? null,
-      runId: input.heartbeatRunId ?? null,
-    },
-    isRunLive: async (runId) => {
-      if (!input.db) return false;
-      const live = await input.db
-        .select({ id: heartbeatRuns.id })
-        .from(heartbeatRuns)
-        .where(and(eq(heartbeatRuns.id, runId), notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES)));
-      return live.length > 0;
-    },
-  });
-  // A declined cleanup is followed by a git error that does not say why.
-  for (const warning of stalePrune.warnings) logger.warn({ worktreePath, branchName }, warning);
+  const pruneOwnStale = async (stalePath: string, lockedOnly: boolean) => {
+    const outcome = await pruneOwnStaleGitWorktree({
+      ...gitWorktreeOwnershipContext(repoRoot),
+      worktreePath: stalePath,
+      lockedOnly,
+      token: {
+        branchName,
+        executionWorkspaceId: input.executionWorkspaceId ?? null,
+        runId: input.heartbeatRunId ?? null,
+      },
+      isRunLive: async (runId) => {
+        if (!input.db) return false;
+        const live = await input.db
+          .select({ id: heartbeatRuns.id })
+          .from(heartbeatRuns)
+          .where(and(eq(heartbeatRuns.id, runId), notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES)));
+        return live.length > 0;
+      },
+    });
+    // A declined cleanup is followed by a git error that does not say why.
+    for (const warning of outcome.warnings) logger.warn({ worktreePath: stalePath, branchName }, warning);
+    return outcome.removed;
+  };
+  await pruneOwnStale(worktreePath, false);
 
-  const registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
+  let registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
+  // The branch can be registered off the computed path, e.g. after `worktreeParentDir` changed.
+  // There only our lock shows the entry is ours, so an unlocked one is left alone.
+  if (registeredBranchWorktree && registeredBranchWorktree !== worktreePath
+    && !await directoryExists(registeredBranchWorktree)
+    && await pruneOwnStale(registeredBranchWorktree, true)) {
+    registeredBranchWorktree = null;
+  }
   if (registeredBranchWorktree) {
     const reusable = await validateReusableWorktree(registeredBranchWorktree);
     if (reusable.validation?.valid) {

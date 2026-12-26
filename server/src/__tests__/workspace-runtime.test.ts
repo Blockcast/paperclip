@@ -642,7 +642,7 @@ async function advanceRemoteMaster(sourceRepo: string, remotePath: string, fileN
   return readGit(sourceRepo, ["rev-parse", "master"]);
 }
 
-function realizeWorktreeForTest(repoRoot: string, repoRef: string | null, db?: Db) {
+function realizeWorktreeForTest(repoRoot: string, repoRef: string | null, db?: Db, worktreeParentDir?: string) {
   return realizeExecutionWorkspace({
     db,
     base: {
@@ -657,6 +657,7 @@ function realizeWorktreeForTest(repoRoot: string, repoRef: string | null, db?: D
       workspaceStrategy: {
         type: "git_worktree",
         branchTemplate: "{{issue.identifier}}-{{slug}}",
+        worktreeParentDir,
       },
     },
     issue: {
@@ -950,6 +951,28 @@ describe("realizeExecutionWorkspace", () => {
 
     expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked held by a person");
   });
+
+  it("replaces its own locked, missing registration at another path (BLO-67456)", async () => {
+    const stale = await createLockedMissingWorktree("paperclip-owned branch={branch} workspace=- run=-", "branch");
+
+    const workspace = await realizeWorktreeForTest(stale.repoRoot, "main", undefined, "moved");
+
+    expect(workspace.cwd).not.toBe(stale.cwd);
+    expect(await readGit(workspace.cwd, ["branch", "--show-current"])).toBe(stale.branchName);
+    expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).not.toContain(`worktree ${stale.cwd}\n`);
+  });
+
+  it.each(["held by a person", null])(
+    "keeps a missing registration at another path that paperclip did not lock: %s (BLO-67456)",
+    async (lockReason) => {
+      const stale = await createLockedMissingWorktree(lockReason ?? "unlocked below", "branch");
+      if (!lockReason) await runGit(stale.repoRoot, ["worktree", "unlock", stale.cwd]);
+
+      await expect(realizeWorktreeForTest(stale.repoRoot, "main", undefined, "moved")).rejects.toThrow("is not reusable");
+
+      expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain(`worktree ${stale.cwd}\n`);
+    },
+  );
 
   it("counts a failed base-ref fetch, so a silently stale base can page (BLO-64231)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
@@ -9232,9 +9255,10 @@ describeEmbeddedPostgres("stale locked worktree of another run (BLO-67159)", () 
   });
 
   it.each([
-    { status: "running", kept: true },
-    { status: "failed", kept: false },
-  ])("keeps the lock of a $status run: $kept", async ({ status, kept }) => {
+    { status: "running", kept: true, parentDir: undefined },
+    { status: "failed", kept: false, parentDir: undefined },
+    { status: "running", kept: true, parentDir: "moved" },
+  ])("keeps the lock of a $status run: $kept, parent dir $parentDir", async ({ status, kept, parentDir }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const runId = randomUUID();
@@ -9256,11 +9280,12 @@ describeEmbeddedPostgres("stale locked worktree of another run (BLO-67159)", () 
       permissions: {},
     });
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status });
-    const stale = await createLockedMissingWorktree(`paperclip-owned branch={branch} workspace=- run=${runId}`, "zero");
+    const stale = await createLockedMissingWorktree(`paperclip-owned branch={branch} workspace=- run=${runId}`, parentDir ? "branch" : "zero");
 
-    const realized = realizeWorktreeForTest(stale.repoRoot, "main", db);
+    const realized = realizeWorktreeForTest(stale.repoRoot, "main", db, parentDir);
 
-    if (kept) await expect(realized).rejects.toThrow("locked worktree");
+    // A moved parent dir puts the stale entry off the computed path, where the branch lookup reports it.
+    if (kept) await expect(realized).rejects.toThrow(parentDir ? "is not reusable" : "locked worktree");
     else await expect(realized).resolves.toMatchObject({ cwd: stale.cwd });
   });
 });
