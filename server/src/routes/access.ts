@@ -590,7 +590,8 @@ function tokenFromAuthorizationHeader(rawHeader: string | null): string | null {
   if (bearerMatch?.[1]) {
     return nonEmptyTrimmedString(bearerMatch[1]);
   }
-  return trimmed;
+  // Another scheme ("Basic ...") is not a gateway token.
+  return /\s/.test(trimmed) ? null : trimmed;
 }
 
 function parseBooleanLike(value: unknown): boolean | null {
@@ -711,6 +712,14 @@ export function mergeJoinDefaultsPayloadForReplay(
   return merged;
 }
 
+function urlOrigin(value: unknown): string | null {
+  try {
+    return new URL(String(value)).origin;
+  } catch {
+    return null;
+  }
+}
+
 function applyJoinReplayToAgentConfig(input: {
   current: Record<string, unknown>;
   // What this request sent, before and after normalization.
@@ -723,20 +732,39 @@ function applyJoinReplayToAgentConfig(input: {
   const patch = Object.fromEntries(
     Object.entries(normalizedSent).filter(([key]) => key in sent)
   );
-  if (isPlainObject(patch.headers)) {
+  if (!nonEmptyTrimmedString(sent.devicePrivateKeyPem)) {
+    delete patch.devicePrivateKeyPem;
+  }
+  const next = { ...current };
+  // Live credentials belong to the live gateway and must not follow a new origin.
+  const moved =
+    patch.url !== undefined && urlOrigin(patch.url) !== urlOrigin(current.url);
+  if (moved) {
+    for (const key of ["authToken", "token", "password", "deviceToken"]) {
+      delete next[key];
+    }
+  }
+  if (moved || patch.headers) {
+    const sentHeaders = isPlainObject(patch.headers) ? patch.headers : {};
     const sentNames = new Set(
-      Object.keys(patch.headers).map((name) => name.toLowerCase())
+      Object.keys(sentHeaders).map((name) => name.toLowerCase())
     );
-    const kept = Object.entries(
-      isPlainObject(current.headers) ? current.headers : {}
-    ).filter(([name]) => !sentNames.has(name.toLowerCase()));
-    patch.headers = { ...Object.fromEntries(kept), ...patch.headers };
+    const base = moved ? normalizedJoin.headers : current.headers;
+    const kept = Object.entries(isPlainObject(base) ? base : {}).filter(
+      ([name]) => !sentNames.has(name.toLowerCase())
+    );
+    patch.headers = { ...Object.fromEntries(kept), ...sentHeaders };
   }
-  // Turning device auth on needs a persisted key, or every run pairs anew.
-  if (patch.disableDeviceAuth === false && !current.devicePrivateKeyPem) {
-    patch.devicePrivateKeyPem = normalizedJoin.devicePrivateKeyPem;
+  Object.assign(next, patch);
+  // Device auth without a persisted key pairs anew on every run.
+  if (
+    parseBooleanLike(next.disableDeviceAuth) !== true &&
+    !next.devicePrivateKeyPem
+  ) {
+    next.devicePrivateKeyPem =
+      normalizedJoin.devicePrivateKeyPem ?? generateEd25519PrivateKeyPem();
   }
-  return { ...current, ...patch };
+  return next;
 }
 
 export function canReplayOpenClawGatewayInviteAccept(input: {
@@ -4078,6 +4106,27 @@ export function accessRoutes(
         throw badRequest(joinDefaults.fatalErrors.join("; "));
       }
 
+      // What an approved re-accept writes to the live agent. No inbound HTTP headers:
+      // a stale one would replace a rotated token.
+      const replaySent =
+        inviteAlreadyAccepted && requestType === "agent"
+          ? ((buildJoinDefaultsPayloadForAccept({
+              adapterType,
+              defaultsPayload: req.body.agentDefaultsPayload,
+              paperclipApiUrl: req.body.paperclipApiUrl ?? null
+            }) ?? {}) as Record<string, unknown>)
+          : {};
+      // Validation above ran on the saved+sent merge, where a saved token can hide this one.
+      const sentToken = headerMapGetIgnoreCase(
+        normalizeHeaderMap(replaySent.headers) ?? {},
+        "x-openclaw-token"
+      );
+      if (sentToken !== null && sentToken.length < 16) {
+        throw badRequest(
+          "agentDefaultsPayload.headers.x-openclaw-token is too short; expected a full gateway token"
+        );
+      }
+
       const persistedJoinDefaultsPayload =
         requestType === "agent"
           ? await prepareAgentDefaultsPayloadForJoinPersistence({
@@ -4259,14 +4308,12 @@ export function accessRoutes(
           : {};
         // Saved join defaults would undo later agent edits, so only this request's
         // fields go on. An agent moved to another adapter has none to keep.
-        const sent = (buildGatewayDefaults(req.body.agentDefaultsPayload) ??
-          {}) as Record<string, unknown>;
         const nextAdapterConfig =
           existingAgent.adapterType === adapterType
             ? applyJoinReplayToAgentConfig({
                 current: existingAdapterConfig,
-                sent,
-                normalizedSent: normalizeDefaults(sent).normalized ?? {},
+                sent: replaySent,
+                normalizedSent: normalizeDefaults(replaySent).normalized ?? {},
                 normalizedJoin: joinDefaults.normalized ?? {}
               })
             : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
