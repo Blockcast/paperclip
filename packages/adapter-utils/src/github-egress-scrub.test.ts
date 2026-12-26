@@ -306,6 +306,13 @@ describe("scrubGitHubEgressText", () => {
           expect(result.text).toBe(expected);
         }
       }
+
+      const value = "q7Rk2mXp9Lw4Tz8Vb3Nc6Jd1Hs5Gf0Ya";
+      for (const prefix of [`${header}..`, `${header}.v1.`, `${header}.${encode('{"sub":"1"}')}.`]) {
+        const result = scrubGitHubEgressText(`${prefix}API_TOKEN=${value}`);
+        expect(result.classes).toEqual(["high-entropy-assignment"]);
+        expect(result.text).not.toContain(value);
+      }
     });
 
     it("finds a joined header whose JSON has nested objects and quoted braces", () => {

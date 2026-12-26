@@ -145,7 +145,8 @@ const CREDENTIALED_URI_RE =
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+/g;
+// The lookahead captures a following `=value`, which makes the last part a name.
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+(?=((?:=["']?[A-Za-z0-9+/_.-])?))/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2463,7 +2464,7 @@ function findJwtHeader(segment: string): { start: number; header: object } | nul
 
 /** Replaces each JWT in a dotted run, keeping what is around it. A payload that
  *  carries `alg` reads as a header too, so the segment after the token also goes. */
-function redactJwtRun(run: string): string {
+function redactJwtRun(run: string, assigned: string): string {
   const parts = run.split(".");
   let out = "";
   let done = 0; // characters of `run` already copied or redacted
@@ -2472,6 +2473,8 @@ function redactJwtRun(run: string): string {
     const [first, third] = [parts[i]!, parts[i + 2]!];
     // No minimum on the second part: it is empty (direct-key JWE, detached JWS) or short (`{}` claims).
     if (third.length < 8) continue;
+    // Keep `NAME=value` for the assignment pass; no JWS signature is under 43 characters.
+    if (assigned && i + 3 === parts.length && third.length < 43) continue;
     const found = findJwtHeader(first);
     if (!found) continue;
     const start = offset + found.start;
