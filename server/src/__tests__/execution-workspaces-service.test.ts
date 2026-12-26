@@ -631,7 +631,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     ]);
   });
 
-  it("reconciles a forward branch record, comments on the source issue, and resolves matching workspace recovery", async () => {
+  it.each(["feature/recorded", "heads/feature/recorded"])("reconciles a forward branch record stored as %s, comments on the source issue, and resolves matching workspace recovery", async (recorded) => {
     const repoRoot = await createTempRepo();
     tempDirs.add(repoRoot);
     const worktreePath = path.join(path.dirname(repoRoot), `paperclip-reconcile-${randomUUID()}`);
@@ -688,12 +688,12 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       sourceIssueId: issueId,
       mode: "isolated_workspace",
       strategyType: "git_worktree",
-      name: "feature/recorded",
+      name: recorded,
       status: "idle",
       providerType: "git_worktree",
       cwd: worktreePath,
       providerRef: worktreePath,
-      branchName: "feature/recorded",
+      branchName: recorded,
       baseRef: "main",
     });
     await db.insert(issueRecoveryActions).values({
@@ -726,7 +726,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect(result.workspace.branchName).toBe("feature/current");
     expect(result.workspace.name).toBe("feature/current");
     expect(result.inspection).toMatchObject({
-      fromBranch: "feature/recorded",
+      fromBranch: recorded,
       toBranch: "feature/current",
       ancestryVerdict: "ancestor",
       fingerprint,
@@ -750,7 +750,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     });
     expect(comment?.body).toContain("Execution workspace branch reconciled.");
     expect(comment?.body).toContain("- Mode: `forward`");
-    expect(comment?.body).toContain("- From branch: `feature/recorded`");
+    expect(comment?.body).toContain(`- From branch: \`${recorded}\``);
     expect(comment?.body).toContain("- To branch: `feature/current`");
     expect(comment?.body).toContain(`- Fingerprint: \`${fingerprint}\``);
     expect(comment?.body).toContain(`- Recovery action: \`${result.recoveryAction?.id}\``);
@@ -762,7 +762,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect(recoveryAction).toMatchObject({
       status: "resolved",
       outcome: "restored",
-      resolutionNote: "Execution workspace branch record reconciled from \"feature/recorded\" to \"feature/current\".",
+      resolutionNote: `Execution workspace branch record reconciled from "${recorded}" to "feature/current".`,
     });
   }, 20_000);
 
