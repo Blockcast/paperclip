@@ -1032,6 +1032,14 @@ export function isK8s409(err: unknown): boolean {
   return /HTTP-Code:\s*409\b/.test(err.message);
 }
 
+// A Secret the API rejects as invalid (e.g. too large) fails the same way every time, so it keeps
+// the generic code, which recovery does not route back to the same assignee. A rejected adoption
+// write is about the leftover object, which a successor run does not share.
+function secretCreateErrorCode(err: unknown, code: string): string {
+  const { code: status, adoptWrite } = (err ?? {}) as { code?: unknown; adoptWrite?: boolean };
+  return !adoptWrite && (status === 400 || status === 413 || status === 422) ? "k8s_job_create_failed" : code;
+}
+
 type SecretDisposition = "created" | "adopted" | "recreated";
 
 /**
@@ -1248,7 +1256,11 @@ export async function createOrAdoptRunSecret(
         // path that create 409s again and *that* is what reaches the re-read.
         // One doomed create per stale-version retry is the price of not adding
         // a third path.
-        if (!isK8s404(writeErr) && !isK8s409(writeErr)) throw writeErr;
+        if (!isK8s404(writeErr) && !isK8s409(writeErr)) {
+          // Marked, not wrapped: callers and tests rely on the thrown object's identity.
+          if (writeErr instanceof Error) Object.assign(writeErr, { adoptWrite: true });
+          throw writeErr;
+        }
         if (attempt === 0) continue;
         // Twice in a row means something is actively churning this name.
         // Surface the original 409, matching the read-404 branch above — AC3
@@ -3783,13 +3795,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           promptBundleSkillLinks,
           runtimePromptPath,
         });
-      } catch {
-        await onLog("stderr", "[paperclip] Failed to prepare the runtime prompt download\n");
+      } catch (err) {
+        // Only the host's own staging error is prompt-free; a database error quotes its parameters.
+        const errorMessage = err instanceof Error && err.name === "RuntimePromptStagingError"
+          ? `Failed to prepare the runtime prompt download: ${err.message}`
+          : "Failed to prepare the runtime prompt download";
+        await onLog("stderr", `[paperclip] ${errorMessage}\n`);
         return {
           exitCode: null,
           signal: null,
           timedOut: false,
-          errorMessage: "Failed to prepare the runtime prompt download",
+          errorMessage,
           errorCode: "k8s_job_create_failed",
         };
       }
@@ -3875,7 +3891,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create prompt Secret: ${msg}`,
-          errorCode: "k8s_prompt_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_prompt_secret_create_failed"),
         };
       }
     }
@@ -3930,7 +3946,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create env Secret: ${msg}`,
-          errorCode: "k8s_env_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_env_secret_create_failed"),
         };
       }
     }
@@ -3957,7 +3973,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create mcp-config Secret: ${msg}`,
-          errorCode: "k8s_mcp_config_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_mcp_config_secret_create_failed"),
         };
       }
     }
@@ -3994,7 +4010,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create shared-docs Secret: ${msg}`,
-          errorCode: "k8s_shared_docs_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_shared_docs_secret_create_failed"),
         };
       }
     }
@@ -4037,7 +4053,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           signal: null,
           timedOut: false,
           errorMessage: `Failed to create prompt-bundle Secret: ${msg}`,
-          errorCode: "k8s_prompt_bundle_secret_create_failed",
+          errorCode: secretCreateErrorCode(err, "k8s_prompt_bundle_secret_create_failed"),
         };
       }
     }

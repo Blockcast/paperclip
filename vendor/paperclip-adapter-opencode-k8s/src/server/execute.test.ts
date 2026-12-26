@@ -1340,6 +1340,54 @@ describe("execute — per-run Secret lifecycle", () => {
     expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
   });
 
+  // An "already exists" name belongs to another execution of this run; only a create that may
+  // have landed (5xx, no response) is ours to delete.
+  it.each([
+    ["env", 409, []],
+    ["mcp", 409, ["env"]],
+    ["shared-docs", 409, ["env", "mcp"]],
+    ["mcp", 500, ["env", "mcp"]],
+    ["shared-docs", undefined, ["env", "mcp", "shared-docs"]],
+  ])("after a %s Secret create fails with HTTP %s deletes only %j", async (suffix, status, deleted) => {
+    mockManifestWithSecrets();
+    const manifest = vi.mocked(buildJobManifest).getMockImplementation()!(undefined as never);
+    vi.mocked(buildJobManifest).mockReturnValue({
+      ...manifest,
+      sharedDocsSecret: { name: `${JOB_NAME}-shared-docs`, namespace: NAMESPACE, data: { "doc-0": "body" } },
+    });
+    const coreApi = makeCoreApi();
+    coreApi.createNamespacedSecret.mockImplementation(async ({ body }) => {
+      if (body.metadata?.name === `${JOB_NAME}-${suffix}`) throw Object.assign(new Error("rejected"), { code: status });
+      return {};
+    });
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(makeBatchApi() as unknown as ReturnType<typeof getBatchApi>);
+
+    await execute(makeCtx());
+
+    expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request.name)).toEqual(
+      deleted.map((name) => `${JOB_NAME}-${name}`),
+    );
+  });
+
+  it.each([
+    [403, "k8s_shared_docs_secret_create_failed"],
+    [422, "k8s_job_create_failed"],
+  ])("reports a shared-docs Secret create rejected with HTTP %i as %s", async (status, errorCode) => {
+    mockManifestWithSecrets(null, null);
+    const manifest = vi.mocked(buildJobManifest).getMockImplementation()!(undefined as never);
+    vi.mocked(buildJobManifest).mockReturnValue({
+      ...manifest,
+      sharedDocsSecret: { name: `${JOB_NAME}-shared-docs`, namespace: NAMESPACE, data: { "doc-0": "body" } },
+    });
+    const coreApi = makeCoreApi();
+    coreApi.createNamespacedSecret.mockRejectedValue(Object.assign(new Error("rejected"), { code: status }));
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(makeBatchApi() as unknown as ReturnType<typeof getBatchApi>);
+
+    expect((await execute(makeCtx())).errorCode).toBe(errorCode);
+  });
+
   it("deletes every prepared Secret when Job creation fails", async () => {
     mockManifestWithSecrets();
     const batchApi = makeBatchApi();
@@ -1990,6 +2038,21 @@ describe("execute — large-prompt Secret path", () => {
     expect(result.errorMessage).toBe("Failed to prepare the runtime prompt download");
     expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
     expect(coreApi.createNamespacedSecret).not.toHaveBeenCalled();
+  });
+
+  it("says why staging failed when the host's own staging error says so", async () => {
+    mockLargePrompt();
+    const stageRuntimePrompt = vi.fn().mockRejectedValue(
+      Object.assign(new Error("Runtime prompt could not be stored (57P01)"), { name: "RuntimePromptStagingError" }),
+    );
+    vi.mocked(getCoreApi).mockReturnValue(makeCoreApi() as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(makeBatchApi() as unknown as ReturnType<typeof getBatchApi>);
+
+    const result = await execute({ ...makeCtx(), stageRuntimePrompt } as AdapterExecutionContext);
+
+    expect(result.errorMessage).toBe(
+      "Failed to prepare the runtime prompt download: Runtime prompt could not be stored (57P01)",
+    );
   });
 
   it("preserves an oversized UTF-8 prompt in a Secret accepted before Job creation", async () => {
