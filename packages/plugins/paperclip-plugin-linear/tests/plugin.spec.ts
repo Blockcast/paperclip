@@ -3511,7 +3511,7 @@ describe("paperclip-plugin-linear", () => {
         syncModule.getProjectLink.mockResolvedValue({ linearProjectId: "lin-proj-1" });
         const { createProject } = await import("../src/linear.js");
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(createProject).not.toHaveBeenCalled();
       });
@@ -3538,7 +3538,7 @@ describe("paperclip-plugin-linear", () => {
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const create = vi.spyOn(harness.ctx.issues, "create");
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(createProject).not.toHaveBeenCalled();
         expect(create).not.toHaveBeenCalled();
@@ -3556,7 +3556,7 @@ describe("paperclip-plugin-linear", () => {
         (harness.ctx.projects as any).create = createProject;
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(syncModule.removeProjectLink).toHaveBeenCalledWith(expect.anything(), "proj-dead");
         expect(createProject).toHaveBeenCalledOnce();
@@ -3582,7 +3582,7 @@ describe("paperclip-plugin-linear", () => {
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const create = vi.spyOn(harness.ctx.issues, "create");
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(get).not.toHaveBeenCalledWith("proj-theirs", expect.anything());
         expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
@@ -3609,7 +3609,7 @@ describe("paperclip-plugin-linear", () => {
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const update = vi.spyOn(harness.ctx.issues, "update");
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(update.mock.calls[0]![1].projectId).toBe(moved);
       });
@@ -3684,7 +3684,7 @@ describe("paperclip-plugin-linear", () => {
         const create = vi.spyOn(harness.ctx.issues, "create");
         const update = vi.spyOn(harness.ctx.issues, "update");
 
-        const result = await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+        const result = await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(result).toMatchObject({ imported: 0, skipped: 2 });
         expect(createProject).not.toHaveBeenCalled();
