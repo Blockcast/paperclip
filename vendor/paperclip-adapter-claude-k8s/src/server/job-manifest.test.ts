@@ -6330,7 +6330,7 @@ describe("scoped writable mounts (BLO-32734)", () => {
     expect(job.spec?.template?.spec?.containers[0]?.workingDir).toBe("/paperclip/instances/default/data/k8s-isolation/co1/agent-abc/agent-sharedagent-abc/workspace");
   });
 
-  // The three broad-rw fallbacks above are SILENT by construction: whether a
+  // The two broad-rw fallbacks are SILENT by construction: whether a
   // production Job actually got the narrowed mount depends on runtime config
   // that is invisible in the manifest, so the fix's coverage cannot be read off
   // the cluster. Every fallback therefore names its reason twice — once as a
