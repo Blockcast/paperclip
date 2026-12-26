@@ -630,7 +630,7 @@ export function accessService(db: Db) {
         const updated = await db
           .update(companyMemberships)
           .set({ status, membershipRole, updatedAt: new Date() })
-          // Only updateMember or an instance admin lifts a suspension; checked in the write so it cannot race.
+          // This upsert never changes a suspended user; the check is in the write so it cannot race.
           .where(
             and(
               eq(companyMemberships.id, existing.id),
