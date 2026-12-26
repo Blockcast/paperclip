@@ -56,6 +56,7 @@ import {
 } from "./git-checkout-identity.js";
 import { parseGitConfigValue, readLocalGitConfigValue } from "./git-local-config-file.js";
 import { logActivity } from "./activity-log.js";
+import { tailChars } from "./surrogate-caps.js";
 import { readProjectWorkspaceRuntimeConfig } from "./project-workspace-runtime-config.js";
 import {
   recordBaseRefRefreshFailure,
@@ -934,6 +935,10 @@ async function executeProcess(input: {
       // not a process group, and `terminateChildProcess` falls back there anyway.
       detached: process.platform !== "win32",
     });
+
+    // Decode across chunk boundaries so a split multibyte character stays whole.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
 
     const clearTimers = () => {
       if (timeoutTimer) globalThis.clearTimeout(timeoutTimer);
@@ -7738,14 +7743,17 @@ async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): P
   });
   let stderrExcerpt = "";
   let stdoutExcerpt = "";
+  // Decode across chunk boundaries so a split multibyte character stays whole.
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
   child.stdout?.on("data", async (chunk) => {
     const text = String(chunk);
-    stdoutExcerpt = (stdoutExcerpt + text).slice(-4096);
+    stdoutExcerpt = tailChars(stdoutExcerpt + text, 4096);
     if (input.onLog) await input.onLog("stdout", `[service:${serviceName}] ${text}`);
   });
   child.stderr?.on("data", async (chunk) => {
     const text = String(chunk);
-    stderrExcerpt = (stderrExcerpt + text).slice(-4096);
+    stderrExcerpt = tailChars(stderrExcerpt + text, 4096);
     if (input.onLog) await input.onLog("stderr", `[service:${serviceName}] ${text}`);
   });
 

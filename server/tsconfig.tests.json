@@ -131,6 +131,7 @@
     "src/__tests__/rss-release-gc-attribution.test.ts",
     "src/__tests__/rss-release-tracker.test.ts",
     "src/__tests__/scrape-metrics-routine-fire-gap-work.test.ts",
+    "src/__tests__/service-output-decoding.test.ts",
     "src/__tests__/snapshot-budget-normalizer.test.ts",
     "src/__tests__/stranded-sweep-park-suppression.test.ts",
     "src/__tests__/transient-retry-floor-clamp-signature.test.ts",

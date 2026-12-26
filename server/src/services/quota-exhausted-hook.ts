@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
+import { headChars } from "./surrogate-caps.js";
 import { instanceSettingsService } from "./instance-settings.js";
 
 // 60s gives the configured recovery command room to finish under load — a
@@ -78,11 +79,19 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       shell: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ...env },
+      // Own process group, so the timeout also reaps grandchildren that would
+      // otherwise hold the pipes open and delay `close`.
+      detached: process.platform !== "win32",
     });
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        // No process group (Windows) or it already exited.
+        child.kill("SIGKILL");
+      }
     }, HOOK_TIMEOUT_MS);
 
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -260,8 +269,8 @@ export async function runQuotaExhaustedHook(
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       durationMs: result.durationMs,
-      stdoutPreview: result.stdout.slice(0, 1024),
-      stderrPreview: result.stderr.slice(0, 1024),
+      stdoutPreview: headChars(result.stdout, 1024),
+      stderrPreview: headChars(result.stderr, 1024),
       error: result.error ?? null,
     },
   }).catch((err) => {
