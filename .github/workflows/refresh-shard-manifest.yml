@@ -102,6 +102,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Setup sshd
+        uses: ./.github/actions/setup-sshd
+
       - name: Measure this shard's suite durations
         run: |
           node scripts/measure-general-server-shard-durations.mjs \
