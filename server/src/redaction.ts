@@ -144,6 +144,16 @@ const ENV_DUMP_SECRET_ASSIGNMENT_RE = new RegExp(
   String.raw`(^|[\r\n\x00])((?:export\s+|declare\s+-x\s+)?${ENV_DUMP_SECRET_KEY_RE.source}=)("[^"\r\n\x00]*"|'[^'\r\n\x00]*'|[^\r\n\x00]*)`,
   "gi",
 );
+const PRIVATE_KEY_MARKER_RE = /-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)(?=-----)/g;
+
+// A header that no later end marker of its own key type closes. One pass, so a long line stays linear.
+function findOpenPrivateKeyHeader(value: string): string | undefined {
+  const open = new Map<string, number>();
+  for (const [, edge, type] of value.matchAll(PRIVATE_KEY_MARKER_RE)) {
+    open.set(type, edge === "BEGIN" ? (open.get(type) ?? 0) + 1 : Math.max(0, (open.get(type) ?? 0) - 1));
+  }
+  for (const [type, count] of open) if (count > 0) return `-----BEGIN ${type}-----`;
+}
 // PEN-2370: a connection string carries its credential in the *value*, so it
 // has to be reachable even when the surrounding text contains none of the
 // name-shaped hints below (`redis://u:p@cache:6379` has no hint word and no
@@ -2108,14 +2118,17 @@ export function redactSensitiveText(input: string): string {
       // This rule covers one line. Re-emit an unterminated key header so the key-block rule still gets the lines below.
       // A closed quoted value ends here, as does one holding its own body unless the next line carries on with the key.
       const closed = quote !== "" && value.length > 1 && value.endsWith(quote);
-      const block = value.slice(value.lastIndexOf("-----BEGIN "));
+      const lastBegin = value.lastIndexOf("-----BEGIN ");
+      const block = value.slice(lastBegin);
       const carriesOn = () => {
         NEXT_LINE_RE.lastIndex = offset + match.length;
         const next = NEXT_LINE_RE.exec(source)?.[1] ?? "";
         return KEY_CONTINUATION_RE.test(next.replace(/\\+[rn]?/g, ""));
       };
       const ended = closed || block.includes("-----END ") || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
-      const openHeader = ended ? "" : (PRIVATE_KEY_HEADER_RE.exec(block)?.[0] ?? "");
+      // A key header left open before a later block on the same line outlives that block's end.
+      const earlier = !closed && findOpenPrivateKeyHeader(value.slice(0, lastBegin)) ? findOpenPrivateKeyHeader(value) : undefined;
+      const openHeader = earlier ?? (ended ? "" : (PRIVATE_KEY_HEADER_RE.exec(block)?.[0] ?? ""));
       return `${boundary}${prefix}${quote}${REDACTED_EVENT_VALUE}${quote}${openHeader}`;
     })
     .replaceAll("\0", "\n");
