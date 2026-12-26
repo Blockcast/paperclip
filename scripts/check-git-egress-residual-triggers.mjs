@@ -4,7 +4,7 @@
 //
 // Usage: node scripts/check-git-egress-residual-triggers.mjs
 //   env: LOKI_URL     (default http://loki.monitoring.svc.cluster.local:3100)
-//        WINDOW_MINUTES (default 240)
+//        WINDOW_MINUTES (default 90)
 // Exit 0 = clear, 1 = trigger 2 FIRED, 2 = could not run (NOT "clear").
 //
 // WHAT IT WATCHES
@@ -56,12 +56,12 @@
 //     nothing watches.
 //   * It cannot see further back than the window, and Loki retention bounds that
 //     absolutely. Consecutive runs must OVERLAP or renders fall between them —
-//     which is why the default window (240 min) covers two missed hourly runs.
+//     which is why the default window (90 min) exceeds the hourly cadence.
 //   * It observes RENDERS, not the mount a running pod actually got. Those agree
 //     by construction today because one variable decides both.
 
 const DEFAULT_LOKI_URL = "http://loki.monitoring.svc.cluster.local:3100";
-const DEFAULT_WINDOW_MINUTES = 240;
+const DEFAULT_WINDOW_MINUTES = 90;
 
 /**
  * The stream the paperclip-api server writes to. `container="paperclip"` is
@@ -150,14 +150,20 @@ export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
   return lines.join("\n");
 }
 
+// Loki's query queue can stay backed up for over 20 minutes. The job's
+// timeout-minutes must outlast these, or a timed-out job never sends the alert.
+export const ATTEMPTS = 5;
+export const RETRY_DELAY_MS = 5 * 60_000;
+export const ATTEMPT_TIMEOUT_MS = 45_000;
+
 /**
  * One dropped request used to page `critical` as "nothing is watching", and left
  * the part of the window no other run covers unread. 4xx is a bad query: no retry.
  */
-export async function queryLoki(url, { fetchImpl = fetch, attempts = 3, delayMs = 10_000 } = {}) {
+export async function queryLoki(url, { fetchImpl = fetch, attempts = ATTEMPTS, delayMs = RETRY_DELAY_MS } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(45_000) });
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS) });
       if (response.ok) return await response.json();
       const error = new Error(`Loki returned ${response.status}`);
       error.retryable = response.status >= 500 || response.status === 429;

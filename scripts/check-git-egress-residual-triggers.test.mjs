@@ -18,10 +18,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { readFileSync } from "node:fs";
+
 import {
+  ATTEMPT_TIMEOUT_MS,
+  ATTEMPTS,
   CLEAR,
   FIRED,
   LOKI_QUERY,
+  RETRY_DELAY_MS,
   UNREADABLE,
   queryLoki,
   renderReport,
@@ -165,11 +170,19 @@ test("a transient Loki failure is retried instead of reported unreadable", async
 test("a persistent Loki failure still throws, naming the underlying cause", async () => {
   const { calls, options } = scripted(dropped());
   await assert.rejects(queryLoki("http://loki", options), /EAI_AGAIN/);
-  assert.equal(calls.count, 3);
+  assert.equal(calls.count, ATTEMPTS);
 });
 
 test("a rejected query is not retried", async () => {
   const { calls, options } = scripted({ ok: false, status: 400 });
   await assert.rejects(queryLoki("http://loki", options), /400/);
   assert.equal(calls.count, 1);
+});
+
+test("the job outlasts every retry, so an unreadable run still reaches the alert step", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/git-egress-residual-trigger-check.yml", import.meta.url), "utf8");
+  const timeoutMs = Number(/timeout-minutes:\s*(\d+)/.exec(workflow)[1]) * 60_000;
+  const worstCaseMs = ATTEMPTS * ATTEMPT_TIMEOUT_MS + (ATTEMPTS - 1) * RETRY_DELAY_MS;
+  assert.ok(worstCaseMs > 20 * 60_000, "retries no longer ride out a 20-minute Loki backlog");
+  assert.ok(timeoutMs - worstCaseMs >= 5 * 60_000, "no headroom for checkout and the alert push");
 });
