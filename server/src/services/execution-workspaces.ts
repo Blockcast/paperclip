@@ -330,7 +330,10 @@ async function inspectExecutionWorkspaceBranchForReconcile(
   const cleanliness: ExecutionWorkspaceBranchReconcileInspection["cleanliness"] =
     status === null ? "unknown" : status.trim().length > 0 ? "dirty" : "clean";
 
-  const fromSha = await readGitStdout(["rev-parse", "--verify", `refs/heads/${fromBranch}^{commit}`], repoRoot)
+  // `fromBranch` stays as stored because the record update compares against it.
+  const { resolveRecordedBranchName } = await import("./workspace-runtime.js");
+  const fromName = await resolveRecordedBranchName(repoRoot, fromBranch);
+  const fromSha = await readGitStdout(["rev-parse", "--verify", `refs/heads/${fromName}^{commit}`], repoRoot)
     .catch(() => null);
   const toSha = await readGitStdout(["rev-parse", "HEAD"], worktreePath).catch(() => null);
   const ancestryVerdict = await getGitWorktreeBranchAncestryVerdict({
@@ -344,7 +347,7 @@ async function inspectExecutionWorkspaceBranchForReconcile(
       sourceIssueId: workspace.sourceIssueId ?? null,
       executionWorkspaceId: workspace.id,
       worktreePath,
-      expectedBranch: fromBranch,
+      expectedBranch: fromName,
       actualBranch: toBranch,
       cleanliness,
       expectedHeadSha: fromSha,

@@ -1427,6 +1427,17 @@ async function readHeadBranch(cwd: string): Promise<string | null> {
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
+// Records saved before BLO-67259 can hold the `heads/<name>` that `--short` printed; a real `heads/x` branch is kept.
+export async function resolveRecordedBranchName(repoRoot: string, recorded: string): Promise<string> {
+  if (!recorded.startsWith("heads/")) return recorded;
+  const recordedRef = `refs/heads/${recorded}`;
+  const strippedRef = `refs/heads/${recorded.slice("heads/".length)}`;
+  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef, strippedRef], repoRoot)
+    .catch(() => "");
+  const refs = listed.split("\n");
+  return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
+}
+
 function formatShortSha(value: string | null | undefined) {
   return value ? value.slice(0, 12) : "unknown";
 }
@@ -3279,8 +3290,9 @@ export async function ensureGitWorktreeBranchCoherent(input: {
   /** Base to recreate a missing recorded branch from during dirty quarantine; defaults to the repo's default branch. */
   baseRef?: string | null;
 }): Promise<GitWorktreeBranchCoherenceResult> {
-  const expectedBranchName = input.expectedBranchName?.trim();
-  if (!expectedBranchName) return { branchName: null, reconciledForward: false, warnings: [] };
+  const recordedBranchName = input.expectedBranchName?.trim();
+  if (!recordedBranchName) return { branchName: null, reconciledForward: false, warnings: [] };
+  const expectedBranchName = await resolveRecordedBranchName(input.repoRoot, recordedBranchName);
 
   // BLO-47493: a worktree dir whose `.git` file is gone is still nested inside the
   // main checkout, so every git call below would walk up and read (and the repair
@@ -5157,11 +5169,12 @@ export async function inspectManagedGitWorktreeBranch(input: {
   }
 
   const actualBranchName = await readHeadBranch(worktreePath);
-  if (expectedBranchName && actualBranchName !== expectedBranchName) {
+  base.expectedBranchName = expectedBranchName && await resolveRecordedBranchName(worktreePath, expectedBranchName);
+  if (base.expectedBranchName && actualBranchName !== base.expectedBranchName) {
     return {
       ...base,
       valid: false,
-      reason: `worktree HEAD is on "${actualBranchName ?? "<detached>"}" instead of "${expectedBranchName}"`,
+      reason: `worktree HEAD is on "${actualBranchName ?? "<detached>"}" instead of "${base.expectedBranchName}"`,
       reasonCode: "branch_mismatch",
       repoRoot,
       actualBranchName,
@@ -6143,6 +6156,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     };
   }
   const repoRoot = await runGit(["rev-parse", "--show-toplevel"], input.base.baseCwd);
+  if (realized.branchName) realized.branchName = await resolveRecordedBranchName(repoRoot, realized.branchName);
   const recordedBaseRefSha = readRecordedBaseRefSha(input.workspace.metadata);
   if (await directoryExists(cwd)) {
     // A recorded `HEAD` means "detect" (BLO-64470): literal `HEAD` is never fetched, and the worktree's
@@ -6260,7 +6274,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   }
 
   const worktreePath = realized.worktreePath ?? cwd;
-  const branchName = asString(input.workspace.branchName, "").trim();
+  const branchName = asString(realized.branchName, "").trim();
   if (!branchName) {
     throw new Error(`Execution workspace "${cwd}" is missing and cannot be restored because no branch name is recorded.`);
   }

@@ -3325,7 +3325,8 @@ describe("realizeExecutionWorkspace", () => {
         projectWorkspaceId: "workspace-1",
         repoUrl: null,
         baseRef: "HEAD",
-        branchName,
+        // A record stored before BLO-67259 restores the plain branch.
+        branchName: `heads/${branchName}`,
         config: {
           provisionCommand: "bash ./scripts/restore.sh",
         },
@@ -4024,6 +4025,30 @@ describe("realizeExecutionWorkspace", () => {
 
     expect(realized.branchName).toBe(expectedBranch);
     await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(expectedBranch);
+  }, 20_000);
+
+  it("reads a stored heads/<name> record as <name> unless a heads/<name> branch exists", async () => {
+    const expectedBranch = "PAP-463-stored-recorded";
+    const actualBranch = "PAP-463-stored-sibling";
+    const { repoRoot, worktreePath } = await createCleanDivergedSiblingRepo({ expectedBranch, actualBranch });
+    await runGit(worktreePath, ["checkout", expectedBranch]);
+    const stored = `heads/${expectedBranch}`;
+
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: stored }))
+      .resolves.toMatchObject({ valid: true, expectedBranchName: expectedBranch });
+    await expect(ensureGitWorktreeBranchCoherent({
+      db: null,
+      repoRoot,
+      worktreePath,
+      expectedBranchName: stored,
+      sourceIssue: null,
+      executionWorkspaceId: null,
+      heartbeatRunId: null,
+    })).resolves.toMatchObject({ branchName: expectedBranch, warnings: [] });
+
+    await runGit(repoRoot, ["branch", stored, expectedBranch]);
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: stored }))
+      .resolves.toMatchObject({ valid: false, reasonCode: "branch_mismatch", expectedBranchName: stored });
   }, 20_000);
 
   it("keeps a clean diverged worktree ineligible while a git bisect is in progress", async () => {
