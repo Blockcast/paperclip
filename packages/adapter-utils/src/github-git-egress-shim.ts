@@ -20,6 +20,7 @@
 import {
   ENVIRONMENT_DUMP_MIN_RUN,
   type GitHubEgressScrubClass,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 import { IDENTIFIER_CLASS_DECISION_URL } from "./security-decision-records.js";
@@ -1484,7 +1485,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
     );
   }
   if (patch) {
-    const scrubbed = scrubGitHubEgressText(addedLinesFromPatch(patch));
+    const scrubbed = scrubGitHubEgressNulText(addedLinesFromPatch(patch));
     if (scrubbed.redacted) {
       findings.push({ commit, shortCommit, subject, where: "content", classes: scrubbed.classes, ...(merge ? { merge } : {}) });
     }
@@ -1548,7 +1549,8 @@ export function scanAnnotatedTags(
     const { name, message } = parseTagObject(raw);
 
     if (message) {
-      const scrubbed = scrubGitHubEgressText(message);
+      // Unlike a commit message, a tag message can hold NULs.
+      const scrubbed = scrubGitHubEgressNulText(message);
       if (scrubbed.redacted) {
         findings.push({
           commit: sha,
