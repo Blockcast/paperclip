@@ -63,9 +63,11 @@ function toErrorMessage(error: unknown) {
   return String(error);
 }
 
-async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER) {
+/** `diffStart` is the guarded start of a `git diff` command, for one command per file of a request. */
+async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER, diffStart?: string[]) {
   try {
-    return await execFileAsync("git", await guardGitArgs(["-C", cwd, ...args], cwd), {
+    const guarded = diffStart ? [...diffStart, ...args.slice(1)] : await guardGitArgs(["-C", cwd, ...args], cwd);
+    return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer,
@@ -303,7 +305,7 @@ function parseNumstat(output: string) {
   };
 }
 
-async function readNumstat(cwd: string, scopeArgs: string[], filePath: string) {
+async function readNumstat(cwd: string, scopeArgs: string[], filePath: string, diffStart: string[]) {
   const result = await runGit(cwd, [
     "diff",
     "--numstat",
@@ -312,7 +314,7 @@ async function readNumstat(cwd: string, scopeArgs: string[], filePath: string) {
     ...scopeArgs,
     "--",
     filePath,
-  ], 128 * 1024);
+  ], 128 * 1024, diffStart);
   return parseNumstat(result.stdout);
 }
 
@@ -358,9 +360,10 @@ function isMaxBufferError(error: unknown) {
     && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 }
 
-async function readPatchOutput(cwd: string, args: string[]) {
+async function readPatchOutput(cwd: string, args: string[], diffStart: string[]) {
   try {
-    return await execFileAsync("git", await guardGitArgs(["-C", cwd, ...args], cwd), {
+    const guarded = [...diffStart, ...args.slice(1)];
+    return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: WORKSPACE_DIFF_CAPS.maxPatchBytes + 64 * 1024,
@@ -401,10 +404,11 @@ async function buildTrackedPatch(input: {
   filePath: string;
   kind: WorkspaceDiffPatchKind;
   scopeArgs: string[];
+  diffStart: string[];
   budget: PatchBudget;
 }): Promise<WorkspaceDiffFilePatch> {
   const warnings: WorkspaceDiffWarning[] = [];
-  const numstat = await readNumstat(input.cwd, input.scopeArgs, input.filePath);
+  const numstat = await readNumstat(input.cwd, input.scopeArgs, input.filePath, input.diffStart);
   const sizeBytes = await statWorkspaceFile(input.repoRoot, input.filePath);
 
   if (numstat.binary) {
@@ -443,7 +447,7 @@ async function buildTrackedPatch(input: {
     ...input.scopeArgs,
     "--",
     input.filePath,
-  ]);
+  ], input.diffStart);
   if (!patchOutput) {
     warnings.push(warning("patch_truncated", "File patch exceeded the per-file diff cap.", input.filePath));
     return {
@@ -790,6 +794,10 @@ export function workspaceDiffService() {
       }
 
       const patchBudget: PatchBudget = { totalPatchBytes: 0 };
+      // Reads every submodule's config, so once for the request and not for each file.
+      const diffStart = await guardGitArgs(["-C", cwd, "diff"], cwd).catch((error: unknown) => {
+        throw workspaceDiffError("git_command_failed", toErrorMessage(error), { args: ["diff"] });
+      });
       for (const file of cappedFiles) {
         if (query.view === "head") {
           const patch = await buildTrackedPatch({
@@ -798,6 +806,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "head",
             scopeArgs: [`${baseRef}...HEAD`],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));
@@ -811,6 +820,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "staged",
             scopeArgs: ["--cached"],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));
@@ -822,6 +832,7 @@ export function workspaceDiffService() {
             filePath: file.path,
             kind: "unstaged",
             scopeArgs: [],
+            diffStart,
             budget: patchBudget,
           });
           applyPatchToFile(file, patch, await statWorkspaceFile(repoRoot, file.path));

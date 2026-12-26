@@ -13,6 +13,9 @@
  *
  * System and user config keep working for the keys that are read, but not for the fixed ones. A filter
  * that only the repository defines does not run, so its files are seen as they are stored.
+ *
+ * These settings are decided before the command starts. They are a default for the server's git, not
+ * isolation from something that writes to the checkout at the same moment.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -46,6 +49,8 @@ function extraFlags(verb: string, rest: readonly string[]): string[] {
 /** Verbs that can start git inside a submodule's working tree. */
 const SUBMODULE_VERBS = new Set(["add", "checkout", "commit", "diff", "merge-tree", "reset", "status", "submodule"]);
 
+/** Below `.git/modules`. A git directory has up to 256 directories of objects, and those of its refs. */
+const MAX_MODULE_DIRECTORIES = 100_000;
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -103,6 +108,14 @@ async function ask(place: Place, args: string[]): Promise<string> {
   });
 }
 
+/** `gpg.program` and `gpg.openpgp.program` are one setting, and git takes the last of them. */
+const canonical = (key: string) => (key === "gpg.openpgp.program" ? "gpg.program" : key);
+const GPG_DEFAULTS: Readonly<Record<string, string>> = {
+  "gpg.program": "gpg",
+  "gpg.x509.program": "gpgsm",
+  "gpg.ssh.program": "ssh-keygen",
+};
+
 /** `-c` settings for one key a repository sets, or null if the key runs nothing. */
 function neutralise(key: string, value: string, host: ReadonlyMap<string, string>): string[] | null {
   const first = key.indexOf(".");
@@ -126,6 +139,15 @@ function neutralise(key: string, value: string, host: ReadonlyMap<string, string
   // It cannot be overridden, but it is only used for `git://`.
   if (key === "core.gitproxy") return ["protocol.git.allow=never"];
   if (key === "core.sshcommand") return keep("ssh");
+  // A sort key can ask for the signature of a commit, which git checks with these.
+  const gpg = GPG_DEFAULTS[canonical(key)];
+  if (gpg) return [`${canonical(key)}=${host.get(canonical(key)) ?? gpg}`];
+  if (key === "gpg.ssh.defaultkeycommand") return keep("");
+  // git-lfs, when the host uses it as a filter, reads these from the repository too. It fails on an
+  // empty command, and an empty agent means none.
+  if (/^lfs\.(?:extension\..+\.(?:clean|smudge)|customtransfer\..+\.(?:path|args)|(?:.+\.)?standalonetransferagent)$/s.test(key)) {
+    return keep("");
+  }
   if (key === "core.askpass") return keep("");
   if (key === "core.alternaterefscommand") return keep("true");
   if (key === "gc.recentobjectshook") return ["gc.auto=0", "maintenance.auto=false"];
@@ -134,8 +156,10 @@ function neutralise(key: string, value: string, host: ReadonlyMap<string, string
 
 const isCredentialHelper = (key: string) => /^credential\.(?:.+\.)?helper$/.test(key);
 
-/** The settings a place needs, from git's own reading of the config that applies there. */
-async function settingsOf(place: Place): Promise<string[]> {
+type Config = { host: Map<string, string>; hostHelpers: string[]; own: [string, string][] };
+
+/** Git's own reading of the config that applies in a place: the host's, and the repository's own. */
+async function readConfig(place: Place): Promise<Config> {
   // `submodule update` corrects a `core.worktree` that leads nowhere, so that may not end the check.
   const readable = place.globals.includes("--git-dir=.git") ? { ...place, globals: ["--git-dir=.git", "--work-tree=."] } : place;
   const fields = (await ask(readable, ["config", "--list", "--null", "--show-scope"])).split("\0");
@@ -149,11 +173,16 @@ async function settingsOf(place: Place): Promise<string[]> {
     const value = newline < 0 ? "true" : entry.slice(newline + 1);
     if (fields[index] === "local" || fields[index] === "worktree") own.push([key, value]);
     else if (fields[index] !== "command") {
-      host.set(key, value);
+      host.set(canonical(key), value);
       if (isCredentialHelper(key)) hostHelpers.push(`${key}=${value}`);
     }
   }
+  return { host, hostHelpers, own };
+}
 
+/** The settings a place needs. */
+async function settingsOf(place: Place): Promise<string[]> {
+  const { host, hostHelpers, own } = await readConfig(place);
   const settings: string[] = [];
   for (const [key, value] of own) {
     const neutral = neutralise(key, value, host)?.map(exact);
@@ -187,23 +216,46 @@ async function submodules(place: Place): Promise<Place[]> {
 async function moduleGitDirs(place: Place): Promise<Place[]> {
   const gitDir = exact((await ask(place, ["rev-parse", "--absolute-git-dir"]).catch(nullIfFatal)) ?? "").replace(/\n$/, "");
   if (!gitDir) return [];
+  const failed = (dir: string, error: unknown) =>
+    new GitExecGuardError(`git: could not look for submodules in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+  // Nothing there, a link to a file, or a link git cannot follow either.
+  const absent = (error: unknown) => ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
   const found: Place[] = [];
-  const pending = [`${gitDir}/modules`];
-  for (let index = 0; index < pending.length; index += 1) {
-    if (Date.now() > place.deadline) throw new GitExecGuardError(`git: looking for submodules in ${gitDir}/modules took too long`, true);
-    const dir = pending[index]!;
-    const entries = await fs.readdir(dir, { withFileTypes: true, encoding: "latin1" }).catch((error: NodeJS.ErrnoException) => {
-      // Nothing there, or a link to a file. git can open what it cannot list, so the rest is an error.
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
-      throw new GitExecGuardError(`git: could not look for submodules in ${dir}: ${error.message}`);
-    });
-    const names = new Set(entries.map((entry) => entry.name));
+  // Real paths, so that a directory that links lead to again is not walked again.
+  const pending = new Set<string>();
+  const add = (dir: string) => {
+    pending.add(dir);
+    if (pending.size > MAX_MODULE_DIRECTORIES) {
+      throw new GitExecGuardError(`git: more than ${MAX_MODULE_DIRECTORIES} directories in ${gitDir}/modules`);
+    }
+  };
+  const follow = async (link: string) => {
+    try {
+      add(exact(await fs.realpath(link, { encoding: "latin1" })));
+    } catch (error) {
+      if (error instanceof GitExecGuardError) throw error;
+      if (!absent(error)) throw failed(link, error);
+    }
+  };
+  await follow(`${gitDir}/modules`);
+  for (const dir of pending) {
+    const names = new Set<string>();
+    try {
+      // One entry at a time: a directory can hold any number of files.
+      for await (const entry of await fs.opendir(dir, { encoding: "latin1", bufferSize: 256 })) {
+        if (Date.now() > place.deadline) throw new GitExecGuardError(`git: looking for submodules in ${gitDir}/modules took too long`, true);
+        if (["HEAD", "objects", "commondir"].includes(entry.name)) names.add(entry.name);
+        if (entry.isDirectory()) add(`${dir}/${exact(entry.name)}`);
+        else if (entry.isSymbolicLink()) await follow(`${dir}/${exact(entry.name)}`);
+      }
+    } catch (error) {
+      if (error instanceof GitExecGuardError) throw error;
+      // git can open what it cannot list, so the rest is an error.
+      if (!absent(error)) throw failed(dir, error);
+    }
     // `refs/remotes/origin` has a `HEAD` too. The working tree that its config names may be gone.
     if (names.has("HEAD") && (names.has("objects") || names.has("commondir"))) {
       found.push({ ...place, cwd: dir, globals: ["--git-dir=.", "--work-tree=."] });
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory() || entry.isSymbolicLink()) pending.push(`${dir}/${exact(entry.name)}`);
     }
   }
   return found;
@@ -230,6 +282,17 @@ async function settingsFor(start: Place, verb: string, rest: readonly string[]):
     }
   }
   return settings;
+}
+
+/** Names of the filters that change stored content and that only the repository in `cwd` defines. */
+export async function repositoryOnlyFilters(cwd: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Set<string>> {
+  const { host, own } = await readConfig({ cwd, globals: [], deadline: Date.now() + timeoutMs });
+  const names = own.map(([key]) => /^filter\.(.+)\.(?:clean|process)$/s.exec(key)?.[1]);
+  return new Set(
+    names
+      .filter((name): name is string => name !== undefined && !host.get(`filter.${name}.clean`) && !host.get(`filter.${name}.process`))
+      .map(exact),
+  );
 }
 
 /**

@@ -4,10 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type { WorkspaceDiffQueryOptions } from "../src/contracts.js";
 import { WORKSPACE_DIFF_CAPS, workspaceDiffService } from "../src/workspace-diff.js";
+
+vi.mock("@paperclipai/adapter-utils/git-exec-guard", async (original) => {
+  const real = await original<typeof import("@paperclipai/adapter-utils/git-exec-guard")>();
+  return { ...real, guardGitArgs: vi.fn(real.guardGitArgs) };
+});
 
 const execFileAsync = promisify(execFile);
 const tempDirs = new Set<string>();
@@ -68,6 +74,21 @@ afterEach(async () => {
 });
 
 describe("plugin workspace diff service", () => {
+  it("reads the git config as often for many files as for one", async () => {
+    const repoRoot = await createTempRepo();
+    const checksFor = async (files: string[]) => {
+      for (const file of files) await fs.appendFile(path.join(repoRoot, file), "more\n");
+      vi.mocked(guardGitArgs).mockClear();
+      const diff = await workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery());
+      expect(diff.files.map((file) => file.patches.length)).toEqual(diff.files.map(() => 1));
+      return { files: diff.files.length, checks: vi.mocked(guardGitArgs).mock.calls.length };
+    };
+    const one = await checksFor(["tracked-staged.txt"]);
+    const four = await checksFor(["tracked-unstaged.txt", "delete-me.txt", "rename-me.txt"]);
+    expect([one.files, four.files]).toEqual([1, 4]);
+    expect(four.checks).toBe(one.checks);
+  });
+
   it("returns staged, unstaged, renamed, deleted, untracked, binary, and oversized working-tree changes", async () => {
     const repoRoot = await createTempRepo();
     await fs.writeFile(path.join(repoRoot, "tracked-staged.txt"), "alpha\nstaged\n", "utf8");

@@ -4,7 +4,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, not, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
 
@@ -4814,7 +4814,7 @@ async function hasGitMetadata(cwd: string | null | undefined) {
 // correctly in present tense, around runGit()/resolveWorkspacePaths() in
 // packages/plugins/plugin-workspace-diff/src/workspace-diff.ts, which
 // overrides no env.
-async function probeGitCheckout(cwd: string | null | undefined): Promise<{ ok: boolean; detail: string }> {
+async function probeGitCheckout(cwd: string | null | undefined): Promise<{ ok: boolean; detail: string; unchecked?: string }> {
   const normalized = readNonEmptyString(cwd);
   if (!normalized) return { ok: false, detail: "no workspace path" };
   try {
@@ -4825,7 +4825,9 @@ async function probeGitCheckout(cwd: string | null | undefined): Promise<{ ok: b
     if (readNonEmptyString(result.stdout)) return { ok: true, detail: "" };
     return { ok: false, detail: "git rev-parse --show-toplevel printed nothing" };
   } catch (error: unknown) {
-    return { ok: false, detail: describeGitFailure(error) };
+    const detail = describeGitFailure(error);
+    // Git was never asked, so this says nothing about the checkout.
+    return error instanceof GitExecGuardError ? { ok: false, detail, unchecked: error.message } : { ok: false, detail };
   }
 }
 
@@ -4930,7 +4932,12 @@ function sameResolvedPath(left: string | null | undefined, right: string | null 
   return path.resolve(leftPath) === path.resolve(rightPath);
 }
 
+/** Throws `GitExecGuardError` when the server did not get to ask git. */
 async function hasGitPushRemote(cwd: string | null | undefined) {
+  const unlessUnchecked = <T,>(value: T) => (error: unknown): T => {
+    if (error instanceof GitExecGuardError) throw error;
+    return value;
+  };
   const normalized = readNonEmptyString(cwd);
   if (!normalized) return false;
   const env = strictGitCheckoutProbeEnv();
@@ -4942,13 +4949,13 @@ async function hasGitPushRemote(cwd: string | null | undefined) {
         .map((value) => value.trim())
         .filter((value) => value.length > 0),
     )
-    .catch(() => []);
+    .catch(unlessUnchecked<string[]>([]));
 
   for (const remoteName of remoteNames) {
     const pushUrl = await guardGitArgs(["remote", "get-url", "--push", remoteName], normalized)
       .then((args) => execFile("git", args, { cwd: normalized, env }))
       .then((result) => readNonEmptyString(result.stdout))
-      .catch(() => null);
+      .catch(unlessUnchecked(null));
     if (pushUrl) return true;
   }
   return false;
@@ -5085,6 +5092,12 @@ export async function assertGitWorktreeBaseWorkspaceReady(input: {
   }
 
   const baseProbe = await probeGitCheckout(input.base.baseCwd);
+  if (baseProbe.unchecked) {
+    fail(
+      "git_repository_check_failed",
+      `Issue ${issueLabel} requested ${input.requestedExecutionWorkspaceMode} with git_worktree, but the server could not use base workspace "${input.base.baseCwd}": ${baseProbe.unchecked}`,
+    );
+  }
   if (!baseProbe.ok) {
     fail(
       "git_worktree_base_not_git_checkout",
@@ -5105,15 +5118,22 @@ export async function assertPushCapabilityCheckoutValid(input: {
   if (!input.enabled || !input.issue) return;
   const cwd = readNonEmptyString(input.cwd);
   if (!cwd) return;
-  if (await hasGitPushRemote(cwd)) return;
+  const issueLabel = input.issue.identifier ?? input.issue.id;
+  const evidence = { issueId: input.issue.id, issueIdentifier: input.issue.identifier, executionWorkspaceCwd: cwd };
+  const pushRemote = await hasGitPushRemote(cwd).catch((error: unknown) => {
+    if (!(error instanceof GitExecGuardError)) throw error;
+    throw new WorkspaceValidationFailure(
+      `Issue ${issueLabel} requested the GitHub PR workflow, but the server could not read the remotes of checkout "${cwd}": ${error.message}`,
+      { workspaceValidation: { reason: "git_repository_check_failed", ...evidence } },
+    );
+  });
+  if (pushRemote) return;
   throw new WorkspaceValidationFailure(
-    `Issue ${input.issue.identifier ?? input.issue.id} requested the GitHub PR workflow, but checkout "${cwd}" has no configured push remote. Bind the run to a writable repo checkout before dispatching the agent.`,
+    `Issue ${issueLabel} requested the GitHub PR workflow, but checkout "${cwd}" has no configured push remote. Bind the run to a writable repo checkout before dispatching the agent.`,
     {
       workspaceValidation: {
         reason: "missing_git_push_remote",
-        issueId: input.issue.id,
-        issueIdentifier: input.issue.identifier,
-        executionWorkspaceCwd: cwd,
+        ...evidence,
         requiredEnvKeys: [...PUSH_CAPABILITY_ENV_KEYS],
       },
     },

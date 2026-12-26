@@ -14,11 +14,12 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { guardGitArgs } from "./git-exec-guard.js";
+import { guardGitArgs, repositoryOnlyFilters } from "./git-exec-guard.js";
 
 // Real git and real repositories: whether a setting starts a program is git's decision.
 let root: string;
@@ -273,6 +274,73 @@ describe("programs a repository names under a key with a free part", () => {
     await expect(guardGitArgs(["status"], repo)).rejects.toThrow(/filter\.a=b\.clean/);
   });
 
+  it("checks a commit's signature with the host's program", async () => {
+    const head = git(repo, "rev-parse", "HEAD");
+    git(repo, "update-ref", "refs/remotes/origin/main", head);
+    git(repo, "config", "branch.sort", "signature:grade");
+    const contains = ["branch", "-r", "--contains", head];
+    const hostGpg = path.join(root, "host-gpg");
+    const gpg = path.join(root, "repo-gpg");
+    writeFileSync(gpg, `#!/bin/sh\n${program("gpg", "exit 1")}\n`, { mode: 0o755 });
+    writeFileSync(hostGpg, `#!/bin/sh\n${program("host-gpg", "exit 1")}\n`, { mode: 0o755 });
+    // One commit per format, with a signature that only looks like one.
+    const formats = [
+      ["gpg.program", "PGP SIGNATURE", "gpg"],
+      ["gpg.openpgp.program", "PGP SIGNATURE", "gpg"],
+      ["gpg.x509.program", "SIGNED MESSAGE", "gpgsm"],
+      ["gpg.ssh.program", "SSH SIGNATURE", "ssh-keygen"],
+    ] as const;
+    git(repo, "config", "gpg.ssh.allowedSignersFile", "/dev/null");
+    for (const [key, kind, byDefault] of formats) {
+      const plain = git(repo, "cat-file", "commit", "main");
+      const signed = plain.replace("\n\n", `\ngpgsig -----BEGIN ${kind}-----\n \n AAAA\n -----END ${kind}-----\n\n`);
+      const commit = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin", "--literally"], { cwd: repo, env, input: `${signed}\n`, encoding: "utf8" }).trim();
+      for (const name of ["a", "b"]) git(repo, "update-ref", `refs/remotes/origin/${name}`, commit);
+      git(repo, "update-ref", "-d", "refs/remotes/origin/main");
+      git(repo, "config", key, gpg);
+      const args = ["branch", "-r", "--contains", commit];
+      await expectBlocked("gpg", repo, args);
+      expect(await guardAsServer(repo, args)).toContain(`${key.replace("openpgp.", "")}=${byDefault}`);
+      // The two names for the default format are one setting.
+      git(repo, "config", "--global", key === "gpg.program" ? "gpg.openpgp.program" : key, hostGpg);
+      await expectBlocked("gpg", repo, args);
+      expect(ran("host-gpg")).toBe(true);
+      git(repo, "config", "--global", "--remove-section", key === "gpg.program" ? "gpg.openpgp" : key.slice(0, key.lastIndexOf(".")));
+      git(repo, "config", "--unset", key);
+    }
+    expect((await guarded(repo, contains)).status).toBe(0);
+    git(repo, "config", "gpg.ssh.defaultKeyCommand", gpg);
+    expect(await guardAsServer(repo, contains)).toContain("gpg.ssh.defaultkeycommand=");
+  });
+
+  it("leaves out what a host's git-lfs would read from the repository", async () => {
+    const [url, keys] = ["lfs.https://example.test/x.standalonetransferagent", [
+      "lfs.extension.a.b.clean", "lfs.extension.a.smudge", "lfs.customtransfer.t.path", "lfs.customtransfer.t.args",
+      "lfs.standalonetransferagent",
+    ]];
+    for (const key of [...keys, url]) git(repo, "config", key, "repository");
+    git(repo, "config", "--global", "lfs.customtransfer.t.path", "host");
+    const args = await guardAsServer(repo, ["status"]);
+    const seen = (key: string) => git(repo, ...args.slice(0, args.indexOf("status")), "config", "--get", key);
+    for (const key of [...keys, url]) expect(seen(key), key).toBe(key === "lfs.customtransfer.t.path" ? "host" : "");
+  });
+
+  it("names the filters that only the repository defines", async () => {
+    git(repo, "config", "filter.x.y.clean", "cat");
+    git(repo, "config", "filter.p.process", "cat");
+    git(repo, "config", "filter.smudged.smudge", "cat");
+    git(repo, "config", "filter.shared.clean", "cat");
+    git(repo, "config", "--global", "filter.shared.process", "cat");
+    const saved = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = env.GIT_CONFIG_GLOBAL;
+    try {
+      expect([...(await repositoryOnlyFilters(repo))].sort()).toEqual(["p", "x.y"]);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = saved;
+    }
+  });
+
   it("covers a submodule, declared or not", async () => {
     const sub = createRepository("sub");
     git(repo, "submodule", "add", "-q", sub, "vendor/sub");
@@ -508,6 +576,37 @@ describe("unusual repository layouts", () => {
       git(repo, "submodule", "--quiet", "deinit", "-f", "sub");
     });
   });
+
+  it("walks linked submodule directories once, and gives up on too many", async () => {
+    git(repo, "submodule", "add", "-q", createRepository("sub"), "sub");
+    git(repo, "commit", "-qm", "sub");
+    git(path.join(repo, "sub"), "config", "filter.x.smudge", "cat");
+    const modules = path.join(repo, ".git/modules");
+    const update = ["submodule", "update", "--init"];
+    // Every directory leads to every other one, and to their parent.
+    const names = Array.from({ length: 12 }, (_, index) => `d${index}`);
+    for (const name of names) mkdirSync(path.join(modules, name));
+    for (const from of names) {
+      for (const to of names) symlinkSync(`../${to}`, path.join(modules, from, to));
+      symlinkSync("..", path.join(modules, from, "up"));
+    }
+    symlinkSync("itself", path.join(modules, "itself"));
+    // The guard still finds the submodule, well before its deadline.
+    expect(await guardGitArgs(update, repo, 20_000)).toContain("filter.x.smudge=");
+
+    // Directories without end.
+    const directory = (name: string) => ({ name, isDirectory: () => true, isSymbolicLink: () => false });
+    const opendir = vi.spyOn(fsPromises, "opendir").mockImplementation((async () =>
+      (async function* () {
+        for (let index = 0; index < 1_000; index += 1) yield directory(`${index}`);
+      })()) as never);
+    try {
+      await expect(guardGitArgs(update, repo)).rejects.toThrow(/more than 100000 directories/);
+    } finally {
+      opendir.mockRestore();
+    }
+  });
+
 
   it.skipIf(process.getuid?.() === 0)("fails when it cannot list the submodules", async () => {
     git(repo, "submodule", "add", "-q", createRepository("sub"), "sub");

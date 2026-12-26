@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildRemoteGitDeltaBundleScript,
@@ -17,6 +17,13 @@ import {
   runLocalGit,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
+
+import { guardGitArgs } from "./git-exec-guard.js";
+
+vi.mock("./git-exec-guard.js", async (original) => {
+  const real = await original<typeof import("./git-exec-guard.js")>();
+  return { ...real, guardGitArgs: vi.fn(real.guardGitArgs) };
+});
 
 const execFile = promisify(execFileCallback);
 
@@ -48,6 +55,26 @@ describe("git workspace sync", () => {
     return repo;
   }
 
+  it.skipIf(process.platform === "win32")("gives a command only the time that the check before it left", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-deadline-"));
+    cleanupDirs.push(rootDir);
+    await writeFile(path.join(rootDir, "git"), "#!/bin/sh\nsleep 0.5\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${rootDir}${path.delimiter}${process.env.PATH}`);
+    try {
+      const slowCheck = (ms: number) =>
+        vi.mocked(guardGitArgs).mockImplementationOnce(async (args) => {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return [...args];
+        });
+      slowCheck(0);
+      await expect(runLocalGit(rootDir, ["status"], { timeout: 20_000 })).resolves.toMatchObject({ stdout: "" });
+      slowCheck(5_050);
+      await expect(runLocalGit(rootDir, ["status"], { timeout: 5_000 })).rejects.toMatchObject({ killed: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+
   it.skipIf(process.platform === "win32")("integrates run commits when an unrelated git read fails (BLO-66234)", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-head-"));
     cleanupDirs.push(rootDir);
@@ -59,7 +86,7 @@ describe("git workspace sync", () => {
     const { stdout: realGit } = await execFile("sh", ["-c", "command -v git"]);
     await writeFile(
       path.join(rootDir, "git"),
-      `#!/bin/sh\ncase "$*" in *status*|*ls-files*|*diff*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
+      `#!/bin/sh\ncase " $* " in *" status "*|*" ls-files "*|*" diff "*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
       { mode: 0o755 },
     );
     const originalPath = process.env.PATH;

@@ -5,7 +5,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
-import { guardGitArgs } from "./git-exec-guard.js";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
 import {
@@ -22,6 +21,7 @@ import {
   reportOverwrittenHostFiles,
   withHistoryError,
   restoreFailure,
+  runLocalGit,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline, removeStagingDir } from "./workspace-restore-merge.js";
@@ -837,17 +837,6 @@ async function spawnText(
       child.stdin.end(options.stdin);
     }
   });
-}
-
-async function runLocalGit(
-  localDir: string,
-  args: string[],
-  options: {
-    timeout?: number;
-    maxBuffer?: number;
-  } = {},
-): Promise<SshCommandResult> {
-  return await execFileText("git", await guardGitArgs(["-C", localDir, ...args], process.cwd(), options.timeout), options);
 }
 
 async function commandExists(command: string): Promise<boolean> {

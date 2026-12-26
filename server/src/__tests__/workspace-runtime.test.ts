@@ -4180,7 +4180,7 @@ describe("realizeExecutionWorkspace", () => {
     // Dirty with quarantine repair on: the state in which a swallowed failure created `heads/<name>`.
     await fs.writeFile(path.join(worktreePath, "dirty.txt"), "dirty\n", "utf8");
     const stored = `heads/${expectedBranch}`;
-    const realGit = resolveServerGitInvocation([]).command;
+    const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
     const shimPath = path.join(await makeTempDir("paperclip-ref-lookup-shim-"), "git");
     await fs.writeFile(
       shimPath,
@@ -10079,10 +10079,11 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     const ran = path.join(repoRoot, "..", `${path.basename(repoRoot)}-hook-ran`);
     await fs.writeFile(path.join(repoRoot, ".git/hooks/reference-transaction"), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
 
-    const { recorder } = createWorkspaceOperationRecorderDouble();
+    const { recorder, operations } = createWorkspaceOperationRecorderDouble();
     try {
       const restored = await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids, recorder });
       expect(restored?.warnings.join()).toContain("An interrupted git bisect was also cleared");
+      expect(operations.map((operation) => operation.result.system).join()).toContain("state files of the interrupted git bisect");
       expect(existsSync(ran)).toBe(false);
     } finally {
       await fs.rm(ran, { force: true });
@@ -10093,6 +10094,77 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     await expect(readGit(repoRoot, ["branch", "--list", "bystander"])).resolves.toContain("bystander");
     const gitDir = await readGit(worktreePath, ["rev-parse", "--absolute-git-dir"]);
     expect((await fs.readdir(gitDir)).filter((name) => name.startsWith("BISECT"))).toEqual([]);
+  }, 60_000);
+
+  it("records that it cleared a bisect with nothing marked", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-458-recorded", "PAP-458-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(worktreePath, ["bisect", "start"]);
+    await expect(readGit(worktreePath, ["for-each-ref", "refs/bisect"])).resolves.toBe("");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-458", claimant: "none",
+    });
+    const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+    await restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids, recorder });
+    const cleared = operations.filter((operation) => operation.metadata?.clearedInProgressOperation === "bisect");
+    expect(cleared.map((operation) => operation.result)).toEqual([
+      { status: "succeeded", system: expect.stringMatching(/^Removed the state files .*: .*BISECT_LOG.*BISECT_START\n$/) },
+    ]);
+  }, 60_000);
+
+  it("rescues a dirty worktree only when its changed files need no filter of the repository's own", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-459-recorded", "PAP-459-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["config", "filter.shout.clean", "tr a-z A-Z"]);
+    await fs.writeFile(path.join(repoRoot, ".git/info/attributes"), "*.sec filter=shout\n", "utf8");
+    // Committed through the filter and then deleted, so the rescue has nothing of it to store.
+    await fs.writeFile(path.join(worktreePath, "gone.sec"), "old\n", "utf8");
+    await runGit(worktreePath, ["add", "gone.sec"]);
+    await runGit(worktreePath, ["commit", "-m", "Filtered file"]);
+    await fs.rm(path.join(worktreePath, "gone.sec"));
+    await fs.writeFile(path.join(worktreePath, " new.sec"), "plain\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-459", claimant: "none",
+    });
+    const input = { repoRoot, worktreePath, expectedBranch, actualBranch, ids };
+
+    await expect(restoreDirtyQuarantine(input)).rejects.toMatchObject({
+      code: "workspace_validation_failed",
+      resultJson: {
+        workspaceValidation: expect.objectContaining({
+          safeRepair: expect.objectContaining({
+            succeeded: false,
+            reason: expect.stringContaining('only this repository\'s own config defines "shout"'),
+          }),
+        }),
+      },
+    });
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(actualBranch);
+    await expect(readGit(repoRoot, ["branch", "--list", "paperclip/rescue/*"])).resolves.toBe("");
+    await expect(fs.readFile(path.join(worktreePath, " new.sec"), "utf8")).resolves.toBe("plain\n");
+
+    await fs.rm(path.join(worktreePath, " new.sec"));
+    expect((await restoreDirtyQuarantine(input))?.branchName).toBe(expectedBranch);
+  }, 60_000);
+
+  it("fails with the refused setting when the server's git does not use the workspace", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-460-recorded", "PAP-460-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-460", claimant: "none",
+    });
+    // For this worktree only, so the server can still use the clone it belongs to.
+    await runGit(repoRoot, ["config", "extensions.worktreeConfig", "true"]);
+    await runGit(worktreePath, ["config", "--worktree", "filter.a=b.clean", "cat"]);
+    const refused = {
+      message: expect.stringContaining('its config sets "filter.a=b.clean"'),
+      resultJson: { workspaceValidation: { reason: "git_repository_check_failed" } },
+    };
+    await expect(restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids })).rejects.toMatchObject(refused);
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: expectedBranch })).rejects.toMatchObject(refused);
+    // The finalize callers only record what they find.
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: expectedBranch, rethrowListStall: false }))
+      .resolves.toMatchObject({ valid: false });
   }, 60_000);
 
   it("refuses dirty quarantine repair when the live branch has an active claimant", async () => {

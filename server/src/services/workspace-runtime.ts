@@ -5,7 +5,7 @@ import net from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { GitExecGuardError, guardGitArgs, repositoryOnlyFilters } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { AdapterRuntimeServiceReport } from "@paperclipai/adapter-utils";
 import {
   gitGlobalOptions,
@@ -919,6 +919,7 @@ async function executeProcess(input: {
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  stdin?: string;
   timeoutMs?: number;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -955,7 +956,7 @@ async function executeProcess(input: {
     };
     const child = spawn(input.command, input.args, {
       cwd: input.cwd,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       env: input.env ?? process.env,
       // Lead a process group so a timeout can reap the whole tree. `git
       // submodule status --recursive` forks per submodule; signalling only the
@@ -1048,6 +1049,9 @@ async function executeProcess(input: {
     }
     child.stdout?.on("data", onStdoutData);
     child.stderr?.on("data", onStderrData);
+    // A command that stops reading early says why in its exit code.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input.stdin);
     child.on("error", (error) => {
       if (settled) return;
       settled = true;
@@ -1278,7 +1282,7 @@ export async function resolveServerGitInvocation(
     guardGitArgs(guarded, cwd, paths.timeoutMs || undefined).catch((error: unknown) => {
       // The same stall as in the command itself, so callers retry or degrade as they do for that.
       if (!(error instanceof GitExecGuardError) || !error.timedOut) throw error;
-      throw new GitCommandTimeoutError(`git ${args.join(" ")} timed out: ${error.message}`);
+      throw Object.assign(new GitCommandTimeoutError(`git ${args.join(" ")} timed out: ${error.message}`), { cause: error });
     });
   if (command === "git" || !existsSync(credentialHelper)) {
     return { command, args: await guard(args) };
@@ -1416,6 +1420,7 @@ async function runGit(
   cwd: string,
   options: {
     env?: NodeJS.ProcessEnv;
+    stdin?: string;
     timeoutMs?: number;
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
@@ -1427,6 +1432,7 @@ async function runGit(
     ...(await resolveServerGitInvocation(args, cwd, { timeoutMs: options.timeoutMs })),
     cwd,
     env: options.env,
+    stdin: options.stdin,
     timeoutMs: options.timeoutMs,
     maxStdoutBytes: options.maxStdoutBytes,
     maxStderrBytes: options.maxStderrBytes,
@@ -1465,8 +1471,8 @@ async function runGit(
 }
 
 // `symbolic-ref --short` prints `heads/<name>` when a tag shares the branch name.
-async function readHeadBranch(cwd: string): Promise<string | null> {
-  const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], cwd).catch(() => null);
+async function readHeadBranch(cwd: string, onError: (error: unknown) => null = () => null): Promise<string | null> {
+  const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], cwd).catch(onError);
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
@@ -1553,15 +1559,29 @@ async function refreshRemoteTrackingBaseRef(repoRoot: string, baseRef: string, c
 }
 
 async function wasRemoteBranchTracked(repoRoot: string, remote: string, branch: string): Promise<boolean> {
-  if (await resolveBaseRefSha(repoRoot, `refs/remotes/${remote}/${branch}`)) return true;
+  if (await resolveBaseRefSha(repoRoot, `refs/remotes/${remote}/${branch}`).catch(() => null)) return true;
   // The upstream config of a local branch survives `git fetch --prune`.
   // shortcut: a stale local branch with no upstream config is not counted; only the run warning shows it.
   const read = (key: string) => runGit(["config", "--get", `branch.${branch}.${key}`], repoRoot).catch(() => null);
   return await read("remote") === remote && await read("merge") === `refs/heads/${branch}`;
 }
 
+/**
+ * For a git question whose failure is the answer "no". When the check before the command failed or
+ * refused, git was never asked, so that is thrown instead, a refusal with the setting it names.
+ */
+function nullIfGitAnswered(error: unknown): null {
+  if (error instanceof GitExecGuardError) {
+    throw new WorkspaceRuntimeValidationFailure(error.message, {
+      workspaceValidation: { reason: "git_repository_check_failed" },
+    });
+  }
+  if (error instanceof GitCommandTimeoutError && error.cause instanceof GitExecGuardError) throw error;
+  return null;
+}
+
 async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<string | null> {
-  return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(() => null);
+  return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(nullIfGitAnswered);
 }
 
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
@@ -1588,7 +1608,7 @@ export async function inspectExecutionWorkspaceBaseDrift(input: {
   }
 
   const warnings = input.skipRefresh ? [] : await refreshRemoteTrackingBaseRef(input.repoRoot, baseRef);
-  const currentBaseRefSha = await resolveBaseRefSha(input.repoRoot, baseRef);
+  const currentBaseRefSha = await resolveBaseRefSha(input.repoRoot, baseRef).catch(() => null);
   if (!currentBaseRefSha) {
     warnings.push(`Could not resolve base ref ${baseRef} while checking execution workspace freshness.`);
     return { warnings, currentBaseRefSha: null, branchBaseRefSha: null };
@@ -1618,9 +1638,7 @@ export async function inspectExecutionWorkspaceBaseDrift(input: {
 }
 
 async function localBranchExists(repoRoot: string, branch: string): Promise<boolean> {
-  return runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], repoRoot)
-    .then(() => true)
-    .catch(() => false);
+  return (await runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], repoRoot).catch(nullIfGitAnswered)) !== null;
 }
 
 async function remoteExists(repoRoot: string, remote: string): Promise<boolean> {
@@ -1702,11 +1720,22 @@ const GIT_BISECT_STATE_FILES = [
 ];
 
 /** `git bisect reset` always runs the repository's hooks, which the server does not use, so end it here. */
-async function clearGitBisectState(worktreePath: string, deleteRef: (ref: string) => Promise<unknown>) {
+async function clearGitBisectState(
+  worktreePath: string,
+  deleteRef: (ref: string) => Promise<unknown>,
+  recordFileRemoval: (files: string[]) => Promise<unknown>,
+) {
   const refs = await runGit(["for-each-ref", "--format=%(refname)", "refs/bisect/"], worktreePath);
   for (const ref of refs.split("\n").filter(Boolean)) await deleteRef(ref);
   const paths = await runGit(["rev-parse", ...GIT_BISECT_STATE_FILES.flatMap((file) => ["--git-path", file])], worktreePath);
-  for (const file of paths.split("\n")) await fs.rm(path.resolve(worktreePath, file), { force: true });
+  const removed: string[] = [];
+  for (const [index, file] of paths.split("\n").entries()) {
+    const target = path.resolve(worktreePath, file);
+    if (!await pathExists(target)) continue;
+    await fs.rm(target, { force: true });
+    removed.push(GIT_BISECT_STATE_FILES[index]!);
+  }
+  await recordFileRemoval(removed);
 }
 
 async function detectGitWorktreeInProgressOperation(
@@ -2400,7 +2429,7 @@ async function getGitWorktreeBranchAncestryVerdict(input: {
     input.repoRoot,
   )
     .then((invocation) => executeProcess({ ...invocation, cwd: input.repoRoot }))
-    .catch(() => null);
+    .catch(nullIfGitAnswered);
   if (!proc) return "unknown";
   if (proc.code === 0) return "ancestor";
   if (proc.code === 1) return "diverged";
@@ -2456,7 +2485,7 @@ async function inspectGitWorktreeBranchIncoherence(input: {
   const expectedHeadSha = await runGit(
     ["rev-parse", "--verify", `refs/heads/${input.expectedBranchName}^{commit}`],
     input.repoRoot,
-  ).catch(() => null);
+  ).catch(nullIfGitAnswered);
   const actualHeadSha = await runGit(["rev-parse", "HEAD"], input.worktreePath).catch(() => null);
   const actualBranchExists = input.actualBranchName
     ? await localBranchExists(input.repoRoot, input.actualBranchName)
@@ -2938,6 +2967,28 @@ async function recordDirtyQuarantineOperation(input: {
   });
 }
 
+/**
+ * The filters among the files that `git add -A` reads here which only the repository defines. The
+ * server's git does not run those, so it would commit such a file as it is on disk.
+ */
+async function repositoryOnlyFiltersInUse(worktreePath: string): Promise<string[]> {
+  const notOnHost = await repositoryOnlyFilters(worktreePath);
+  if (notOnHost.size === 0) return [];
+  const bounds = { timeoutMs: 60_000, maxStdoutBytes: 256 * 1024 * 1024, rejectTruncatedStdout: true };
+  // Each path has a tag before it: `C` and `?` are changed and untracked, and `R` is one that is gone.
+  const listed = await runGit(
+    ["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], worktreePath, bounds,
+  );
+  if (listed.includes("\ufffd")) throw new Error("a changed file has a name that is not valid UTF-8, so its filter cannot be checked");
+  const entries = listed.split("\0").filter(Boolean);
+  const gone = new Set(entries.filter((entry) => entry.startsWith("R ")).map((entry) => entry.slice(2)));
+  const paths = entries.map((entry) => entry.slice(2)).filter((file) => !gone.has(file));
+  if (paths.length === 0) return [];
+  // Three fields for each path: the path, `filter`, and its value.
+  const fields = (await runGit(["check-attr", "-z", "--stdin", "filter"], worktreePath, { ...bounds, stdin: `${paths.join("\0")}\0` })).split("\0");
+  return [...new Set(fields.filter((value, index) => index % 3 === 2 && notOnHost.has(value)))];
+}
+
 async function isWorktreeRepairedTo(worktreePath: string, expectedBranchName: string) {
   const branch = await readHeadBranch(worktreePath);
   if (branch !== expectedBranchName) return false;
@@ -3009,6 +3060,13 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
   let expectedBranchRestored = false;
   let creatingRescueBranch = false;
   try {
+    const filters = await repositoryOnlyFiltersInUse(input.worktreePath);
+    if (filters.length > 0) {
+      input.evidence.safeRepair.succeeded = false;
+      input.evidence.safeRepair.reason =
+        `dirty quarantine repair would commit files without their git filter: only this repository's own config defines ${filters.map((name) => `"${name}"`).join(", ")}, which the server does not run. Commit the changes in the worktree, or define the filter in the server's git config`;
+      throw branchIncoherenceValidationFailure(input.evidence);
+    }
     const quarantinedIndexLockPath = await ensureGitIndexIsUnlocked(input.worktreePath);
     creatingRescueBranch = true;
     await recordGitOperation(input.recorder, {
@@ -3089,7 +3147,19 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
         failureLabel: `git ${quitArgs.join(" ")}`,
       });
       if (lingeringOperation === "bisect") {
-        await clearGitBisectState(input.worktreePath, (ref) => runQuit(["update-ref", "--no-deref", "-d", ref]));
+        await clearGitBisectState(
+          input.worktreePath,
+          (ref) => runQuit(["update-ref", "--no-deref", "-d", ref]),
+          async (files) => input.recorder?.recordOperation({
+            phase: input.phase ?? "worktree_prepare",
+            cwd: input.worktreePath,
+            metadata: { ...baseMetadata, clearedInProgressOperation: lingeringOperation },
+            run: async () => ({
+              status: "succeeded",
+              system: `Removed the state files of the interrupted git bisect after dirty workspace rescue ${rescueBranch}: ${files.join(", ")}\n`,
+            }),
+          }),
+        );
       } else {
         await runQuit(GIT_IN_PROGRESS_OPERATION_QUIT_ARGS[lingeringOperation]);
       }
@@ -3359,7 +3429,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
   // BLO-47493: a worktree dir whose `.git` file is gone is still nested inside the
   // main checkout, so every git call below would walk up and read (and the repair
   // would commit and check out) the MAIN checkout. Refuse before any git runs there.
-  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], input.worktreePath).catch(() => null);
+  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], input.worktreePath).catch(nullIfGitAnswered);
   const resolvedWorktreePath = await resolvePathForWorktreeComparison(input.worktreePath);
   if (worktreeTopLevel && path.resolve(worktreeTopLevel) !== resolvedWorktreePath) {
     // BLO-49622: a husk whose registration survives is re-linked and re-checked
@@ -3390,7 +3460,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
 
   const currentBranch = input.actualBranchName !== undefined
     ? input.actualBranchName
-    : await readHeadBranch(input.worktreePath);
+    : await readHeadBranch(input.worktreePath, nullIfGitAnswered);
   if (currentBranch === expectedBranchName) {
     return { branchName: expectedBranchName, reconciledForward: false, warnings: [] };
   }
@@ -4088,7 +4158,7 @@ export async function probeGitCheckout(cwd: string): Promise<GitCheckoutProbe> {
 }
 
 async function isGitCheckout(cwd: string): Promise<boolean> {
-  return (await probeGitCheckout(cwd)).state === "checkout";
+  return Boolean(await runGit(["rev-parse", "--git-dir"], cwd).catch(nullIfGitAnswered));
 }
 
 /**
@@ -4727,8 +4797,9 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
       await refreshRemoteTrackingBaseRef(repoRoot, remoteHead, false);
       if (await resolveBaseRefSha(repoRoot, remoteHead)) return remoteHead;
     }
-  } catch {
+  } catch (error) {
     // Not set — fall through to heuristic
+    nullIfGitAnswered(error);
   }
 
   // Fallback: check for common default branch names on the remote
@@ -4737,8 +4808,9 @@ async function detectDefaultBranch(repoRoot: string): Promise<string | null> {
       await refreshRemoteTrackingBaseRef(repoRoot, candidate, false);
       await runGit(["rev-parse", "--verify", `${candidate}^{commit}`], repoRoot);
       return candidate;
-    } catch {
+    } catch (error) {
       // Not found — try next
+      nullIfGitAnswered(error);
     }
   }
 
@@ -5164,10 +5236,11 @@ export async function inspectManagedGitWorktreeBranch(input: {
   repoRoot?: string | null;
   /**
    * Whether a stalled registration check is rethrown (default) so the run
-   * fails retryably. Finalize passes `false`: it runs after the adapter
-   * returned, where a retry could replay finished work, so it keeps the
-   * non-replaying `not_registered` verdict. A failed lookup of a stored
-   * `heads/<name>` record follows the same rule (`branch_lookup_failed`).
+   * fails retryably, and likewise a stall or refusal before git was asked.
+   * Finalize passes `false`: it runs after the adapter returned, where a retry
+   * could replay finished work, so it keeps the non-replaying verdict. A failed
+   * lookup of a stored `heads/<name>` record follows the same rule
+   * (`branch_lookup_failed`).
    */
   rethrowListStall?: boolean;
 }): Promise<ManagedGitWorktreeBranchInspection> {
@@ -5189,9 +5262,10 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
+  const nullIfAnswered = input.rethrowListStall === false ? () => null : nullIfGitAnswered;
   const repoRoot = input.repoRoot
     ? path.resolve(input.repoRoot)
-    : await resolveGitOwnerRepoRoot(worktreePath).catch(() => null);
+    : await resolveGitOwnerRepoRoot(worktreePath).catch(nullIfAnswered);
   if (!repoRoot) {
     return {
       ...base,
@@ -5234,7 +5308,7 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
-  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(() => null);
+  const worktreeTopLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(nullIfAnswered);
   if (!worktreeTopLevel || path.resolve(worktreeTopLevel) !== worktreePath) {
     return {
       ...base,
@@ -5245,7 +5319,7 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
-  const actualBranchName = await readHeadBranch(worktreePath);
+  const actualBranchName = await readHeadBranch(worktreePath, nullIfAnswered);
   try {
     base.expectedBranchName = expectedBranchName && await resolveRecordedBranchName(worktreePath, expectedBranchName);
   } catch (error) {
