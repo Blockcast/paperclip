@@ -709,6 +709,7 @@ type PaperclipWakePayload = {
   dependencyBlockedInteraction: boolean;
   treeHoldInteraction: boolean;
   activeTreeHold: PaperclipWakeTreeHoldSummary | null;
+  acceptedPlanDeferredFor: string | null;
   unresolvedBlockerIssueIds: string[];
   unresolvedBlockerSummaries: PaperclipWakeBlockerSummary[];
   executionStage: PaperclipWakeExecutionStage | null;
@@ -1422,6 +1423,7 @@ export function normalizePaperclipWakePayload(value: unknown): PaperclipWakePayl
     checkedOutByHarness: asBoolean(payload.checkedOutByHarness, false),
     dependencyBlockedInteraction: asBoolean(payload.dependencyBlockedInteraction, false),
     treeHoldInteraction: asBoolean(payload.treeHoldInteraction, false),
+    acceptedPlanDeferredFor: asString(payload.acceptedPlanDeferredFor, "").trim() || null,
     activeTreeHold,
     unresolvedBlockerIssueIds,
     unresolvedBlockerSummaries,
@@ -1665,6 +1667,11 @@ export function renderPaperclipWakePrompt(
         "- accepted-plan continuation: you may create child implementation issues from the approved plan, but must not start implementation work on the planning issue itself",
       );
     }
+  }
+  if (normalized.acceptedPlanDeferredFor) {
+    lines.push(
+      `- accepted-plan decomposition: deferred, because you hold an in-flight plan decomposition claim on ${normalized.acceptedPlanDeferredFor}; do not create child issues from this issue's plan in this run`,
+    );
   }
   if (normalized.checkedOutByHarness) {
     lines.push("- checkout: already claimed by the harness for this run");

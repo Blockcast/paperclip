@@ -11325,6 +11325,12 @@ type AcceptedPlanWakeRoutingDecision = {
   suppressAcceptedContinuation: boolean;
 };
 
+// The issue whose in-flight decomposition claim deferred this run's accepted plan, if any.
+function acceptedPlanDeferredFor(context: Record<string, unknown>) {
+  const routing = parseObject(context.acceptedPlanWakeRouting);
+  return readNonEmptyString(routing.otherActiveClaimIdentifier) ?? readNonEmptyString(routing.otherActiveClaimIssueId);
+}
+
 async function resolveAcceptedPlanWakeRoutingDecision(args: {
   db: Db;
   companyId: string;
@@ -11896,6 +11902,7 @@ export async function buildPaperclipWakePayload(input: {
     checkedOutByHarness: input.contextSnapshot[PAPERCLIP_HARNESS_CHECKOUT_KEY] === true,
     dependencyBlockedInteraction: input.contextSnapshot.dependencyBlockedInteraction === true,
     treeHoldInteraction: input.contextSnapshot.treeHoldInteraction === true,
+    acceptedPlanDeferredFor: acceptedPlanDeferredFor(input.contextSnapshot),
     activeTreeHold: parseObject(input.contextSnapshot.activeTreeHold),
     unresolvedBlockerIssueIds: Array.isArray(input.contextSnapshot.unresolvedBlockerIssueIds)
       ? input.contextSnapshot.unresolvedBlockerIssueIds.filter((value): value is string => typeof value === "string" && value.length > 0)
@@ -14313,6 +14320,7 @@ export function buildPaperclipTaskMarkdown(input: {
   // `recovery/model-profile-hint.test.ts`, not beside the markdown tests: `server/tsconfig.json`
   // excludes `src/__tests__`, so a `@ts-expect-error` there would compile silently.
   recoveryRunWriteClassNotice?: RecoveryRunWriteClassNoticeText | null;
+  acceptedPlanDeferredFor?: string | null;
   /**
    * PEN-6271: the row's monitor, supplied ONLY while it sits `triggered` -- i.e.
    * it has fired and the run reading this block is the run it woke. Absent in
@@ -14734,6 +14742,12 @@ export function buildPaperclipTaskMarkdown(input: {
         "",
         "Accepted plan directive:",
         "Create child issues from the approved plan only. Do not write code or perform implementation work on the source issue.",
+      );
+    }
+    if (input.acceptedPlanDeferredFor) {
+      lines.push(
+        "",
+        `Accepted plan decomposition is deferred: you hold an in-flight plan decomposition claim on ${quoteTaskScalar(input.acceptedPlanDeferredFor)}. Do not create child issues from this issue's plan in this run.`,
       );
     }
     const description = issue.description?.trim();
@@ -39290,6 +39304,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // here is the one the route guards will test — a wake that coalesced onto a queued
       // status-only one is therefore announced as what it will actually execute as.
       recoveryRunWriteClassNotice: recoveryRunWriteClassNotice(context),
+      acceptedPlanDeferredFor: acceptedPlanDeferredFor(context),
       // PEN-6476: from this run's persisted `contextSnapshot` -- the same source
       // `recoveryRunWriteClassNotice` above reads, and the correct one here. The
       // sweep stages these two keys at the fire; see the `park` input's own note
