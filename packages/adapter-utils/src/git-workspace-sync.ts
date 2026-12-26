@@ -35,13 +35,15 @@ export async function runLocalGit(
     maxBuffer?: number;
   } = {},
 ): Promise<GitCommandResult> {
-  const guarded = await guardGitArgs(["-C", localDir, ...args], process.cwd(), options.timeout);
+  const timeout = options.timeout ?? 15_000;
+  const deadline = Date.now() + timeout;
+  const guarded = await guardGitArgs(["-C", localDir, ...args], process.cwd(), timeout);
   return await new Promise<GitCommandResult>((resolve, reject) => {
     execFile(
       "git",
       guarded,
       {
-        timeout: options.timeout ?? 15_000,
+        timeout: Math.max(1, deadline - Date.now()),
         maxBuffer: options.maxBuffer ?? 1024 * 128,
       },
       (error, stdout, stderr) => {
