@@ -20,12 +20,17 @@
  */
 
 import fs from "node:fs/promises";
+import { logger } from "../middleware/logger.js";
 
 /** Marker that identifies a lock reason as one of ours. */
 export const WORKTREE_OWNER_LOCK_PREFIX = "paperclip-owned";
 
+/** Only ENOENT/ENOTDIR prove absence. Any other stat error (ESTALE, EIO) throws. */
 async function directoryExists(value: string): Promise<boolean> {
-  return fs.stat(value).then((stats) => stats.isDirectory()).catch(() => false);
+  return fs.stat(value).then((stats) => stats.isDirectory()).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  });
 }
 
 /**
@@ -44,6 +49,7 @@ export type GitWorktreeOwnerToken = {
 
 export type GitWorktreeRegistration = {
   worktree: string;
+  head: string | null;
   branch: string | null;
   locked: boolean;
   /** Lock reason verbatim, or null when locked without a reason. */
@@ -118,6 +124,7 @@ export function parseGitWorktreeRegistrations(raw: string): GitWorktreeRegistrat
       flush();
       current = {
         worktree: line.slice("worktree ".length).trim(),
+        head: null,
         branch: null,
         locked: false,
         lockReason: null,
@@ -128,6 +135,10 @@ export function parseGitWorktreeRegistrations(raw: string): GitWorktreeRegistrat
     }
     if (!current) continue;
 
+    if (line.startsWith("HEAD ")) {
+      current.head = line.slice("HEAD ".length).trim() || null;
+      continue;
+    }
     if (line.startsWith("branch ")) {
       current.branch = line.slice("branch ".length).trim() || null;
       continue;
@@ -402,7 +413,18 @@ export async function pruneOwnStaleGitWorktree(input: {
   if (!registration) return { removed: true, warnings: [] };
 
   const verdict = classifyWorktreeOwnership(registration, input.token);
-  const worktreePathExists = await directoryExists(input.worktreePath);
+  let worktreePathExists: boolean;
+  try {
+    worktreePathExists = await directoryExists(input.worktreePath);
+  } catch (error) {
+    return {
+      removed: false,
+      warnings: [
+        `Refusing to prune stale git worktree "${input.worktreePath}": `
+        + `its directory could not be checked (${getErrorMessage(error)}).`,
+      ],
+    };
+  }
   if (verdict.kind !== "owned") {
     // An unlocked missing entry has no claim protecting it and is removed by
     // exact path, preserving the restore path's pre-BLO-19607 self-healing
@@ -423,12 +445,30 @@ export async function pruneOwnStaleGitWorktree(input: {
   }
 
   const lockRunId = parseWorktreeOwnerLockReason(registration.lockReason)?.runId;
-  if (lockRunId && lockRunId !== input.token.runId && await input.isRunLive?.(lockRunId)) {
-    return {
-      removed: false,
-      warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": run ${lockRunId} is still live.`],
-    };
+  if (lockRunId && lockRunId !== input.token.runId && input.isRunLive) {
+    if (await input.isRunLive(lockRunId)) {
+      return {
+        removed: false,
+        warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": run ${lockRunId} is still live.`],
+      };
+    }
+    // Another run may have re-added this path during the await. This narrows that race, it does not close it.
+    const unchanged = await Promise.all([findGitWorktreeRegistration(input), directoryExists(input.worktreePath)])
+      .then(([current, exists]) => !exists && current?.lockReason === registration.lockReason)
+      .catch(() => false);
+    if (!unchanged) {
+      return {
+        removed: false,
+        warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": it changed while being checked.`],
+      };
+    }
   }
+
+  // Removal deletes the only record of a detached HEAD, so keep it for recovery before git's gc takes it.
+  logger.warn(
+    { worktreePath: input.worktreePath, head: registration.head, lockReason: registration.lockReason },
+    "removing stale git worktree registration",
+  );
 
   try {
     const forceArgs = registration.locked ? ["--force", "--force"] : ["--force"];
