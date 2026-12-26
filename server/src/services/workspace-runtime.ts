@@ -4291,13 +4291,13 @@ function describeSubmoduleInspectionDegradation(cwd: string, inspection: { reaso
  * recorder itself fails we swallow it and still let the run proceed -- the
  * human-readable warning is returned to the caller either way.
  *
- * `cause` separates two operationally distinct degrades that used to share
- * this one action name with no other structured distinction: `inconclusive_
- * probe` means the probe itself never reached a conclusion (retries
- * exhausted with no evidence either way); `repair_withheld` means the probe
- * *did* find a real fault (missing submodules, from salvaged partial output)
- * but automatic repair was skipped because the previous timed-out process
- * group was still alive. Evidence queries need this to be a stable field, not
+ * `cause` separates operationally distinct degrades that share this one action
+ * name with no other structured distinction: `inconclusive_probe` means the
+ * probe never reached a conclusion (retries exhausted with no evidence either
+ * way); `repair_withheld` means it found missing submodules, in salvaged partial
+ * output, but repair was skipped because the previous timed-out process group
+ * was still alive; `marker_unreadable` means the repair marker could not be
+ * checked. Evidence queries need this to be a stable field, not
  * a prose match on `reason`.
  */
 async function recordSubmoduleInspectionDegradation(
@@ -4307,8 +4307,8 @@ async function recordSubmoduleInspectionDegradation(
     reason: string;
     attempts: number;
     stage: "initial" | "post_repair";
-    cause: "inconclusive_probe" | "repair_withheld";
-    /** Text to record when the probe itself did not stall. */
+    cause: "inconclusive_probe" | "repair_withheld" | "marker_unreadable";
+    /** Text to record instead of the stalled-probe description. */
     warning?: string;
   },
 ): Promise<void> {
@@ -4571,7 +4571,7 @@ async function ensureGitSubmodulesReady(input: {
       reason,
       attempts: 1,
       stage: "initial",
-      cause: "inconclusive_probe",
+      cause: "marker_unreadable",
       warning,
     });
     return [warning];
@@ -4590,18 +4590,19 @@ async function ensureGitSubmodulesReady(input: {
       `${inspection.timeoutReason ?? "git submodule status --recursive timed out"}; ` +
       "previous timed-out git process group remained alive after SIGKILL, " +
       "so automatic submodule repair was skipped to avoid overlapping repair commands against the same checkout";
+    const warning =
+      `Could not safely initialize git submodules for execution workspace "${input.cwd}" (${missingPaths.join(", ")}): ` +
+      `${reason}. Continuing without automatic submodule repair -- the partial probe found uninitialized ` +
+      "submodules, but starting a recursive repair over a still-live git process group could amplify the checkout stall.";
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
       reason,
       attempts: inspection.attempts ?? 1,
       stage: "initial",
       cause: "repair_withheld",
+      warning,
     });
-    return [
-      `Could not safely initialize git submodules for execution workspace "${input.cwd}" (${missingPaths.join(", ")}): ` +
-        `${reason}. Continuing without automatic submodule repair -- the partial probe found uninitialized ` +
-        "submodules, but starting a recursive repair over a still-live git process group could amplify the checkout stall.",
-    ];
+    return [warning];
   }
 
   const metadata = {
