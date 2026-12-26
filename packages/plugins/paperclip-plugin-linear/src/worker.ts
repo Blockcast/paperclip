@@ -586,6 +586,13 @@ async function assertConnectionCompany(ctx: PluginContext, companyId: string | n
   return owner;
 }
 
+/** Links are keyed by issue UUID; older ones can sit under the identifier that was typed. */
+async function removeLinkByIssueRef(ctx: PluginContext, issueRef: string, companyId: string): Promise<boolean> {
+  if (await sync.removeLink(ctx, issueRef)) return true;
+  const issue = await ctx.issues.get(issueRef, companyId);
+  return issue ? sync.removeLink(ctx, issue.id) : false;
+}
+
 function getEventCompanyId(event: PluginEvent, payload?: Record<string, unknown>): string | null {
   const value = payload?.companyId ?? event.companyId;
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -1737,7 +1744,7 @@ const plugin = definePlugin({
       const paperclipIssue = await ctx.issues.get(paperclipIssueId, owner);
       if (!paperclipIssue) return { ok: false, error: "Paperclip issue not found" };
 
-      const existing = await sync.getLink(ctx, paperclipIssueId);
+      const existing = await sync.getLink(ctx, paperclipIssue.id);
       if (existing && !replaceExisting) {
         return {
           ok: false,
@@ -1754,13 +1761,13 @@ const plugin = definePlugin({
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
       if (existing) {
-        await sync.removeLink(ctx, paperclipIssueId);
+        await sync.removeLink(ctx, paperclipIssue.id);
       }
 
       const config = await ctx.config.get();
       const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
       const link = await sync.createLink(ctx, {
-        paperclipIssueId,
+        paperclipIssueId: paperclipIssue.id,
         paperclipCompanyId: owner,
         linearIssueId: linearIssue.id,
         linearIdentifier: linearIssue.identifier,
@@ -1777,7 +1784,7 @@ const plugin = definePlugin({
           linearIssue.id,
           linearIssue.identifier,
           paperclipIssue.identifier ?? null,
-          paperclipIssueId,
+          paperclipIssue.id,
           paperclipIssue.title,
           owner,
         );
@@ -1800,10 +1807,10 @@ const plugin = definePlugin({
 
     /** Remove the Linear link from a Paperclip issue (UI counterpart of the unlink tool). */
     ctx.actions.register(ACTION_KEYS.unlinkIssue, async (params: any, context) => {
-      await assertConnectionCompany(ctx, context.companyId);
+      const owner = await assertConnectionCompany(ctx, context.companyId);
       const { paperclipIssueId } = params as { paperclipIssueId: string };
       if (!paperclipIssueId) return { ok: false, error: "paperclipIssueId is required" };
-      const removed = await sync.removeLink(ctx, paperclipIssueId);
+      const removed = await removeLinkByIssueRef(ctx, paperclipIssueId, owner);
       return { ok: true, unlinked: removed };
     });
 
@@ -2467,10 +2474,10 @@ const plugin = definePlugin({
           }
           paperclipIssue = issue as unknown as Record<string, unknown>;
 
-          const existingByPaperclip = await sync.getLink(ctx, paperclipIssueId!);
+          const existingByPaperclip = await sync.getLink(ctx, issue.id);
           const existingByLinear = await sync.getLinkByLinear(ctx, linearIssue.id);
           const paperclipConflict = existingByPaperclip && existingByPaperclip.linearIssueId !== linearIssue.id;
-          const linearConflict = existingByLinear && existingByLinear.paperclipIssueId !== paperclipIssueId;
+          const linearConflict = existingByLinear && existingByLinear.paperclipIssueId !== issue.id;
           if ((paperclipConflict || linearConflict) && !replaceExisting) {
             return {
               content: "Error: conflicting issue binding exists",
@@ -2495,7 +2502,7 @@ const plugin = definePlugin({
           }
 
           issueLink = await sync.createLink(ctx, {
-            paperclipIssueId: paperclipIssueId!,
+            paperclipIssueId: issue.id,
             paperclipCompanyId: companyId,
             linearIssueId: linearIssue.id,
             linearIdentifier: linearIssue.identifier,
@@ -2512,7 +2519,7 @@ const plugin = definePlugin({
               linearIssue.id,
               linearIssue.identifier,
               typeof paperclipIssue.identifier === "string" ? paperclipIssue.identifier : null,
-              paperclipIssueId!,
+              issue.id,
               typeof paperclipIssue.title === "string" ? paperclipIssue.title : linearIssue.title,
               companyId,
             );
@@ -2656,11 +2663,10 @@ const plugin = definePlugin({
         const ref = linear.parseLinearIssueRef(linearRef);
         if (!ref) return { content: "Error: invalid ref", data: { error: "Could not parse Linear issue reference" } };
 
-        const issueId = paperclipIssueId;
-        const paperclipIssue = await ctx.issues.get(issueId, companyId);
+        const paperclipIssue = await ctx.issues.get(paperclipIssueId, companyId);
         if (!paperclipIssue) return { content: "Error: issue not found", data: { error: "Paperclip issue not found" } };
 
-        const existing = await sync.getLink(ctx, issueId);
+        const existing = await sync.getLink(ctx, paperclipIssue.id);
         if (existing) return { content: "Error: already linked", data: { error: `Already linked to ${existing.linearIdentifier}` } };
 
         const token = await resolveToken(ctx);
@@ -2671,7 +2677,7 @@ const plugin = definePlugin({
         const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
 
         const link = await sync.createLink(ctx, {
-          paperclipIssueId: issueId, paperclipCompanyId: companyId,
+          paperclipIssueId: paperclipIssue.id, paperclipCompanyId: companyId,
           linearIssueId: linearIssue.id, linearIdentifier: linearIssue.identifier,
           linearUrl: linearIssue.url, linearStateType: linearIssue.state.type, syncDirection,
         });
@@ -2683,7 +2689,7 @@ const plugin = definePlugin({
             linearIssue.id,
             linearIssue.identifier,
             paperclipIssue.identifier ?? null,
-            issueId,
+            paperclipIssue.id,
             paperclipIssue.title,
             companyId,
           );
@@ -2702,9 +2708,9 @@ const plugin = definePlugin({
       TOOL_NAMES.unlink,
       { displayName: "Unlink Linear Issue", description: "Remove the Linear sync link", parametersSchema: { type: "object", properties: { paperclipIssueId: { type: "string", description: "Paperclip issue ID to unlink" } }, required: ["paperclipIssueId"] } },
       async (params: any, runCtx) => {
-        await assertConnectionCompany(ctx, runCtx?.companyId);
+        const companyId = await assertConnectionCompany(ctx, runCtx?.companyId);
         const { paperclipIssueId } = params as { paperclipIssueId: string };
-        const removed = await sync.removeLink(ctx, paperclipIssueId);
+        const removed = await removeLinkByIssueRef(ctx, paperclipIssueId, companyId);
         return { content: removed ? "Unlinked" : "No link found", data: { unlinked: removed } };
       },
     );
