@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import {
@@ -89,6 +90,21 @@ describe("createPluginSecretsHandler fail-closed guards", () => {
     ).rejects.toThrow(/use \{ type: "secret_ref"/i);
     expect(db.select).not.toHaveBeenCalled();
   });
+
+  const mispasted = "lin_api_mispasted_into_a_secret_ref";
+  it.each([mispasted, { type: "secret_ref" as const, secretId: mispasted }])(
+    "keeps a rejected ref out of the error: %j",
+    async (secretRef) => {
+      const db = { select: vi.fn(() => { throw new Error("db should not be touched"); }) };
+      const handler = createPluginSecretsHandler({ db: db as never, pluginId });
+
+      const error = await handler
+        .resolve({ companyId: randomUUID(), secretRef })
+        .catch((e: unknown) => e);
+      expect(error).toMatchObject({ name: "InvalidSecretRefError" });
+      expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
+    },
+  );
 
   it("rejects oversized verification candidates before touching the database", async () => {
     const db = { select: vi.fn(() => { throw new Error("db should not be touched"); }) };

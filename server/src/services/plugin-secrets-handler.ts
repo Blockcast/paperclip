@@ -22,11 +22,10 @@ import { unprocessable } from "../errors.js";
 // Error helpers
 // ---------------------------------------------------------------------------
 
-function invalidSecretRef(secretRef: unknown): Error {
-  const rendered =
-    typeof secretRef === "string" ? secretRef.trim() || "<empty>" : JSON.stringify(secretRef);
+// Never takes the rejected value: it may be a credential pasted where a ref belongs.
+function invalidSecretRef(): Error {
   const err = new Error(
-    `Invalid secret reference for plugin: ${rendered ?? "<empty>"}. Use { type: "secret_ref", secretId, version? }`,
+    'Invalid secret reference for plugin. Use { type: "secret_ref", secretId, version? }',
   );
   err.name = "InvalidSecretRefError";
   return err;
@@ -372,10 +371,10 @@ export function createPluginSecretsHandler(
       typeof params.secretRef === "string"
         ? coerceLegacySecretRef(params.secretRef)
         : params.secretRef;
-    if (!rawRef) throw invalidSecretRef(params.secretRef);
+    if (!rawRef) throw invalidSecretRef();
 
     const bindingRef = parseSecretRefBinding(rawRef);
-    if (!bindingRef) throw invalidSecretRef(params.secretRef);
+    if (!bindingRef) throw invalidSecretRef();
 
     const companyId = requireCompanyId(params.companyId);
     const versionSelector = bindingRef.version ?? "latest";

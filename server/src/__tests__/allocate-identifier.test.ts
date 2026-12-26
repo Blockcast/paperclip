@@ -24,6 +24,7 @@ import {
   createDb,
   issues,
   pluginCompanySettings,
+  pluginState,
   plugins,
 } from "@paperclipai/db";
 import {
@@ -167,6 +168,29 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
       (e: unknown) => e,
     );
     expect(String(error)).toMatch(/linearTokenRef is not a secret ID/);
+    expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
+  });
+
+  it("linear path keeps a non-UUID secret-token-ref out of the query and its error", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    const mispasted = "lin_api_mispasted_into_plugin_state";
+    await db.insert(pluginCompanySettings).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      settingsJson: { teamId: "team-1" },
+    });
+    await db.insert(pluginState).values({
+      pluginId: plugin.id,
+      scopeKind: "instance",
+      stateKey: "secret-token-ref",
+      valueJson: mispasted,
+    });
+
+    const error = await allocateIdentifier({ db, companyId: company.id, title: "x" }).catch(
+      (e: unknown) => e,
+    );
+    expect(String(error)).toMatch(/secret-token-ref is not a secret ID/);
     expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
   });
 
