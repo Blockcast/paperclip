@@ -193,8 +193,10 @@ const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
 // marker of every format this rule is actually about: `.env`, shell, YAML.
 const ENV_INERT_LINE = String.raw`^[ \t]*(?:#[^\r\n]*)?$`;
 
-/** A line a run can contain: an assignment or an inert line. Anything else ends it. */
-export const ENVIRONMENT_RUN_LINE_RE = new RegExp(`${ENV_ASSIGNMENT_LINE}|${ENV_INERT_LINE}`, "m");
+/** For testing ONE line, line ending already stripped: a run can contain an
+ *  assignment or an inert line, and anything else ends it. */
+export const ENVIRONMENT_RUN_LINE_RE = new RegExp(`${ENV_ASSIGNMENT_LINE}|${ENV_INERT_LINE}`);
+export const ENVIRONMENT_INERT_LINE_RE = new RegExp(ENV_INERT_LINE);
 
 // Assignment, then its line ending, then up to MAX_INERT_GAP inert lines.
 // Anything else between two assignments ends the run.

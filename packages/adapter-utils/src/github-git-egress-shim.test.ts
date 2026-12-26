@@ -596,7 +596,7 @@ describe("addedLinesFromPatch", () => {
       fakeGit({
         "log -1 --format=%s deadbeefcafe0000": "add config",
         "log -1 --format=%B deadbeefcafe0000": "add config\n",
-        "show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv deadbeefcafe0000": patch,
+        "show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv deadbeefcafe0000": patch,
       }),
     );
     expect(findings.map((f) => f.where)).toEqual(["content"]);
@@ -626,7 +626,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "wip",
         [`log -1 --format=%B ${sha}`]: `wip\n\n${environmentDump()}\n`,
-        [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toHaveLength(1);
@@ -647,7 +647,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: subject,
         [`log -1 --format=%B ${sha}`]: `${subject}\n`,
-        [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toHaveLength(1);
@@ -668,7 +668,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "docs: bump the multicast reference",
         [`log -1 --format=%B ${sha}`]: "docs: bump the multicast reference\n",
-        [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]:
+        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]:
           // Derived — see github-egress-scrub.test.ts on why.
           `+  <seriesInfo name='Internet-Draft' value='${["draft", "ramadan", "moq", "multicast", "00"].join("-")}'/>\n`,
       }),
@@ -682,7 +682,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "fix: tidy the readme",
         [`log -1 --format=%B ${sha}`]: "fix: tidy the readme\n",
-        [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]: "+Hello, world.\n",
+        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+Hello, world.\n",
       }),
     );
     expect(findings).toEqual([]);
@@ -695,7 +695,7 @@ describe("scanCommit", () => {
     const complete: Record<string, string> = {
       [`log -1 --format=%s ${sha}`]: "wip",
       [`log -1 --format=%B ${sha}`]: "wip\n",
-      [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]: "+clean\n",
+      [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+clean\n",
     };
     for (const omitted of Object.keys(complete)) {
       const responses = { ...complete };
@@ -713,7 +713,7 @@ describe("scanCommit", () => {
       fakeGit({
         [`log -1 --format=%s ${sha}`]: "",
         [`log -1 --format=%B ${sha}`]: "",
-        [`show --format= --no-color --cc --unified=0 --inter-hunk-context=2 --text --no-textconv ${sha}`]: "",
+        [`show --format= --no-color --cc --unified=1 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
     expect(findings).toEqual([]);
@@ -1220,7 +1220,7 @@ describe("merge commits (BLO-46233)", () => {
       "+++starts-with-plus",
     ].join("\n");
     // The two one-parent lines are not scanned, but they are code in the result.
-    expect(addedLinesFromPatch(patch)).toBe("@@\n@@\nin-the-resolution\n+starts-with-plus");
+    expect(addedLinesFromPatch(patch)).toBe("@@\nin-the-resolution\n+starts-with-plus");
   });
 
   /**
@@ -1291,26 +1291,61 @@ describe("merge commits (BLO-46233)", () => {
     );
   }
 
+  /** Commit `template`, then fill in `filled`: as a plain commit, or inside a merge resolution. */
+  function scanFillIn(template: string, filled: string, merge = false): string[] {
+    let classes: string[] = [];
+    withMergedBranch((git, dir) => {
+      const commit = (name: string, content: string) => {
+        writeFileSync(join(dir, name), content);
+        git("add", name);
+        git("commit", "-qm", name);
+      };
+      commit("env", template);
+      git("update-ref", "refs/remotes/origin/topic", "HEAD");
+      if (merge) {
+        git("checkout", "-qb", "side");
+        commit("c", "side work\n");
+        git("update-ref", "refs/remotes/origin/side", "side");
+        git("checkout", "-q", "topic");
+        git("merge", "-q", "--no-ff", "--no-commit", "side");
+      }
+      commit("env", filled);
+      classes = scanTopicPush(git, dir).flatMap((f) => f.classes);
+    });
+    return classes;
+  }
+
+  const filledValues = [...environmentDump().split("\n"), "FOXTROT=value-5"];
+  const blank = (line: string) => line.replace(/=.*/, "=");
+
   it.each([
     ["a comment line", ["# section"], true],
     ["a blank and a comment line", ["", "# section"], true],
     ["an unchanged assignment", ["KEPT=1"], true],
     ["a line of code", ["run_step"], false],
     ["three comment lines", ["# a", "# b", "# c"], false],
-  ])("scans assignments filled in around %s as the file reads", (_name, between, refused) => {
-    // Three sections of two, so git sees three hunks and no hunk reaches the minimum run.
-    const file = (values: string[]): string =>
-      [0, 2, 4].map((i) => values.slice(i, i + 2).join("\n")).join(`\n${between.join("\n")}\n`) + "\n";
-    const filled = [...environmentDump().split("\n"), "FOXTROT=value-5"];
-    withMergedBranch((git, dir) => {
-      writeFileSync(join(dir, "env"), file(filled.map((line) => `${line.split("=")[0]}=`)));
-      git("add", "env");
-      git("commit", "-qm", "template");
-      git("update-ref", "refs/remotes/origin/topic", "HEAD");
-      writeFileSync(join(dir, "env"), file(filled));
-      git("commit", "-qam", "fill in");
-      expect(scanTopicPush(git, dir).flatMap((f) => f.classes)).toEqual(refused ? ["environment-dump"] : []);
-    });
+    ["a comment line in a merge resolution", ["# section"], true, { merge: true }],
+    ["a line of code in a merge resolution", ["run_step"], false, { merge: true }],
+    ["a comment line in a CRLF file", ["# section"], true, { eol: "\r\n" }],
+    ["a line of code in a CRLF file", ["run_step"], false, { eol: "\r\n" }],
+  ] as [string, string[], boolean, { merge?: boolean; eol?: string }?][])(
+    "scans assignments filled in around %s as the file reads",
+    (_name, between, refused, { merge, eol = "\n" } = {}) => {
+      // Three sections of two, so no changed block reaches the minimum run by itself.
+      const file = (values: string[]): string =>
+        [0, 2, 4].map((i) => values.slice(i, i + 2).join(eol)).join(["", ...between, ""].join(eol)) + eol;
+      expect(scanFillIn(file(filledValues.map(blank)), file(filledValues), merge)).toEqual(
+        refused ? ["environment-dump"] : [],
+      );
+    },
+    60_000,
+  );
+
+  it("counts unchanged comment lines toward the gap", () => {
+    const [a, b, c, d, e] = filledValues as [string, string, string, string, string];
+    const file = (lines: string[]) => lines.join("\n") + "\n";
+    const template = file([...[a, b, c].map(blank), "# one", "# two", blank(d), blank(e)]);
+    expect(scanFillIn(template, file([a, b, c, "# new", "# one", "# two", d, e]))).toEqual([]);
   }, 60_000);
 
   it("accepts merging master in when the material is already on master", () => {

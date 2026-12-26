@@ -19,6 +19,7 @@
 
 import {
   ENVIRONMENT_DUMP_MAX_INERT_GAP,
+  ENVIRONMENT_INERT_LINE_RE,
   ENVIRONMENT_DUMP_MIN_RUN,
   ENVIRONMENT_RUN_LINE_RE,
   type GitHubEgressScrubClass,
@@ -1349,11 +1350,12 @@ export function commitsForRefUpdate(
  * author can read, and the cost of a dropped one is a credential on the remote.
  *
  * A `@@` line marks where an environment-dump run ends: between hunks, and at an
- * unchanged line of real code inside one. `--inter-hunk-context` makes git keep
- * gaps of up to ENVIRONMENT_DUMP_MAX_INERT_GAP lines, so blank, comment or
- * assignment lines there do not split a run.
- * shortcut: longer gaps and combined (`--cc`) hunks always split; reading the
- * new blob would close both, if a dump ever slips through that way.
+ * unchanged line of real code inside one. One line of diff context keeps gaps of
+ * up to ENVIRONMENT_DUMP_MAX_INERT_GAP lines inside a hunk, merges included.
+ * Unchanged blank and comment lines there count toward the gap, unless the gap
+ * also holds an unchanged assignment, which is dropped along with them.
+ * shortcut: longer gaps always split; reading the new blob would close that, if
+ * a dump ever slips through that way.
  */
 export function addedLinesFromPatch(patch: string): string {
   const added: string[] = [];
@@ -1361,6 +1363,8 @@ export function addedLinesFromPatch(patch: string): string {
   // combined (`--cc`) hunk of an N-parent merge, whose header opens with N+1
   // `@`. 0 means "not in a hunk".
   let width = 0;
+  // Unchanged new-file lines since the last added one.
+  let gap: string[] = [];
   for (const line of patch.split("\n")) {
     if (width > 0) {
       const marker = line.slice(0, width);
@@ -1368,6 +1372,9 @@ export function addedLinesFromPatch(patch: string): string {
       // A combined line with any ` ` or `-` column is already on that parent,
       // and every parent is either published or scanned on its own (BLO-46233).
       if (marker === "+".repeat(width)) {
+        if (gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push("@@");
+        else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) added.push(...gap);
+        gap = [];
         added.push(line.slice(width));
         continue;
       }
@@ -1375,8 +1382,9 @@ export function addedLinesFromPatch(patch: string): string {
       // no-newline marker, and the bare empty line git emits for an empty
       // context line.
       if (/^[ +-]*$/.test(marker) || line.startsWith("\\")) {
-        // Not scanned, but real code in the new file ends a run.
-        if (/^[ +]+$/.test(marker) && !ENVIRONMENT_RUN_LINE_RE.test(line.slice(width))) added.push("@@");
+        // Never scanned as content: only what it does to a run matters. A CRLF
+        // file's `\r` would hide a code line from the line regexes.
+        if (/^[ +]+$/.test(marker)) gap.push(line.slice(width).replace(/\r$/, ""));
         continue;
       }
       // Anything else has left the body — a `diff --git` for the next file, or
@@ -1385,6 +1393,7 @@ export function addedLinesFromPatch(patch: string): string {
     }
     if (line.startsWith("@@")) {
       width = /^@+/.exec(line)![0].length - 1;
+      gap = [];
       if (added.length > 0) added.push("@@");
       continue;
     }
@@ -1480,7 +1489,8 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // ponytail: whole-commit fallback; narrow it to the binary paths if merges
   // with binary resolutions start refusing on parent content in practice.
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
-  const hunkArgs = ["--unified=0", `--inter-hunk-context=${ENVIRONMENT_DUMP_MAX_INERT_GAP}`];
+  // One context line each side: a combined diff ignores `--inter-hunk-context`.
+  const hunkArgs = ["--unified=1", `--inter-hunk-context=${ENVIRONMENT_DUMP_MAX_INERT_GAP - 2}`];
   let patch = readGit(
     runGit,
     ["show", "--format=", "--no-color", "--cc", ...hunkArgs, "--text", "--no-textconv", commit],
