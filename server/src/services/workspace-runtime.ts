@@ -1432,8 +1432,8 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   if (!recorded.startsWith("heads/")) return recorded;
   const recordedRef = `refs/heads/${recorded}`;
   const strippedRef = `refs/heads/${recorded.slice("heads/".length)}`;
-  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef, strippedRef], repoRoot)
-    .catch(() => "");
+  // A failed lookup throws: read as "no refs" it would rename a legacy record into a new `heads/x` branch.
+  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef, strippedRef], repoRoot);
   const refs = listed.split("\n");
   return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
 }
@@ -3868,6 +3868,7 @@ export type ManagedGitWorktreeBranchInspection = {
     | "not_registered"
     | "wrong_repository_root"
     | "branch_mismatch"
+    | "branch_lookup_failed"
     | null;
   repoRoot: string | null;
   worktreePath: string;
@@ -5090,7 +5091,8 @@ export async function inspectManagedGitWorktreeBranch(input: {
    * Whether a stalled registration check is rethrown (default) so the run
    * fails retryably. Finalize passes `false`: it runs after the adapter
    * returned, where a retry could replay finished work, so it keeps the
-   * non-replaying `not_registered` verdict.
+   * non-replaying `not_registered` verdict. A failed lookup of a stored
+   * `heads/<name>` record follows the same rule (`branch_lookup_failed`).
    */
   rethrowListStall?: boolean;
 }): Promise<ManagedGitWorktreeBranchInspection> {
@@ -5169,7 +5171,20 @@ export async function inspectManagedGitWorktreeBranch(input: {
   }
 
   const actualBranchName = await readHeadBranch(worktreePath);
-  base.expectedBranchName = expectedBranchName && await resolveRecordedBranchName(worktreePath, expectedBranchName);
+  try {
+    base.expectedBranchName = expectedBranchName && await resolveRecordedBranchName(worktreePath, expectedBranchName);
+  } catch (error) {
+    if (input.rethrowListStall !== false) throw error;
+    // Not `branch_mismatch`: that starts a repair on an unanswered question.
+    return {
+      ...base,
+      valid: false,
+      reason: `could not look up the recorded branch: ${error instanceof Error ? error.message : String(error)}`,
+      reasonCode: "branch_lookup_failed",
+      repoRoot,
+      actualBranchName,
+    };
+  }
   if (base.expectedBranchName && actualBranchName !== base.expectedBranchName) {
     return {
       ...base,
