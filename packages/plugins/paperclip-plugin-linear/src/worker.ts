@@ -695,8 +695,10 @@ async function resolveProjectIdForLinearIssue(
   const linearProjectId = linearProject?.id ?? null;
   if (linearProjectId) {
     const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
-    // The host refuses an issue in another company's project.
-    if (link && link.paperclipCompanyId === companyId) return link.paperclipProjectId;
+    // The host refuses an issue in another company's or a deleted project.
+    if (link?.paperclipCompanyId === companyId && await ctx.projects.get(link.paperclipProjectId, companyId)) {
+      return link.paperclipProjectId;
+    }
   }
   const linearProjectName = linearProject?.name ?? null;
   if (nameLookup && linearProjectName) {
@@ -705,9 +707,9 @@ async function resolveProjectIdForLinearIssue(
   }
   const config = await ctx.config.get();
   const fallback = (config.defaultProjectId as string | undefined) ?? "";
-  if (fallback) return fallback;
+  if (fallback && await ctx.projects.get(fallback, companyId)) return fallback;
   ctx.logger.warn(
-    `Linear import: no projectId resolved for ${identifierForLog ?? linearProjectId ?? "issue"} (no project link, no defaultProjectId configured)`,
+    `Linear import: no projectId resolved for ${identifierForLog ?? linearProjectId ?? "issue"} (no usable project link or defaultProjectId)`,
   );
   return null;
 }
@@ -874,8 +876,9 @@ async function updateExistingPaperclipIssueFromLinear(
     const projectLink = issue.projectId && linearProjectId
       ? await sync.getProjectLinkByLinear(ctx, linearProjectId)
       : null;
-    // Under another company's link, params.projectId is only a fallback: don't move a filed issue to it.
-    if (!projectLink || projectLink.paperclipCompanyId === companyId) patch.projectId = params.projectId;
+    // Under a link to another project (another company's, or deleted), params.projectId is only a
+    // fallback: don't move a filed issue to it.
+    if (!projectLink || projectLink.paperclipProjectId === params.projectId) patch.projectId = params.projectId;
   }
   if (params.labelIds.length > 0) patch.labelIds = params.labelIds;
   if (!issue.assigneeUserId && !issue.assigneeAgentId && params.assigneeUserId) {
@@ -1876,6 +1879,10 @@ const plugin = definePlugin({
           identifier: linearIssue.identifier,
           url: linearIssue.url,
         };
+      }
+
+      if (await sync.getGoalLinkByLinear(ctx, linearIssue.id)) {
+        return { ok: false, error: `${linearIssue.identifier} mirrors a Paperclip goal, so it is not imported as an issue` };
       }
 
       const priorityMap: Record<number, string> = {
@@ -3541,6 +3548,8 @@ async function handleWebhookEvent(
 
       const existing = await sync.getLinkByLinear(ctx, linearIssueId);
       if (existing) return;
+      // A goal mirror is already represented by its Paperclip goal.
+      if (await sync.getGoalLinkByLinear(ctx, linearIssueId)) return;
 
       // Host-side link dedup: when a paperclip issue is created via the
       // host's allocator path (companies.identifier_provider='linear' →
@@ -5756,7 +5765,12 @@ async function runProjectSync(
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
 
     try {
-      const existing = await sync.getProjectLinkByLinear(ctx, lp.id);
+      let existing = await sync.getProjectLinkByLinear(ctx, lp.id);
+      // A deleted project leaves its link behind; drop it so this run can replace it. Lookup errors must throw.
+      if (existing?.paperclipCompanyId === companyId && !(await ctx.projects.get(existing.paperclipProjectId, companyId))) {
+        await sync.removeProjectLink(ctx, existing.paperclipProjectId);
+        existing = null;
+      }
       if (existing) {
         if (existing.paperclipCompanyId !== companyId) {
           skippedOtherCompany++;

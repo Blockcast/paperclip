@@ -2301,6 +2301,7 @@ describe("paperclip-plugin-linear", () => {
         return null;
       });
 
+      harness.seed({ projects: [{ id: "pc-proj-current", companyId: "comp-1", name: "pc-proj-current" } as never] });
       await harness.performAction(ACTION_KEYS.triggerSync);
 
       expect(syncModule.syncProjectFromLinear).toHaveBeenCalledTimes(1);
@@ -3591,9 +3592,10 @@ describe("paperclip-plugin-linear", () => {
       });
 
       it.each([
-        ["keeps the project of a filed issue", "proj-x", undefined],
-        ["gives an unfiled issue the default project", undefined, "proj-default"],
-      ])("a relink under another company's project link %s", async (_name, filedIn, moved) => {
+        ["keeps the project of a filed issue", "comp-2", "proj-x", undefined],
+        ["gives an unfiled issue the default project", "comp-2", undefined, "proj-default"],
+        ["keeps the project of a filed issue when the linked one is deleted", "comp-1", "proj-x", undefined],
+      ])("a relink under an unusable project link %s", async (_name, linkCompany, filedIn, moved) => {
         await connect();
         harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", defaultProjectId: "proj-default" });
         const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Their issue", projectId: filedIn });
@@ -3605,7 +3607,8 @@ describe("paperclip-plugin-linear", () => {
           endCursor: null,
         });
         syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2" });
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: linkCompany });
+        harness.seed({ projects: [{ id: "proj-default", companyId: "comp-1", name: "Default" } as never] });
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const update = vi.spyOn(harness.ctx.issues, "update");
 
@@ -3653,6 +3656,61 @@ describe("paperclip-plugin-linear", () => {
         await deliver("Issue", "create", { id: "lin-iss-1", identifier: "LUC-1", assignee: { email: "a@example.test" } });
 
         expect(update).not.toHaveBeenCalled();
+      });
+
+      it.each(["importIssue", "create webhook"])("%s does not create an issue for a goal mirror", async (path) => {
+        await connect();
+        setDirection("bidirectional");
+        syncModule.getGoalLinkByLinear.mockResolvedValue({ paperclipGoalId: "goal-1", linearIssueId: "lin-iss-1" });
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        if (path === "importIssue") {
+          expect(await harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" })).toMatchObject({ ok: false });
+        } else {
+          await deliver("Issue", "create", { id: "lin-iss-1", identifier: "LUC-1", title: "A goal" });
+        }
+
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["the default project", "proj-default", "proj-default"],
+        ["no project when the default is another company's", "proj-foreign", undefined],
+      ])("a new issue under a deleted project's link gets %s", async (_name, defaultProjectId, expected) => {
+        await connect();
+        harness.setConfig({ syncDirection: "bidirectional", disableLinearOriginatedCreates: false, defaultProjectId });
+        harness.seed({ projects: [
+          { id: "proj-default", companyId: "comp-1", name: "Default" } as never,
+          { id: "proj-foreign", companyId: "comp-2", name: "Theirs" } as never,
+        ] });
+        syncModule.getProjectLinkByLinear.mockResolvedValue(
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1" });
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        await deliver("Issue", "create", { id: "lin-iss-1", identifier: "LUC-1", title: "New", projectId: "lin-proj-1" });
+
+        expect(create).toHaveBeenCalledOnce();
+        expect(create.mock.calls[0]![0].projectId).toBe(expected);
+      });
+
+      it("project sync replaces the link of a deleted project", async () => {
+        await connect();
+        setDirection("bidirectional");
+        const { listProjects } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Gone", state: "planned" } as never]);
+        syncModule.getProjectLinkByLinear.mockResolvedValue(
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1" });
+        (harness.ctx.projects as any).create = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).update = vi.fn();
+
+        await harness.performAction(ACTION_KEYS.triggerSync);
+
+        expect(syncModule.syncProjectFromLinear).not.toHaveBeenCalled();
+        expect(syncModule.removeProjectLink).toHaveBeenCalledWith(expect.anything(), "proj-dead");
+        expect(syncModule.createProjectLink).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1" }),
+        );
       });
 
       it("importIssue does not create an issue", async () => {
@@ -5841,6 +5899,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
         lastSyncAt: "2026-06-09T00:00:00.000Z",
       }));
+      harness.seed({ projects: [{ id: "pc-proj-1", companyId: "comp-1", name: "pc-proj-1" } as never, { id: "pc-proj-2", companyId: "comp-1", name: "pc-proj-2" } as never] });
       syncModule.syncProjectFromLinear.mockResolvedValueOnce("unavailable");
 
       await harness.ctx.state.set(
@@ -6149,6 +6208,7 @@ describe("paperclip-plugin-linear", () => {
         },
       );
 
+      harness.seed({ projects: [{ id: "pap-proj-1", companyId: "comp-1", name: "pap-proj-1" } as never] });
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
       await deliverSigned({
@@ -6193,6 +6253,7 @@ describe("paperclip-plugin-linear", () => {
         "comp-1",
       );
 
+      harness.seed({ projects: [{ id: "pap-proj-default", companyId: "comp-1", name: "pap-proj-default" } as never] });
       const createSpy = vi.spyOn(harness.ctx.issues, "create");
 
       await deliverSigned({
