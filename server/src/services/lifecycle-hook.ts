@@ -23,6 +23,7 @@ import { instanceSettingsService } from "./instance-settings.js";
 const PRE_RUN_TIMEOUT_MS = 30_000;
 const POST_RUN_TIMEOUT_MS = 90_000;
 const MAX_OUTPUT_BYTES = 16 * 1024;
+const DRAIN_GRACE_MS = 500;
 
 /**
  * Lifecycle hooks (pre-run, post-run) fired by the heartbeat scheduler around
@@ -81,6 +82,7 @@ function runCommand(
       detached: true,
     });
 
+    let drainTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
       if (typeof child.pid === "number") {
@@ -91,9 +93,11 @@ function runCommand(
           child.kill("SIGKILL");
         }
       }
-      // `close` waits for every pipe holder, so drop ones the kill cannot reach (`setsid`, Windows grandchildren).
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+      // Let `close` drain the output. The grace drops pipe holders the kill cannot reach (`setsid`, Windows grandchildren).
+      drainTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, DRAIN_GRACE_MS);
     }, timeoutMs);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
@@ -113,6 +117,7 @@ function runCommand(
 
     child.on("error", (err: Error) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       resolve({
         ok: false,
         exitCode: null,
@@ -126,6 +131,7 @@ function runCommand(
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();

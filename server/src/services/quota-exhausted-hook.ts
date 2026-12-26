@@ -19,6 +19,7 @@ import { instanceSettingsService } from "./instance-settings.js";
 const HOOK_TIMEOUT_MS = 60_000;
 const DEBOUNCE_MS = 60_000;
 const MAX_OUTPUT_BYTES = 16 * 1024;
+const DRAIN_GRACE_MS = 500;
 
 interface RunResult {
   ok: boolean;
@@ -113,12 +114,19 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
     };
     child.once("close", forgetHook);
 
+    let drainTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
       timedOut = killRunningHook("SIGKILL");
-      // Settle now: `close` waits for every pipe holder, including ones the kill cannot reach (`setsid`).
-      onClose(child.exitCode);
-      forgetHook();
+      // Let `close` drain the output. The grace covers pipe holders the kill cannot reach (`setsid`).
+      drainTimer = setTimeout(() => {
+        onClose(child.exitCode);
+        forgetHook();
+        // A helper left running on purpose keeps its pipes so it can go on writing.
+        if (!timedOut) return;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, DRAIN_GRACE_MS);
     }, HOOK_TIMEOUT_MS);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
@@ -138,6 +146,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     child.on("error", (err: Error) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       resolve({
         ok: false,
         exitCode: null,
@@ -151,6 +160,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     const onClose = (code: number | null) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
