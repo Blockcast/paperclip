@@ -1174,9 +1174,8 @@ agent/base value, and one the base lacks is absent. Three grounds.
    absence of one. Owned as **PEN-5027**, closed there before stage 1: while the broker is on, the
    key is pinned to agent provenance by the same conditional guard as the composition keys below
    (`BROKERED_POD_COMPOSITION_CONFIG_KEYS`), so a lower-scope claim is discarded and logged
-   instead of reaching the refusal. The refusal itself does not depend on the broker (corrected
-   under BLO-67546: since PEN-4932 stage 4a it is not the broad-data-mount check). The CTO
-   disposition refused acceptance on cost asymmetry rather
+   instead of reaching the refusal (corrected under BLO-67546: since PEN-4932 stage 4a this is not
+   the broad-data-mount check). The CTO disposition refused acceptance on cost asymmetry rather
    than severity — a Job that never renders presents as *"dispatch broke when we enabled the
    broker"*, the misattribution most likely to force the §7.3 rollback, and stage 1 exists to
    produce a readable signal from one agent.
