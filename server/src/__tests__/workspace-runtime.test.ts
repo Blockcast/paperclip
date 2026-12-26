@@ -9070,8 +9070,8 @@ describe("executeProcess (timeout classification)", () => {
     // `killTimer.unref()` restored so the timer cannot fire on its own),
     // this hangs until the surrounding test timeout kills the run.
     const listeners = new Map<string, (...args: unknown[]) => void>();
-    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
-    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn() };
+    const fakeStdout = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
+    const fakeStderr = { on: vi.fn(), off: vi.fn(), destroy: vi.fn(), setEncoding: vi.fn() };
     const fakeChild: Record<string, unknown> = {
       pid: 999_999_999,
       stdout: fakeStdout,
