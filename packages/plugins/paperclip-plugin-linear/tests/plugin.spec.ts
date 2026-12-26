@@ -805,6 +805,95 @@ describe("paperclip-plugin-linear", () => {
     });
   });
 
+  describe("links another company stored (BLO-67341)", () => {
+    const instance = (stateKey: string) => ({ scopeKind: "instance" as const, stateKey });
+    const linkFor = (paperclipIssueId: string, paperclipCompanyId: string) => ({
+      paperclipIssueId,
+      paperclipCompanyId,
+      linearIssueId: "lin-iss-1",
+      linearIdentifier: "LUC-1",
+      linearUrl: "https://linear.app/lucitra/issue/LUC-1",
+      syncDirection: "bidirectional" as const,
+      lastSyncAt: new Date().toISOString(),
+      lastLinearStateType: "backlog",
+      lastCommentSyncAt: null,
+    });
+
+    async function storeTheirLink() {
+      const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
+      for (const name of [
+        "getLink", "getLinkByLinear", "removeLink", "syncFromLinear",
+        "getProjectLink", "getProjectLinkByLinear",
+        "getMilestoneLink", "getMilestoneLinkByLinear",
+      ] as const) {
+        syncModule[name].mockImplementation(actual[name] as never);
+      }
+      await harness.ctx.state.set(instance(STATE_KEYS.oauthToken), "owner-token");
+      const theirs = await harness.ctx.issues.create({ companyId: "comp-2", title: "Their issue" });
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}${theirs.id}`), linkFor(theirs.id, "comp-2"));
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`), theirs.id);
+      return { actual, theirs };
+    }
+
+    it("returns it to the owner neither in the issue tab nor in resolve-binding", async () => {
+      const { theirs } = await storeTheirLink();
+      const get = vi.spyOn(harness.ctx.issues, "get");
+
+      expect(await harness.getData(DATA_KEYS.issueLink, { issueId: theirs.id })).toEqual({ linked: false });
+      const binding = await harness.executeTool(TOOL_NAMES.resolveBinding, { linearRef: "LUC-1" });
+
+      expect(binding.data).toMatchObject({ foundPaperclipMirror: false });
+      expect(JSON.stringify(binding)).not.toContain("Their issue");
+      expect(get).not.toHaveBeenCalledWith(theirs.id, "comp-2");
+    });
+
+    it("leaves their issue alone on sync, webhook and events", async () => {
+      const { theirs } = await storeTheirLink();
+      const linear = await import("../src/linear.js");
+      const update = vi.spyOn(harness.ctx.issues, "update");
+      const createComment = vi.spyOn(harness.ctx.issues, "createComment");
+
+      await harness.performAction(ACTION_KEYS.triggerSync);
+      await deliverSigned({
+        endpointKey: "linear",
+        headers: {},
+        rawBody: "",
+        requestId: "req-1",
+        parsedBody: { type: "Issue", action: "remove", data: { id: "lin-iss-1" } },
+      });
+      await harness.emit("issue.updated", { id: theirs.id, status: "done" }, { entityId: theirs.id, companyId: "comp-2" });
+
+      expect(linear.listIssuesByIds).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(createComment).not.toHaveBeenCalled();
+      expect(syncModule.syncToLinear).not.toHaveBeenCalled();
+    });
+
+    it("hides project, milestone and goal links too", async () => {
+      const { actual } = await storeTheirLink();
+      const theirs = { paperclipCompanyId: "comp-2", linearProjectId: "p", linearMilestoneId: "m", linearIssueId: "g" };
+      for (const key of [STATE_KEYS.projectLinkPrefix, STATE_KEYS.milestoneLinkPrefix, STATE_KEYS.goalLinkPrefix]) {
+        await harness.ctx.state.set(instance(`${key}x`), theirs);
+      }
+
+      expect(await actual.getProjectLink(harness.ctx, "x")).toBeNull();
+      expect(await actual.getMilestoneLink(harness.ctx, "x")).toBeNull();
+      expect(await actual.getGoalLink(harness.ctx, "x")).toBeNull();
+    });
+
+    it("unlinks theirs without dropping the owner's reverse lookup", async () => {
+      const { actual, theirs } = await storeTheirLink();
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}mine`), linkFor("mine", "comp-1"));
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`), "mine");
+
+      const result = await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId: theirs.id });
+
+      expect(result.data).toMatchObject({ unlinked: true });
+      expect(harness.getState(instance(`${STATE_KEYS.linkPrefix}${theirs.id}`))).toBeUndefined();
+      expect(await actual.getLinkByLinear(harness.ctx, "lin-iss-1")).toMatchObject({ paperclipIssueId: "mine" });
+    });
+  });
+
   describe("oauth-status", () => {
     it("returns connected: false when not connected", async () => {
       const result = await harness.performAction<{ connected: boolean }>(
