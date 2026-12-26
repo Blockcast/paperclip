@@ -393,7 +393,7 @@ function checkAgentHirePayload(
   const typeOf = (config: Record<string, unknown>) => String(config.adapterType ?? "process");
   assertNoAgentHostExecutionChange(
     req,
-    existing ? { ...existing, adapterType: typeOf(existing) } : null,
+    existing ? { ...existing, adapterType: typeOf({ adapterType: existing.adapterType ?? pendingAdapterType }) } : null,
     { ...effective, adapterType: typeOf(effective) },
   );
   return payload;

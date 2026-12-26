@@ -129,11 +129,20 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.insert(projects).values({ id: projectId, companyId, name: "p", executionWorkspacePolicy: policy });
     const update = (patch: Record<string, unknown>) => services.projects.update({ companyId, projectId, patch });
 
-    for (const executionWorkspacePolicy of [null, { enabled: true }]) {
+    const untyped = { enabled: true, workspaceStrategy: { provisionCommand: "make" } };
+    for (const executionWorkspacePolicy of [null, { enabled: true }, untyped]) {
       await expect(update({ executionWorkspacePolicy })).rejects.toThrow(/workspaceStrategy\.provisionCommand/);
     }
+    await expect(update({ executionWorkspacePolicy: { ...policy, defaultProjectWorkspaceId: randomUUID() } }))
+      .rejects.toThrow(/defaultProjectWorkspaceId/);
     await update({ name: "renamed" });
-    expect((await db.select().from(projects).where(eq(projects.id, projectId)))[0]!.executionWorkspacePolicy).toEqual(policy);
+    const storedPolicy = async () =>
+      (await db.select().from(projects).where(eq(projects.id, projectId)))[0]!.executionWorkspacePolicy;
+    expect(await storedPolicy()).toEqual(policy);
+    // Echoing the board's commands unchanged is not a change to them.
+    const next = { ...policy, defaultMode: "isolated_workspace" };
+    await update({ executionWorkspacePolicy: next });
+    expect(await storedPolicy()).toEqual(next);
   });
 
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {

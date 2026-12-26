@@ -163,6 +163,7 @@ describe("join approval", () => {
       action: "join.approved",
       actorType: actor.type === "agent" ? "agent" : "user",
       actorId: actor.type === "agent" ? actor.agentId : actor.userId,
+      agentId: actor.type === "agent" ? actor.agentId : null,
     });
   });
 });

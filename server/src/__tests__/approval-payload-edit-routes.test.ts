@@ -514,6 +514,14 @@ describe("PATCH /approvals/:id", () => {
       expect(res.status, JSON.stringify(res.body)).toBe(200);
     }
 
+    // A card that never named a type takes the pending agent's on both sides, so an edit changes nothing.
+    mockAgentService.getById.mockResolvedValue({ adapterType: "claude_local" });
+    mockApprovalService.getById.mockResolvedValue(
+      pendingApproval({ type: "hire_agent", linkedAgentId: "agent-9", payload: { title: "hire" } }),
+    );
+    const retitled = await patchPayload(app, { title: "hire an engineer" });
+    expect(retitled.status, JSON.stringify(retitled.body)).toBe(200);
+
     // The agent that filed the card may not be shown its config, so it cannot send these back.
     Object.assign(storedPayload.adapterConfig, { instructionsFilePath: "/bundle/AGENTS.md", image: "tools:1" });
     for (const res of await send({ ...storedPayload, adapterConfig: { model: "m" } }, "agent-9")) {
