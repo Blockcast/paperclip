@@ -391,18 +391,22 @@ describe("file-argument confinement", () => {
     expectRefusal(hashes(6), /request with too many possible file paths/);
   });
 
-  it("bounds the filesystem lookups of a request within the candidate cap", () => {
+  it.each([
+    // 1.6 million shallow lookups unbounded.
+    { paths: "many", argument: `/tmp/${"a/../".repeat(800)}`, count: 2_000, most: 1_000_000 },
+    // Only 500,000, but each walks a deep directory.
+    { paths: "deep", argument: `/tmp/${"a/".repeat(2_000)}`, count: 250, most: 100_000 },
+  ])("bounds the filesystem lookups of a request within the candidate cap: $paths", ({ argument, count, most }) => {
     const notALink = Object.assign(new Error("EINVAL"), { code: "EINVAL" });
     let lookups = 0;
     const readlink = () => {
       lookups += 1;
       throw notALink;
     };
-    // 2000 candidates, each walking 800 components: 1.6 million lookups unbounded.
-    const argv = Array<string>(2_000).fill(`/tmp/${"a/../".repeat(800)}`);
+    const argv = Array<string>(count).fill(argument);
     // Not `expectRefusal`: it calls twice, which would double the count.
     expect(() => admitCallerFilePaths(argv, { ...confinement, readlink })).toThrow(/too many filesystem lookups/);
-    expect(lookups).toBeLessThan(1_000_000);
+    expect(lookups).toBeLessThan(most);
   });
 
   it("refuses an absolute path to the credential, which cwd confinement does not reach", () => {
