@@ -1063,6 +1063,20 @@ describe("gh argv spellings (BLO-64621)", () => {
 
   const body = (directory: string) => path.join(directory, "body.md");
 
+  // `-F` is a body file here, however much the name looks like a typed field.
+  it("reads and scrubs a -F body file whose name contains =", () => {
+    // A relative name, so it has the `key=value` shape; under node_modules so a killed run leaves git clean.
+    const directory = mkdtempSync(path.join(repositoryRoot, "node_modules", "run=1-"));
+    temporaryDirectories.push(directory);
+    const file = path.join(directory, "body.md");
+    writeFileSync(file, `text ${syntheticCredential}`);
+    const result = run(() => ["pr", "comment", "1", "-F", path.relative(repositoryRoot, file)]);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain(redactionMarker("vendor-key"));
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
   it.each<[string, (directory: string) => string[]]>([
     ["-F file", (d) => ["pr", "comment", "1", "-F", body(d)]],
     ["-Ffile", (d) => ["pr", "comment", "1", `-F${body(d)}`]],
@@ -1638,11 +1652,11 @@ describe("gh argv spellings (BLO-64621)", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "gh-config-"));
     writeFileSync(
       path.join(directory, "config.yml"),
-      `version: 1\n${header}\n    co: pr checkout\n    'pr up': release upload\n    issue artifact up: issue artifact create\n    run new: api\n    codespace zz: api\n    rs yy: api\n    q: 'pr comment' # mine\n    note: |-\n        pr comment\n# end\neditor:\n`,
+      `version: 1\n${header}\n    co: pr checkout\n    'pr up': release upload\n    issue artifact up: issue artifact create\n    run new: api\n    codespace zz: api\n    rs yy: api\n    rest: api\n    q: 'pr comment' # mine\n    note: |-\n        pr comment\n# end\neditor:\n`,
     );
     vi.stubEnv("GH_CONFIG_DIR", directory);
 
-    for (const command of ["pr up v1 a", "note 1", "q 1", "-R o/r note 1", "issue artifact up 1 a", "issue -R o/r artifact up", "issue artifact EMPTY up 1 a", "run new x", "cs zz", "ruleset yy"]) {
+    for (const command of ["pr up v1 a", "note 1", "q 1", "-R o/r note 1", "issue artifact up 1 a", "issue -R o/r artifact up", "issue artifact EMPTY up 1 a", "run new x", "cs zz", "ruleset yy", "rest repos/o/r/issues -F body=@note.md", "rest repos/o/r/issues -F count=1"]) {
       expect(run(() => command.split(" ").map((word) => (word === "EMPTY" ? "" : word))).stderr).toMatch(/aliases are disabled/);
     }
     expect(run(() => ["co", "1"]).status).toBe(0);
