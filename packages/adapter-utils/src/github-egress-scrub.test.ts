@@ -289,6 +289,56 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(`${detached}.build.log`).text).toBe(`${marker}.build.log`);
     });
 
+    it("covers compact form C (BLO-66998)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const header = encode(JSON.stringify({ alg: "HS256" }));
+      const signature = encode("synthetic-signature");
+      const marker = redactionMarker("jwt");
+
+      for (const payload of ["", encode("{}"), encode("1")]) {
+        const token = `${header}.${payload}.${signature}`;
+        for (const [text, expected] of [
+          [token, marker],
+          [`dump_${token}.`, `dump_${marker}.`],
+        ]) {
+          const result = scrubGitHubEgressText(text!);
+          expect(result.classes).toEqual(["jwt"]);
+          expect(result.text).toBe(expected);
+        }
+      }
+
+      const value = "q7Rk2mXp9Lw4Tz8Vb3Nc6Jd1Hs5Gf0Ya";
+      const claims = encode('{"sub":"1"}');
+      const jweHeader = encode(JSON.stringify({ alg: "dir", enc: "A256GCM" }));
+      for (const prefix of [`${header}..`, `${header}.v1.`, `${header}.${claims}.`, `${jweHeader}.v1.abcdefgh.`]) {
+        for (const [name, operator] of [
+          ["API_TOKEN", "="],
+          ["API_TOKEN", "=="],
+          ["API_TOKEN", '="='],
+          ["SERVICE_ACCOUNT_REFRESH_TOKEN_FOR_STAGING_USE", "="],
+          ["SECRET", "="],
+        ]) {
+          const result = scrubGitHubEgressText(`${prefix}${name}${operator}${value}`);
+          expect(result.classes).toEqual(["jwt", "high-entropy-assignment"]);
+          expect(result.text).toContain(`${marker}.${name}=`);
+          expect(result.text).not.toContain(value);
+        }
+      }
+      // Nothing the assignment pass would redact follows, so the last part is a signature or tag.
+      const plain = "a".repeat(20);
+      for (const token of [
+        `${header}.${claims}.${Buffer.alloc(32, 7).toString("base64url")}`,
+        `${jweHeader}..abcdefgh.abcdefgh.${Buffer.alloc(16, 7).toString("base64url")}`,
+      ]) {
+        expect(scrubGitHubEgressText(`${token}=${plain}`).text).toBe(`${marker}=${plain}`);
+      }
+      // A value longer than the lookahead reads still keeps its name.
+      const long = scrubGitHubEgressText(`${header}.${claims}.API_TOKEN=${"a".repeat(200)}${value.repeat(20)}`);
+      expect(long.text).toBe(`${marker}.API_TOKEN=${redactionMarker("high-entropy-assignment")}`);
+      // Too short for the assignment pass, so nothing is kept for it.
+      expect(scrubGitHubEgressText(`${header}.${claims}.API_TOKEN=short`).text).toBe(`${marker}=short`);
+    });
+
     it("finds a joined header whose JSON has nested objects and quoted braces", () => {
       const header = { alg: "ES256", jwk: { kty: "EC", note: 'one } and one " quote, then \\' }, crit: [{}] };
       for (const indent of [0, 2]) {
