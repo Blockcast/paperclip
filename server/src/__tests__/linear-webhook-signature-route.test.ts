@@ -2,12 +2,13 @@ import { createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DrizzleQueryError, eq } from "drizzle-orm";
-import { companies, createDb, issueComments, issues, labels, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
+import { DrizzleQueryError, eq, sql } from "drizzle-orm";
+import { activityLog, companies, createDb, issueComments, issues, labels, linearIssueLinks, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
 import { logger } from "../middleware/logger.js";
 import { findLinearTunnelTarget, linearAuthRoutes } from "../routes/linear-auth.js";
+import { secretService } from "../services/index.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -127,6 +128,151 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await db.select().from(issueComments)).toEqual([]);
     expect(await db.select().from(projects)).toEqual([]);
     expect(await db.select().from(labels)).toEqual([]);
+  });
+
+  const update = (linearId: string, createdAt: string, title: string) =>
+    ({ type: "Issue", action: "update", createdAt, data: { id: linearId, title } });
+
+  const issueRow = async (id: string) => (await db.select().from(issues).where(eq(issues.id, id)))[0]!;
+
+  const activityCount = async (id: string) =>
+    (await db.select().from(activityLog).where(eq(activityLog.entityId, id))).length;
+
+  // The outbox case also proves the plugin event commits or rolls back with the change.
+  it.each(["activity_log", "plugin_event_outbox"])("answers 500 when the %s write fails and applies the retried delivery once", async (table) => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const event = update(issue.linearId, "2026-01-01T00:00:00.000Z", "from Linear");
+    const sentAt = Date.now();
+    // Fails after the issue row is written, so the whole change has to roll back.
+    await db.execute(sql.raw(`
+      create function fail_activity() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
+      create trigger fail_activity before insert on ${table} for each row execute function fail_activity();
+    `));
+    try {
+      expect((await send(event, SECRET, sentAt)).status).toBe(500);
+      expect((await issueRow(issue.id)).title).toBe("linked");
+    } finally {
+      await db.execute(sql.raw("drop function fail_activity cascade"));
+    }
+
+    expect((await send(event, SECRET, sentAt)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("from Linear");
+    // A retry re-stamped by Linear has a new body, so only the event time identifies it.
+    expect((await send(event, SECRET, sentAt + 1)).status).toBe(200);
+    expect(await activityCount(issue.id)).toBe(1);
+  });
+
+  it("does not apply an update older than one already applied", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+    expect((await send(update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("newer");
+    expect(await activityCount(issue.id)).toBe(1);
+    expect((await send(update(issue.linearId, "2026-01-03T00:00:00.000Z", "newest"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("newest");
+  });
+
+  it("does not reopen a removed issue with an older update", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-02T00:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(remove, SECRET)).status).toBe(200);
+    const late = {
+      ...update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"),
+      data: { id: issue.linearId, state: { type: "started" } },
+    };
+    expect((await send(late, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("cancelled");
+  });
+
+  it("applies a retried removal after a newer update, and only once", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+    expect((await send(remove, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("cancelled");
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
+    expect((await send(remove, SECRET, Date.now() + 1)).status).toBe(200);
+    expect((await issueRow(issue.id)).status).toBe("todo");
+  });
+
+  it("asks Linear before a retried removal hides an issue with a newer update", async () => {
+    const secrets = secretService(db);
+    const token = await secrets.create(signingCompany, { name: "linear-oauth-token", provider: "local_encrypted", value: "t" });
+    const answer = (issue: object) => Response.json({ data: { issue } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("", { status: 500 }))
+      .mockResolvedValueOnce(answer({ trashed: null, archivedAt: null }))
+      .mockResolvedValueOnce(answer({ trashed: true, archivedAt: "2026-01-01T00:00:00.000Z" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const retried = async () => {
+        const issue = await seedLinkedIssue(signingCompany);
+        const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T00:00:00.000Z", data: { id: issue.linearId } };
+        expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "newer"), SECRET)).status).toBe(200);
+        return { id: issue.id, remove };
+      };
+      const restored = await retried();
+      expect((await send(restored.remove, SECRET)).status).toBe(500);
+      expect((await send(restored.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(restored.id)).hiddenAt).toBeNull();
+      const stillRemoved = await retried();
+      expect((await send(stillRemoved.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(stillRemoved.id)).status).toBe("cancelled");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+      await secrets.remove(token.id);
+    }
+  });
+
+  async function seedIssue(identifier: string) {
+    const id = randomUUID();
+    await db.insert(issues).values({ id, companyId: signingCompany, identifier, title: "linked", status: "todo" });
+    return id;
+  }
+
+  const storedLink = async (linearId: string) =>
+    (await db.select().from(pluginState).where(eq(pluginState.stateKey, `linear:${linearId}`))).map((row) => row.valueJson);
+
+  async function sendWithCorruptLink(linearId: string, identifier: string) {
+    await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `linear:${linearId}`, valueJson: "undefined" });
+    const event = update(linearId, "2026-01-01T00:00:00.000Z", "from Linear");
+    expect((await send({ ...event, data: { ...event.data, identifier } }, SECRET)).status).toBe(200);
+  }
+
+  it("replaces a non-UUID link with the issue matched by identifier", async () => {
+    const linearId = randomUUID();
+    const id = await seedIssue("SIG-901");
+    await sendWithCorruptLink(linearId, "SIG-901");
+    expect((await issueRow(id)).title).toBe("from Linear");
+    expect(await storedLink(linearId)).toEqual([id]);
+  });
+
+  it("prefers the link table over another issue holding Linear's identifier", async () => {
+    const linearId = randomUUID();
+    const mirror = await seedIssue("SIG-902");
+    const unrelated = await seedIssue("SIG-903");
+    await db.insert(linearIssueLinks).values({
+      companyId: signingCompany, paperclipIssueId: mirror, linearIssueId: linearId, linearIdentifier: "SIG-903",
+    });
+    await sendWithCorruptLink(linearId, "SIG-903");
+    expect((await issueRow(mirror)).title).toBe("from Linear");
+    expect((await issueRow(unrelated)).title).toBe("linked");
+    expect(await storedLink(linearId)).toEqual([mirror]);
+  });
+
+  it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const before = (await db.select().from(issues)).length;
+    const data = { id: issue.linearId, identifier: "LIN-999", number: 999, title: "from Linear" };
+    expect((await send({ type: "Issue", action: "create", data }, SECRET)).status).toBe(200);
+    expect((await db.select().from(issues)).length).toBe(before);
+
+    const linearId = randomUUID();
+    await seedIssue("SIG-904");
+    const event = { type: "Issue", action: "create", data: { id: linearId, identifier: "SIG-904" } };
+    expect((await send(event, SECRET)).status).toBe(200);
+    expect(await storedLink(linearId)).toEqual([]);
   });
 
   it("fails tunnel selection on a database error instead of reading it as unset", async () => {

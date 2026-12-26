@@ -10,8 +10,9 @@
 import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles } from "@paperclipai/db";
-import { eq, and, gt, inArray, lt } from "drizzle-orm";
+import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks } from "@paperclipai/db";
+import { eq, and, gt, inArray, lt, sql } from "drizzle-orm";
+import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logger } from "../middleware/logger.js";
 import { logActivity, secretService } from "../services/index.js";
@@ -27,6 +28,8 @@ const LINEAR_WEBHOOK_MAX_AGE_MS = 8 * 60 * 60_000;
 // Clock error allowed between Linear and this server.
 const LINEAR_WEBHOOK_MAX_SKEW_MS = 5 * 60_000;
 const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
+// Per Linear issue: the time of the newest event applied.
+const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
 
 type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret";
 
@@ -161,6 +164,53 @@ function closeTimes(
     completedAt: status === "done" ? keep(current?.completedAt) : null,
     cancelledAt: status === "cancelled" ? keep(current?.cancelledAt) : null,
   };
+}
+
+/**
+ * False when this event, or a newer one for the same Linear issue, was already applied.
+ * Call inside the transaction that applies it: the row lock orders concurrent deliveries,
+ * and a rollback releases the claim for the retry.
+ */
+async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string, eventAt: number) {
+  const claimed = await tx
+    .insert(pluginState)
+    .values({
+      pluginId,
+      scopeKind: "instance",
+      namespace: LINEAR_APPLIED_NAMESPACE,
+      stateKey,
+      valueJson: eventAt,
+    })
+    .onConflictDoUpdate({
+      target: [pluginState.pluginId, pluginState.scopeKind, pluginState.scopeId, pluginState.namespace, pluginState.stateKey],
+      set: { valueJson: eventAt, updatedAt: new Date() },
+      setWhere: sql`${pluginState.valueJson} < excluded.value_json`,
+    })
+    .returning({ id: pluginState.id });
+  return claimed.length > 0;
+}
+
+/** True only when Linear answers that the issue is neither trashed nor archived. Throws if it cannot be asked. */
+async function isLiveInLinear(db: Db, companyId: string, linearIssueId: string) {
+  const svc = secretService(db);
+  const secret = await svc.getByName(companyId, LINEAR_SECRET_NAME);
+  if (!secret) return false;
+  const response = await fetch("https://api.linear.app/graphql", {
+    method: "POST",
+    headers: {
+      Authorization: await svc.resolveSecretValue(companyId, secret.id, "latest"),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      query: "query($id: String!) { issue(id: $id) { trashed archivedAt } }",
+      variables: { id: linearIssueId },
+    }),
+    // Linear gives up on a delivery after 5s.
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (!response.ok) throw new Error(`Linear issue lookup answered ${response.status}`);
+  const { data } = (await response.json()) as { data?: { issue?: { trashed?: boolean; archivedAt?: string } } };
+  return !!data?.issue && !data.issue.trashed && !data.issue.archivedAt;
 }
 
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
@@ -1194,7 +1244,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
   // POST /api/auth/linear/webhook — inbound webhook from Linear
   // No session auth: the Linear-Signature HMAC is the authentication.
-  // Issue events only. Comment, Project and IssueLabel are the plugin webhook's (BLO-65679).
+  // Issue updates and removals only. Creation, Comment, Project and IssueLabel are the plugin webhook's (BLO-65679).
   router.post("/webhook", async (req, res) => {
     const signedCompanyIds = await companiesSigningLinearWebhook(
       db,
@@ -1217,7 +1267,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       return;
     }
     if (!payload) {
-      res.status(200).json({ ok: true }); // Always return 200 to Linear
+      res.status(200).json({ ok: true });
       return;
     }
 
@@ -1271,7 +1321,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
       // Look up the Paperclip issue via plugin state link
       const [linkEntry] = await db
-        .select()
+        .select({ valueJson: pluginStateTable.valueJson, stored: sql<string>`${pluginStateTable.valueJson}::text` })
         .from(pluginStateTable)
         .where(eq(pluginStateTable.stateKey, `linear:${linearIssueId}`))
         .limit(1);
@@ -1286,28 +1336,41 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         } catch {
           paperclipIssueId = raw;
         }
-      } else {
-        // Fallback: look up by identifier (Linear sends identifier in webhook payload)
+      }
+
+      // Older plugin runs wrote "undefined" here; a non-UUID would fail the lookup below on every retry.
+      if (!isUuidLike(paperclipIssueId)) {
+        paperclipIssueId = null;
         const identifier = data.identifier as string | undefined;
-        console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
-        if (identifier) {
-          const [issueByIdentifier] = await db.select({ id: issuesTable.id })
+        // The link table first: a mirror's identifier can differ, and another issue can hold Linear's.
+        let [match] = await db.select({ id: linearIssueLinks.paperclipIssueId })
+          .from(linearIssueLinks)
+          .where(and(eq(linearIssueLinks.linearIssueId, linearIssueId), inArray(linearIssueLinks.companyId, signedCompanyIds)))
+          .limit(1);
+        // A new Linear issue has no Paperclip counterpart yet; another issue may hold its identifier.
+        if (!match && identifier && action !== "create") {
+          console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
+          [match] = await db.select({ id: issuesTable.id })
             .from(issuesTable)
             .where(and(eq(issuesTable.identifier, identifier), inArray(issuesTable.companyId, signedCompanyIds)))
             .limit(1);
-          if (issueByIdentifier) {
-            paperclipIssueId = issueByIdentifier.id;
-            // Backfill the link for future webhook lookups
-            await db.insert(pluginStateTable).values({
-              pluginId: plugin.id,
-              scopeKind: "instance",
-              scopeId: null,
-              namespace: "default",
-              stateKey: `linear:${linearIssueId}`,
-              valueJson: JSON.stringify(paperclipIssueId),
-            }).onConflictDoNothing();
-            console.log(`[linear-webhook] backfilled link for ${identifier}`);
-          }
+        }
+        if (match) {
+          paperclipIssueId = match.id;
+          // Backfill the link for future webhook lookups, replacing only the bad value read above.
+          await db.insert(pluginStateTable).values({
+            pluginId: plugin.id,
+            scopeKind: "instance",
+            scopeId: null,
+            namespace: "default",
+            stateKey: `linear:${linearIssueId}`,
+            valueJson: JSON.stringify(paperclipIssueId),
+          }).onConflictDoUpdate({
+            target: [pluginStateTable.pluginId, pluginStateTable.scopeKind, pluginStateTable.scopeId, pluginStateTable.namespace, pluginStateTable.stateKey],
+            set: { valueJson: JSON.stringify(paperclipIssueId), updatedAt: new Date() },
+            setWhere: sql`${pluginStateTable.valueJson} = ${linkEntry?.stored ?? "null"}::jsonb`,
+          });
+          console.log(`[linear-webhook] backfilled link for linear:${linearIssueId}`);
         }
       }
 
@@ -1331,210 +1394,162 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       }
       const issueIdentifier = paperclipIssue?.identifier ?? paperclipIssueId;
 
-      // Handle issue updates
-      if (type === "Issue" && action === "update") {
-        const statusMap: Record<string, string> = {
-          backlog: "backlog", unstarted: "todo", started: "in_progress",
-          completed: "done", canceled: "cancelled", cancelled: "cancelled",
-        };
-        const priorityMap: Record<number, string> = {
-          0: "low", 1: "critical", 2: "high", 3: "medium", 4: "low",
-        };
+      // Linear's time of the change. A retried delivery can arrive after newer ones.
+      const eventAt = Date.parse(String(payload.createdAt));
+      let publishActivity: (() => Promise<void>) | undefined;
+      await db.transaction(async (transaction) => {
+        const tx = transaction as unknown as Db;
+        let fresh = true;
+        if (!Number.isNaN(eventAt)) {
+          fresh = await claimLinearIssueEvent(tx, plugin.id, linearIssueId, eventAt);
+          const newerApplied = !fresh;
+          // A removal has its own key, so a later update cannot turn its retry into a no-op.
+          // It still advances the shared key above, so older updates stay skipped.
+          if (action === "remove") {
+            fresh = await claimLinearIssueEvent(tx, plugin.id, `remove:${linearIssueId}`, eventAt);
+            // The newer change can be a restore, so ask Linear before hiding the issue.
+            if (fresh && newerApplied && (await isLiveInLinear(db, companyId, linearIssueId))) fresh = false;
+          }
+        }
+        if (!fresh) {
+          console.log(`[linear-webhook] skipped: ${issueIdentifier} has this change or a newer one, or is live in Linear`);
+          return;
+        }
 
-        const patch: Record<string, unknown> = {};
-        const changedFields: string[] = [];
+        // Handle issue updates
+        if (type === "Issue" && action === "update") {
+          const statusMap: Record<string, string> = {
+            backlog: "backlog", unstarted: "todo", started: "in_progress",
+            completed: "done", canceled: "cancelled", cancelled: "cancelled",
+          };
+          const priorityMap: Record<number, string> = {
+            0: "low", 1: "critical", 2: "high", 3: "medium", 4: "low",
+          };
 
-        // Status
-        const state = data.state as Record<string, unknown> | undefined;
-        if (state?.type) {
-          const newStatus = statusMap[state.type as string];
-          if (newStatus) {
-            patch.status = newStatus;
-            changedFields.push(`status → ${newStatus}`);
-            // Track timestamps for status transitions
-            if (newStatus === "in_progress") patch.startedAt = new Date();
+          const patch: Record<string, unknown> = {};
+          const changedFields: string[] = [];
+
+          // Status
+          const state = data.state as Record<string, unknown> | undefined;
+          if (state?.type) {
+            const newStatus = statusMap[state.type as string];
+            if (newStatus) {
+              patch.status = newStatus;
+              changedFields.push(`status → ${newStatus}`);
+              // Track timestamps for status transitions
+              if (newStatus === "in_progress") patch.startedAt = new Date();
+            }
+          }
+
+          // Priority
+          if (data.priority !== undefined) {
+            const newPriority = priorityMap[data.priority as number];
+            if (newPriority) {
+              patch.priority = newPriority;
+              changedFields.push(`priority → ${newPriority}`);
+            }
+          }
+
+          // Title
+          if (data.title) {
+            patch.title = data.title;
+            changedFields.push("title");
+          }
+
+          // Description
+          if (data.description !== undefined) {
+            patch.description = data.description as string | null;
+            changedFields.push("description");
+          }
+
+          // Estimate
+          if (data.estimate !== undefined) {
+            patch.estimate = (data.estimate as number) ?? null;
+            changedFields.push(`estimate → ${data.estimate ?? "none"}`);
+          }
+
+          // Due date
+          if (data.dueDate !== undefined) {
+            patch.dueDate = data.dueDate as string | null;
+            changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
+          }
+
+          if (typeof patch.status === "string") {
+            const current = (await tx
+              .select({ status: issuesTable.status, completedAt: issuesTable.completedAt, cancelledAt: issuesTable.cancelledAt })
+              .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
+            Object.assign(patch, closeTimes(patch.status, current));
+          }
+
+          if (Object.keys(patch).length > 0) {
+            await tx.update(issuesTable)
+              .set({ ...patch, updatedAt: new Date() })
+              .where(eq(issuesTable.id, paperclipIssueId));
+
+            // Log activity with flat field keys for toast rendering
+            if (companyId) {
+              const activityDetails: Record<string, unknown> = {
+                source: "linear",
+                fields: changedFields,
+              };
+              // Include flat keys so the UI toast can describe the change
+              if (patch.status) activityDetails.status = patch.status;
+              if (patch.priority) activityDetails.priority = patch.priority;
+              if (patch.title) activityDetails.title = patch.title;
+              if (patch.description !== undefined) activityDetails.description = "updated";
+              if (patch.estimate !== undefined) activityDetails.estimate = patch.estimate;
+
+              publishActivity = await logActivity(tx, {
+                companyId,
+                actorType: "user",
+                actorId: "linear-webhook",
+                action: "issue.updated",
+                entityType: "issue",
+                entityId: paperclipIssueId,
+                details: activityDetails,
+              }, { deferPublish: true, enlistPluginOutbox: true });
+            }
+
+            console.log(`[linear-webhook] updated ${issueIdentifier}: ${changedFields.join(", ")}`);
           }
         }
 
-        // Priority
-        if (data.priority !== undefined) {
-          const newPriority = priorityMap[data.priority as number];
-          if (newPriority) {
-            patch.priority = newPriority;
-            changedFields.push(`priority → ${newPriority}`);
-          }
-        }
-
-        // Title
-        if (data.title) {
-          patch.title = data.title;
-          changedFields.push("title");
-        }
-
-        // Description
-        if (data.description !== undefined) {
-          patch.description = data.description as string | null;
-          changedFields.push("description");
-        }
-
-        // Estimate
-        if (data.estimate !== undefined) {
-          patch.estimate = (data.estimate as number) ?? null;
-          changedFields.push(`estimate → ${data.estimate ?? "none"}`);
-        }
-
-        // Due date
-        if (data.dueDate !== undefined) {
-          patch.dueDate = data.dueDate as string | null;
-          changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
-        }
-
-        if (typeof patch.status === "string") {
-          const current = (await db
-            .select({ status: issuesTable.status, completedAt: issuesTable.completedAt, cancelledAt: issuesTable.cancelledAt })
+        // Handle issue deletion/archival from Linear → archive in Paperclip
+        if (type === "Issue" && action === "remove" && paperclipIssueId) {
+          const removed = (await tx
+            .select({
+              companyId: issuesTable.companyId,
+              status: issuesTable.status,
+              completedAt: issuesTable.completedAt,
+              cancelledAt: issuesTable.cancelledAt,
+            })
             .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
-          Object.assign(patch, closeTimes(patch.status, current));
-        }
+          const companyIdForDelete = removed?.companyId;
 
-        if (Object.keys(patch).length > 0) {
-          await db.update(issuesTable)
-            .set({ ...patch, updatedAt: new Date() })
+          await tx.update(issuesTable)
+            .set({
+              status: "cancelled",
+              ...closeTimes("cancelled", removed),
+              hiddenAt: new Date(),
+              updatedAt: new Date(),
+            })
             .where(eq(issuesTable.id, paperclipIssueId));
 
-          // Log activity with flat field keys for toast rendering
-          if (companyId) {
-            const activityDetails: Record<string, unknown> = {
-              source: "linear",
-              fields: changedFields,
-            };
-            // Include flat keys so the UI toast can describe the change
-            if (patch.status) activityDetails.status = patch.status;
-            if (patch.priority) activityDetails.priority = patch.priority;
-            if (patch.title) activityDetails.title = patch.title;
-            if (patch.description !== undefined) activityDetails.description = "updated";
-            if (patch.estimate !== undefined) activityDetails.estimate = patch.estimate;
-
-            await logActivity(db, {
-              companyId,
+          if (companyIdForDelete) {
+            publishActivity = await logActivity(tx, {
+              companyId: companyIdForDelete,
               actorType: "user",
               actorId: "linear-webhook",
               action: "issue.updated",
               entityType: "issue",
               entityId: paperclipIssueId,
-              details: activityDetails,
-            });
-
-            // Publish live event so UI updates in real-time + shows toast
-            const { publishLiveEvent } = await import("../services/live-events.js");
-            publishLiveEvent({
-              companyId,
-              type: "activity.logged",
-              payload: {
-                entityType: "issue",
-                entityId: paperclipIssueId,
-                action: "issue.updated",
-                actorType: "user",
-                actorId: "linear-webhook",
-                details: activityDetails,
-              },
-            });
+              details: { source: "linear", status: "cancelled", reason: "deleted in Linear" },
+            }, { deferPublish: true, enlistPluginOutbox: true });
           }
-
-          console.log(`[linear-webhook] updated ${issueIdentifier}: ${changedFields.join(", ")}`);
+          console.log(`[linear-webhook] archived issue (deleted in Linear): ${paperclipIssueId}`);
         }
-      }
-
-      // Handle issue creation from Linear (new issues created in Linear appear in Paperclip)
-      if (type === "Issue" && action === "create") {
-        const identifier = data.identifier as string | undefined;
-        if (identifier && companyId) {
-          // Check if already exists
-          const [existing] = await db.select({ id: issuesTable.id }).from(issuesTable)
-            .where(eq(issuesTable.identifier, identifier)).limit(1);
-
-          if (!existing) {
-            const statusMap: Record<string, string> = {
-              backlog: "backlog", unstarted: "todo", started: "in_progress",
-              completed: "done", canceled: "cancelled", cancelled: "cancelled",
-            };
-            const priorityMap: Record<number, string> = {
-              0: "low", 1: "critical", 2: "high", 3: "medium", 4: "low",
-            };
-            const state = data.state as Record<string, unknown> | undefined;
-            const status = statusMap[(state?.type as string) ?? "backlog"] ?? "backlog";
-            const priority = priorityMap[(data.priority as number) ?? 0] ?? "medium";
-
-            await db.insert(issuesTable).values({
-              companyId,
-              issueNumber: data.number as number,
-              identifier,
-              title: (data.title as string) ?? "Untitled",
-              description: (data.description as string) ?? null,
-              status,
-              priority,
-              originKind: "linear",
-              originId: data.id as string,
-            });
-
-            // Create plugin state link for future webhook lookups
-            await db.insert(pluginStateTable).values({
-              pluginId: plugin.id,
-              scopeKind: "instance",
-              scopeId: null,
-              namespace: "default",
-              stateKey: `linear:${data.id}`,
-              valueJson: JSON.stringify(paperclipIssueId),
-            }).onConflictDoNothing();
-
-            await logActivity(db, {
-              companyId,
-              actorType: "user",
-              actorId: "linear-webhook",
-              action: "issue.created",
-              entityType: "issue",
-              entityId: identifier,
-              details: { source: "linear", identifier },
-            });
-
-            console.log(`[linear-webhook] created issue from Linear: ${identifier}`);
-          }
-        }
-      }
-
-      // Handle issue deletion/archival from Linear → archive in Paperclip
-      if (type === "Issue" && action === "remove" && paperclipIssueId) {
-        const removed = (await db
-          .select({
-            companyId: issuesTable.companyId,
-            status: issuesTable.status,
-            completedAt: issuesTable.completedAt,
-            cancelledAt: issuesTable.cancelledAt,
-          })
-          .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
-        const companyIdForDelete = removed?.companyId;
-
-        await db.update(issuesTable)
-          .set({
-            status: "cancelled",
-            ...closeTimes("cancelled", removed),
-            hiddenAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(eq(issuesTable.id, paperclipIssueId));
-
-        if (companyIdForDelete) {
-          await logActivity(db, {
-            companyId: companyIdForDelete,
-            actorType: "user",
-            actorId: "linear-webhook",
-            action: "issue.updated",
-            entityType: "issue",
-            entityId: paperclipIssueId,
-            details: { source: "linear", status: "cancelled", reason: "deleted in Linear" },
-          });
-        }
-        console.log(`[linear-webhook] archived issue (deleted in Linear): ${paperclipIssueId}`);
-      }
+      });
+      await publishActivity?.();
 
       // Recorded only after processing succeeds, so a delivery cut off by a crash or timeout can be retried.
       await db.delete(pluginStateTable).where(
@@ -1549,7 +1564,10 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         valueJson: true,
       }).onConflictDoNothing();
     } catch (err) {
+      // Non-200 makes Linear retry; answering 200 would lose the change.
       console.error("[linear-webhook] error:", err);
+      res.status(500).json({ error: "Linear webhook processing failed" });
+      return;
     }
 
     res.status(200).json({ ok: true });
