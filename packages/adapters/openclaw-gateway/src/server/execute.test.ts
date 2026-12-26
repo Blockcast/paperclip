@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { buildAgentParams, resolveSessionKey } from "./execute.js";
+import { describe, expect, it, vi } from "vitest";
+import { buildAgentParams, resolveAuthToken, resolveSessionKey } from "./execute.js";
+
+describe("resolveAuthToken", () => {
+  it("reads a Bearer or bare header value as the token, but no other scheme", () => {
+    vi.stubEnv("OPENCLAW_TOKEN", "");
+    try {
+      expect(resolveAuthToken({}, { authorization: "Basic proxy-credential" })).toBeNull();
+      expect(resolveAuthToken({}, { "x-openclaw-auth": "Basic proxy-credential" })).toBeNull();
+      expect(resolveAuthToken({}, { Authorization: "Bearer gateway-token" })).toBe("gateway-token");
+      expect(resolveAuthToken({}, { "x-openclaw-auth": "gateway-token" })).toBe("gateway-token");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe("resolveSessionKey", () => {
   it("prefixes run-scoped session keys with the configured agent", () => {

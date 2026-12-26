@@ -225,15 +225,17 @@ function toAuthorizationHeaderValue(rawToken: string): string {
   return /^bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
-function tokenFromAuthHeader(rawHeader: string | null): string | null {
+export function tokenFromAuthHeader(rawHeader: string | null): string | null {
   if (!rawHeader) return null;
   const trimmed = rawHeader.trim();
   if (!trimmed) return null;
   const match = trimmed.match(/^bearer\s+(.+)$/i);
-  return match ? nonEmpty(match[1]) : trimmed;
+  if (match) return nonEmpty(match[1]);
+  // Another scheme ("Basic ...") is not a gateway token.
+  return /\s/.test(trimmed) ? null : trimmed;
 }
 
-function resolveAuthToken(config: Record<string, unknown>, headers: Record<string, string>): string | null {
+export function resolveAuthToken(config: Record<string, unknown>, headers: Record<string, string>): string | null {
   const explicit = nonEmpty(config.authToken) ?? nonEmpty(config.token);
   if (explicit) return explicit;
 
