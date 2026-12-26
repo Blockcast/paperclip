@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import express from "express";
 import request from "supertest";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, createDb, invites, joinRequests } from "@paperclipai/db";
+import { companies, companyMemberships, companySecrets, createDb, invites, joinRequests } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { accessRoutes } from "../routes/access.js";
 import { errorHandler } from "../middleware/index.js";
@@ -15,13 +18,20 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
+  const previousKeyFile = process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
+  const secretsDir = mkdtempSync(path.join(os.tmpdir(), "paperclip-invite-consume-"));
+
   beforeAll(async () => {
+    process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = path.join(secretsDir, "master.key");
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-invite-accept-consume-");
     db = createDb(tempDb.connectionString);
   });
 
   afterAll(async () => {
     await tempDb?.cleanup();
+    if (previousKeyFile === undefined) delete process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
+    else process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = previousKeyFile;
+    rmSync(secretsDir, { recursive: true, force: true });
   });
 
   async function createInvite(companyId: string, acceptedAt: Date | null = null) {
@@ -32,7 +42,7 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
         companyId,
         inviteType: "company_join",
         tokenHash: createHash("sha256").update(token).digest("hex"),
-        allowedJoinTypes: "human",
+        allowedJoinTypes: "both",
         defaultsPayload: { human: { role: "operator" } },
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         acceptedAt,
@@ -51,11 +61,24 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     return companyId;
   }
 
-  function accept(userId: string, token: string) {
+  const hermesJoin = {
+    requestType: "agent",
+    agentName: "Hermes Gateway",
+    adapterType: "hermes_gateway",
+    agentDefaultsPayload: {
+      apiBaseUrl: "https://hermes.example",
+      apiKey: "hermes-key-1234567890",
+      paperclipApiUrl: "https://paperclip.example",
+    },
+  };
+
+  function accept(userId: string | null, token: string, body: object = { requestType: "human" }) {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      (req as any).actor = { type: "board", source: "session", userId, companyIds: [], memberships: [] };
+      (req as any).actor = userId
+        ? { type: "board", source: "session", userId, companyIds: [], memberships: [] }
+        : { type: "none" };
       next();
     });
     app.use(
@@ -71,7 +94,7 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     // `.then` sends the request now rather than at the later await.
     return request(app)
       .post(`/api/invites/${token}/accept`)
-      .send({ requestType: "human" })
+      .send(body)
       .then((res) => res);
   }
 
@@ -104,6 +127,9 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
 
   const memberships = (companyId: string) =>
     db.select().from(companyMemberships).where(eq(companyMemberships.companyId, companyId));
+
+  const secrets = (companyId: string) =>
+    db.select().from(companySecrets).where(eq(companySecrets.companyId, companyId));
 
   it("admits only one of two concurrent accepts", async () => {
     const companyId = await createCompany();
@@ -144,5 +170,32 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     expect(res!.status).toBe(409);
     expect(await memberships(companyId)).toHaveLength(0);
     expect(await db.select().from(joinRequests).where(eq(joinRequests.inviteId, invite.id))).toHaveLength(0);
+  });
+
+  it("stores the gateway key secret with the accept that consumes the invite", async () => {
+    const companyId = await createCompany();
+    const invite = await createInvite(companyId);
+
+    const res = await accept(null, invite.token, hermesJoin);
+
+    expect(res.status).toBe(202);
+    const [secret] = await secrets(companyId);
+    const [joinRequest] = await db.select().from(joinRequests).where(eq(joinRequests.inviteId, invite.id));
+    expect(joinRequest!.agentDefaultsPayload).toMatchObject({ apiKey: { type: "secret_ref", secretId: secret!.id } });
+  });
+
+  it("leaves no gateway key secret behind when the accept is refused", async () => {
+    const companyId = await createCompany();
+    const invite = await createInvite(companyId);
+
+    const [res] = await whileInviteLocked(
+      invite.id,
+      1,
+      () => [accept(null, invite.token, hermesJoin)],
+      (tx) => tx.update(invites).set({ revokedAt: new Date() }).where(eq(invites.id, invite.id)),
+    );
+
+    expect(res!.status).toBe(409);
+    expect(await secrets(companyId)).toHaveLength(0);
   });
 });
