@@ -4039,10 +4039,11 @@ export function accessRoutes(
         throw badRequest(joinDefaults.fatalErrors.join("; "));
       }
 
-      const persistedJoinDefaultsPayload =
+      // This can write secret rows, so a first accept runs it inside its transaction.
+      const persistJoinDefaults = async (executor: Db) =>
         requestType === "agent"
-          ? await prepareAgentDefaultsPayloadForJoinPersistence({
-              db,
+          ? prepareAgentDefaultsPayloadForJoinPersistence({
+              db: executor,
               companyId,
               adapterType,
               normalized: joinDefaults.normalized,
@@ -4147,8 +4148,7 @@ export function accessRoutes(
                     requestType === "agent"
                       ? req.body.capabilities ?? null
                       : null,
-                  agentDefaultsPayload:
-                    requestType === "agent" ? persistedJoinDefaultsPayload : null,
+                  agentDefaultsPayload: await persistJoinDefaults(tx as unknown as Db),
                   claimSecretHash,
                   claimSecretExpiresAt
                 })
@@ -4173,8 +4173,7 @@ export function accessRoutes(
                     null
                   : null,
               adapterType: requestType === "agent" ? adapterType : null,
-              agentDefaultsPayload:
-                requestType === "agent" ? persistedJoinDefaultsPayload : null,
+              agentDefaultsPayload: await persistJoinDefaults(db),
               updatedAt: new Date()
             })
             .where(eq(joinRequests.id, replayJoinRequestId as string))
