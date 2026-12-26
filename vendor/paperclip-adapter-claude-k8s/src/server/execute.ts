@@ -1033,10 +1033,11 @@ export function isK8s409(err: unknown): boolean {
 }
 
 // A Secret the API rejects as invalid (e.g. too large) fails the same way every time, so it keeps
-// the generic code, which recovery does not route back to the same assignee.
+// the generic code, which recovery does not route back to the same assignee. A rejected adoption
+// write is about the leftover object, which a successor run does not share.
 function secretCreateErrorCode(err: unknown, code: string): string {
-  const status = (err as { code?: unknown } | null)?.code;
-  return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
+  const { code: status, adoptWrite } = (err ?? {}) as { code?: unknown; adoptWrite?: boolean };
+  return !adoptWrite && (status === 400 || status === 413 || status === 422) ? "k8s_job_create_failed" : code;
 }
 
 type SecretDisposition = "created" | "adopted" | "recreated";
@@ -1255,7 +1256,11 @@ export async function createOrAdoptRunSecret(
         // path that create 409s again and *that* is what reaches the re-read.
         // One doomed create per stale-version retry is the price of not adding
         // a third path.
-        if (!isK8s404(writeErr) && !isK8s409(writeErr)) throw writeErr;
+        if (!isK8s404(writeErr) && !isK8s409(writeErr)) {
+          // Marked, not wrapped: callers and tests rely on the thrown object's identity.
+          if (writeErr instanceof Error) Object.assign(writeErr, { adoptWrite: true });
+          throw writeErr;
+        }
         if (attempt === 0) continue;
         // Twice in a row means something is actively churning this name.
         // Surface the original 409, matching the read-404 branch above — AC3

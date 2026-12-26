@@ -1726,6 +1726,16 @@ describe("execute: job creation", () => {
     expect(mockBatchCreateJob).not.toHaveBeenCalled();
   });
 
+  it("keeps the per-Secret code when the API rejects the adoption write as invalid", async () => {
+    mockCoreCreateSecret.mockRejectedValue(alreadyExists409());
+    mockCoreReadSecret.mockResolvedValue({ metadata: { resourceVersion: "1" } });
+    mockCorePatchSecret.mockRejectedValue(
+      new ApiException(422, "Rejected", { kind: "Status", code: 422 }, {}),
+    );
+
+    expect((await execute(largePromptCtx())).errorCode).toBe("k8s_prompt_secret_create_failed");
+  });
+
   it.each([
     ["RuntimePromptStagingError", "Failed to prepare the runtime prompt download: why"],
     ["Error", "Failed to prepare the runtime prompt download"],
