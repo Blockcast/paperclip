@@ -17,19 +17,20 @@
 // identifier_provider='linear' without configuring the plugin first), so
 // tightening the messages here is what shields operators from confusion.
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   companies,
   createDb,
   issues,
   pluginCompanySettings,
   plugins,
+  pluginState,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { allocateIdentifier } from "../services/identifier-allocator.js";
+import { allocateIdentifier, deleteLinearIssueForCompany } from "../services/identifier-allocator.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -48,7 +49,9 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await db.delete(issues);
+    await db.delete(pluginState);
     await db.delete(pluginCompanySettings);
     await db.delete(plugins);
     await db.delete(companies);
@@ -81,6 +84,22 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
       })
       .returning();
     return row;
+  }
+
+  async function seedOAuthConnection(pluginId: string, ownerCompanyId: string | null) {
+    const state = {
+      "oauth-token": "shared-oauth-token",
+      "oauth-team-id": "linear-team",
+      ...(ownerCompanyId ? { "company-id": ownerCompanyId } : {}),
+    };
+    await db.insert(pluginState).values(
+      Object.entries(state).map(([stateKey, valueJson]) => ({
+        pluginId,
+        scopeKind: "instance" as const,
+        stateKey,
+        valueJson,
+      })),
+    );
   }
 
   it("paperclip path mints `${prefix}-1` for the first issue in a fresh company", async () => {
@@ -150,5 +169,41 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "x" }),
     ).rejects.toThrow(/is not authenticated for company/);
+  });
+
+  it.each([
+    { label: "another company", ownerCompanyId: randomUUID() },
+    { label: "no company", ownerCompanyId: null },
+  ])("linear path keeps the OAuth token unused when $label owns it", async ({ ownerCompanyId }) => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, ownerCompanyId);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected Linear call"));
+
+    await expect(
+      allocateIdentifier({ db, companyId: company.id, title: "x" }),
+    ).rejects.toThrow(/not owned by company/);
+    await expect(
+      deleteLinearIssueForCompany(db, company.id, "linear-issue"),
+    ).rejects.toThrow(/not owned by company/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("linear path uses the OAuth token for the company that owns it", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-7", url: "" } } },
+        }),
+      ),
+    );
+
+    const result = await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(result.identifier).toBe("LIN-7");
+    expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
   });
 });

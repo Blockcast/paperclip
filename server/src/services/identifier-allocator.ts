@@ -246,6 +246,7 @@ interface LinearConfig {
 const LINEAR_STATE_KEY_OAUTH_TOKEN = "oauth-token";
 const LINEAR_STATE_KEY_SECRET_TOKEN_REF = "secret-token-ref";
 const LINEAR_STATE_KEY_OAUTH_TEAM_ID = "oauth-team-id";
+const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
 
 async function getLinearConfigForCompany(
   db: IdentifierAllocatorDb,
@@ -329,6 +330,13 @@ async function getLinearConfigForCompany(
 
   const directToken = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TOKEN);
   if (typeof directToken === "string" && directToken !== "") {
+    // Instance-wide token: only the connection's owner company may use it, as in the plugin's worker.ts.
+    if ((await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_COMPANY_ID)) !== companyId) {
+      throw new Error(
+        `${LINEAR_PLUGIN_KEY} OAuth connection is not owned by company ${companyId}. ` +
+          `A board user of the owning company manages it in the plugin's settings page.`,
+      );
+    }
     return { apiKey: directToken, teamId: oauthTeamId };
   }
 
