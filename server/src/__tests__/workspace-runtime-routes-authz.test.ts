@@ -8,6 +8,7 @@ const mockProjectService = vi.hoisted(() => ({
   createWorkspace: vi.fn(),
   getById: vi.fn(),
   listWorkspaces: vi.fn(),
+  removeWorkspace: vi.fn(),
   resolveByReference: vi.fn(),
   update: vi.fn(),
   updateWorkspace: vi.fn(),
@@ -803,6 +804,59 @@ describe.sequential("workspace runtime service route authorization", () => {
 
     it("lets an agent change which of the board's services should run", async () => {
       expect((await send(agent, "patch", executionWorkspace, { config: { desiredState: "running" } })).status).toBe(200);
+    });
+
+    it("lets only the board move a workspace that holds its commands", async () => {
+      const at = { cwd: "/tmp/ws", repoUrl: null, sourceType: "local_path" };
+      const url = `/api/projects/${projectId}/workspaces`;
+      async function call(
+        actor: Record<string, unknown>,
+        method: "patch" | "post" | "delete",
+        body: Record<string, unknown>,
+        held: { policy?: boolean; workspace?: boolean },
+      ) {
+        const project = buildProject({
+          id: projectId,
+          executionWorkspacePolicy: held.policy ? { enabled: true, workspaceRuntime } : null,
+        });
+        const workspace = {
+          ...project.workspaces[0],
+          ...at,
+          id: workspaceId,
+          isPrimary: true,
+          cleanupCommand: held.workspace ? "make clean" : null,
+          metadata: null,
+          runtimeConfig: null,
+        };
+        mockProjectService.getById.mockResolvedValue(project);
+        mockProjectService.listWorkspaces.mockResolvedValue([workspace]);
+        for (const write of [
+          mockProjectService.createWorkspace,
+          mockProjectService.updateWorkspace,
+          mockProjectService.removeWorkspace,
+        ]) write.mockResolvedValue(workspace);
+        const app = await createProjectApp(actor);
+        return request(app)[method](method === "post" ? url : `${url}/${workspaceId}`).send(body);
+      }
+
+      const moves = [{ cwd: "/tmp/elsewhere" }, { repoUrl: "https://example.com/r.git" }, { sourceType: "git_repo" }, { isPrimary: false }];
+      for (const held of [{ policy: true }, { workspace: true }]) {
+        for (const body of moves) {
+          const res = await call(agent, "patch", body, held);
+          expect(res.status, JSON.stringify(res.body)).toBe(403);
+          expect(res.body.error).toContain(`(${Object.keys(body)[0]})`);
+          expect((await call(board, "patch", body, held)).status).toBe(200);
+        }
+        expect((await call(agent, "patch", { ...at, isPrimary: true, name: "n" }, held)).status).toBe(200);
+        expect((await call(agent, "delete", {}, held)).status).toBe(403);
+        expect((await call(board, "delete", {}, held)).status).toBe(200);
+      }
+      expect((await call(agent, "post", { cwd: "/tmp/x" }, { policy: true })).status).toBe(403);
+      expect((await call(board, "post", { cwd: "/tmp/x" }, { policy: true })).status).toBe(201);
+      // Nothing to protect: the documented project setup by a manager agent keeps working.
+      expect((await call(agent, "post", { cwd: "/tmp/x" }, {})).status).toBe(201);
+      expect((await call(agent, "patch", { cwd: "/tmp/elsewhere" }, {})).status).toBe(200);
+      expect((await call(agent, "delete", {}, {})).status).toBe(200);
     });
 
     it("refuses an agent that repoints the workspace, and accepts the same location", async () => {

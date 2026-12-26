@@ -27,9 +27,11 @@ import {
 } from "../services/workspace-runtime.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
+  assertNoAgentWorkspaceMove,
   collectProjectExecutionWorkspaceCommandPaths,
   collectProjectWorkspaceCommandPaths,
   collectRemovedCommandPaths,
+  holdsBoardCommands,
   keepStoredCommandConfig,
   keepStoredPolicyCommands,
 } from "./workspace-command-authz.js";
@@ -333,6 +335,7 @@ export function projectRoutes(db: Db) {
       req,
       collectProjectWorkspaceCommandPaths(req.body),
     );
+    if (holdsBoardCommands(existing.executionWorkspacePolicy)) assertNoAgentWorkspaceMove(req, ["new workspace"]);
     const workspace = await svc.createWorkspace(id, req.body);
     if (!workspace) {
       res.status(422).json({ error: "Invalid project workspace payload" });
@@ -377,6 +380,14 @@ export function projectRoutes(db: Db) {
       if (!stored) {
         res.status(404).json({ error: "Project workspace not found" });
         return;
+      }
+      if (holdsBoardCommands(existing.executionWorkspacePolicy, stored)) {
+        assertNoAgentWorkspaceMove(
+          req,
+          (["cwd", "repoUrl", "sourceType", "isPrimary"] as const).filter(
+            (key) => req.body[key] !== undefined && req.body[key] !== stored[key],
+          ),
+        );
       }
       const patch = { ...req.body };
       if (patch.metadata !== undefined || patch.runtimeConfig !== undefined) {
@@ -702,6 +713,13 @@ export function projectRoutes(db: Db) {
     const workspaceId = req.params.workspaceId as string;
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
     if (!existing) return;
+    if (req.actor.type === "agent") {
+      const stored = (await svc.listWorkspaces(id)).find((workspace) => workspace.id === workspaceId);
+      // Deleting the primary promotes another workspace, and the policy's commands follow it.
+      if (stored?.isPrimary && holdsBoardCommands(existing.executionWorkspacePolicy, stored)) {
+        assertNoAgentWorkspaceMove(req, ["primary workspace"]);
+      }
+    }
     const workspace = await svc.removeWorkspace(id, workspaceId);
     if (!workspace) {
       res.status(404).json({ error: "Project workspace not found" });

@@ -121,6 +121,21 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     return root;
   }
 
+  it("does not let a project patch remove the board's workspace commands", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    const projectId = randomUUID();
+    const policy = { enabled: true, workspaceStrategy: { type: "git_worktree", provisionCommand: "make" } };
+    await db.insert(projects).values({ id: projectId, companyId, name: "p", executionWorkspacePolicy: policy });
+    const update = (patch: Record<string, unknown>) => services.projects.update({ companyId, projectId, patch });
+
+    for (const executionWorkspacePolicy of [null, { enabled: true }]) {
+      await expect(update({ executionWorkspacePolicy })).rejects.toThrow(/workspaceStrategy\.provisionCommand/);
+    }
+    await update({ name: "renamed" });
+    expect((await db.select().from(projects).where(eq(projects.id, projectId)))[0]!.executionWorkspacePolicy).toEqual(policy);
+  });
+
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const otherCompanyId = randomUUID();
