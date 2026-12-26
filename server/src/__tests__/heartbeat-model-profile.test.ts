@@ -552,12 +552,11 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
   });
 
   // PEN-5027. The third composition key, and the one that reaches a REFUSAL
-  // rather than a weaker pod. `buildJobManifest` narrows the shared data
-  // volume by `subPath` only when the Job's claim is this server's own, and it
-  // throws outright rather than render a brokered pod on the broad fallback —
-  // so a foreign issue-scope claim fails every dispatch of a brokered agent at
-  // manifest build. That is the per-issue denial of service the gate key's own
-  // pin declines to create, reached by a different key.
+  // rather than a weaker pod. `buildJobManifest` refuses to dispatch a run whose
+  // workspace the server realized when the data claim is not the server's own,
+  // so a foreign issue-scope claim fails that dispatch at manifest build. That
+  // is the per-issue denial of service the gate key's own pin declines to
+  // create, reached by a different key.
   it("does not let an issue adapter override supply a foreign data claim when the broker is on", () => {
     const merged = mergeModelProfileAdapterConfig({
       baseConfig: { enableGitHubPublishBroker: true },
@@ -647,10 +646,9 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
   // the gate is `false` on every agent, so every current render takes this
   // branch and the overlay is honoured exactly as it was before PEN-5027.
   //
-  // Scoped deliberately. With the broker off a foreign claim merely forgoes
-  // the subPath narrowing (a `claude_k8s.data_mount_broad_rw` warn, no throw),
-  // so there is no refusal to prevent — and whether an issue should be able to
-  // choose the data volume at all is a wider question this row does not answer.
+  // Scoped deliberately: this pin applies only while the broker is on. Whether
+  // an issue should be able to choose the data volume at all is a wider
+  // question this row does not answer.
   it("leaves a data-claim override honoured when the broker is off", () => {
     const merged = mergeModelProfileAdapterConfig({
       baseConfig: { workspaceVolumeClaim: "paperclip-data" },

@@ -232,19 +232,16 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 // answers is WHO MAY SET IT, not WHICH SCOPE WINS.
 //
 // PEN-5027 adds the third clause and `workspaceVolumeClaim` under it.
-// `buildJobManifest` narrows the shared data volume to read-only and re-mounts
-// a few trees rw by `subPath` only when the Job's claim IS this server's own
-// (`narrowWritableSurface`: `dataClaimName === selfPod.pvcClaimName`). The
-// broker's pre-push hook lives on that volume, so under the broad fallback
-// uid 1000 could rewrite the code the credential holder runs — which is why
-// the adapter REFUSES to render a brokered pod on a broad mount
-// (job-manifest.ts, the `enableGitHubPublishBroker && !narrowWritableSurface`
-// throw). An issue-scope `workspaceVolumeClaim` naming any other claim is
-// therefore not a preference: on a brokered agent it fails that agent's
-// dispatch at manifest build, and anyone able to assign it an issue can do it.
-// That is the same per-issue denial of service AGENT_SCOPE_ONLY_CONFIG_KEYS
-// declines to create above, reached by a different key — discarding the
-// overlay closes it the same way, and for the same reason.
+// `workspaceVolumeClaim` chooses the Job's data volume, and `buildJobManifest`
+// refuses to dispatch a run whose workspace this server realized when that
+// claim is not the server's own, because the pod could not reach the tree
+// (job-manifest.ts, the `!serverHoldsDataClaim && workspaceCwd &&
+// serverRealizedTree` throw). An issue-scope claim is therefore not a
+// preference: on such a run it fails the dispatch, and anyone able to assign
+// the agent an issue can do it. That is the same per-issue denial of service
+// AGENT_SCOPE_ONLY_CONFIG_KEYS declines to create above, reached by a
+// different key — discarding the overlay closes it the same way, and for the
+// same reason.
 //
 // ⚠ An ENVIRONMENT-supplied claim must still win, and does: the environment
 // overlay is applied DOWNSTREAM of this merge, by `mergeEnvironmentConfig` in
@@ -253,11 +250,10 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 // not of this list — moving this guard adapter-side would have to re-establish
 // it explicitly (PEN-5027 constraint 1).
 //
-// ⚠ Not pinned when the broker is OFF, where a foreign claim merely forgoes
-// the subPath narrowing with a `claude_k8s.data_mount_broad_rw` warn and no
-// throw. Whether an issue should be able to choose the data volume at all is a
-// wider question about the override surface; it is deliberately not answered
-// here.
+// ⚠ Not pinned when the broker is OFF. The refusal above does not depend on
+// the broker, so it does not explain that condition. Whether an issue should
+// be able to choose the data volume at all is a wider question about the
+// override surface; it is deliberately not answered here.
 //
 // ⚠ The cost, stated: an issue override cannot request docker, or choose the
 // data volume, on a broker-enabled agent. That is a real capability loss. It
@@ -266,10 +262,8 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 //
 // The two keys differ in what agent scope buys back, and §7.6 is why. For
 // `workspaceVolumeClaim` the loss is close to nominal: an agent that needs a
-// particular data volume for brokered work can have it set at agent scope, and
-// in any case the only value that renders a brokered pod at all is the
-// server's own claim — which is what the agent already resolves to without the
-// override. For `enableDocker` agent scope buys back NOTHING: §7.6 refuses the
+// particular data volume for brokered work can have it set at agent scope.
+// For `enableDocker` agent scope buys back NOTHING: §7.6 refuses the
 // brokered + privileged combination at render regardless of which scope asked
 // for it. Discarding the overlay there turns a refusal into a working pod
 // without docker, which is the kinder failure, not a way to obtain docker.
