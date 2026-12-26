@@ -84,6 +84,8 @@ describe("redaction", () => {
     const plain = {
       host: "api.eu.prod.example.net",
       internal: "eyrie.ns.svc.cluster.local",
+      edge: "ewr1.edge.cdn.example.net",
+      cluster: "ew1-cluster.prod.svc.cluster.local",
       range: "main..release.2026.12.25",
     };
     expect(redactEventPayload(plain)).toEqual(plain);
