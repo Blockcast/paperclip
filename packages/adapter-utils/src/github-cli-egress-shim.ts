@@ -930,7 +930,8 @@ export function scrubGitHubCliInvocation(
   // Every other positional is sent too: a name, a tag or a query. `checkUploads` covers upload files.
   const sent =
     gistNames[subcommand] ??
-    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand) || subcommand === "label create" // checked above
+    (SELECTING_COMMANDS.test(subcommand) || PASSTHROUGH_COMMANDS.test(subcommand) ||
+    /^(label|agent-task) create$/.test(subcommand) // checked above
       ? []
       : positionals.slice(PR_SELECTOR_COMMANDS.test(subcommand) ? 1 : 0, uploadFileStart(parsed)));
   // The subcommand is not echoed: for a one-word command its second part is an argument.
