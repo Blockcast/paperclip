@@ -1115,6 +1115,8 @@ async function copyDirectoryContents(sourceDir: string, targetDir: string): Prom
   const results = await Promise.allSettled(entries.map(async (entry) => {
     await fs.cp(path.join(sourceDir, entry), path.join(targetDir, entry), {
       recursive: true,
+      // Otherwise relative links come back pointing into `sourceDir`, which the caller removes.
+      verbatimSymlinks: true,
       force: true,
       preserveTimestamps: true,
     });
