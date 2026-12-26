@@ -126,6 +126,7 @@
     "src/__tests__/recovery-chain-pass-timing-wiring.test.ts",
     "src/__tests__/recovery-manual-resolution-guidance-sites.test.ts",
     "src/__tests__/recovery-stranded-attendance-batch.test.ts",
+    "src/__tests__/removed-workspace-routes.test.ts",
     "src/__tests__/routine-pipeline-workspace-command-authz.test.ts",
     "src/__tests__/rss-release-gc-attribution.test.ts",
     "src/__tests__/rss-release-tracker.test.ts",
