@@ -1573,3 +1573,43 @@ describe("redactSensitiveText cost on long word runs (BLO-57549)", () => {
     expect(output).not.toContain("hunter2");
   });
 });
+
+describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)", () => {
+  // Assembled, as a literal key block trips the secret scanners.
+  const marker = (edge: string) => ["-----", edge, " PRIVATE KEY-----"].join("");
+  const body = ["Ab3dEfGh".repeat(8), "Ij5kLmNo".repeat(8)];
+  const block = [marker("BEGIN"), ...body, marker("END")].join("\n");
+  const truncated = [marker("BEGIN"), ...body].join("\n");
+
+  it.each([
+    ["unquoted", `APP_PRIVATE_KEY=${block}`],
+    ["double quoted", `export GITHUB_APP_PRIVATE_KEY="${block}"`],
+    ["single quoted", `declare -x GITHUB_APP_PRIVATE_KEY='${block}'`],
+    ["truncated", `APP_PRIVATE_KEY=${truncated}`],
+    ["PGP armour", `PGP_PRIVATE_KEY=${block.replaceAll("PRIVATE KEY", "PRIVATE KEY BLOCK")}`],
+    ["after other text on its line", `DB_PASSWORD=correct-horse staple ${block}`],
+    ["with body on the header line", `APP_PRIVATE_KEY=${marker("BEGIN")} ${body.join("\n")}\n${marker("END")}`],
+    [
+      "followed by a certificate on its header line",
+      `APP_PRIVATE_KEY=${marker("BEGIN")} -----BEGIN CERTIFICATE-----MIIB-----END CERTIFICATE-----\n${body.join("\n")}\n${marker("END")}`,
+    ],
+    ...["RSA PRIVATE KEY", "PRIVATE KEY"].map((type) => [
+      `followed by a complete ${type} on its header line`,
+      `APP_PRIVATE_KEY=${marker("BEGIN")} ${marker("BEGIN").replace("PRIVATE KEY", type)}MIIB${marker("END").replace("PRIVATE KEY", type)}\n${body.join("\n")}\n${marker("END")}`,
+    ]),
+  ])("masks the whole block when it is %s", (_label, input) => {
+    const output = redactSensitiveText(input);
+
+    for (const secret of [...body, "staple"]) expect(output).not.toContain(secret);
+    expect(output).toContain(REDACTED_EVENT_VALUE);
+  });
+
+  it("stays linear on a line with many headers before the end marker", () => {
+    // About 1 MB: a lookahead from each header takes seconds here.
+    const input = `APP_PRIVATE_KEY=${marker("BEGIN").repeat(40_000)}${marker("END").repeat(40_000)}`;
+    const startedAt = performance.now();
+    const output = redactSensitiveText(input);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(output).toBe(`APP_PRIVATE_KEY=${REDACTED_EVENT_VALUE}`);
+  });
+});
