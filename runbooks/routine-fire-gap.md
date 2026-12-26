@@ -46,7 +46,9 @@ quiet activity gate (`activity_gate_policy = 'require_external_activity'`)
 restarts the firing age, and the completion age only up to the oldest unfinished
 fire newer than both the newest fire that completed and the latest resume or
 paused-project slot. So a gated routine whose fire died still pages, but a fire
-that died before a pause is forgiven. A project paused while an alert is already firing clears it at the
+that died before a pause is forgiven. That forgiveness lasts while the `paused` run is among the
+routine's 10 newest: if quiet slots follow the unpause, the 10th pushes it out and the old fire holds
+the completion age again. A project paused while an alert is already firing clears it at the
 next cron slot, not before.
 
 These do **not** restart the ages, so a page after one of them may not be a real
