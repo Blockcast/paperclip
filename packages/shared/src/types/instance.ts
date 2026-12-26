@@ -50,10 +50,11 @@ export interface InstanceGeneralSettings {
    * Typical use: `ccrotate next --yes` to rotate to a non-rate-limited account.
    * Reactive — runs after the failure surfaces. Debounced to once per 60s,
    * killed after 60s. If the server exits first, the command gets SIGTERM and no
-   * further timeout, and writing to stdout/stderr can then kill it. If it must finish
-   * its cleanup, start it with `exec >>/path/to/hook.log 2>&1` (the activity record
-   * then shows no output), and limit its own runtime. Where the server is the
-   * container's main process, it ends with the container.
+   * further timeout, and writing to stdout/stderr can then kill it. If it must clean
+   * up, it needs its own SIGTERM handler (such as a shell `trap ... TERM`); also start
+   * it with `exec >>/path/to/hook.log 2>&1;` (the activity record then shows no
+   * output), and limit its own runtime. Where the server is the container's main
+   * process, it ends with the container.
    */
   quotaExhaustedCmd: string | null;
   /**
