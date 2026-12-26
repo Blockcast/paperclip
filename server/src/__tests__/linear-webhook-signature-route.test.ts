@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -257,16 +257,27 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   it("uses the plugin's own OAuth token only for the company that connected it", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => gone());
     vi.stubGlobal("fetch", fetchMock);
-    const connectedBy = (companyId: string) =>
-      db.update(pluginState).set({ valueJson: companyId }).where(eq(pluginState.stateKey, "oauth-company-id"));
+    const owner = (companyId: string, token = "plugin-oauth") => ({
+      companyId,
+      tokenSha256: createHash("sha256").update(token).digest("hex"),
+    });
+    const connectedBy = (companyId: string, token?: string) =>
+      db.update(pluginState).set({ valueJson: owner(companyId, token) }).where(eq(pluginState.stateKey, "oauth-token-owner"));
     await db.insert(pluginState).values([
       { pluginId, scopeKind: "instance", stateKey: "oauth-token", valueJson: "plugin-oauth" },
-      { pluginId, scopeKind: "instance", stateKey: "oauth-company-id", valueJson: otherCompany },
+      { pluginId, scopeKind: "instance", stateKey: "oauth-token-owner", valueJson: owner(otherCompany) },
     ]);
     try {
       const other = await seedLateRemoval();
       expect((await send(other.remove, SECRET)).status).toBe(200);
       expect((await issueRow(other.id)).hiddenAt).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // The signing company is on record, but the stored token was replaced since.
+      await connectedBy(signingCompany, "replaced-token");
+      const stale = await seedLateRemoval();
+      expect((await send(stale.remove, SECRET)).status).toBe(200);
+      expect((await issueRow(stale.id)).hiddenAt).toBeNull();
       expect(fetchMock).not.toHaveBeenCalled();
 
       await connectedBy(signingCompany);
@@ -276,7 +287,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
       expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe("plugin-oauth");
     } finally {
       vi.unstubAllGlobals();
-      await db.delete(pluginState).where(inArray(pluginState.stateKey, ["oauth-token", "oauth-company-id"]));
+      await db.delete(pluginState).where(inArray(pluginState.stateKey, ["oauth-token", "oauth-token-owner"]));
     }
   });
 
