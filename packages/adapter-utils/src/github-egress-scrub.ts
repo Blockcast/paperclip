@@ -145,8 +145,9 @@ const CREDENTIALED_URI_RE =
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
-// The lookahead captures a following `=value` that ASSIGNMENT_RE would take, which makes the last part a name.
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+(?=((?:=["']?[A-Za-z0-9+/=_.-]{16})?))/g;
+// The lookahead captures a following `=value` of the shape ASSIGNMENT_RE takes. It stops at 200
+// characters so a chain such as `a.b=a.b=a.b` is not rescanned from every run.
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+(?=((?:=["']?[A-Za-z0-9+/=_.-]{16,200})?))/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2466,15 +2467,18 @@ function findJwtHeader(segment: string): { start: number; header: object } | nul
  *  carries `alg` reads as a header too, so the segment after the token also goes. */
 function redactJwtRun(run: string, assigned: string): string {
   const parts = run.split(".");
-  // An assigned run ends in a name: it stays, so the assignment pass can redact the value.
-  const end = assigned ? run.lastIndexOf(".") : run.length;
+  // The last part is kept as a name only when the assignment pass would redact what follows;
+  // otherwise it may be a signature. A value cut at the lookahead's bound counts as redactable.
+  const value = assigned.replace(/^=["']?/, "");
+  const end = value.length === 200 || isOpaqueSecretValue(value) ? run.lastIndexOf(".") : run.length;
   let out = "";
   let done = 0; // characters of `run` already copied or redacted
   let offset = 0; // where parts[i] starts
   for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
     const [first, third] = [parts[i]!, parts[i + 2]!];
     // No minimum on the second part: it is empty (direct-key JWE, detached JWS) or short (`{}` claims).
-    if (third.length < 8) continue;
+    // A variable name such as `TOKEN` is shorter than any signature.
+    if (third.length < 8 && !(assigned && i + 3 === parts.length)) continue;
     const found = findJwtHeader(first);
     if (!found) continue;
     const start = offset + found.start;
