@@ -25,6 +25,7 @@ describe("redactSensitive", () => {
       refresh_token: "d",
       api_key: "e",
       authorization: "Bearer f",
+      claimSecret: "g",
     }) as Record<string, string>;
 
     for (const value of Object.values(out)) {
@@ -148,6 +149,40 @@ describe("redactSensitive", () => {
       const json = JSON.stringify(out);
       expect(json).not.toContain("url-secret");
       expect(json).not.toContain("header-secret");
+    });
+
+    it("masks every credential an invite accept body can carry", () => {
+      const out = redactSensitive({
+        requestType: "agent",
+        agentDefaultsPayload: { devicePrivateKeyPem: "made-up-device-key", token: "made-up-token" },
+        responsesWebhookHeaders: { "x-openclaw-auth": "made-up-header" },
+        webhookAuthHeader: "made-up-webhook",
+        devicePrivateKeyPem: "made-up-top-level-key",
+      });
+
+      expect(out).toEqual({
+        requestType: "agent",
+        agentDefaultsPayload: { devicePrivateKeyPem: "[REDACTED]", token: "[REDACTED]" },
+        responsesWebhookHeaders: { "x-openclaw-auth": "[REDACTED]" },
+        webhookAuthHeader: "[REDACTED]",
+        devicePrivateKeyPem: "[REDACTED]",
+      });
+    });
+
+    it("strips userinfo and query values from the accept body's top-level URLs", () => {
+      const webhook = new URL("https://hooks.example/path?key=made-up-query");
+      webhook.username = "user";
+      webhook.password = "made-up-pass";
+
+      const out = redactSensitive({
+        responsesWebhookUrl: webhook.href,
+        paperclipApiUrl: "https://paperclip.example/api?token=made-up-token",
+      });
+
+      expect(out).toEqual({
+        responsesWebhookUrl: "https://hooks.example/path",
+        paperclipApiUrl: "https://paperclip.example/api",
+      });
     });
 
     it("does not mask look-alike keys outside the container set", () => {

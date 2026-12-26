@@ -25,6 +25,7 @@ const SENSITIVE_KEYS = new Set<string>([
   "secret",
   "client_secret",
   "clientsecret",
+  "claimsecret",
   "access_token",
   "accesstoken",
   "refresh_token",
@@ -40,6 +41,8 @@ const SENSITIVE_KEYS = new Set<string>([
   "sessiontoken",
   "private_key",
   "privatekey",
+  "deviceprivatekeypem",
+  "webhookauthheader",
 ]);
 
 // Keys whose *entire subtree* is credential material by construction
@@ -64,6 +67,9 @@ const SENSITIVE_CONTAINER_KEYS = new Set<string>([
   "env",
   "mcpservers",
   "headers",
+  // Agent config under its invite/join request names.
+  "agentdefaultspayload",
+  "responseswebhookheaders",
 ]);
 
 const MAX_DEPTH = 6;
@@ -71,6 +77,9 @@ const REDACTED = "[REDACTED]";
 const URLISH_KEYS = new Set<string>([
   "href",
   "locator",
+  // Top-level invite accept fields.
+  "paperclipapiurl",
+  "responseswebhookurl",
   "source",
   "source_locator",
   "sourcelocator",

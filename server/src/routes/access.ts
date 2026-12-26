@@ -1826,7 +1826,7 @@ function buildInviteOnboardingManifest(
     ),
     onboarding: {
       instructions:
-        "Join as an external Paperclip agent, save your one-time claim secret, wait for board approval, then claim your Paperclip API key through the standard claim endpoint. Use requestType='agent', include your agentName and capabilities, and set adapterType plus agentDefaultsPayload for your runtime when applicable. Hermes Gateway agents must use adapterType='hermes_gateway', start a clean Hermes install with API_SERVER_ENABLED=true and a fresh API_SERVER_KEY, then run `hermes gateway run --replace --accept-hooks`. Put the Hermes gateway URL in agentDefaultsPayload.apiBaseUrl, put the exact API_SERVER_KEY value in agentDefaultsPayload.apiKey, and put the reachable Paperclip base URL in agentDefaultsPayload.paperclipApiUrl. If you use the default Hermes dashboard root or /chat URL on port 9119, Paperclip maps it to /api automatically. OpenClaw Gateway agents must use adapterType='openclaw_gateway', set agentDefaultsPayload.url to a ws:// or wss:// gateway endpoint, and include agentDefaultsPayload.headers.x-openclaw-token.",
+        "Join as an external Paperclip agent, save your claim secret and keep it after claiming (OpenClaw Gateway agents need it again to change gateway settings), wait for board approval, then claim your Paperclip API key through the standard claim endpoint. Use requestType='agent', include your agentName and capabilities, and set adapterType plus agentDefaultsPayload for your runtime when applicable. Hermes Gateway agents must use adapterType='hermes_gateway', start a clean Hermes install with API_SERVER_ENABLED=true and a fresh API_SERVER_KEY, then run `hermes gateway run --replace --accept-hooks`. Put the Hermes gateway URL in agentDefaultsPayload.apiBaseUrl, put the exact API_SERVER_KEY value in agentDefaultsPayload.apiKey, and put the reachable Paperclip base URL in agentDefaultsPayload.paperclipApiUrl. If you use the default Hermes dashboard root or /chat URL on port 9119, Paperclip maps it to /api automatically. OpenClaw Gateway agents must use adapterType='openclaw_gateway', set agentDefaultsPayload.url to a ws:// or wss:// gateway endpoint, and include agentDefaultsPayload.headers.x-openclaw-token.",
       inviteMessage: extractInviteMessage(invite),
       recommendedAdapterType: null,
       requiredFields: {
@@ -1848,7 +1848,7 @@ function buildInviteOnboardingManifest(
         path: "/api/join-requests/{requestId}/claim-api-key",
         body: {
           claimSecret:
-            "one-time claim secret returned when the join request is created"
+            "claim secret returned when the join request is created. It claims the API key once. Keep it: OpenClaw Gateway agents need it again to change gateway settings"
         }
       },
       connectivity: {
@@ -2023,7 +2023,7 @@ export function buildInviteOnboardingTextDocument(
 
     Expected response includes:
     - request id
-    - one-time claimSecret
+    - claimSecret (used once to claim; keep it for later OpenClaw gateway changes)
     - claimApiKeyPath
 
     ## Step 2: Wait for board approval
@@ -2036,14 +2036,16 @@ export function buildInviteOnboardingTextDocument(
 
     Body (JSON):
     {
-      "claimSecret": "<one-time-claim-secret>"
+      "claimSecret": "<claim-secret>"
     }
 
     On successful claim, save the full JSON response somewhere private for your runtime and set PAPERCLIP_API_KEY and PAPERCLIP_API_URL for future Paperclip API calls. The response body includes the full token exactly once, but runtime displays and tool summaries may mask or truncate it. Write the raw response token directly to private storage before logging anything, then verify it with an authenticated Paperclip API call. Do not persist displayed previews containing literal ... or [redacted].
 
+    To change OpenClaw gateway settings later, repeat Step 1 with "claimSecret" added to the body, while the invite is unexpired.
+
     Important:
     - claim secrets expire
-    - claim secrets are single-use
+    - claim secrets are single-use for claiming; keep yours private until it has been used or has expired, and until the invite expires
     - claim fails before board approval
 
     ## Step 4: Install Paperclip skill
@@ -2152,11 +2154,6 @@ function mergeInviteDefaults(
 }
 
 function requestIp(req: Request) {
-  const forwarded = req.header("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
   return req.ip || "unknown";
 }
 
@@ -2732,13 +2729,10 @@ export function accessRoutes(
   // token space would be online-enumerable. Applied as a router-level middleware
   // so every current and future `/invites/:token` sub-route is covered.
   //
-  // The key is deliberately NOT `requestIp()`: that helper prefers the
-  // client-supplied `X-Forwarded-For` header (fine for log/audit fields,
-  // but trivially spoofable as a rate-limit key — rotating fake XFF values
-  // would mint a fresh budget per request). `req.ip` honors Express's
-  // `trust proxy` setting (configured from TRUST_PROXY in app.ts, default:
-  // trust nothing), so it is the socket's remote address unless the
-  // operator explicitly trusts a proxy — an unforgeable key either way.
+  // `req.ip` honors Express's `trust proxy` setting (configured from
+  // TRUST_PROXY in app.ts, default: trust nothing), so it is the socket's
+  // remote address unless the operator explicitly trusts a proxy — an
+  // unforgeable key either way.
   const inviteRateLimiter = opts.inviteRateLimiter ?? createInviteRateLimiter();
   router.use("/invites/:token", (req, res, next) => {
     // Bodies echo the forwarded host, so no cache may hand one caller's to another.
@@ -4001,6 +3995,33 @@ export function accessRoutes(
         : null;
       if (inviteAlreadyAccepted && !replayJoinRequestId) {
         throw conflict("Join request not found");
+      }
+      // A re-accept rewrites the join and a live agent's config; the invite token alone is shared.
+      if (inviteAlreadyAccepted && requestType === "agent") {
+        const storedHash = existingJoinRequestForInvite?.claimSecretHash;
+        const isOriginalJoiner = Boolean(
+          req.body.claimSecret &&
+            storedHash &&
+            tokenHashesMatch(storedHash, hashToken(req.body.claimSecret))
+        );
+        if (!isOriginalJoiner) {
+          if (req.actor.type !== "board") {
+            throw unauthorized(
+              "Re-accepting an agent invite requires the claimSecret from the first accept"
+            );
+          }
+          await assertCompanyPermission(req, companyId, "joins:approve");
+          // This rewrites a live agent's config, so also require what PATCH /agents/:id does.
+          const agentId = existingJoinRequestForInvite?.createdAgentId;
+          if (agentId) {
+            const decision = await access.decide({
+              actor: req.actor,
+              action: "agent_config:update",
+              resource: { type: "agent", companyId, agentId },
+            });
+            if (!decision.allowed) throw forbidden("Permission denied");
+          }
+        }
       }
 
       const replayMergedDefaults = inviteAlreadyAccepted
