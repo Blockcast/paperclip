@@ -607,6 +607,54 @@ describe("unusual repository layouts", () => {
     }
   });
 
+  it("walks directories of loose objects without counting them", async () => {
+    git(repo, "submodule", "add", "-q", createRepository("sub"), "sub");
+    git(repo, "commit", "-qm", "sub");
+    const names = (count: number, name: (index: number) => string) => Array.from({ length: count }, (_, index) => name(index));
+    const walked: string[] = [];
+    // 400 submodules with every directory of loose objects, and one more submodule inside one of those.
+    const opendir = vi.spyOn(fsPromises, "opendir").mockImplementation((async (dir: string) => {
+      walked.push(dir);
+      const children = dir.endsWith("/modules")
+        ? names(400, (index) => `s${index}`)
+        : /\/s\d+$/.test(dir)
+          ? ["objects"]
+          : dir.endsWith("/objects")
+            ? names(256, (index) => index.toString(16).padStart(2, "0"))
+            : dir.endsWith("/s7/objects/ab")
+              ? ["nested"]
+              : [];
+      return (async function* () {
+        for (const name of children) yield { name, isDirectory: () => true, isSymbolicLink: () => false };
+      })();
+    }) as never);
+    try {
+      await expect(guardGitArgs(["submodule", "update", "--init"], repo)).resolves.toBeDefined();
+      expect(walked.length).toBeGreaterThan(400 * 256);
+      expect(walked.filter((dir) => dir.endsWith("/nested"))).toHaveLength(1);
+    } finally {
+      opendir.mockRestore();
+    }
+  });
+
+  it("takes a directory for absent only when it is not there", async () => {
+    await expect(guardGitArgs(["status"], path.join(root, "missing"))).resolves.toBeDefined();
+    await expect(guardGitArgs(["status"], path.join(repo, ".git/config"))).resolves.toBeDefined();
+  });
+
+  it.skipIf(process.getuid?.() === 0)("fails when it cannot enter the directory or a submodule", async () => {
+    git(repo, "submodule", "add", "-q", createRepository("sub"), "sub");
+    git(repo, "commit", "-qm", "sub");
+    const sub = path.join(repo, "sub");
+    chmodSync(sub, 0);
+    try {
+      await expect(guardGitArgs(["status"], sub)).rejects.toThrow(/cannot change to .*Permission denied/);
+      await expect(guardGitArgs(["status"], repo)).rejects.toThrow(/cannot change to .*Permission denied/);
+      await expect(guardGitArgs(["rev-parse", "HEAD"], repo)).resolves.toBeDefined();
+    } finally {
+      chmodSync(sub, 0o755);
+    }
+  });
 
   it.skipIf(process.getuid?.() === 0)("fails when it cannot list the submodules", async () => {
     git(repo, "submodule", "add", "-q", createRepository("sub"), "sub");

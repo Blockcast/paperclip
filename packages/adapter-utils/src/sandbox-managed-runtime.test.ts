@@ -364,6 +364,39 @@ describe("sandbox managed runtime", () => {
     expect(await git(localWorkspaceDir, ["rev-parse", "HEAD"])).toBe(hostHead);
   });
 
+  it("uploads nothing when the workspace's repository cannot be read", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-unread-"));
+    cleanupDirs.push(rootDir);
+    const localWorkspaceDir = path.join(rootDir, "local-workspace");
+    await mkdir(localWorkspaceDir, { recursive: true });
+    await git(localWorkspaceDir, ["init", "-b", "main"]);
+    await writeFile(path.join(localWorkspaceDir, ".gitignore"), "ignored.txt\n", "utf8");
+    await writeFile(path.join(localWorkspaceDir, "ignored.txt"), "ignored\n", "utf8");
+    await git(localWorkspaceDir, ["config", "filter.a=b.clean", "cat"]);
+    const uploaded: string[] = [];
+    await expect(prepareSandboxManagedRuntime({
+      spec: {
+        transport: "sandbox",
+        provider: "test",
+        sandboxId: "sandbox-1",
+        remoteCwd: path.join(rootDir, "remote-workspace"),
+        timeoutMs: 30_000,
+        apiKey: null,
+      },
+      adapterKey: "test-adapter",
+      client: {
+        makeDir: async () => {},
+        writeFile: async (remotePath) => { uploaded.push(remotePath); },
+        readFile: async () => Buffer.alloc(0),
+        listFiles: async () => [],
+        remove: async () => {},
+        run: async () => {},
+      },
+      workspaceLocalDir: localWorkspaceDir,
+    })).rejects.toThrow(/its config sets "filter\.a=b\.clean"/);
+    expect(uploaded).toEqual([]);
+  });
+
   it("repairs stale host index deletions when the sandbox restores a clean git worktree", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-sandbox-clean-restore-"));
     cleanupDirs.push(rootDir);

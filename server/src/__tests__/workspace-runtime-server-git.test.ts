@@ -1,13 +1,16 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import {
+  ensureGitWorktreeBranchCoherent,
+  ensurePersistedExecutionWorkspaceAvailable,
   GitCommandTimeoutError,
   inspectManagedGitWorktreeBranch,
   realizeExecutionWorkspace,
   resolveServerGitInvocation,
+  runGitForTests,
 } from "../services/workspace-runtime.ts";
 
 vi.mock("@paperclipai/adapter-utils/git-exec-guard", async (original) => {
@@ -315,6 +318,160 @@ describe("server git does not use the programs a checkout names", () => {
     await expect(inspectManagedGitWorktreeBranch(input)).resolves.toMatchObject({ reasonCode: "not_a_git_checkout" });
     vi.mocked(guardGitArgs).mockRejectedValueOnce(new GitExecGuardError("took too long", true));
     await expect(inspectManagedGitWorktreeBranch(input)).rejects.toBeInstanceOf(GitCommandTimeoutError);
+  });
+
+  describe("when the check before one command takes too long", () => {
+    const check = vi.mocked(guardGitArgs).getMockImplementation()!;
+    const tooLong = "the check took too long";
+    let root: string;
+    let repo: string;
+    let git: (cwd: string, ...args: string[]) => string;
+    const slowFor = (matches: (args: readonly string[], cwd: string) => boolean) =>
+      vi.mocked(guardGitArgs).mockImplementation(async (args, cwd, timeoutMs) => {
+        if (matches(args, cwd ?? "")) throw new GitExecGuardError(tooLong, true);
+        return check(args, cwd, timeoutMs);
+      });
+    const base = () => ({
+      baseCwd: repo,
+      source: "project_primary" as const,
+      projectId: "project-1",
+      workspaceId: "workspace-1",
+      repoUrl: null,
+      repoRef: "origin/main",
+    });
+    const issue = { id: "issue-1", identifier: "PAP-1", title: "t" };
+    const agent = { id: "agent-1", name: "Coder", companyId: "company-1" };
+    const realize = () =>
+      realizeExecutionWorkspace({
+        base: base(),
+        config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "{{issue.identifier}}" } },
+        issue,
+        agent,
+      });
+
+    beforeEach(async () => {
+      const { execFileSync } = await import("node:child_process");
+      git = (cwd, ...args) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+      root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-git-slow-check-")));
+      git(root, "init", "-q", "-b", "main", "upstream");
+      git(path.join(root, "upstream"), "commit", "-q", "--allow-empty", "-m", "a");
+      git(root, "clone", "-q", "upstream", "repo");
+      repo = path.join(root, "repo");
+    });
+
+    afterEach(async () => {
+      vi.mocked(guardGitArgs).mockImplementation(check);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+
+    it("keeps a worktree that was just created, and one that was just recreated", async () => {
+      const head = git(repo, "rev-parse", "HEAD");
+      const slowHead = () => slowFor((args, cwd) => cwd !== repo && args.includes("HEAD^{commit}"));
+      slowHead();
+      const created = await realize();
+      expect(created).toMatchObject({ created: true, baseRefSha: head });
+
+      git(repo, "worktree", "remove", "--force", "--force", created.cwd);
+      git(repo, "branch", "-D", created.branchName!);
+      const restored = await ensurePersistedExecutionWorkspaceAvailable({
+        base: base(),
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd: created.cwd,
+          providerRef: created.cwd,
+          projectId: "project-1",
+          projectWorkspaceId: "workspace-1",
+          repoUrl: null,
+          baseRef: "origin/main",
+          branchName: created.branchName,
+        },
+        issue,
+        agent,
+      });
+      expect(restored).toMatchObject({ created: true, baseRefSha: head });
+    }, 60_000);
+
+    it("warns that the base ref was not refreshed", async () => {
+      slowFor((args) => args.includes("get-url"));
+      const created = await realize();
+      expect(created.warnings.join()).toMatch(/Could not refresh base ref origin\/main .*the check took too long/);
+    }, 60_000);
+
+    it("says why it did not reuse a worktree", async () => {
+      const { cwd } = await realize();
+      slowFor((args, dir) => dir === cwd && args.includes("--show-toplevel"));
+      await expect(realize()).rejects.toThrow(tooLong);
+    }, 60_000);
+
+    it.each([
+      ["an operation is in progress", (args: readonly string[]) => args.includes("BISECT_LOG")],
+      ["which commit is checked out", (args: readonly string[]) => args.join(" ") === "rev-parse HEAD"],
+    ])("does not repair a worktree without knowing %s", async (_, matches) => {
+      const { cwd } = await realize();
+      git(cwd, "checkout", "-q", "-b", "other");
+      slowFor((args) => matches(args.slice(args.indexOf("rev-parse"))));
+      await expect(ensureGitWorktreeBranchCoherent({
+        repoRoot: repo,
+        worktreePath: cwd,
+        expectedBranchName: "PAP-1",
+        sourceIssue: null,
+      })).rejects.toBeInstanceOf(GitCommandTimeoutError);
+      expect(git(cwd, "branch", "--show-current")).toBe("other");
+    }, 60_000);
+
+    it.each([
+      ["another branch", ["checkout", "-q", "-b", "other"]],
+      ["a commit", ["checkout", "-q", "--detach"]],
+    ])("does not call a repair from %s failed", async (_, leave) => {
+      const { cwd } = await realize();
+      git(cwd, ...leave);
+      if (leave.includes("--detach")) git(cwd, "commit", "-q", "--allow-empty", "-m", "b");
+      let reads = 0;
+      slowFor((args) => args.includes("symbolic-ref") && (reads += 1) === 2);
+      await expect(ensureGitWorktreeBranchCoherent({
+        repoRoot: repo,
+        worktreePath: cwd,
+        expectedBranchName: "PAP-1",
+        sourceIssue: null,
+      })).rejects.toBeInstanceOf(GitCommandTimeoutError);
+      // The next run finds it repaired.
+      expect(git(cwd, "branch", "--show-current")).toBe("PAP-1");
+    }, 60_000);
+
+    it("uses a worktree again when it cannot look up the newest base", async () => {
+      const { cwd, branchName } = await realize();
+      slowFor((args) => args.includes("origin/main^{commit}"));
+      const reused = await ensurePersistedExecutionWorkspaceAvailable({
+        base: base(),
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd,
+          providerRef: cwd,
+          projectId: "project-1",
+          projectWorkspaceId: "workspace-1",
+          repoUrl: null,
+          baseRef: "origin/main",
+          branchName,
+        },
+        issue,
+        agent,
+      });
+      expect(reused?.cwd).toBe(cwd);
+      expect(reused?.warnings.join()).toContain("Could not resolve base ref origin/main");
+    }, 60_000);
+
+    it("gives the command only the time that is left", async () => {
+      const sleep = ["-c", "alias.wait=!sleep 0.5", "wait"];
+      await expect(runGitForTests(sleep, repo, { timeoutMs: 20_000 })).resolves.toBe("");
+      vi.mocked(guardGitArgs).mockImplementationOnce(async (args) => {
+        await new Promise((resolve) => setTimeout(resolve, 5_050));
+        return [...args];
+      });
+      await expect(runGitForTests(sleep, repo, { timeoutMs: 5_000 })).rejects.toBeInstanceOf(GitCommandTimeoutError);
+    }, 60_000);
   });
 
   it("starts git through guardGitArgs in every source file", async () => {
