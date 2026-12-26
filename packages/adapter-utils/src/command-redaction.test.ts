@@ -200,3 +200,26 @@ describe("redactCommandText on serialized JSON (BLO-67097)", () => {
     expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
   });
 });
+
+describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
+  const value = ["synthetic", "value", "123456"].join("-");
+  const masked = REDACTED_COMMAND_TEXT_VALUE;
+
+  it.each([
+    [`TOKEN="${value}"`, `TOKEN="${masked}"`],
+    [`TOKEN="two ${value}"`, `TOKEN="${masked}"`],
+    [`TOKEN="${value}`, `TOKEN="${masked}`],
+    [`say "TOKEN=${value}"`, `say "TOKEN=${masked}"`],
+    [`run --token "${value}"`, `run --token "${masked}"`],
+    [`run --token="${value}"`, `run --token="${masked}"`],
+    [`say "run --token ${value}"`, `say "run --token ${masked}"`],
+    [`Authorization: Bearer "${value}"`, `Authorization: Bearer "${masked}"`],
+    [`say "Authorization: Bearer ${value}"`, `say "Authorization: Bearer ${masked}"`],
+    [`run --password ""`, `run --password ""`],
+  ])("handles quoted input, case %#", (input, expected) => {
+    const once = JSON.stringify({ text: input });
+    expect(JSON.parse(redactCommandText(once))).toEqual({ text: expected });
+    const twice = JSON.stringify({ outer: once });
+    expect(JSON.parse(JSON.parse(redactCommandText(twice)).outer)).toEqual({ text: expected });
+  });
+});

@@ -127,6 +127,14 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   // reorder — the regexes can all be present and still leak if the two GitHub
   // rules fall behind JWT, or if the OpenAI rule rises above it.
   const corpus: string[] = [
+    // Serialized quoted values (BLO-67097).
+    ...[
+      'TOKEN="synthetic value"',
+      'TOKEN="synthetic-value',
+      'run --token "synthetic-value"',
+      'run --password ""',
+      'Authorization: Bearer "synthetic-value"',
+    ].map((text) => JSON.stringify(text)),
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [

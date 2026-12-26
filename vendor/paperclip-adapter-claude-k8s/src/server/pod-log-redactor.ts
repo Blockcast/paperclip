@@ -94,14 +94,14 @@ const SECRET_NAME_PATTERN =
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
-const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
+const UNQUOTED_VALUE = "(?:\\\\+[\"'])?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:([\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
+  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(\\\\*[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -147,13 +147,26 @@ function keepEscape(match, offset, input) {
   return (escape ? escape[0] : "") + REDACTED;
 }
 
+// Backslashes around an unquoted match escape the quotes there, so they stay.
+function maskValue(value) {
+  const opening = /^\\+["']/.exec(value);
+  const open = opening ? opening[0] : "";
+  let end = value.length;
+  while (end > open.length && value[end - 1] === "\\") end--;
+  return end > open.length ? open + REDACTED + value.slice(end) : value;
+}
+
 export function redactText(text) {
   if (!maybeContainsSecretText(text)) return text;
   return text
-    .replace(COMMAND_AUTHORIZATION_BEARER_RE, "$1" + REDACTED)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, "$1" + REDACTED + "$3")
-    .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote) {
-      return quote ? prefix + quote + REDACTED + quote : prefix + REDACTED;
+    .replace(COMMAND_AUTHORIZATION_BEARER_RE, function (match, prefix) {
+      return prefix + maskValue(match.slice(prefix.length));
+    })
+    .replace(COMMAND_CLI_SECRET_OPTION_RE, function (match, prefix, _quote, closing) {
+      return prefix + maskValue(match.slice(prefix.length, match.length - closing.length)) + closing;
+    })
+    .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote, _quoted, unquoted) {
+      return quote ? prefix + quote + REDACTED + quote : prefix + maskValue(unquoted);
     })
     .replace(COMMAND_GITHUB_FINE_GRAINED_PAT_RE, REDACTED)
     .replace(COMMAND_GITHUB_TOKEN_RE, REDACTED)
