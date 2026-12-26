@@ -3,7 +3,7 @@ import fs from "node:fs";
 import pino from "pino";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
-import { createHttpLogger } from "./http-log-policy.js";
+import { createHttpLogger, HTTP_LOG_REDACT_PATHS } from "./http-log-policy.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -28,7 +28,7 @@ const sharedOpts = {
 
 export const logger = pino({
   level: "debug",
-  redact: ["req.headers.authorization"],
+  redact: HTTP_LOG_REDACT_PATHS,
   // Pino only applies its Error serializer to the `err` key. ~35 call sites in
   // this repo log `{ error }` instead, and an Error's own `message`/`stack` are
   // non-enumerable -- so those lines render the diagnostic as an empty object

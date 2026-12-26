@@ -2,6 +2,13 @@ import type pino from "pino";
 import { pinoHttp } from "pino-http";
 import { redactSensitive } from "./redact-sensitive.js";
 
+// pino `redact` paths for the server logger: request headers that carry credentials.
+export const HTTP_LOG_REDACT_PATHS = [
+  "req.headers.authorization",
+  'req.headers["x-openclaw-token"]',
+  'req.headers["x-openclaw-auth"]',
+];
+
 const SILENCED_SUCCESS_METHODS = new Set(["GET", "HEAD"]);
 
 const SILENCED_SUCCESS_API_PATHS = [
