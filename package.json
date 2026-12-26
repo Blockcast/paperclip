@@ -232,7 +232,7 @@
       "nanoid": ">=5.1.16 <6",
       "ip-address": "^10.7.4",
       "fast-copy": "^4.1.0",
-      "postcss-selector-parser": "^6.1.5",
+      "postcss-selector-parser": "^6.1.6",
       "picomatch": "^4.0.4",
       "@anthropic-ai/sdk": ">=0.91.1",
       "brace-expansion": "5.0.12",
