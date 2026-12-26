@@ -14,6 +14,7 @@ const accessServiceMock = vi.hoisted(() => ({
   isInstanceAdmin: vi.fn(),
   canUser: vi.fn(),
   hasPermission: vi.fn(),
+  decide: vi.fn(),
 }));
 const agentServiceMock = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -231,11 +232,28 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     expect(agentServiceMock.update).not.toHaveBeenCalled();
   });
 
+  it("changes nothing for a board user who cannot configure the joined agent", async () => {
+    accessServiceMock.canUser.mockResolvedValue(true);
+    accessServiceMock.decide.mockResolvedValue({ allowed: false });
+    const { app, updates } = createReplayApp(BOARD);
+    const res = await replay(app);
+    expect(res.status).toBe(403);
+    expect(accessServiceMock.decide).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "agent_config:update",
+        resource: { type: "agent", companyId: "company-1", agentId: "agent-1" },
+      }),
+    );
+    expect(updates).toEqual([]);
+    expect(agentServiceMock.update).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["the original joiner", ANONYMOUS, { claimSecret: CLAIM_SECRET }],
-    ["a board user with joins:approve", BOARD, {}],
+    ["a board user who may approve joins and configure the agent", BOARD, {}],
   ])("updates the agent for %s", async (_label, actor, extra) => {
     accessServiceMock.canUser.mockResolvedValue(true);
+    accessServiceMock.decide.mockResolvedValue({ allowed: true });
     const { app, updates } = createReplayApp(actor);
     const res = await replay(app, extra);
     expect(res.status).toBe(202);
