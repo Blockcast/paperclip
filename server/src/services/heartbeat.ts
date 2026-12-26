@@ -40213,27 +40213,45 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // already on the persisted execution_workspaces row, so it is knowable
     // here without realizing anything. That is also exactly the contended
     // case from the incident: a parent and a child issue both resolving to
-    // one shared workspace. A brand-new workspace has no persisted branch
-    // yet and cannot collide with an existing claim, so it is correctly
-    // claimed post-realization by the re-key step further down.
+    // one shared workspace. A brand-new workspace has no persisted branch,
+    // so `realizeExecutionWorkspace` claims it once the branch is computed.
     // Before the branch claim, so a run that the collector turns away holds nothing while queued.
     const reusableWorktreePath =
       reusableExistingExecutionWorkspace?.providerRef ?? reusableExistingExecutionWorkspace?.cwd;
     if (reusableWorktreePath) await claimWorktree(reusableWorktreePath);
+    // Takes the new key before dropping the old, so this run never holds two.
     let activeBranchClaimKey: string | null = null;
-    if (issueRef && reusableExistingExecutionWorkspace?.branchName) {
-      activeBranchClaimKey = computeBranchClaimKey({
-        repoUrl: reusableExistingExecutionWorkspace.repoUrl ?? null,
-        branchName: reusableExistingExecutionWorkspace.branchName,
-      });
+    const claimBranch = async (
+      repoUrl: string | null,
+      branchName: string,
+      executionWorkspaceId: string | null,
+    ) => {
+      if (!issueRef) return;
+      const branchKey = computeBranchClaimKey({ repoUrl, branchName });
+      if (branchKey === activeBranchClaimKey) return;
       await acquireBranchRunClaim(db, {
         companyId: agent.companyId,
-        branchKey: activeBranchClaimKey,
-        executionWorkspaceId: reusableExistingExecutionWorkspace.id,
+        branchKey,
+        executionWorkspaceId,
         issueId: issueRef.id,
         runId: run.id,
         agentId: agent.id,
       });
+      if (activeBranchClaimKey) {
+        await releaseBranchRunClaimForKey(db, {
+          runId: run.id,
+          branchKey: activeBranchClaimKey,
+          reason: "rekeyed_after_workspace_realization",
+        });
+      }
+      activeBranchClaimKey = branchKey;
+    };
+    if (reusableExistingExecutionWorkspace?.branchName) {
+      await claimBranch(
+        reusableExistingExecutionWorkspace.repoUrl ?? null,
+        reusableExistingExecutionWorkspace.branchName,
+        reusableExistingExecutionWorkspace.id,
+      );
     }
     const { executionWorkspace, reusedExecutionWorkspace, policy: resolvedWorkspaceReusePolicy } =
       await provisionExecutionWorkspaceForFreshnessDecision<RealizedExecutionWorkspace>({
@@ -40307,6 +40325,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
           recorder: workspaceOperationRecorder,
           claimWorktree,
+          claimBranch: (branchName) => claimBranch(executionWorkspaceBase.repoUrl ?? null, branchName, null),
         }),
       });
     // Every worktree claim of this dispatch held, so earlier failed reads no longer count. Not reset per
@@ -40454,12 +40473,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // operator_branch/reuse_existing pairing) -- each independently passes
     // its own issue-scoped ownership check.
     //
-    // The pre-realization claim above already covers the reuse/restore path.
-    // This is the re-key step: a fresh workspace has no persisted branch to
-    // claim early, and a restore can legitimately resolve to a different
-    // branch than the one recorded (a forward-branch reconcile). Either way
-    // the authoritative branch is only known now, so claim it -- and drop the
-    // provisional claim if the key moved, so this run never holds two.
+    // The claims above cover the recorded and the freshly computed branch.
+    // This is the re-key step: a restore or a reconcile can resolve to a
+    // different branch, and the authoritative one is only known now.
     // Throwing BranchClaimConflictError here is caught by the outer
     // `catch (outerErr)` below and deferred back to `queued`, mirroring
     // ExternalRuntimeIsolationConflictError / deferRunForK8sIsolationConflict.
@@ -40467,29 +40483,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // lifetime of the adapter invocation below (see branchClaimRenewalTimer)
     // so a run that legitimately runs past DEFAULT_BRANCH_CLAIM_LEASE_MS
     // never has its lease lapse out from under it.
-    if (issueRef && branchNameForInitialPersistence) {
-      const resolvedBranchClaimKey = computeBranchClaimKey({
-        repoUrl: persistedExecutionWorkspace?.repoUrl ?? executionWorkspace.repoUrl ?? null,
-        branchName: branchNameForInitialPersistence,
-      });
-      if (resolvedBranchClaimKey !== activeBranchClaimKey) {
-        await acquireBranchRunClaim(db, {
-          companyId: agent.companyId,
-          branchKey: resolvedBranchClaimKey,
-          executionWorkspaceId: persistedExecutionWorkspace?.id ?? null,
-          issueId: issueRef.id,
-          runId: run.id,
-          agentId: agent.id,
-        });
-        if (activeBranchClaimKey) {
-          await releaseBranchRunClaimForKey(db, {
-            runId: run.id,
-            branchKey: activeBranchClaimKey,
-            reason: "rekeyed_after_workspace_realization",
-          });
-        }
-        activeBranchClaimKey = resolvedBranchClaimKey;
-      }
+    if (branchNameForInitialPersistence) {
+      await claimBranch(
+        persistedExecutionWorkspace?.repoUrl ?? executionWorkspace.repoUrl ?? null,
+        branchNameForInitialPersistence,
+        persistedExecutionWorkspace?.id ?? null,
+      );
     }
     await workspaceOperationRecorder.attachExecutionWorkspaceId(persistedExecutionWorkspace?.id ?? null);
     await recordWorkspaceConfigFreshnessOperation({
