@@ -1015,6 +1015,76 @@ describe("scrubGitHubCliInvocation", () => {
       expect(scrubGitHubCliInvocation(argv, makeIo({ [`${token}/build.zip`]: "hi" })).refusals).toEqual([]);
     });
 
+    it.each([
+      // Every long value flag that is sent and has no other check.
+      ...[
+        "--repo",
+        "--method",
+        "--header",
+        "--hostname",
+        "--cache",
+        "--preview",
+        "--template",
+        "--add-assignee",
+        "--add-blocked-by",
+        "--add-blocking",
+        "--add-label",
+        "--add-project",
+        "--add-reviewer",
+        "--add-sub-issue",
+        "--assignee",
+        "--base",
+        "--blocked-by",
+        "--blocking",
+        "--head",
+        "--label",
+        "--milestone",
+        "--parent",
+        "--project",
+        "--recover",
+        "--reviewer",
+        "--type",
+      ].map((flag) => ["pr", "edit", "1", flag, token]),
+      // Those only a command's shorthand table lists.
+      ["workflow", "run", "ci.yml", "--ref", token],
+      ["workflow", "run", "ci.yml", `--ref=${token}`],
+      ["workflow", "run", "ci.yml", `-r${token}`],
+      ["discussion", "create", "--category", token],
+      ["discussion", "create", "-c", token],
+      ["pr", "merge", "1", "--author-email", token],
+      ["issue", "close", "1", "--reason", token],
+      ["gist", "edit", "abc", "--filename", token],
+      ["label", "create", "n", "--color", token],
+      ["repo", "create", "n", "--gitignore", token],
+      ["repo", "create", "n", "--license", token],
+      ["repo", "create", "n", "--remote", token],
+      ["repo", "create", "n", "--source", token],
+      ["repo", "create", "n", "--team", token],
+      ["variable", "set", "N", "--body", "v", "--env", token],
+      ["variable", "set", "N", "--body", "v", "--org", token],
+      ["variable", "set", "N", "--body", "v", "--repos", token],
+      ["variable", "set", "N", "--body", "v", "--visibility", token],
+      ["api", "user", "-H", `X-Note: ${token}`],
+      ["pr", "create", "-B", token],
+    ].map((argv) => [argv.join(" ").replaceAll(token, "<token>"), argv] as const))("refuses a token in %s", (_label, argv) => {
+      const result = scrubGitHubCliInvocation(argv, makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(token);
+    });
+
+    it.each([
+      // Signs the request in; nothing publishes it.
+      ["api", "user", "-H", `Authorization: Bearer ${token}`],
+      ["api", "user", `--header=authorization: token ${token}`],
+      // Runs on this machine.
+      ["api", "user", "--jq", `.[] | select(. == "${token}")`],
+      // Takes down what is already there.
+      ["issue", "edit", "1", "--remove-label", token],
+    ])("allows %s %s", (...argv) => {
+      expect(scrubGitHubCliInvocation(argv, makeIo()).refusals).toEqual([]);
+    });
+
     it("does not rewrite a field value made of words that start like a key (BLO-65644)", () => {
       const argv = ["api", "repos/o/r/git/refs", "-f", `ref=refs/heads/${["sk", "add-retry-to-the-fetcher"].join("-")}`];
       const result = scrubGitHubCliInvocation(argv, makeIo());
