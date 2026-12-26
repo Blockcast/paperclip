@@ -1336,6 +1336,39 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
+  it("refuses a run of unquoted dotenv assignments ended by lone CRs", () => {
+    const file = [1, 2, 3, 4, 5].map((n) => `AA${n}=${n}`).join("\r");
+    const result = run((d) => ["variable", "set", "-f", body(d)], { file });
+
+    expect(result.stderr).toContain("environment-dump");
+    expect(result.seen).toBeNull();
+  });
+
+  // Where the variable goes is sent as written.
+  it.each([
+    ["-e", syntheticCredential],
+    [`-e${syntheticCredential}`],
+    ["--env", syntheticCredential],
+    [`--env=${syntheticCredential}`],
+    ["-o", syntheticCredential],
+    [`--org=${syntheticCredential}`],
+    ["-r", `one,${syntheticCredential}`],
+    [`--repos=${syntheticCredential}`],
+  ])("refuses a credential in a `variable set` target: %s %s", (...target) => {
+    const result = run(() => ["variable", "set", "NAME", "-b", "two", ...target]);
+
+    expect(result.stderr).toContain("sent as written");
+    expect(result.stderr).not.toContain(syntheticCredential);
+    expect(result.seen).toBeNull();
+  });
+
+  it("passes plain `variable set` targets", () => {
+    const result = run(() => ["variable", "set", "NAME", "-b", "two", "-e", "production", "-r", "one,two"]);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("production");
+  });
+
   it.each(["#".repeat(40), "# ".repeat(40_000), " ".repeat(80_000), '"'.repeat(80_000), "\u2028".repeat(80_000)])(
     "scans a hostile env file in linear time (case %#)",
     (tail) => {
