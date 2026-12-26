@@ -6189,8 +6189,9 @@ describe("realizeExecutionWorkspace", () => {
       const { warnings } = await realizeSubmodules(repoRoot, recorder);
 
       expect(warnings).toEqual([expect.stringContaining("could not check for an unfinished submodule repair")]);
-      expect(operations.find((op) => op.metadata?.action === "submodule_inspection_degraded")?.result.system)
-        .toBe(`${warnings[0]}\n`);
+      const degraded = operations.find((op) => op.metadata?.action === "submodule_inspection_degraded");
+      expect(degraded?.metadata?.cause).toBe("marker_unreadable");
+      expect(degraded?.result.system).toBe(`${warnings[0]}\n`);
     }, 120_000);
 
     // With `update = merge`, a HEAD that already contains the pin makes `submodule update` do nothing,
@@ -7242,6 +7243,7 @@ describe("realizeExecutionWorkspace", () => {
           attempts: 1,
           reason: expect.stringContaining("automatic submodule repair was skipped"),
         });
+        expect(degraded?.result.system).toBe(`${warning}\n`);
       } finally {
         setSubmoduleInspectSettingsForTests(null);
         setProcessGroupLivenessProbeForTests(null);
