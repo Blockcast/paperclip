@@ -1009,6 +1009,9 @@ describe("scrubGitHubCliInvocation", () => {
       ["a --discussion-category value", ["release", "create", "v1", "--discussion-category", token]],
       ["a --match-head-commit value", ["pr", "merge", "--match-head-commit", token, "5"]],
       ["a --match-head-commit= value", ["pr", "merge", "5", `--match-head-commit=${token}`]],
+      ["an attached new tag on release edit", ["release", "edit", "v1", `--tag=${token}`]],
+      ["a fork name", ["repo", "fork", "o/r", "--fork-name", token]],
+      ["an attached fork name", ["repo", "fork", "o/r", `--fork-name=${token}`]],
     ])("refuses %s carrying a token, without echoing it (BLO-65644)", (_label, argv) => {
       // Asset contents are read too, so the fake needs the files.
       const result = scrubGitHubCliInvocation(argv, makeIo({ [`dist/build_${token}.zip`]: "hi", "a.zip": "hi" }));

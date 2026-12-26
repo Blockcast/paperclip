@@ -94,6 +94,8 @@ const LONG_VALUE_FLAGS = new Set([
   "--jq",
   "--preview",
   "--template",
+  // `gh repo fork`.
+  "--fork-name",
   // `issue`/`pr` `create`/`edit`. Unlisted, `-b` or `--` as their value reads as a flag.
   "--add-assignee",
   "--add-blocked-by",
