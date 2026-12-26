@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -10226,6 +10226,30 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
 
     await fs.rm(path.join(worktreePath, " new.sec"));
     expect((await restoreDirtyQuarantine(input))?.branchName).toBe(expectedBranch);
+  }, 60_000);
+
+  it("finds a filter of the repository's own among more changed files than one check-attr output can hold", async () => {
+    const [expectedBranch, actualBranch] = ["PAP-461-recorded", "PAP-461-live"];
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["config", "filter.shout.clean", "tr a-z A-Z"]);
+    // 17,000 paths, each printed with this long value, are more than 32 MiB.
+    const attributes = `bulk/* filter=${"n".repeat(2000)}\n*.sec filter=shout\n`;
+    await fs.writeFile(path.join(repoRoot, ".git/info/attributes"), attributes, "utf8");
+    await fs.mkdir(path.join(worktreePath, "bulk"));
+    for (let i = 0; i < 17_000; i += 1) writeFileSync(path.join(worktreePath, "bulk", String(i)), "");
+    await fs.writeFile(path.join(worktreePath, "zz.sec"), "plain\n", "utf8");
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot, worktreePath, expectedBranch, actualBranch, sourceIdentifier: "PAP-461", claimant: "none",
+    });
+    await expect(restoreDirtyQuarantine({ repoRoot, worktreePath, expectedBranch, actualBranch, ids })).rejects.toMatchObject({
+      resultJson: {
+        workspaceValidation: expect.objectContaining({
+          safeRepair: expect.objectContaining({
+            reason: expect.stringContaining('only this repository\'s own config defines "shout"'),
+          }),
+        }),
+      },
+    });
   }, 60_000);
 
   it("fails with the refused setting when the server's git does not use the workspace", async () => {

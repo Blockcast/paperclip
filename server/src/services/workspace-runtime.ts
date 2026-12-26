@@ -3002,9 +3002,20 @@ async function repositoryOnlyFiltersInUse(worktreePath: string): Promise<string[
   const gone = new Set(entries.filter((entry) => entry.startsWith("R ")).map((entry) => entry.slice(2)));
   const paths = entries.map((entry) => entry.slice(2)).filter((file) => !gone.has(file));
   if (paths.length === 0) return [];
-  // Three fields for each path: the path, `filter`, and its value.
-  const fields = (await runGit(["check-attr", "-z", "--stdin", "filter"], worktreePath, { ...bounds, stdin: `${paths.join("\0")}\0` })).split("\0");
-  return [...new Set(fields.filter((value, index) => index % 3 === 2 && notOnHost.has(value)))];
+  // It prints more than it is given, so it gets the paths in parts whose output cannot pass the limit.
+  // Three fields for each path: the path, `filter`, and its value, which is at most a line of 2048 bytes.
+  const used = new Set<string>();
+  for (let next = 0; next < paths.length;) {
+    let stdin = "";
+    for (let size = 0; next < paths.length; next += 1) {
+      size += Buffer.byteLength(paths[next]!) + "\0filter\0\0".length + 2048;
+      if (size > bounds.maxStdoutBytes) break;
+      stdin += `${paths[next]}\0`;
+    }
+    const fields = (await runGit(["check-attr", "-z", "--stdin", "filter"], worktreePath, { ...bounds, stdin })).split("\0");
+    fields.forEach((value, index) => { if (index % 3 === 2 && notOnHost.has(value)) used.add(value); });
+  }
+  return [...used];
 }
 
 async function isWorktreeRepairedTo(worktreePath: string, expectedBranchName: string) {

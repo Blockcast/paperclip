@@ -71,10 +71,10 @@ function createDiffStart(cwd: string): DiffStart {
   let start: string[] = [];
   let readAt = -Infinity;
   return async () => {
-    const now = Date.now();
-    if (now - readAt > DIFF_START_MAX_AGE_MS) {
+    if (Date.now() - readAt > DIFF_START_MAX_AGE_MS) {
       start = await guardGitArgs(["-C", cwd, "diff"], cwd);
-      readAt = now;
+      // Dated after the check: one that takes longer than the limit would never be reused.
+      readAt = Date.now();
     }
     return start;
   };
@@ -681,36 +681,26 @@ async function resolveHeadSha(cwd: string) {
   }
 }
 
-async function resolveVerifiedGitRef(cwd: string, refName: string) {
-  const trimmed = refName.trim();
-  if (!trimmed) return null;
+/** Null when git said there is no such ref. A check that refused or ran out of time did not say that. */
+async function readRef(cwd: string, args: string[]) {
   try {
-    await execFileAsync("git", await guardGitArgs(["-C", cwd, "rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`], cwd), {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 128 * 1024,
-    });
-    return trimmed;
-  } catch {
-    return null;
+    return (await runGit(cwd, ["rev-parse", ...args], 128 * 1024)).stdout.trim() || null;
+  } catch (error) {
+    const { code, killed } = (error as { cause: { code?: unknown; killed?: boolean } }).cause;
+    if (typeof code === "number" && !killed) return null;
+    throw error;
   }
 }
 
+async function resolveVerifiedGitRef(cwd: string, refName: string) {
+  const trimmed = refName.trim();
+  if (!trimmed) return null;
+  return await readRef(cwd, ["--verify", "--quiet", `${trimmed}^{commit}`]) ? trimmed : null;
+}
+
 async function resolveGitUpstreamRef(cwd: string) {
-  try {
-    const upstream = (await execFileAsync(
-      "git",
-      await guardGitArgs(["-C", cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd),
-      {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: 128 * 1024,
-      },
-    )).stdout.trim();
-    return upstream ? await resolveVerifiedGitRef(cwd, upstream) : null;
-  } catch {
-    return null;
-  }
+  const upstream = await readRef(cwd, ["--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
+  return upstream ? await resolveVerifiedGitRef(cwd, upstream) : null;
 }
 
 async function resolveInferredDefaultBaseRef(cwd: string) {
