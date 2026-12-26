@@ -3052,6 +3052,13 @@ describe("paperclip-plugin-linear", () => {
       expect(harness.ctx.issues.update).toHaveBeenCalledWith("iss-1", { status: "cancelled" }, "comp-1");
     });
 
+    it("still applies an update when the event time cannot be recorded", async () => {
+      vi.spyOn(harness.ctx.state, "set").mockRejectedValue(new Error("state down"));
+      await deliver("update", newer, "new");
+
+      expect(appliedTitles()).toEqual(["new"]);
+    });
+
     it("does not let a far-future time block later updates", async () => {
       await deliver("update", "9999-01-01T00:00:00.000Z", "far-future");
       await deliver("update", new Date(Date.now() + 1000).toISOString(), "later");
