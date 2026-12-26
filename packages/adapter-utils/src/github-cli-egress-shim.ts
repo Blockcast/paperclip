@@ -65,6 +65,18 @@ const FIELD_FLAGS = new Set(["--raw-field", "--field"]);
 /** Values sent as written where a ref, SHA or category belongs. */
 const REF_FLAGS = new Set(["--discussion-category", "--match-head-commit", "--notes-start-tag", "--target"]);
 
+/** Flag values not checked as sent: text, file and field flags have their own checks, `--add` and
+ *  `--env-file` are paths checked above, and `--jq` runs here. */
+const UNSENT_VALUE_FLAGS = new Set([
+  ...INLINE_TEXT_FLAGS,
+  ...COMMAND_TEXT_FLAGS,
+  ...FILE_TEXT_FLAGS,
+  ...FIELD_FLAGS,
+  "--add",
+  "--env-file",
+  "--jq",
+]);
+
 /** The `export NAME : ` part of a dotenv line. Never spans lines, so line numbers hold.
  *  `://` is left alone, and `\r` is not leading space: `^` matches after it, so that is quadratic. */
 const DOTENV_BINDING = /^(?:[^\S\n\r\u2028\u2029]|\x85)*(?:export(?:[^\S\n]|\x85)+)?([A-Za-z0-9_.]+)(?:[^\S\n]|\x85)*(?:=|:(?!\/\/))(?:[^\S\n]|\x85)*/gm;
@@ -888,7 +900,11 @@ export function scrubGitHubCliInvocation(
     if (name) checkSent(field, name, refuse, gistNames[subcommand] ? undefined : "high-entropy-assignment");
   }
   for (const { name, written, value } of flags) {
-    if (REF_FLAGS.has(name)) checkSent(written, value, refuse, "high-entropy-assignment");
+    // A `--remove…` value takes down what is already published.
+    if (UNSENT_VALUE_FLAGS.has(name) || name.startsWith("--remove")) continue;
+    // The credential a request signs in with is not published.
+    if (name === "--header" && /^\s*authorization:/i.test(value)) continue;
+    checkSent(written, value, refuse, "high-entropy-assignment");
   }
   // Sent like the operand its spaced form parses as. The letter may be a switch grouped before the
   // flag that takes the value, and no key pattern matches with a letter glued to its front.
