@@ -869,7 +869,14 @@ async function updateExistingPaperclipIssueFromLinear(
     originId: params.linearIssue.id,
   };
   if (params.description !== undefined) patch.description = params.description;
-  if (params.projectId && issue.projectId !== params.projectId) patch.projectId = params.projectId;
+  if (params.projectId && issue.projectId !== params.projectId) {
+    const linearProjectId = params.linearIssue.project?.id;
+    const projectLink = issue.projectId && linearProjectId
+      ? await sync.getProjectLinkByLinear(ctx, linearProjectId)
+      : null;
+    // Under another company's link, params.projectId is only a fallback: don't move a filed issue to it.
+    if (!projectLink || projectLink.paperclipCompanyId === companyId) patch.projectId = params.projectId;
+  }
   if (params.labelIds.length > 0) patch.labelIds = params.labelIds;
   if (!issue.assigneeUserId && !issue.assigneeAgentId && params.assigneeUserId) {
     patch.assigneeUserId = params.assigneeUserId;
