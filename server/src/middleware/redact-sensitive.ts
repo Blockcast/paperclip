@@ -77,6 +77,9 @@ const REDACTED = "[REDACTED]";
 const URLISH_KEYS = new Set<string>([
   "href",
   "locator",
+  // Top-level invite accept fields.
+  "paperclipapiurl",
+  "responseswebhookurl",
   "source",
   "source_locator",
   "sourcelocator",

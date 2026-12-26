@@ -169,6 +169,22 @@ describe("redactSensitive", () => {
       });
     });
 
+    it("strips userinfo and query values from the accept body's top-level URLs", () => {
+      const webhook = new URL("https://hooks.example/path?key=made-up-query");
+      webhook.username = "user";
+      webhook.password = "made-up-pass";
+
+      const out = redactSensitive({
+        responsesWebhookUrl: webhook.href,
+        paperclipApiUrl: "https://paperclip.example/api?token=made-up-token",
+      });
+
+      expect(out).toEqual({
+        responsesWebhookUrl: "https://hooks.example/path",
+        paperclipApiUrl: "https://paperclip.example/api",
+      });
+    });
+
     it("does not mask look-alike keys outside the container set", () => {
       // Guard against over-reach: these are not credential containers.
       const body = { environment: "production", configVersion: 3, envoy: "sidecar" };
