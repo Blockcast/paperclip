@@ -77,6 +77,10 @@ describe("redaction", () => {
     expect(redactSensitiveText(`got ${longer}`)).toBe(`got ${REDACTED_EVENT_VALUE}`);
     const withKey = [header, part("synthetic-key"), iv, part("synthetic ciphertext"), tag].join(".");
     expect(redactEventPayload({ value: withKey })).toEqual({ value: REDACTED_EVENT_VALUE });
+    for (const gap of [" ", "\t", "\n  ", "\r\n"]) {
+      const spaced = [part(`{${gap}"alg":"dir"}`), "", iv, part("synthetic ciphertext"), tag].join(".");
+      expect(redactEventPayload({ value: spaced })).toEqual({ value: REDACTED_EVENT_VALUE });
+    }
     const plain = {
       host: "api.eu.prod.example.net",
       internal: "eyrie.ns.svc.cluster.local",
