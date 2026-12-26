@@ -119,6 +119,15 @@ export async function getHighestIssueNumber(
   return data.issues.nodes[0]?.number ?? 0;
 }
 
+interface ExistingWebhook {
+  id: string;
+  url: string;
+  label: string;
+  enabled: boolean;
+  allPublicTeams: boolean;
+  team: { id: string } | null;
+}
+
 /** Register or update a webhook on Linear */
 export async function registerWebhook(
   fetch: LinearFetch,
@@ -136,22 +145,20 @@ export async function registerWebhook(
   const resourceTypes = params.resourceTypes ?? ["Issue", "Comment", "IssueLabel", "Project"];
 
   // Check for existing webhook
-  const existing = await gql<{
-    webhooks: {
-      nodes: Array<{
-        id: string;
-        url: string;
-        label: string;
-        enabled: boolean;
-        allPublicTeams: boolean;
-        team: { id: string } | null;
-      }>;
-    };
-  }>(fetch, token, `
-    query ExistingWebhooks {
-      webhooks { nodes { id url label enabled allPublicTeams team { id } } }
-    }
-  `);
+  const hooks: ExistingWebhook[] = [];
+  let after: string | null = null;
+  do {
+    const data: { webhooks: LinearLabelsPage<ExistingWebhook> } = await gql(fetch, token, `
+      query ExistingWebhooks($after: String) {
+        webhooks(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id url label enabled allPublicTeams team { id } }
+        }
+      }
+    `, { after });
+    hooks.push(...data.webhooks.nodes);
+    after = data.webhooks.pageInfo.hasNextPage ? data.webhooks.pageInfo.endCursor : null;
+  } while (after);
   // Queried apart: an ID that no longer resolves must not stop the URL and secret refresh.
   const team = await gql<{ team: { visibility: string } }>(fetch, token, `
     query TeamVisibility($teamId: String!) {
@@ -168,14 +175,14 @@ export async function registerWebhook(
   const allPublicCovers = !team || team.visibility === "public";
 
   // WebhookUpdateInput has no teamId, so only a webhook already covering the team can be reused.
-  const covering = existing.webhooks.nodes.filter(
+  const covering = hooks.filter(
     (w) => w.team?.id === params.teamId || (w.allPublicTeams && allPublicCovers),
   );
   // Exact URL first (server/src/linear-tunnel.ts shares the label), labelled first so the kept hook is stable.
   const match =
     covering.find((w) => w.url === params.url && w.label === label) ??
     covering.find((w) => w.url === params.url) ??
-    covering.find((w) => w.label === label || w.url.includes("/api/plugins/"));
+    covering.find((w) => w.label === label);
   const input: Record<string, unknown> = {
     url: params.url,
     label,
@@ -223,7 +230,7 @@ export async function registerWebhook(
 
   if (!team) params.logger?.warn(`Linear team ${params.teamId} was not found; no stale webhooks were removed`);
 
-  const ours = existing.webhooks.nodes.filter((w) => w.label === label && w.id !== webhook.id);
+  const ours = hooks.filter((w) => w.label === label && w.id !== webhook.id);
   // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
   const allPublic = allPublicCovers ? [] : ours.filter((w) => w.allPublicTeams);
   // One copy is kept; a second would deliver each public-team event twice.
@@ -234,7 +241,7 @@ export async function registerWebhook(
       params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
     }
   }
-  const failed: string[] = [];
+  const failed = new Map<string, string>();
   let kept: (typeof copies)[number] | undefined;
   // A failed update moves on to the next copy, so one of them gets the current secret.
   for (const w of copies) {
@@ -243,22 +250,26 @@ export async function registerWebhook(
       kept = w;
       break;
     } catch (err) {
-      failed.push(`${w.id} at ${w.url}: ${err}`);
+      failed.set(w.id, `${w.id} at ${w.url}: ${err}`);
     }
   }
 
   // Our other copies of this URL go once the kept one is in place; unlabelled ones are the operator's.
-  // A failed all-public refresh keeps the other all-public copies, which may be the ones delivering.
+  // If no all-public copy could be updated, all are kept: any of them may be the one delivering.
   // An unresolved team deletes nothing: the kept hook may not be the one delivering.
   for (const w of team ? ours : []) {
-    if (w.url !== params.url || w === kept || (failed.length && w.allPublicTeams)) continue;
+    if (w.url !== params.url || w === kept || (failed.size && !kept && w.allPublicTeams)) continue;
     await deleteWebhook(fetch, token, w.id).then(
-      () => params.logger?.info(`Deleted stale Linear webhook ${w.id}`),
+      () => {
+        params.logger?.info(`Deleted stale Linear webhook ${w.id}`);
+        const reason = failed.get(w.id);
+        if (reason) failed.set(w.id, `${reason} (since deleted)`);
+      },
       (err) => params.logger?.warn(`Failed to delete stale Linear webhook ${w.id}: ${err}`),
     );
   }
-  if (failed.length) {
-    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${failed.join("; ")}`);
+  if (failed.size) {
+    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${[...failed.values()].join("; ")}`);
   }
   return webhook;
 }

@@ -155,4 +155,16 @@ describe("runtime API discovery", () => {
       "fd7a:115c:a1e0::8a3a:a11d",
     ]);
   });
+
+  it("offers host.docker.internal for an IPv6 loopback public URL", () => {
+    expect(
+      buildRuntimeApiCandidateUrls({
+        authPublicBaseUrl: "http://[::1]:3100",
+        allowedHostnames: [],
+        bindHost: "::1",
+        port: 3100,
+        networkInterfacesMap: {},
+      }),
+    ).toContain("http://host.docker.internal:3100");
+  });
 });

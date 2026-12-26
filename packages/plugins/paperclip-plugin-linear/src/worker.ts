@@ -540,7 +540,7 @@ async function writePaperclipProjectBackLink(
   return false;
 }
 
-async function getTeamId(ctx: PluginContext): Promise<string> {
+async function findTeamId(ctx: PluginContext): Promise<string | null> {
   // Try state first (set during OAuth)
   const stored = await ctx.state.get({
     scopeKind: "instance",
@@ -549,9 +549,20 @@ async function getTeamId(ctx: PluginContext): Promise<string> {
   if (stored) return String(stored);
 
   const config = await ctx.config.get();
-  const teamId = config.teamId as string | undefined;
+  return (config.teamId as string | undefined)?.trim() || null;
+}
+
+async function getTeamId(ctx: PluginContext): Promise<string> {
+  const teamId = await findTeamId(ctx);
   if (!teamId) throw new Error("teamId not configured");
   return teamId;
+}
+
+// A hook left on another team must not mirror new records. Linked records still sync: links may cross teams.
+async function isOtherTeamEvent(ctx: PluginContext, teamIds: unknown): Promise<boolean> {
+  if (!Array.isArray(teamIds) || teamIds.length === 0) return false;
+  const boundTeamId = await findTeamId(ctx);
+  return boundTeamId === null || !teamIds.includes(boundTeamId);
 }
 
 async function getCompanyId(ctx: PluginContext): Promise<string | null> {
@@ -1033,13 +1044,15 @@ const plugin = definePlugin({
         const storedTeamId = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
         const team = configuredTeamId
           ? teams.find((t) => t.id === configuredTeamId)
-          : (teams.find((t) => t.id === storedTeamId) ?? teams[0]);
+          : (teams.find((t) => t.id === storedTeamId) ?? (teams.length === 1 ? teams[0] : undefined));
         if (!team) {
           // getTeamId prefers state over config, so an earlier binding must not survive.
           await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
           await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey });
           if (configuredTeamId) {
             ctx.logger.warn(`Linear did not return the configured team ${configuredTeamId}; no team bound`);
+          } else {
+            ctx.logger.warn(`No Linear team to bind without guessing (${teams.length} visible); no team bound`);
           }
         } else {
           await ctx.state.set(
@@ -1113,10 +1126,11 @@ const plugin = definePlugin({
           teamKey: team?.key,
           teamName: team?.name,
           highestNumber,
-          warning:
-            !team && configuredTeamId
+          warning: team
+            ? undefined
+            : configuredTeamId
               ? `The configured Default Team ID ${configuredTeamId} is not in the teams Linear returned, so no team was bound. Pick a team or fix the setting; until then sync still uses that ID. If issue identifiers come from Linear, new issues cannot be created until a team is picked, or the setting is fixed and Linear is reconnected.`
-              : undefined,
+              : "No Linear team was bound, because no previously picked team is in the list Linear returned and it did not return exactly one. Pick a team.",
         };
       } catch (err) {
         ctx.logger.error("OAuth callback failed", { error: String(err) });
@@ -1198,7 +1212,7 @@ const plugin = definePlugin({
       // Try to fetch live stats
       try {
         const token = await resolveToken(ctx);
-        const teamId = (info.teamId ?? config.teamId) as string;
+        const teamId = (info.teamId ?? (config.teamId as string | undefined)?.trim()) as string;
         if (teamId) {
           const highest = await linear.getHighestIssueNumber(
             ctx.http.fetch.bind(ctx.http),
@@ -1277,6 +1291,7 @@ const plugin = definePlugin({
     ctx.actions.register(ACTION_KEYS.configure, (params: any, context) => withConnectionLock(async () => {
       const companyId = await assertConnectionOwner(ctx, context);
       const { teamId } = params as { teamId?: string };
+      let warning: string | undefined;
       if (teamId) {
         const token = await resolveToken(ctx);
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
@@ -1313,12 +1328,16 @@ const plugin = definePlugin({
           const webhookResult = await refreshLinearWebhookRegistration(ctx);
           if (webhookResult.registered) {
             ctx.logger.info(`Linear webhook refreshed after team change: ${webhookResult.webhookId}`);
+          } else {
+            ctx.logger.warn(`Linear webhook not registered after team change: ${webhookResult.reason}`);
+            warning = `The team was saved, but its Linear webhook was not registered: ${webhookResult.reason}`;
           }
         } catch (err) {
           ctx.logger.warn(`Linear webhook refresh after team change failed: ${err}`);
+          warning = `The team was saved, but registering its Linear webhook failed: ${err instanceof Error ? err.message : String(err)}`;
         }
       }
-      return { ok: true };
+      return { ok: true, warning };
     }));
 
     /** Trigger import (called from settings UI after OAuth) */
@@ -2834,7 +2853,7 @@ const plugin = definePlugin({
 
       try {
         const token = await resolveToken(ctx);
-        const teamId = await getTeamId(ctx);
+        const teamId = (await findTeamId(ctx)) ?? "";
         await sync.syncToLinear(
           ctx,
           link,
@@ -3519,6 +3538,11 @@ async function handleWebhookEvent(
         return;
       }
 
+      if (await isOtherTeamEvent(ctx, data.teamId ? [data.teamId] : undefined)) {
+        ctx.logger.info(`Skipping Linear issue.create webhook for ${linearIssueId}: not the bound team`);
+        return;
+      }
+
       // Prevent duplicate creation from simultaneous webhook deliveries
       if (inFlightCreates.has(linearIssueId)) {
         ctx.logger.info(`Skipping duplicate webhook create for ${linearIssueId} — already in flight`);
@@ -4001,6 +4025,10 @@ async function handleWebhookEvent(
       if (!companyId) return;
       const existing = await sync.getProjectLinkByLinear(ctx, linearProjectId);
       if (existing) return;
+      if (await isOtherTeamEvent(ctx, data.teamIds)) {
+        ctx.logger.info(`Skipping Linear project.create webhook for ${linearProjectId}: not the bound team`);
+        return;
+      }
 
       const name = (data.name as string) ?? "Untitled";
       const state = (data.state as string)?.toLowerCase() ?? "planned";

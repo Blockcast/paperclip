@@ -173,7 +173,7 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
   });
 
   const existingWebhook = () =>
-    Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "" }] } } });
+    Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } }] } } });
 
   it.each([
     ["the list is refused", () => [new Response("", { status: 500 })]],
@@ -205,6 +205,26 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     } finally {
       vi.unstubAllGlobals();
       info.mockRestore();
+    }
+  });
+
+  it("reuses only a webhook that covers the team, reading every page", async () => {
+    const hook = (id: string, teamId: string) =>
+      ({ id, label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: teamId } });
+    const page = (nodes: unknown[], endCursor: string | null) =>
+      Response.json({ data: { webhooks: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes } } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(page([hook("other-team", "team-old")], "c1"))
+      .mockResolvedValueOnce(page([hook("same-team", "team")], null))
+      .mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await registerWebhookWithToken("https://example.test", "token", "team", SECRET);
+      const variables = fetchMock.mock.calls.map((c) => JSON.parse(c[1].body as string).variables);
+      expect(variables[1]).toEqual({ after: "c1" });
+      expect(variables[2].id).toBe("same-team");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

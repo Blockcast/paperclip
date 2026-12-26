@@ -351,12 +351,16 @@ describe("paperclip-plugin-linear", () => {
       })).toBe("app");
     });
 
-    async function connectWithTeamId(teamId: string, storedTeamId = "team-old") {
-      const { getTeams } = await import("../src/linear.js");
-      vi.mocked(getTeams).mockResolvedValueOnce([
+    async function connectWithTeamId(
+      teamId: string,
+      storedTeamId = "team-old",
+      teams = [
         { id: "team-1", key: "LUC", name: "Lucitra" },
         { id: "team-2", key: "OPS", name: "Operations" },
-      ]);
+      ],
+    ) {
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockResolvedValueOnce(teams);
       harness.setConfig({ linearClientId: "client-id-123", linearClientSecret: "client-secret-456", teamId });
       // A binding left by an earlier connect.
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, storedTeamId);
@@ -384,6 +388,22 @@ describe("paperclip-plugin-linear", () => {
       const result = await connectWithTeamId("", "team-2");
 
       expect(result.teamId).toBe("team-2");
+    });
+
+    it("binds no team rather than guessing among several", async () => {
+      const result = await connectWithTeamId("");
+
+      expect(result.connected).toBe(true);
+      expect(result.teamId).toBeUndefined();
+      expect(result.warning).toContain("No Linear team was bound");
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBeUndefined();
+    });
+
+    it("binds the only team when none is configured", async () => {
+      const result = await connectWithTeamId("", "team-old", [{ id: "team-1", key: "LUC", name: "Lucitra" }]);
+
+      expect(result.teamId).toBe("team-1");
+      expect(result.warning).toBeUndefined();
     });
 
     it("binds no team when the configured one is not listed", async () => {
@@ -1428,6 +1448,21 @@ describe("paperclip-plugin-linear", () => {
       expect(syncModule.syncToLinear).toHaveBeenCalledOnce();
     });
 
+    it("still syncs a linked issue while no team is bound", async () => {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      const config = { ...(await harness.ctx.config.get()), teamId: undefined };
+      harness.ctx.config.get = async () => config;
+      syncModule.getLink.mockResolvedValueOnce({
+        paperclipIssueId: "iss-1",
+        linearIssueId: "lin-1",
+        syncDirection: "bidirectional",
+      });
+
+      await harness.emit("issue.updated", { id: "iss-1", title: "Updated title" }, { entityId: "iss-1" });
+
+      expect(syncModule.syncToLinear).toHaveBeenCalledOnce();
+    });
+
     it("passes Paperclip project moves through to issue sync", async () => {
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
@@ -1706,6 +1741,111 @@ describe("paperclip-plugin-linear", () => {
       expect(
         harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }),
       ).toBe("team-1");
+    });
+
+    it("keeps the previous team when Linear cannot list teams", async () => {
+      const { getTeams } = await import("../src/linear.js");
+      vi.mocked(getTeams).mockRejectedValueOnce(new Error("Linear unavailable"));
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, "team-old");
+
+      await expect(harness.performAction(ACTION_KEYS.configure, { teamId: "team-new" }, asUser)).rejects.toThrow(
+        "Linear unavailable",
+      );
+
+      expect(harness.getState({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId })).toBe("team-old");
+    });
+
+    it("returns a warning when the webhook cannot be registered", async () => {
+      const { registerWebhook } = await import("../src/linear.js");
+      vi.mocked(registerWebhook).mockRejectedValueOnce(new Error("admin scope required"));
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+
+      const result = await harness.performAction<{ ok: boolean; warning?: string }>(ACTION_KEYS.configure, {
+        teamId: "team-1",
+      }, asUser);
+
+      expect(result.warning).toContain("admin scope required");
+    });
+
+    it("returns a warning when webhook registration is skipped", async () => {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      harness.ctx.config.get = async () => ({ paperclipBaseUrl: "not-a-url" });
+
+      const result = await harness.performAction<{ ok: boolean; warning?: string }>(ACTION_KEYS.configure, {
+        teamId: "team-1",
+      }, asUser);
+
+      expect(result.warning).toContain("paperclipBaseUrl not configured");
+    });
+  });
+
+  describe("webhook: events from another team", () => {
+    async function sendCreate(type: "Issue" | "Project", data: Record<string, unknown>) {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, "comp-1");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      const body = { action: "create", type, data };
+      await deliverSigned({
+        endpointKey: "linear-events",
+        headers: {},
+        rawBody: "",
+        parsedBody: body,
+        requestId: "test-webhook-other-team",
+      });
+    }
+    const issue = (teamId: string) => ({
+      id: "lin-team-1",
+      identifier: "OPS-1",
+      title: "From a team",
+      state: { type: "started", name: "In Progress" },
+      teamId,
+    });
+
+    it("does not mirror a new issue from another team", async () => {
+      await sendCreate("Issue", issue("team-other"));
+
+      expect(syncModule.createLink).not.toHaveBeenCalled();
+    });
+
+    it("mirrors a new issue from the bound team", async () => {
+      await sendCreate("Issue", issue("team-1"));
+
+      expect(syncModule.createLink).toHaveBeenCalled();
+    });
+
+    it("trims the configured team id when no team is stored", async () => {
+      harness.setConfig({ ...(await harness.ctx.config.get()), teamId: " team-1 " });
+
+      await sendCreate("Issue", issue("team-1"));
+
+      expect(syncModule.createLink).toHaveBeenCalled();
+    });
+
+    it("mirrors no team's new issue while no team is bound", async () => {
+      harness.setConfig({ ...(await harness.ctx.config.get()), teamId: undefined });
+
+      await sendCreate("Issue", issue("team-1"));
+
+      expect(syncModule.createLink).not.toHaveBeenCalled();
+    });
+
+    it("logs a failed team read as an error, not as another team's event", async () => {
+      const get = harness.ctx.state.get;
+      harness.ctx.state.get = async (key) => {
+        if (key.stateKey === STATE_KEYS.oauthTeamId) throw new Error("state unavailable");
+        return get(key);
+      };
+      const error = vi.spyOn(harness.ctx.logger, "error");
+
+      await sendCreate("Issue", issue("team-1"));
+
+      expect(error).toHaveBeenCalledWith("Webhook handler error", { error: "Error: state unavailable" });
+    });
+
+    it("does not mirror a new project from other teams", async () => {
+      await sendCreate("Project", { id: "lin-proj-other", name: "Elsewhere", state: "started", teamIds: ["team-other"] });
+
+      expect(syncModule.createProjectLink).not.toHaveBeenCalled();
     });
   });
 

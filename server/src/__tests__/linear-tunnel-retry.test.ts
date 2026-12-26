@@ -16,7 +16,7 @@ vi.mock("node:child_process", () => ({
 
 const unavailable = () => new Response("", { status: 503 });
 const found = () =>
-  Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "" }] } } });
+  Response.json({ data: { webhooks: { nodes: [{ id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } }] } } });
 
 describe("Linear tunnel webhook registration", () => {
   const fetchMock = vi.fn();
@@ -74,7 +74,7 @@ describe("Linear tunnel webhook registration", () => {
             webhooks: {
               nodes: [
                 { id: "app", label: "OAuth app", url: null },
-                { id: "w1", label: "Paperclip Sync (auto)", url: "" },
+                { id: "w1", label: "Paperclip Sync (auto)", url: "", allPublicTeams: false, team: { id: "team" } },
               ],
             },
           },
@@ -99,6 +99,31 @@ describe("Linear tunnel webhook registration", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     await stopLinearTunnel("token2");
     expect(JSON.parse(fetchMock.mock.calls[3]![1].body).variables).toEqual({ id: "w1" });
+  });
+
+  it("creates a team hook when only an all-public one exists and the team is private", async () => {
+    const allPublic = { id: "all", label: "Paperclip Sync (auto)", url: "", allPublicTeams: true, team: null };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ data: { webhooks: { nodes: [allPublic] } } }))
+      .mockResolvedValueOnce(Response.json({ data: { team: { visibility: "private" } } }))
+      .mockResolvedValueOnce(Response.json({ data: { webhookCreate: { webhook: { id: "w2" } } } }));
+    await start();
+    await vi.runAllTimersAsync();
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body).query).toContain("webhookCreate");
+  });
+
+  it("deletes every team's hook on shutdown after a team switch", async () => {
+    fetchMock.mockResolvedValueOnce(found()).mockResolvedValueOnce(Response.json({ data: {} }));
+    await start();
+    await vi.runAllTimersAsync();
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ data: { webhooks: { nodes: [] } } }))
+      .mockResolvedValueOnce(Response.json({ data: { webhookCreate: { webhook: { id: "switched" } } } }))
+      .mockImplementation(async () => Response.json({ data: {} }));
+    await registerWebhookWithToken("https://quick-tunnel.trycloudflare.com", "token", "other", "s");
+    await stopLinearTunnel("token");
+    const deleted = fetchMock.mock.calls.slice(4).map((c) => JSON.parse(c[1].body).variables.id);
+    expect(deleted).toEqual(expect.arrayContaining(["w1", "switched"]));
   });
 
   it("does not retry a permission refusal, and says how to fix it", async () => {

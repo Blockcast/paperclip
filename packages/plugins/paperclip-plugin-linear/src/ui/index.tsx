@@ -397,7 +397,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
             code: data.code,
             state: data.state,
             redirectUri,
-          })) as { connected?: boolean; error?: string; warning?: string };
+          })) as { connected?: boolean; error?: string; warning?: string; teamKey?: string };
           if (cbResult?.error) {
             setActionError(cbResult.error);
             return;
@@ -405,7 +405,8 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
           setConnectWarning(cbResult?.warning ?? null);
           await conn.refresh();
           setJustConnected(true);
-          setTeamPickerMode("create");
+          setTeamPickerMode(cbResult?.teamKey ? "create" : "existing");
+          if (!cbResult?.teamKey) void handleLoadTeams();
           setTeamPickerOpen(true);
         } catch (err) {
           setActionError(errorMessage(err));
@@ -585,18 +586,22 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     try {
       const created = (await createTeam({ name, key })) as any;
       const newTeamId = created?.team?.id as string | undefined;
-      // Sync the company's issuePrefix + issueCounter and rebind the
-      // plugin/webhook to the new team. startAt: 0 because a freshly-created
-      // team has no prior issues.
-      await configureAction({
-        companyId: context.companyId,
-        prefix: key,
-        startAt: 0,
-        teamId: newTeamId,
-      }).catch(() => undefined);
+      // Rebind the plugin and its webhook to the new team.
+      let configured: { warning?: string };
+      try {
+        configured = (await configureAction({ teamId: newTeamId })) as { warning?: string };
+      } catch (err) {
+        // The team exists now, so steer away from creating it a second time.
+        setTeamPickerMode("existing");
+        setNewTeamName("");
+        setNewTeamKey("");
+        await handleLoadTeams();
+        setActionError(`Team ${key} was created and saved, but setup did not finish: ${errorMessage(err)}. Select it under "Use existing team" to finish.`);
+        return;
+      }
       await conn.refresh();
       setTeamPickerOpen(false);
-      setConnectWarning(null);
+      setConnectWarning(configured?.warning ?? null);
       setNewTeamName("");
       setNewTeamKey("");
     } catch (err) {
@@ -612,22 +617,12 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setActionError("Pick a team first.");
       return;
     }
-    const team = teams.find((t) => t.id === selectedTeamId);
     setTeamPickerBusy(true);
     try {
-      await configureAction({ teamId: selectedTeamId });
-      // Sync companies.issuePrefix to the newly-selected team's key so
-      // subsequent Paperclip issues use the right identifier.
-      if (team?.key) {
-        await configureAction({
-          companyId: context.companyId,
-          prefix: team.key,
-          teamId: selectedTeamId,
-        }).catch(() => undefined);
-      }
+      const configured = (await configureAction({ teamId: selectedTeamId })) as { warning?: string };
       await conn.refresh();
       setTeamPickerOpen(false);
-      setConnectWarning(null);
+      setConnectWarning(configured?.warning ?? null);
       setSelectedTeamId("");
     } catch (err) {
       setActionError(errorMessage(err));
