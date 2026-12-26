@@ -228,6 +228,13 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       expect(await claim(healthy!)).toBeNull();
       expect(await claim(first!)).toMatchObject({ unreadable: true });
 
+      // A read beside a stall holds the last slot until it answers, so a concurrent one waits.
+      const slow = claim(second!);
+      await vi.waitFor(() => expect(unwedge).toHaveLength(2));
+      expect(await claim(healthy!)).toMatchObject({ unreadable: false });
+      unwedge.pop()!();
+      expect(await slow).toBeNull();
+
       // At the thread limit a neighbour is not read, so the refusal does not count against it.
       await stall(second!);
       expect(await claim(healthy!)).toMatchObject({ unreadable: false });

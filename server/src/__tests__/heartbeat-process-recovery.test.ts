@@ -2324,7 +2324,13 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
   );
 
   it("keeps a reattached run running when its worktree claim is refused", async () => {
-    const runId = await seedLiveReattach("active");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-claim-log-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const podLogPath = path.join(dir, "run.pod.ndjson");
+    await fs.writeFile(podLogPath, "{}\n");
+    const wroteAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 30_000);
+    await fs.utimes(podLogPath, wroteAt, wroteAt);
+    const runId = await seedLiveReattach("active", podLogPath);
     // One unreadable read short of the limit, which would fail the run.
     await db
       .update(heartbeatRuns)
@@ -2339,10 +2345,30 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       status: "running",
       externalRunId: "agent-claude-live-reattach",
       errorCode: null,
+      lastOutputAt: wroteAt,
+      lastUsefulActionAt: wroteAt,
     });
     expect(mockAdapterExecute).not.toHaveBeenCalled();
     expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(0);
     stalled.mockRestore();
+  });
+
+  it("cleans up a run cancelled while its reattach claim was being refused", async () => {
+    const runId = await seedLiveReattach("active");
+    const cancelled = vi.spyOn(fs, "realpath").mockImplementation((async () => {
+      await db
+        .update(heartbeatRuns)
+        .set({ status: "cancelled", finishedAt: new Date() })
+        .where(eq(heartbeatRuns.id, runId));
+      throw Object.assign(new Error("stale"), { code: "ESTALE" });
+    }) as typeof fs.realpath);
+    onTestFinished(() => cancelled.mockRestore());
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "cancelled" });
+    expect(mockReleaseRuntimeServicesForRun).toHaveBeenCalledWith(runId);
+    cancelled.mockRestore();
   });
 
   it("stamps a K8s run's workspace before its reservation release drops the worktree claims", async () => {
