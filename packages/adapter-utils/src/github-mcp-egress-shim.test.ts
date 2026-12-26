@@ -102,7 +102,7 @@ describe("scrubGitHubMcpClientFrame", () => {
     });
   });
 
-  describe("label names, which are stored as written", () => {
+  describe("values that are not prose, which a rewrite would change", () => {
     const call = (name: string, args: unknown) => frame("tools/call", { name, arguments: args });
 
     it.each([
@@ -111,6 +111,14 @@ describe("scrubGitHubMcpClientFrame", () => {
       ["a labels string", "update_issue", { labels: SYNTHETIC_VENDOR_KEY }],
       ["a new label's name", "label_write", { method: "create", name: SYNTHETIC_VENDOR_KEY }],
       ["a label's new name", "label_write", { method: "update", name: "bug", new_name: SYNTHETIC_VENDOR_KEY }],
+      ["file content", "create_or_update_file", { path: "a.yaml", content: `appToken: ${SYNTHETIC_VENDOR_KEY}\n` }],
+      ["a file path", "create_or_update_file", { path: `docs/${SYNTHETIC_VENDOR_KEY}.md`, content: "x" }],
+      ["a later pushed file's content", "push_files", { files: [{ content: "x" }, { content: SYNTHETIC_VENDOR_KEY }] }],
+      ["a pushed file's path", "push_files", { files: [{ path: SYNTHETIC_VENDOR_KEY, content: "x" }] }],
+      ["a branch name", "create_branch", { branch: SYNTHETIC_VENDOR_KEY }],
+      ["a repository name", "create_repository", { name: SYNTHETIC_VENDOR_KEY }],
+      ["a workflow input", "actions_run_trigger", { inputs: { message: SYNTHETIC_VENDOR_KEY } }],
+      ["a nested body", "some_tool", { comments: [{ body: SYNTHETIC_VENDOR_KEY }] }],
     ])("refuses a credential sent as %s", (_label, tool, args) => {
       const single = call(tool, args);
 
@@ -120,7 +128,7 @@ describe("scrubGitHubMcpClientFrame", () => {
         expect(result.classes).toContain("vendor-key");
         expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
         expect([JSON.parse(result.line)].flat()).toEqual([
-          { jsonrpc: "2.0", id: 1, method: "paperclip/refused-credential-shaped-label-name" },
+          { jsonrpc: "2.0", id: 1, method: "paperclip/refused-credential-shaped-value-sent-as-written" },
         ]);
       }
     });
@@ -128,7 +136,7 @@ describe("scrubGitHubMcpClientFrame", () => {
     it.each([
       ["a body beside clean labels", "issue_write", { body: SYNTHETIC_VENDOR_KEY, labels: ["bug"] }],
       ["a label description", "label_write", { name: "bug", description: SYNTHETIC_VENDOR_KEY }],
-      ["a name on another tool", "create_repository", { name: SYNTHETIC_VENDOR_KEY }],
+      ["a commit message beside clean content", "push_files", { message: SYNTHETIC_VENDOR_KEY, files: [{ content: "x" }] }],
     ])("still rewrites %s", (_label, tool, args) => {
       const result = scrubGitHubMcpClientFrame(call(tool, args));
 
@@ -136,6 +144,45 @@ describe("scrubGitHubMcpClientFrame", () => {
       expect(result.redacted).toBe(true);
       expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
     });
+  });
+
+  describe("sk- words in names, paths and refs", () => {
+    const call = (args: unknown) => frame("tools/call", { name: "push_files", arguments: args });
+    const words = `s${"k"}-migration-step-2-cleanup`;
+
+    it("forwards them byte-exact", () => {
+      const line = call({ branch: `fix/${words}`, files: [{ path: `docs/${words}.md`, content: "x" }] });
+
+      expect(scrubGitHubMcpClientFrame(line).line).toBe(line);
+      expect(scrubGitHubMcpClientFrame(`[${line}]`).line).toBe(`[${line}]`);
+    });
+
+    it.each([
+      ["file content", { content: words }],
+      ["a nested tag", { inputs: { tag: words } }],
+      ["a nested files path", { inputs: { files: [{ path: words }] } }],
+      ["a label name", { name: words }],
+      ["a branch holding a key", { branch: SYNTHETIC_VENDOR_KEY }],
+    ])("still refuses them in %s", (_label, args) => {
+      expect(scrubGitHubMcpClientFrame(call(args)).refused).toBe(true);
+    });
+  });
+
+  it("names the refused arguments, not their values or a key-shaped argument name", () => {
+    const result = scrubGitHubMcpClientFrame(
+      frame("tools/call", {
+        name: "push_files",
+        arguments: {
+          message: "x",
+          files: [{ content: "x" }, { content: SYNTHETIC_VENDOR_KEY }],
+          [SYNTHETIC_VENDOR_KEY]: SYNTHETIC_VENDOR_KEY,
+          // A key that no detector flags is not printed either.
+          inputs: { ["0f".repeat(20)]: SYNTHETIC_VENDOR_KEY },
+        },
+      }),
+    );
+
+    expect(result.paths).toEqual(["files[1].content", "?", "inputs.?"]);
   });
 
   describe("byte-exact pass-through", () => {
@@ -211,58 +258,6 @@ describe("scrubGitHubMcpClientFrame", () => {
       expect(result.redacted).toBe(true);
       expect(result.classes).toEqual(["private-key-block", "vendor-key"]);
       expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
-    });
-
-    it("scrubs create_or_update_file CONTENT, not just comment prose", () => {
-      const result = scrubGitHubMcpClientFrame(
-        frame("tools/call", {
-          name: "create_or_update_file",
-          arguments: {
-            owner: "o",
-            repo: "r",
-            branch: "main",
-            path: "deploy/values.yaml",
-            message: "chore: add config",
-            content: `appToken: ${SYNTHETIC_VENDOR_KEY}\n`,
-          },
-        }),
-      );
-
-      expect(result.redacted).toBe(true);
-      expect(result.classes).toContain("vendor-key");
-      expect(result.line).not.toContain(SYNTHETIC_VENDOR_KEY);
-    });
-
-    it("scrubs every file in a push_files array, not only the first", () => {
-      const result = scrubGitHubMcpClientFrame(
-        frame("tools/call", {
-          name: "push_files",
-          arguments: {
-            owner: "o",
-            repo: "r",
-            branch: "main",
-            message: "chore: bulk add",
-            files: [
-              { path: "a.txt", content: "harmless" },
-              { path: "b.env", content: `AUTH=${SYNTHETIC_OPAQUE}` },
-              { path: "c.pem", content: SYNTHETIC_PEM },
-            ],
-          },
-        }),
-      );
-
-      expect(result.redacted).toBe(true);
-      expect(result.classes).toEqual(["private-key-block", "high-entropy-assignment"]);
-
-      const parsed = JSON.parse(result.line) as {
-        params: { arguments: { files: { path: string; content: string }[] } };
-      };
-      const files = parsed.params.arguments.files;
-      expect(files[0]?.content).toBe("harmless");
-      expect(files[1]?.content).not.toContain(SYNTHETIC_OPAQUE);
-      expect(files[2]?.content).not.toContain(PEM_LABEL);
-      // Paths are structural and must survive untouched.
-      expect(files.map((f) => f.path)).toEqual(["a.txt", "b.env", "c.pem"]);
     });
   });
 
@@ -384,6 +379,13 @@ describe("scrubGitHubMcpClientFrame", () => {
         const result = scrubGitHubMcpClientFrame(frame("tools/call", { name: "push_files", arguments: args }));
         expect(JSON.parse(result.line)).toEqual(refused);
       }
+    });
+
+    it("refuses a NUL-split key in a ref argument, where the `sk-` exemption applies", () => {
+      const branch = `${SYNTHETIC_VENDOR_KEY.slice(0, 6)}\0${SYNTHETIC_VENDOR_KEY.slice(6)}`;
+      const result = scrubGitHubMcpClientFrame(frame("tools/call", { name: "create_branch", arguments: { branch } }));
+
+      expect(JSON.parse(result.line)).toEqual(refused);
     });
 
     it("forwards a clean NUL-bearing value byte-exact", () => {

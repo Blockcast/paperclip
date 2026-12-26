@@ -23,6 +23,7 @@ import {
   locateGitHubEgressMatches,
   scrubGitHubEgressNulText,
   scrubGitHubEgressText,
+  sentNameScrubClasses,
 } from "./github-egress-scrub.js";
 
 /** Attribute every line that fired in one content value to its JSON key. */
@@ -652,23 +653,12 @@ function checkSent(
   text: string,
   refuse: (refusal: GitHubCliContentRefusal) => void,
   ignored?: GitHubEgressScrubClass,
-): void {
-  let classes = scrubGitHubEgressText(text).classes.filter((cls) => cls !== ignored);
-  // `sk-` also starts ordinary hyphenated names, so a vendor hit on those words alone is dropped.
-  // A UUID marks a key too, as in `sk-<uuid>`.
-  // shortcut: an `sk-` key with no 16-character run, UUID, or mixed case with digits passes here.
-  const unworded = text.replace(/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+/g, (match) =>
-    /[A-Za-z0-9]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(match) ||
-    [/[a-z]/, /[A-Z]/, /\d/].every((kind) => kind.test(match))
-      ? match
-      : match.replace(/(?<![A-Za-z0-9])sk-/g, " "), // keeps any other key pattern inside the words
-  );
-  if (!scrubGitHubEgressText(unworded).classes.includes("vendor-key")) {
-    classes = classes.filter((cls) => cls !== "vendor-key");
-  }
+): boolean {
+  const classes = sentNameScrubClasses(text).filter((cls) => cls !== ignored);
   if (classes.length > 0) {
     refuse({ field, path: null, classes, locations: locateContent(null, text), sentAsWritten: true });
   }
+  return classes.length > 0;
 }
 
 /** `gh` names an artifact after its file with other characters removed (`nameFromFile`): check that too. */
@@ -885,7 +875,11 @@ export function scrubGitHubCliInvocation(
   for (const name of sent) {
     // shortcut: high-entropy-assignment is skipped, as it fires on `?sha=<long branch name>`;
     // apply it too if the detector learns to tell a ref from a secret.
-    if (name) checkSent(field, name, refuse, gistNames[subcommand] ? undefined : "high-entropy-assignment");
+    if (!name) continue;
+    // GitHub decodes an endpoint, so check what it reads too, GraphQL escapes included.
+    const decoded = subcommand === "api" ? decodeEndpoint(name) : name;
+    const readings = subcommand === "api" ? [name, decoded, unescapeLiterals(decoded)] : [name];
+    readings.some((text) => checkSent(field, text, refuse, gistNames[subcommand] ? undefined : "high-entropy-assignment"));
   }
   for (const { name, written, value } of flags) {
     if (REF_FLAGS.has(name)) checkSent(written, value, refuse, "high-entropy-assignment");
@@ -914,6 +908,14 @@ export function scrubGitHubCliInvocation(
     refusals,
     rewrites,
   };
+}
+
+/** `%XX` decoded, and `+` read as a space in the query. */
+function decodeEndpoint(endpoint: string): string {
+  return endpoint
+    .replace(/\?.*/s, (query) => query.replace(/\+/g, " "))
+    // Each run is read as UTF-8: byte by byte, `%C3%A0` yields U+00A0, which `\s` matches.
+    .replace(/(?:%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll("%", ""), "hex").toString("utf8"));
 }
 
 /** How a nested helper reports a value it rewrote. */

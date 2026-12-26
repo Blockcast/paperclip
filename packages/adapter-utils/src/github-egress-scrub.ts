@@ -2655,6 +2655,23 @@ export interface GitHubEgressMatchLocation {
   excerpt: string;
 }
 
+/** The classes that fire in a name, path or ref, which is sent as written. */
+export function sentNameScrubClasses(text: string): GitHubEgressScrubClass[] {
+  const classes = scrubGitHubEgressText(text).classes;
+  // `sk-` also starts ordinary hyphenated names, so a vendor hit on those words alone is dropped.
+  // A UUID marks a key too, as in `sk-<uuid>`.
+  // shortcut: an `sk-` key with no 16-character run, UUID, or mixed case with digits passes here.
+  const unworded = text.replace(/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+/g, (match) =>
+    /[A-Za-z0-9]{16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(match) ||
+    [/[a-z]/, /[A-Z]/, /\d/].every((kind) => kind.test(match))
+      ? match
+      : match.replace(/(?<![A-Za-z0-9])sk-/g, " "), // keeps any other key pattern inside the words
+  );
+  return scrubGitHubEgressText(unworded).classes.includes("vendor-key")
+    ? classes
+    : classes.filter((cls) => cls !== "vendor-key");
+}
+
 /** Classes that suppress a REGION of the text rather than a match: a run of
  *  environment assignments, or a PEM envelope (an unterminated one takes
  *  everything to end of input). A per-line re-scan cannot reproduce that, so

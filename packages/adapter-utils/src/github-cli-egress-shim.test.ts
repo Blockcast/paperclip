@@ -983,6 +983,33 @@ describe("scrubGitHubCliInvocation", () => {
       expect(JSON.stringify(result.refusals)).not.toContain(token);
     });
 
+    const encoded = token.replace("g", "%67");
+    it.each([
+      ["a quoted literal in a query", `graphql?query=${encodeURIComponent(`{ search(query:"${token}") }`)}`],
+      ["an encoded letter in a query", `graphql?query=x+${encoded}`],
+      ["an encoded letter in a path", `repos/o/r/contents/${encoded}`],
+      ["a GraphQL escape in a query", `graphql?query=${encodeURIComponent(token.replace("g", "\\u0067"))}`],
+    ])("refuses a token sent as %s", (_label, endpoint) => {
+      const result = scrubGitHubCliInvocation(["api", endpoint], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+      expect(JSON.stringify(result.refusals)).not.toContain(token);
+    });
+
+    it("reads a run of percent escapes as UTF-8", () => {
+      const url = ["https://admin", "synth\u00e0pass@example.com/"].join(":");
+      const result = scrubGitHubCliInvocation(["api", `graphql?query=${encodeURIComponent(url)}`], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["credentialed-uri"]]);
+    });
+
+    it("reads `+` as a space in an endpoint query", () => {
+      const query = new URLSearchParams({ query: SYNTHETIC_PEM });
+      const result = scrubGitHubCliInvocation(["api", `graphql?${query}`], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["private-key-block"]]);
+    });
+
     it.each([
       ["gist", "rename", "abc", `${token}.txt`, "new.txt"],
       // Assembled: the literal trips the push guard's own high-entropy rule.
