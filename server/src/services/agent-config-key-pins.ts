@@ -261,7 +261,9 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 //
 // The two keys differ in what agent scope buys back, and §7.6 is why. For
 // `workspaceVolumeClaim` the loss is close to nominal: an agent that needs a
-// particular data volume for brokered work can have it set at agent scope.
+// particular data volume for brokered work can have it set at agent scope,
+// which like any claim that is not the server's own only works for runs with
+// no server-realized workspace.
 // For `enableDocker` agent scope buys back NOTHING: §7.6 refuses the
 // brokered + privileged combination at render regardless of which scope asked
 // for it. Discarding the overlay there turns a refusal into a working pod
