@@ -186,6 +186,173 @@ describe("scrubGitHubEgressText", () => {
       expect(result.text).not.toContain(SYNTHETIC_OPAQUE_VALUE);
     });
 
+    // Joined, as above.
+    const uri = (scheme: string, tail: string) => `${scheme}:` + `//${tail}`;
+
+    it.each([
+      uri("redis", `:${SYNTHETIC_OPAQUE_VALUE}@host`),
+      uri("postgres", `user:ab/${SYNTHETIC_OPAQUE_VALUE}@host/db`),
+      uri("redis", `:ab/${SYNTHETIC_OPAQUE_VALUE}@host`),
+      uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host/repo`),
+      uri("https", `${SYNTHETIC_OPAQUE_VALUE}%40x.io@host/repo`),
+      uri("https", `ops%40${SYNTHETIC_OPAQUE_VALUE}.io@host/repo`),
+    ])("redacts the whole of %#", (input) => {
+      expect(scrubGitHubEgressText(input)).toEqual({ text: marker, redacted: true, classes: ["credentialed-uri"] });
+    });
+
+    it.each([`:x@host`, `${SYNTHETIC_OPAQUE_VALUE}@host`])("takes a quoted query value along: %#", (tail) => {
+      const input = uri("https", `${tail}?token="${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
+    it.each([`?sig=abc=`, `?q=`])("keeps the text after a quoted URL ending in a query value: %s", (query) => {
+      for (const host of ["user:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const url = uri("https", `${host}/blob${query}`);
+        expect(scrubGitHubEgressText(`{"u":"${url}","k":1}`).text).toBe(`{"u":"${marker}","k":1}`);
+        const assigned = scrubGitHubEgressText(`url="${url}",api_key="${SYNTHETIC_OPAQUE_VALUE}"`);
+        expect(assigned.text).toBe(`url="${marker}",api_key="${redactionMarker("high-entropy-assignment")}"`);
+      }
+    });
+
+    it.each([`:x@host`, `:pw@host`, `u:a/b@host`, `${SYNTHETIC_OPAQUE_VALUE}@host`])(
+      "takes a quoted query value opening with + along: %#",
+      (tail) => {
+        for (const rest of ["", "&x=1"]) {
+          const input = uri("https", `${tail}?token="+${SYNTHETIC_OPAQUE_VALUE}${rest}"`);
+          expect(scrubGitHubEgressText(input).text).toBe(marker);
+        }
+      },
+    );
+
+    it.each(["$", "!"])("takes a quoted query value opening with %s", (first) => {
+      const input = uri("https", `user:pw@host?token="${first}${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
+    it.each(["?next=", ","])("redacts a URI that follows rejected userinfo after %s", (joint) => {
+      const first = uri("https", "deploy-bot-readonly-mirror@host/r");
+      const input = `${first}${joint}${uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host2/x`)}`;
+      expect(scrubGitHubEgressText(input).text).toBe(`${first}${joint}${marker}`);
+    });
+
+    it.each(["", '"'])("keeps a marker the URI holds whole: %s", (quote) => {
+      const token = `${"gh" + "p_"}${SYNTHETIC_OPAQUE_VALUE}`;
+      for (const host of ["user:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const input = uri("https", `${host}/repo?access_token=${quote}${token}${quote}`);
+        const result = scrubGitHubEgressText(input);
+        expect(result.text).not.toContain(token);
+        expect(result.text.replaceAll(/ ?\[paperclip-egress-scrub redacted: [a-z-]+\]/g, "")).toBe("");
+      }
+    });
+
+    it.each([`)`, `"`, `'`, `]`, `<`, `>`])("redacts a second URI whose password holds %s", (stop) => {
+      for (const first of [":x@h1", "u:a/b@h1"]) {
+        const input = `${uri("https", first)},${uri("https", `u:pa${stop}${SYNTHETIC_OPAQUE_VALUE}@db`)}`;
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      }
+    });
+
+    it.each(["", '?q="'])("scans a 16 MB tail: %s", (opening) => {
+      const input = uri("https", `u:pw@host${opening}${"a".repeat(1 << 24)}`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    }, 60_000);
+
+    it("scans a 16 MB run of quoted values", () => {
+      const input = uri("https", `u:pw@host?q="a${`="a`.repeat((1 << 24) / 3)}`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    }, 60_000);
+
+    it("keeps code concatenated after a quoted URL", () => {
+      const code = `"+encodeURIComponent(v)`;
+      const input = `"${uri("https", "u:pw@host/x?q=")}${code}`;
+      expect(scrubGitHubEgressText(input).text).toBe(`"${marker}${code}`);
+    });
+
+    it.each([`"+searchQueryValue`, `".concat(searchQueryValue)`, `'+searchQueryValue`])(
+      "takes the next assignment with a quoted value it cannot end: %s",
+      (code) => {
+        const quote = code[0]!;
+        for (const host of ["u:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+          const input = `${quote}${uri("https", `${host}/x?q=`)}${code},apiKey=${quote}${SYNTHETIC_OPAQUE_VALUE}${quote}`;
+          expect(scrubGitHubEgressText(input).text).toBe(`${quote}${marker}`);
+        }
+      },
+    );
+
+    it.each([".", "/", "-", "a"])("redacts a quoted value ending in = with %s after its quote", (next) => {
+      for (const host of [":pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const input = uri("https", `${host}/db?secret="${SYNTHETIC_OPAQUE_VALUE}="${next}`);
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      }
+    });
+
+    it("redacts what follows a quoted value ending in =", () => {
+      const input = uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host?token="abc="${SYNTHETIC_OPAQUE_VALUE}"`);
+      expect(scrubGitHubEgressText(input).text).toBe(marker);
+    });
+
+    it("redacts a quoted value holding the start of a marker", () => {
+      const input = uri("https", `u:pw@host?token="${SYNTHETIC_OPAQUE_VALUE}[paperclip-egress-scrub x"`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker} x"`);
+    });
+
+    it("takes a marker inside a quoted value whole", () => {
+      const nested = redactionMarker("private-key-block");
+      const input = uri("https", `u:pw@host?q="a${nested}="b`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker} ${nested}`);
+    });
+
+    it("redacts a token userinfo followed by a placeholder host", () => {
+      const input = uri("https", `${SYNTHETIC_OPAQUE_VALUE}@<host>/repo`);
+      expect(scrubGitHubEgressText(input).text).toBe(`${marker}<host>/repo`);
+    });
+
+    it.each([
+      `[${uri("http", "localhost:5173")}](${uri("http", "localhost:5173/@vite/client")})`,
+      `\${REG:-${uri("http", "localhost:4873")}}/@scope/pkg`,
+      `{"addr":"${uri("redis", ":9090")}","owner":"ops@example.com"}`,
+      uri("https", "firstname.lastname%40company.com@host/repo"),
+      uri("http", "host:8080/a@b"),
+      uri("http", "host:8080?next=/a@b"),
+      uri("http", "localhost:${PORT}/@vite/client"),
+      uri("http", "localhost:{port}/users/@me"),
+      uri("http", "localhost:PORT/@vite/client"),
+      uri("http", "localhost:*/@vite/client"),
+      uri("http", "localhost:XXXX/@vite/client"),
+      uri("http", "localhost:%PORT%/@vite/client"),
+      uri("http", "localhost:3000&next=/a@b"),
+      uri("http", "127.0.0.1:%d/a@b"),
+      uri("http", "[::1]/a@b"),
+      uri("http", "[fe80::1]:8080/a@b"),
+      `[app](${uri("http", "localhost:3000")}),[me](${uri("https", "x.com/@user")})`,
+      `${uri("http", "localhost:5173")}\${base}/@vite/client`,
+      `**${uri("http", "localhost:3000")}**/@vite`,
+      `{"url":"${uri("http", "h:x/y")}","email":"a@b"}`,
+      uri("ssh", "git@host"),
+      uri("https", "deploy-bot-readonly-mirror@host/repo"),
+    ])("leaves %s alone", (input) => {
+      expect(scrubGitHubEgressText(input).text).toBe(input);
+    });
+
+    it("keeps the class and host of a vendor token used as userinfo", () => {
+      const result = scrubGitHubEgressText(uri("https", `${"gh" + "p_"}${SYNTHETIC_OPAQUE_VALUE}@host/repo`));
+      expect(result.classes).toEqual(["vendor-key"]);
+      expect(result.text).toContain("@host/repo");
+    });
+
+    it.each([
+      uri("a", ""),
+      uri("a", ":"),
+      uri("a", ":b/"),
+      uri("a", "b:c/"),
+      uri("a", `${"b".repeat(30)}@`),
+    ])("scans 1 MiB of %s quickly", (unit) => {
+      const input = unit.repeat(Math.ceil((1 << 20) / unit.length));
+      const started = performance.now();
+      scrubGitHubEgressText(input);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }, 60_000);
+
     it("leaves an SSH remote and a plain https URL alone", () => {
       const text = "git@github.com:Blockcast/paperclip.git and https://api.github.com/repos/a/b";
       const result = scrubGitHubEgressText(text);
