@@ -154,7 +154,11 @@ const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+){2
 // shortcut: an `sk-` key made of only those passes, such as a hand-chosen one.
 // Both lookaheads here stop at 200 characters so a long run is not rescanned from every prefix in it;
 // past that the run counts as a key.
-const SK_KEY = String.raw`sk-(?![a-z-]{1,200}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
+// Only the short-flag edge below puts a letter before `sk-`. Words match there (`-task-queue-v2-enabled`),
+// so the tail must look like a token, as `checkSent` requires: a 16-character run, a UUID, or a capital and a digit.
+// shortcut: an `sk-` key with none of those passes when joined to a short flag.
+const SK_AFTER_FLAG = String.raw`(?:(?<![A-Za-z0-9]sk-)|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[A-Za-z0-9]{16}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})|(?=[A-Za-z0-9_-]*?[A-Z])[A-Za-z0-9_-]*?[0-9]))`;
+const SK_KEY = String.raw`sk-` + SK_AFTER_FLAG + String.raw`(?![a-z-]{1,200}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
 
 // After a `_`, these can also be an ordinary snake_case name (`set_psk_use_session_callback`),
 // so there the tail must look like a token: a digit, or 16 characters without a `_`.

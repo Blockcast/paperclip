@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import net from "node:net";
 import type { Readable, Writable } from "node:stream";
 
+import { scrubGitHubEgressText } from "./github-egress-scrub.js";
 import { splitGitGlobals } from "./github-publish-broker-policy.js";
 
 import {
@@ -289,7 +290,7 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
               exitCode = typeof parsed.code === "number" ? parsed.code : 1;
               const failure = parsed.changes && applyRepoChanges(parsed.changes);
               if (failure !== undefined) {
-                stderr.write(`paperclip-github-broker: warning: could not record this push in the checkout: ${failure}\n`);
+                stderr.write(`paperclip-github-broker: warning: could not record this push in the checkout: ${scrubGitHubEgressText(failure).text}\n`);
               }
             } catch {
               exitCode = 1;
