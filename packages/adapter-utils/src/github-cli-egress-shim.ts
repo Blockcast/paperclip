@@ -77,9 +77,52 @@ const UNSENT_VALUE_FLAGS = new Set([
   "--jq",
 ]);
 
-/** The `export NAME : ` part of a dotenv line. Never spans lines, so line numbers hold.
- *  `://` is left alone, and `\r` is not leading space: `^` matches after it, so that is quadratic. */
+/** The `export NAME : ` part of a dotenv line, on any line, inside a quoted value too. Never spans
+ *  lines. `://` is left alone, and `\r` is not leading space: `^` matches after it, so that is quadratic. */
 const DOTENV_BINDING = /^(?:[^\S\n\r\u2028\u2029]|\x85)*(?:export(?:[^\S\n]|\x85)+)?([A-Za-z0-9_.]+)(?:[^\S\n]|\x85)*(?:=|:(?!\/\/))(?:[^\S\n]|\x85)*/gm;
+
+/** One statement as godotenv, which `gh` uses, splits them: blank and comment lines, `[export ]KEY`,
+ *  `=` or `:`, then a value ending at its closing quote or at the end of the line. A lone `\r` is
+ *  space, except that it ends an unquoted value. Linear: sticky, and the lookahead stops the leading
+ *  run from backtracking. */
+const DOTENV_STATEMENT =
+  /(?=((?:[\s\x85]|#[^\n]*(?![^\n]))*))\1([^=:\n]*)([=:])[\t\v\f\r \x85\xa0]*("[\s\S]*?(?<!\\)"|'[\s\S]*?(?<!\\)'|[^\r\n]*)/gy;
+
+/** A scanned rendering of a file; `lines[n]` is the file line behind its line `n + 1`. */
+interface FileView {
+  text: string;
+  lines?: number[];
+}
+
+/** An env file with each statement on its own line, bound as `NAME=value`. */
+function dotenvView(contents: string): FileView {
+  const source = contents.replace(/\r\n/g, "\n");
+  let text = "";
+  let line = 1;
+  const lines = [line];
+  const append = (chunk: string) => {
+    text += chunk;
+    for (let n = chunk.split("\n").length - 1; n > 0; n -= 1) lines.push((line += 1));
+  };
+  let end = 0;
+  for (const match of source.matchAll(DOTENV_STATEMENT)) {
+    const [statement, gap = "", key = "", separator = "", value = ""] = match;
+    // Keep newlines and comments only: other leading space would hide the name from the detectors.
+    const kept = (gap.match(/\n|#[^\n]*/g) ?? []).map((part) => (part === "\n" ? part : ` ${part}`)).join("");
+    if (end > 0 && !kept.includes("\n")) {
+      text += "\n";
+      lines.push(line);
+    }
+    append(kept);
+    // As above, a URL is left as written.
+    const bound = separator === ":" && statement.endsWith(`:${value}`) && value.startsWith("//") ? ":" : "=";
+    append(`${key.replace(/\x85/g, " ").trim().replace(/^export\s+/, "")}${bound}${value}`);
+    end = match.index + statement.length;
+  }
+  append(source.slice(end));
+  // The detectors end a line at `\r`, so none may be left inside one.
+  return { text: text.replaceAll("\r", " "), lines };
+}
 
 /** Long flags that consume the next argv element when no `=` is attached. */
 const LONG_VALUE_FLAGS = new Set([
@@ -248,6 +291,9 @@ const LONG_SWITCHES: Record<string, string> = {
 
 /** The GraphQL mutations that take a label's name. GraphQL skips commas and `#` comments before `(`. */
 const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
+
+/** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
+const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
 
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
@@ -782,7 +828,6 @@ export function scrubGitHubCliInvocation(
   // The same query may be percent-encoded, so test it decoded too.
   for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
-  const storesValue = /^(secret|variable) set$/.test(command.join(" "));
   const commandName = command.join(" ");
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
@@ -790,6 +835,9 @@ export function scrubGitHubCliInvocation(
   const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint);
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
+  const storesValue =
+    /^(secret|variable) set$/.test(commandName) ||
+    (commandName === "api" && positionals.some((path) => VARIABLE_ENDPOINT.test(path)));
   const record: RecordRewrite = (rewrite, bodyKeys = []) => {
     for (const cls of rewrite.classes) fired.add(cls);
     // A field is named by `field`; an `--input` body passes its keys, as some classes have no location.
@@ -844,7 +892,11 @@ export function scrubGitHubCliInvocation(
       // Reading a pipe would leave `gh` nothing.
       if (io.isRegularFile?.(value) === false) throw new GitHubCliInputRefusal(`${value}: env files must be regular files`);
       // `gh` reads it as dotenv, where `export NAME : value` stores what `NAME=value` does.
-      checkContentFile("env file", value, io, refuse, (text) => text.replace(DOTENV_BINDING, "$1="));
+      // The line view also reads inside quoted values; the statement view finds names that share a line.
+      checkContentFile("env file", value, io, refuse, (text) => [
+        { text: text.replace(DOTENV_BINDING, "$1=") },
+        dotenvView(text),
+      ]);
     } else if (FIELD_FLAGS.has(name)) {
       const rewritten = scrubField(value, name === "--field", io, record, refuse);
       if (rewritten !== value) out[index] = `${prefix}${rewritten}`;
@@ -1037,13 +1089,15 @@ function checkContentFile(
   path: string,
   io: GitHubCliScrubIo,
   refuse: (refusal: GitHubCliContentRefusal) => void,
-  alsoAs?: (contents: string) => string,
+  alsoAs?: (contents: string) => FileView[],
 ): string {
   const contents = io.readText(path);
-  for (const text of alsoAs ? [contents, alsoAs(contents)] : [contents]) {
+  const views: FileView[] = [{ text: contents }, ...(alsoAs?.(contents) ?? [])];
+  for (const { text, lines } of views) {
     const found = scanContent(null, text);
     if (!found) continue;
-    refuse({ field, path, ...found });
+    const locations = found.locations.map((at) => ({ ...at, line: lines?.[at.line - 1] ?? at.line }));
+    refuse({ field, path, classes: found.classes, locations });
     break;
   }
   return contents;
