@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler } from "express";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -644,6 +644,8 @@ export async function resolveCloudTenantActor(db: Db, req: Request): Promise<Exp
         membershipRole,
         updatedAt: now,
       },
+      // A suspended row is left as it is, and then nothing is returned below.
+      setWhere: ne(companyMemberships.status, "suspended"),
     })
     // Projected rather than bare: this row is a `company_memberships` whole-row
     // read in all but name, and the fields below are all the caller uses.
@@ -653,33 +655,29 @@ export async function resolveCloudTenantActor(db: Db, req: Request): Promise<Exp
       membershipRole: companyMemberships.membershipRole,
       status: companyMemberships.status,
     })
-    .then((rows) => rows[0] ?? {
-      companyId,
-      membershipRole,
-      status: "active",
-    });
+    .then((rows) => rows[0] ?? null);
 
   // Without instance-admin elevation, cloud tenant users are authorized purely
   // through company-scoped permission grants — seed the same role defaults the
   // regular membership flows create.
-  await ensureHumanRoleDefaultGrants(db, {
-    companyId,
-    principalId: userId,
-    membershipRole: membership.membershipRole,
-    grantedByUserId: null,
-  });
+  if (membership) {
+    await ensureHumanRoleDefaultGrants(db, {
+      companyId,
+      principalId: userId,
+      membershipRole: membership.membershipRole,
+      grantedByUserId: null,
+    });
+  }
 
   return {
     type: "board",
     userId,
     userName,
     userEmail,
-    companyIds: [companyId],
-    memberships: [{
-      companyId,
-      membershipRole: membership.membershipRole,
-      status: membership.status,
-    }],
+    companyIds: membership ? [companyId] : [],
+    memberships: membership
+      ? [{ companyId, membershipRole: membership.membershipRole, status: membership.status }]
+      : [],
     isInstanceAdmin: false,
     source: "cloud_tenant",
   };

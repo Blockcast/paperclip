@@ -8,7 +8,7 @@ import {
   approvals,
   companyMemberships,
 } from "@paperclipai/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { insertApproval } from "../services/approval-insert.js";
 
 const DEFAULT_BLOCKCAST_COMPANY_ID = "aaced805-3491-4ee5-9b14-cdf70cb81d47";
@@ -121,11 +121,13 @@ export async function reconcileGroupClaimUser(
       // Operator was archived earlier and is now back in the group; re-
       // activate. Membership role left as-is to preserve any manual
       // upgrade (e.g. promoted to owner via the admin UI).
-      await db
+      const reactivated = await db
         .update(companyMemberships)
         .set({ status: "active", updatedAt: new Date() })
-        .where(eq(companyMemberships.id, existing[0]!.id));
-      addedMembership = true;
+        // Never lifts a suspension; checked in the write so it cannot race.
+        .where(and(eq(companyMemberships.id, existing[0]!.id), ne(companyMemberships.status, "suspended")))
+        .returning({ id: companyMemberships.id });
+      addedMembership = reactivated.length > 0;
     }
   }
 
