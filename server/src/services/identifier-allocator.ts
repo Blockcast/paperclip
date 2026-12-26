@@ -22,7 +22,6 @@ import {
   pluginState,
   plugins,
 } from "@paperclipai/db";
-import { isUuidSecretRef } from "./json-schema-secret-refs.js";
 import { secretService } from "./secrets.js";
 
 // Structural subset of `Db` that the allocator actually uses. Same pattern
@@ -32,6 +31,9 @@ type IdentifierAllocatorDb = Pick<Db, "select" | "update">;
 
 const LINEAR_PLUGIN_KEY = "paperclip-plugin-linear";
 const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
+// Every spelling Postgres parses as a uuid, so a stored ref that resolves today still does.
+const PG_UUID = "(?:[0-9a-f]{4}-?){7}[0-9a-f]{4}";
+const PG_UUID_RE = new RegExp(`^(?:${PG_UUID}|\\{${PG_UUID}\\})$`, "i");
 
 export class LinearIssueCreateUnconfirmedError extends Error {
   constructor(
@@ -294,7 +296,7 @@ async function getLinearConfigForCompany(
   // PAT path takes precedence (matches worker.ts:resolveToken).
   if (settingsTokenRef && settingsTeamId) {
     // A non-ID would fail the query, whose error prints its parameters: a mispasted API key.
-    if (!isUuidSecretRef(settingsTokenRef)) {
+    if (!PG_UUID_RE.test(settingsTokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
     const apiKey = await secretService(db as Db).resolveSecretValue(

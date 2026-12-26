@@ -169,4 +169,21 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(String(error)).toMatch(/linearTokenRef is not a secret ID/);
     expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
   });
+
+  it.each(["0123456789abcdef0123456789abcdef", "{01234567-89ab-cdef-0123-456789abcdef}"])(
+    "linear path still looks up a ref Postgres parses as a uuid: %s",
+    async (linearTokenRef) => {
+      const company = await createTestCompany({ identifierProvider: "linear" });
+      const plugin = await installLinearPlugin();
+      await db.insert(pluginCompanySettings).values({
+        companyId: company.id,
+        pluginId: plugin.id,
+        settingsJson: { teamId: "team-1", linearTokenRef },
+      });
+
+      await expect(
+        allocateIdentifier({ db, companyId: company.id, title: "x" }),
+      ).rejects.toThrow(/Secret not found/);
+    },
+  );
 });
