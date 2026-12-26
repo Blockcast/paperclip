@@ -141,7 +141,7 @@ function maybeContainsSecretText(text) {
 // JWT is not), COMMAND_EMPTY_KEY_JWE_RE must too (JWT would strand the header), and COMMAND_OPENAI_KEY_RE must FOLLOW JWT (it is prefix-anchored
 // and not self-sufficient, so ahead of JWT it would replace only a prefix and
 // destroy the structure JWT matches on — the original 2-of-3-segments leak).
-// In serialized JSON a dotted match can start on the letter of an escape such as `\n`; keep the escape.
+// In serialized JSON a dotted match can start on the letter of an escape such as \n; keep the escape.
 function keepEscape(match, offset, input) {
   const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;
   return (escape ? escape[0] : "") + REDACTED;
