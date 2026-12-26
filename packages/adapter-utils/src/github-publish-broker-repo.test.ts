@@ -331,6 +331,19 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(result.output).toContain("warning: could not record this push");
   });
 
+  it("keeps a key-shaped ref name out of that warning", async () => {
+    // Assembled at runtime, so no key-shaped literal sits in the source.
+    const key = ["gh", `p_${"Ab1c".repeat(10)}`].join("");
+    git(checkout, "remote", "add", "origin", bare("remote.git"));
+    git(checkout, "branch", key);
+    mkdirSync(path.join(checkout, ".git", "refs", "remotes", "origin"), { recursive: true });
+    writeFileSync(path.join(checkout, ".git", "refs", "remotes", "origin", `${key}.lock`), "");
+    const result = await brokered(["push", "origin", key], { allowFile: true });
+    const warning = result.output.split("warning: could not record this push")[1];
+    expect(warning).toBeDefined();
+    expect(warning).not.toContain(key);
+  });
+
   it("refuses an environment that names another repository", async () => {
     const other = path.join(workspaceRoot, "other");
     git(workspaceRoot, "clone", "-q", checkout, other);

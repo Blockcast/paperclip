@@ -418,6 +418,18 @@ describe("scrubGitHubEgressText", () => {
       expect(text).not.toContain(token);
     });
 
+    it.each(["-task-queue-v2-enabled", "-risk-score-v2-threshold-99"])("passes the word %s", (word) => {
+      expect(scrubGitHubEgressText(`set ${word} here`).classes).toEqual([]);
+    });
+
+    it.each(["0a1b".repeat(5), "ab-Cd-12-ef-gh-ij", "0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f"])(
+      "redacts an `sk-` token-shaped tail joined to a short flag (%#)",
+      (tail) => {
+        const { classes } = scrubGitHubEgressText(`-F${["sk", `-${tail}`].join("")}`);
+        expect(classes).toContain("vendor-key");
+      },
+    );
+
     it.each(["-F", "-pF"])("redacts a key joined to the short flag %s", (flag) => {
       for (const token of tokens) {
         const { text } = scrubGitHubEgressText(`refusing \`${flag}${token}\``);
