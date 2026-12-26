@@ -1919,6 +1919,13 @@
       "when": 1795570538386,
       "tag": "0283_heartbeat_run_runtime_prompts",
       "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1798239600000,
+      "tag": "0284_routine_runs_unfinished_partial_index",
+      "breakpoints": true
     }
   ]
 }

@@ -31,7 +31,7 @@ paperclip_routine_last_done_fire_age_seconds{routine_id="<routine_id>"}
 | firing age | completion age | what it means | what to do |
 |---|---|---|---|
 | high | high | no fire is **producing work** | **Two causes, and §1 separates neither.** Either a scheduler/trigger fault (§2, **first** row — no `routine_runs` at all), **or** a live execution row eating the fires queued behind it under `skip_if_active` / `coalesce_if_active` (§2, **second** row — rows present but all `skipped` / `coalesced`). A stood-down fire is not counted, so the second cause drives the firing age up too. For that one: find the row holding the lock, inspect it, and **close it only if it is stale**. |
-| **low** | high | it **is** still dispatching and its runs **die or wedge** before reaching `done` — the original BLO-32638 condition | Read `routine_runs.failure_reason`, then the execution issue's own run history (§2, **third** row). If a row is still open it may be a legitimately long-running execution — inspect it and **close it only if it is stale**; do not close live work. Do **not** re-create the routine; the routine is fine. |
+| **low** | high | its runs **die or wedge** before reaching `done` — the original BLO-32638 condition. The dispatcher is alive, but on a quiet activity-gated routine nothing may have dispatched since the fire that died | Read `routine_runs.failure_reason`, then the execution issue's own run history (§2, **third** row). If a row is still open it may be a legitimately long-running execution — inspect it and **close it only if it is stale**; do not close live work. Do **not** re-create the routine; the routine is fine. |
 | high | low | a **stale row just completed**. No fire has occurred. | This is the PEN-4647 case. The alert is correct to stay firing — treat it as "still not firing", not as recovery. |
 
 A resume restarts both ages (BLO-65870): neither is counted from before the
@@ -40,6 +40,17 @@ routine's latest return to `active` with an enabled schedule trigger, read from
 trigger (BLO-66073). So after a resume a routine that stays broken pages again
 only once 2x its cadence has passed.
 
+A slot the scheduler skipped on purpose restarts them too (BLO-66882): a paused
+**project** restarts both, so it does not page and neither does its unpause. A
+quiet activity gate (`activity_gate_policy = 'require_external_activity'`)
+restarts the firing age, and the completion age only up to the oldest unfinished
+fire newer than both the newest fire that completed and the latest resume or
+paused-project slot. So a gated routine whose fire died still pages, but a fire
+that died before a pause is forgiven. That forgiveness lasts while the `paused` run is among the
+routine's 10 newest: if quiet slots follow the unpause, the 10th pushes it out and the old fire holds
+the completion age again. A project paused while an alert is already firing clears it at the
+next cron slot, not before.
+
 These do **not** restart the ages, so a page after one of them may not be a real
 stall:
 
@@ -47,7 +58,6 @@ stall:
   revision, so the resume after them is not seen.
 - Disabling and re-enabling **one of several** schedule triggers, while another
   stays enabled.
-- Pausing and unpausing a **project**.
 
 ### Why there are two gauges at all
 
@@ -127,17 +137,17 @@ alert's vector match drops it.
 ### 2. Split the two causes — they are different faults
 
 ```sql
-select status, count(*), max(triggered_at) as last_triggered, max(completed_at) as last_completed
+select status, failure_reason, count(*), max(triggered_at) as last_triggered, max(completed_at) as last_completed
   from routine_runs
  where routine_id = '<routine_id>'
    and created_at > now() - interval '7 days'
- group by status order by 2 desc;
+ group by status, failure_reason order by 3 desc;
 ```
 
 | what you see | cause | next step |
 |---|---|---|
 | no rows at all in the window | **not dispatching.** The scheduler never created a fire. | Check `paperclip_routine_dispatch_total` for this routine's gating outcome, and `routine_triggers.next_run_at` — a `next_run_at` in the past that never advances is a claimed-and-dropped tick. |
-| rows, but all `skipped` / `coalesced` | **dispatching and gating off.** Each fire found a live execution issue and stood down. Note the firing age gauge does **not** count these (PEN-4647): a stood-down fire produced no work, so it stays high — which is the correct reading. | Find the issue that is holding the lock. A fire whose predecessor never reached a terminal state suppresses every successor — that is [BLO-31996], and it costs two intervals per occurrence. |
+| rows, but all `skipped` / `coalesced` (with no `failure_reason` of `paused` or `no_external_activity`, which restart the ages) | **dispatching and gating off.** Each fire found a live execution issue and stood down. Note the firing age gauge does **not** count these (PEN-4647): a stood-down fire produced no work, so it stays high — which is the correct reading. | Find the issue that is holding the lock. A fire whose predecessor never reached a terminal state suppresses every successor — that is [BLO-31996], and it costs two intervals per occurrence. |
 | rows `failed`, or `received` with no terminal status | **dispatching and dying.** The fire created an execution issue whose run died before the issue reached `done`. | Read `routine_runs.failure_reason`, then the execution issue's own run history. |
 | rows `completed`, recently | the gauge disagrees with the table — **check the freshness gauge first**, then file a bug against the refresh. | |
 
@@ -146,7 +156,7 @@ select status, count(*), max(triggered_at) as last_triggered, max(completed_at) 
 ### 3. A large age on a young routine means it never worked
 
 A routine that has **never** completed a fire ages from `routines.created_at`,
-or from its latest recorded resume, rather than going absent. That is deliberate: an absent series and "nothing is
+or from its latest recorded resume or skipped slot, rather than going absent. That is deliberate: an absent series and "nothing is
 wrong" render identically on a dashboard, and a routine that was broken from
 the day it was created is exactly the case worth catching. So a 40h age on a
 routine created 40h ago is not "it stopped" — it is "it has never once

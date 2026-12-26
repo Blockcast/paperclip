@@ -1,0 +1,11 @@
+-- BLO-66882: back the routine fire-gap gauge's "oldest unfinished fire" probe. It runs for every
+-- scheduled routine on every collector tick. A routine with nothing unfinished since its last
+-- completion has no row to stop at, so without this index the probe reads every later run, and
+-- `skipped` rows pile up once per cron tick for a quiet gate or a paused project.
+--
+-- The predicate must stay textually the same as the probe's in
+-- server/src/services/routine-fire-gap-metrics.ts, or the planner cannot use the index.
+--
+-- Plain, not CONCURRENTLY, for 0254's reason: Drizzle migrations are transactional and
+-- routine_runs is in the small bucket (packages/db/src/table-size-estimates.ts).
+CREATE INDEX IF NOT EXISTS "routine_runs_routine_unfinished_idx" ON "routine_runs" USING btree ("company_id","routine_id","created_at") WHERE "routine_runs"."status" not in ('skipped', 'coalesced', 'completed');

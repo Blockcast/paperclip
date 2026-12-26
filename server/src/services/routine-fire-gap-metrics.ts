@@ -66,6 +66,56 @@ import { deriveRoutineFireGapsMs } from "./routines.js";
  * still prove the partial index's predicate.
  */
 function selectScheduledRoutinesWithFireReceipts(db: Db) {
+  // A slot the scheduler skipped on purpose (BLO-66882), read from the 10 newest runs so the probe
+  // stays bounded on a routine that never had one.
+  // shortcut: 10 newer runs of any source hide an older slot, so 10 manual, API or webhook runs during
+  // a project pause lose it. The quiet slots after an unpause count too: the 10th drops the `paused`
+  // row, and a fire that died before the pause holds the completion age again. If either ever pages,
+  // index the skip reasons and drop the window.
+  const lastSkippedSlotAt = (reason: "paused" | "no_external_activity") => sql<Date | string | null>`(
+    select max(recent.created_at) from (
+      select ${routineRuns.createdAt}, ${routineRuns.source}, ${routineRuns.status}, ${routineRuns.failureReason}
+      from ${routineRuns}
+      where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
+      order by ${routineRuns.createdAt} desc
+      limit 10
+    ) recent
+    where recent.source = 'schedule' and recent.status = 'skipped' and recent.failure_reason = ${reason}
+  )`;
+
+  // The first revision after the newest one that could not fire on a
+  // schedule (not active, BLO-65870, or no enabled schedule trigger,
+  // BLO-66073), or null if there is none. Pipeline saves once stored
+  // `triggers: []` whatever the routine had, so such a row reads as the last
+  // list before it. Handled here, not by backfill: old pods still write
+  // them during a rollout.
+  const resumedAt = sql<Date | string | null>`(
+    select min(resumed.created_at) from ${routineRevisions} resumed
+    where resumed.routine_id = ${routines.id} and resumed.revision_number > (
+      select max(stopped.revision_number) from ${routineRevisions} stopped
+      where stopped.routine_id = ${routines.id}
+        and (
+          stopped.snapshot #>> '{routine,status}' <> 'active'
+          or not coalesce((
+            select known.snapshot -> 'triggers' from ${routineRevisions} known
+            where known.routine_id = stopped.routine_id
+              and known.revision_number <= stopped.revision_number
+              and not (
+                known.snapshot -> 'triggers' = '[]'
+                and coalesce(known.change_summary, '') in (
+                  'Created pipeline automation',
+                  'Updated pipeline automation',
+                  'Updated pipeline stage secrets'
+                )
+              )
+            order by known.revision_number desc
+            limit 1
+          ), '[]') @> '[{"kind":"schedule","enabled":true}]'
+        )
+    )
+  )`;
+  const pausedSlotAt = lastSkippedSlotAt("paused");
+
   return db
     .select({
       routineId: routines.id,
@@ -74,36 +124,29 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       triggerKind: routineTriggers.kind,
       cronExpression: routineTriggers.cronExpression,
       timezone: routineTriggers.timezone,
-      // The first revision after the newest one that could not fire on a
-      // schedule (not active, BLO-65870, or no enabled schedule trigger,
-      // BLO-66073), or null if there is none. Pipeline saves once stored
-      // `triggers: []` whatever the routine had, so such a row reads as the last
-      // list before it. Handled here, not by backfill: old pods still write
-      // them during a rollout.
-      resumedAt: sql<Date | string | null>`(
-        select min(resumed.created_at) from ${routineRevisions} resumed
-        where resumed.routine_id = ${routines.id} and resumed.revision_number > (
-          select max(stopped.revision_number) from ${routineRevisions} stopped
-          where stopped.routine_id = ${routines.id}
-            and (
-              stopped.snapshot #>> '{routine,status}' <> 'active'
-              or not coalesce((
-                select known.snapshot -> 'triggers' from ${routineRevisions} known
-                where known.routine_id = stopped.routine_id
-                  and known.revision_number <= stopped.revision_number
-                  and not (
-                    known.snapshot -> 'triggers' = '[]'
-                    and coalesce(known.change_summary, '') in (
-                      'Created pipeline automation',
-                      'Updated pipeline automation',
-                      'Updated pipeline stage secrets'
-                    )
-                  )
-                order by known.revision_number desc
-                limit 1
-              ), '[]') @> '[{"kind":"schedule","enabled":true}]'
-            )
-        )
+      resumedAt,
+      pausedSlotAt,
+      quietSlotAt: lastSkippedSlotAt("no_external_activity"),
+      // The oldest unfinished fire newer than the latest restart and than the newest fire that completed.
+      // Compared on created_at, not completed_at: a late completion must not hide a newer fire that
+      // died, nor bring back one that a later fire already succeeded past.
+      // shortcut: the newest fire is taken from the 10 latest completions, so 10 older runs completing
+      // after it hide it. If that ever pages, index max(created_at) over completed rows.
+      // Backed by `routine_runs_routine_unfinished_idx` (migration 0284).
+      unfinishedSince: sql<Date | string | null>`(
+        select ${routineRuns.createdAt} from ${routineRuns}
+        where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}
+          and ${routineRuns.status} not in ('skipped', 'coalesced', 'completed')
+          and ${routineRuns.createdAt} > coalesce(greatest((
+            select max(done.created_at) from (
+              select ${routineRuns.createdAt} from ${routineRuns}
+              where ${routineRuns.routineId} = ${routines.id} and ${routineRuns.status} = 'completed'
+              order by ${routineRuns.completedAt} desc
+              limit 10
+            ) done
+          ), ${resumedAt}, ${pausedSlotAt}), '-infinity')
+        order by ${routineRuns.createdAt}
+        limit 1
       )`,
       lastCompletedAt: sql<Date | string | null>`(
         select max(${routineRuns.completedAt}) from ${routineRuns}
@@ -192,9 +235,18 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
     >();
     for (const row of scheduledRoutines) {
       // A resume restarts both clocks: neither age may span a pause or a disabled schedule.
-      const resumedMs = row.resumedAt === null ? 0 : new Date(row.resumedAt).getTime();
-      const ageSecondsSince = (value: Date | string) =>
-        Math.max(0, (now.getTime() - Math.max(new Date(value).getTime(), resumedMs)) / 1000);
+      // So does a slot skipped for a paused project or a quiet activity gate, except that a quiet
+      // gate does not forgive the completion age for an unfinished fire newer than both the newest
+      // completed fire and the latest resume or paused slot.
+      const toMs = (value: Date | string | null) => (value === null ? 0 : new Date(value).getTime());
+      const restartedMs = Math.max(toMs(row.resumedAt), toMs(row.pausedSlotAt));
+      const quietMs = toMs(row.quietSlotAt);
+      const completionFloorMs = Math.max(
+        restartedMs,
+        row.unfinishedSince === null ? quietMs : Math.min(quietMs, toMs(row.unfinishedSince)),
+      );
+      const ageSecondsSince = (value: Date | string, floorMs: number) =>
+        Math.max(0, (now.getTime() - Math.max(toMs(value), floorMs)) / 1000);
       const gaps = deriveRoutineFireGapsMs(
         { kind: row.triggerKind, cronExpression: row.cronExpression, timezone: row.timezone },
         now,
@@ -211,7 +263,7 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
         continue;
       }
       // A routine that has never completed a fire ages from its own created_at
-      // (or its latest resume). It must NOT be an absent series: absent and "nothing is
+      // (or its latest resume or skipped slot). It must NOT be an absent series: absent and "nothing is
       // wrong" render identically on a dashboard, and a routine that was
       // broken from the day it was created is exactly the case worth
       // catching. BLO-21092 already named this for a sibling gauge.
@@ -225,8 +277,8 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
       byRoutineId.set(row.routineId, {
         routineId: row.routineId,
         companyId: row.companyId,
-        ageSeconds: ageSecondsSince(since),
-        fireStartAgeSeconds: ageSecondsSince(dispatchedSince),
+        ageSeconds: ageSecondsSince(since, completionFloorMs),
+        fireStartAgeSeconds: ageSecondsSince(dispatchedSince, Math.max(restartedMs, quietMs)),
         intervalSeconds,
       });
     }
