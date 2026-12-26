@@ -239,6 +239,7 @@ const LONG_SWITCHES: Record<string, string> = {
   "release create": "--draft --fail-on-no-commits --generate-notes --latest --notes-from-tag --prerelease --verify-tag",
   "release edit": "--draft --latest --prerelease --verify-tag",
   "release upload": "--clobber",
+  "repo fork": "--clone --default-branch-only --remote",
   "discussion comment": "--delete --edit --yes",
   "gist create": "--public --web",
   "label create": "--force",

@@ -1057,6 +1057,17 @@ describe("scrubGitHubCliInvocation", () => {
       },
     );
 
+    it.each(["--clone", "--default-branch-only", "--remote"])(
+      "reads the flags after repo fork %s when -- is a flag's value (BLO-67572)",
+      (flag) => {
+        const argv = ["repo", "fork", "o/r", flag, "--org", "--", `--fork-name=${token}`];
+
+        expect(scrubGitHubCliInvocation(argv, makeIo()).refusals.map((refusal) => refusal.classes)).toEqual([
+          ["vendor-key"],
+        ]);
+      },
+    );
+
     it.each([
       // Neither the directory of an asset nor the operands of a pass-through command are names.
       ["release", "upload", "v1", `${token}/build.zip`],
