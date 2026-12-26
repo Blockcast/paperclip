@@ -132,8 +132,9 @@ const ESCAPED_JSON_SECRET_FIELD_TEXT_RE = new RegExp(
 const PRIVATE_KEY_HEADER_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
 // Key body on the header's own line. No `+` or `\s*` here: both go quadratic on long runs.
 const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
-const NEXT_LINE_RE = /[\s\0]*([^\r\n\0]*)/y;
-const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{40}|[A-Za-z0-9+/]+={0,2}\s*$|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
+// The next line that holds more than escapes, tested for what the key rule would take after the header.
+const NEXT_LINE_RE = /[\s\0]*(?:\\+[rn][\s\0]*)*([^\r\n\0]*)/y;
+const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}\s*(?:$|["'\x60}\])<>]|-----)|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
 const ENV_DUMP_SECRET_KEY_RE =
   /[A-Za-z_][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL)[A-Za-z0-9_]*/i;
 const ENV_DUMP_SECRET_ASSIGNMENT_RE = new RegExp(

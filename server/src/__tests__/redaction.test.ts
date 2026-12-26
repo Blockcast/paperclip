@@ -1487,9 +1487,26 @@ describe("redactSensitiveText env-dump lines around a cut key (BLO-66530)", () =
     expect(redactSensitiveText(`X_PRIVATE_KEY=${key}\nstatus: ok`)).not.toContain(body);
   });
 
+  const tail = "Zz9".repeat(7);
+  const short = "Yy8".repeat(2);
+  it.each([" ", "\\n"].flatMap((join) => [
+    [join, `${tail}"`, tail],
+    [join, `${short}"`, short],
+    [join, `${short}}`, short],
+    [join, `${short}\\n-----END ${["PRIVATE", "KEY-----"].join(" ")}`, short],
+    [join, `${tail}...[truncated]`, tail],
+    [join, `${tail} ${tail}\n${tail}`, tail],
+    [join, `\\n\n${tail}`, tail],
+    [join, `\\r\\n\n\\n\n${tail}`, tail],
+  ]))("keeps the header for a first line joined by %j and continued by %j", (join, rest, secret) => {
+    expect(redactSensitiveText(`X_PRIVATE_KEY=${begin}${join}${body}\n${rest}`)).not.toContain(secret);
+  });
+
   it("stays linear on a long backslash run after a header", () => {
     const startedAt = performance.now();
     redactSensitiveText(`X_PRIVATE_KEY=-----BEGIN ${"\\".repeat(100_000)}`);
+    redactSensitiveText(`X_PRIVATE_KEY=${begin} ${body}\n${"\\".repeat(100_000)}`);
+    redactSensitiveText(`X_PRIVATE_KEY=${begin} ${body}\n${"\\n ".repeat(100_000)}`);
     expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
