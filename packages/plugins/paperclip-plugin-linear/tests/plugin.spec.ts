@@ -1816,10 +1816,10 @@ describe("paperclip-plugin-linear", () => {
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, "comp-1");
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
       const body = { action: "create", type, data };
-      await plugin.definition.onWebhook!({
+      await deliverSigned({
         endpointKey: "linear-events",
         headers: {},
-        rawBody: JSON.stringify(body),
+        rawBody: "",
         parsedBody: body,
         requestId: "test-webhook-other-team",
       });
@@ -1845,8 +1845,7 @@ describe("paperclip-plugin-linear", () => {
     });
 
     it("mirrors no team's new issue while no team is bound", async () => {
-      const config = { ...(await harness.ctx.config.get()), teamId: undefined };
-      harness.ctx.config.get = async () => config;
+      harness.setConfig({ ...(await harness.ctx.config.get()), teamId: undefined });
 
       await sendCreate("Issue", issue("team-1"));
 
