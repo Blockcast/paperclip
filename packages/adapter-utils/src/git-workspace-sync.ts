@@ -56,6 +56,13 @@ export async function runLocalGit(
   });
 }
 
+// `--abbrev-ref` prints `heads/<name>` when a tag shares the name, and `branch --show-current`
+// exits 128 for a HEAD outside refs/heads, so read the full ref.
+export function branchFromHeadRef(headRef: string): string | null {
+  const ref = headRef.trim();
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+}
+
 export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWorkspaceSnapshot | null> {
   try {
     const insideWorkTree = await runLocalGit(localDir, ["rev-parse", "--is-inside-work-tree"], {
@@ -71,7 +78,7 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
-      runLocalGit(localDir, ["branch", "--show-current"], {
+      runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
@@ -93,11 +100,10 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
       }),
     ]);
 
-    const branchName = branchResult.stdout.trim();
     const splitNul = (value: string) => value.split("\0").map((entry) => entry.trim()).filter(Boolean);
     return {
       headCommit: headCommitResult.stdout.trim(),
-      branchName: branchName || null,
+      branchName: branchFromHeadRef(branchResult.stdout),
       overlayPaths: [...new Set([...splitNul(overlayDiffResult.stdout), ...splitNul(untrackedResult.stdout)])]
         .sort((left, right) => left.localeCompare(right)),
       deletedPaths: [...new Set(splitNul(deletedResult.stdout))]
@@ -121,7 +127,7 @@ export async function readGitHead(
     (await runLocalGit(localDir, args, { timeout: 10_000, maxBuffer: 16 * 1024 })).stdout.trim();
   try {
     const headCommit = await read(["rev-parse", "HEAD"]);
-    // `rev-parse --abbrev-ref` prints `heads/<name>` when a tag shares the branch name.
+    // Fails for a HEAD outside refs/heads on purpose: `update-ref HEAD` would write through that symref.
     const branchName = await read(["branch", "--show-current"]);
     return { headCommit, branchName: branchName || null };
   } catch {
