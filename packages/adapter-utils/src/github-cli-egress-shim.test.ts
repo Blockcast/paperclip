@@ -1017,6 +1017,16 @@ describe("scrubGitHubCliInvocation", () => {
       expect(JSON.stringify(result.refusals)).not.toContain(token);
     });
 
+    it.each(["--org", "--fork-name", "--remote-name"])(
+      "refuses a spaced repo fork %s value carrying a token (BLO-67572)",
+      (flag) => {
+        const result = scrubGitHubCliInvocation(["repo", "fork", "o/r", flag, token], makeIo());
+
+        expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["vendor-key"]]);
+        expect(JSON.stringify(result.refusals)).not.toContain(token);
+      },
+    );
+
     it.each([
       // Neither the directory of an asset nor the operands of a pass-through command are names.
       ["release", "upload", "v1", `${token}/build.zip`],
