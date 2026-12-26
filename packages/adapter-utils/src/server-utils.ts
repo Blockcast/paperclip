@@ -3427,6 +3427,10 @@ export async function runChildProcess(
               }, opts.timeoutSec * 1000)
             : null;
 
+        // Decode across chunk boundaries so a split multibyte character stays whole.
+        child.stdout?.setEncoding("utf8");
+        child.stderr?.setEncoding("utf8");
+
         child.stdout?.on("data", (chunk: unknown) => {
           const readable = child.stdout;
           if (!readable) return;
