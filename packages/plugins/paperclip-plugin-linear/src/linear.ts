@@ -534,6 +534,16 @@ export async function getIssue(
   return data.issue;
 }
 
+/** True when Linear says the issue is trashed or archived. Throws when it cannot say. */
+export async function isIssueGone(fetch: LinearFetch, token: string, issueId: string): Promise<boolean> {
+  const data = await gql<{ issue: { trashed?: boolean | null; archivedAt?: string | null } }>(fetch, token, `
+    query IsIssueGone($id: String!) {
+      issue(id: $id) { trashed archivedAt }
+    }
+  `, { id: issueId });
+  return !!(data.issue.trashed || data.issue.archivedAt);
+}
+
 export async function getIssueByIdentifier(
   fetch: LinearFetch,
   token: string,

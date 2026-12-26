@@ -3710,8 +3710,15 @@ async function handleWebhookEvent(
       // Issue deleted in Linear → cancel in Paperclip
       const link = await sync.getLinkByLinear(ctx, linearIssueId);
       if (!link || link.syncDirection === "paperclip-to-linear") return;
-      // Recorded so an older update cannot follow the removal; the removal itself always applies.
-      await claimIssueEvent(ctx, linearIssueId, eventAt);
+      // A newer change can be a restore from trash, so ask Linear before cancelling.
+      // A failed lookup throws, which leaves the issue as it is.
+      if (!(await claimIssueEvent(ctx, linearIssueId, eventAt))) {
+        const gone = await linear.isIssueGone(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
+        if (!gone) {
+          ctx.logger.info(`Webhook skipped removal older than a change applied: ${link.linearIdentifier}`);
+          return;
+        }
+      }
 
       await ctx.issues.update(link.paperclipIssueId, {
         status: "cancelled" as any,
@@ -3826,6 +3833,11 @@ async function handleWebhookEvent(
     const mirrorBody = `${sentinelPrefix}**${userName}** (from Linear):\n\n${safeBody}`;
 
     if (action === "update" && linearCommentId) {
+      if (!(await claimIssueEvent(ctx, linearCommentId, eventAt))) {
+        ctx.logger.info(`Webhook skipped comment edit older than one applied: ${linearCommentId}`);
+        return;
+      }
+
       // BLO-31634: propagate the edit rather than skipping it.
       //
       // A Linear edit keeps the comment's UUID, so the key derived from it is
@@ -5190,6 +5202,8 @@ async function runFullSync(ctx: PluginContext, requestedCompanyId?: string | nul
         try {
           await sync.syncFromLinear(ctx, link, linearIssue);
           synced++;
+          // This applied Linear's current state, so a webhook from before it is stale.
+          await claimIssueEvent(ctx, link.linearIssueId, Date.parse(linearIssue.updatedAt));
         } catch (err) {
           if (sync.isPaperclipIssueNotFoundError(err)) {
             const removed = await sync.removeLink(ctx, link.paperclipIssueId);

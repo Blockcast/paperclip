@@ -130,6 +130,7 @@ vi.mock("../src/linear.js", () => ({
   listProjectIssuesWithMilestone: vi.fn().mockResolvedValue({ issues: [], hasNextPage: false, endCursor: null }),
   listIssuesByMilestone: vi.fn().mockResolvedValue({ issues: [], hasNextPage: false, endCursor: null }),
   createProjectMilestone: vi.fn().mockResolvedValue({ id: "lin-ms-new", name: "New Milestone", description: null, targetDate: null }),
+  isIssueGone: vi.fn().mockResolvedValue(false),
 }));
 
 const syncModule = vi.hoisted(() => ({
@@ -3057,6 +3058,73 @@ describe("paperclip-plugin-linear", () => {
       await deliver("update", newer, "new");
 
       expect(appliedTitles()).toEqual(["new"]);
+    });
+
+    async function connect() {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+    }
+
+    it("skips a removal older than an update when Linear still has the issue", async () => {
+      await connect();
+      await deliver("update", newer, "restored");
+      await deliver("remove", older, "gone");
+
+      expect(harness.ctx.issues.update).not.toHaveBeenCalledWith("iss-1", { status: "cancelled" }, "comp-1");
+    });
+
+    it("cancels on a late removal when Linear says the issue is gone", async () => {
+      await connect();
+      const { isIssueGone } = await import("../src/linear.js");
+      vi.mocked(isIssueGone).mockResolvedValueOnce(true);
+      await deliver("update", newer, "edited");
+      await deliver("remove", older, "gone");
+
+      expect(harness.ctx.issues.update).toHaveBeenCalledWith("iss-1", { status: "cancelled" }, "comp-1");
+    });
+
+    it("skips an update older than a full sync", async () => {
+      await connect();
+      await harness.ctx.state.set(
+        { scopeKind: "instance", stateKey: `${STATE_KEYS.linkPrefix}iss-1` },
+        {
+          paperclipIssueId: "iss-1",
+          paperclipCompanyId: "comp-1",
+          linearIssueId: "lin-iss-1",
+          linearIdentifier: "LUC-100",
+          linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+          syncDirection: "bidirectional",
+        },
+      );
+      const { listIssuesByIds } = await import("../src/linear.js");
+      vi.mocked(listIssuesByIds).mockResolvedValueOnce([
+        { id: "lin-iss-1", title: "synced", updatedAt: newer } as never,
+      ]);
+      await harness.runJob(JOB_KEYS.periodicSync);
+      await deliver("update", older, "old");
+
+      expect(appliedTitles()).toEqual(["synced"]);
+    });
+
+    it("skips a comment edit older than one applied", async () => {
+      const rewrite = vi.spyOn(harness.ctx.issues, "updateComment").mockResolvedValue({ id: "c-1" } as never);
+      const edit = (createdAt: string, text: string) =>
+        deliverSigned({
+          endpointKey: "linear-events",
+          headers: {},
+          rawBody: "",
+          parsedBody: {
+            type: "Comment",
+            action: "update",
+            createdAt,
+            data: { id: "lin-comment-1", body: text, issue: { id: "lin-iss-1" } },
+          },
+          requestId: `edit-${text}`,
+        });
+
+      await edit(newer, "second");
+      await edit(older, "first");
+
+      expect(rewrite.mock.calls.map((call) => call[2])).toEqual([expect.stringContaining("second")]);
     });
 
     it("does not let a far-future time block later updates", async () => {
