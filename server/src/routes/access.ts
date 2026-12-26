@@ -4009,6 +4009,16 @@ export function accessRoutes(
             );
           }
           await assertCompanyPermission(req, companyId, "joins:approve");
+          // This rewrites a live agent's config, so also require what PATCH /agents/:id does.
+          const agentId = existingJoinRequestForInvite?.createdAgentId;
+          if (agentId) {
+            const decision = await access.decide({
+              actor: req.actor,
+              action: "agent_config:update",
+              resource: { type: "agent", companyId, agentId },
+            });
+            if (!decision.allowed) throw forbidden("Permission denied");
+          }
         }
       }
 
