@@ -206,7 +206,7 @@ async function holdsFiles(dir: string): Promise<boolean> {
 }
 
 // `fs.cp` throws on sockets and FIFOs, which hold no content and which snapshots skip too.
-async function isCopyable(source: string): Promise<boolean> {
+export async function isCopyable(source: string): Promise<boolean> {
   const stats = await fs.lstat(source);
   return stats.isDirectory() || stats.isFile() || stats.isSymbolicLink();
 }

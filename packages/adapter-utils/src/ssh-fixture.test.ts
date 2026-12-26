@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
+import { promises as fsPromises } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildSshSpawnTarget,
   buildSshEnvLabFixtureConfig,
@@ -228,24 +229,57 @@ describe("ssh env-lab fixture", () => {
       const spec = { ...config, remoteCwd: started.workspaceDir } as const;
       const remoteDir = JSON.stringify(started.workspaceDir);
       const baselineSnapshot = await captureDirectorySnapshot(localDir, { exclude: [] });
-      // `fs.cp` rejects the FIFO; it is nested so the read-only directory is fully copied first.
-      const deep = "d/".repeat(40);
       await runSshCommand(
         config,
-        `cd ${remoteDir} && mkdir locked && echo hi > locked/file && chmod 555 locked && mkdir -p ${deep} && mkfifo ${deep}pipe`,
+        `cd ${remoteDir} && mkdir locked d && echo hi > locked/file && chmod 555 locked`,
       );
+      // Copy `d` for real, then fail it: every other entry has settled by the time the copy rejects.
+      const copy = fsPromises.cp;
+      const failingCopy = vi.spyOn(fsPromises, "cp").mockImplementation(async (source, target, options) => {
+        await copy(source, target, options);
+        if (path.basename(String(source)) === "d") throw new Error("copy failed partway");
+      });
 
       const originalTmpDir = process.env.TMPDIR;
       process.env.TMPDIR = tmpDir;
       try {
-        await expect(restoreWorkspaceFromSshExecution({ spec, localDir, baselineSnapshot })).rejects.toThrow(/FIFO/i);
+        await expect(restoreWorkspaceFromSshExecution({ spec, localDir, baselineSnapshot })).rejects.toThrow("copy failed partway");
         expect(await readdir(tmpDir)).toEqual([]);
       } finally {
+        failingCopy.mockRestore();
         if (originalTmpDir === undefined) delete process.env.TMPDIR;
         else process.env.TMPDIR = originalTmpDir;
         await runSshCommand(config, `chmod u+w ${remoteDir}/locked`);
         await stopSshEnvLabFixture(statePath);
       }
+    },
+    SSH_FIXTURE_TEST_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "restores a workspace that holds a FIFO, leaving the FIFO out (BLO-67226)",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
+      cleanupDirs.push(rootDir);
+      const statePath = path.join(rootDir, "state.json");
+      const localDir = path.join(rootDir, "local");
+      await mkdir(localDir);
+
+      const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH restore FIFO test");
+      if (!started) return;
+      const config = await buildSshEnvLabFixtureConfig(started);
+      const spec = { ...config, remoteCwd: started.workspaceDir } as const;
+      const baselineSnapshot = await captureDirectorySnapshot(localDir, { exclude: [] });
+      await runSshCommand(
+        config,
+        `cd ${JSON.stringify(started.workspaceDir)} && mkdir sub && echo hi > sub/file && mkfifo sub/pipe`,
+      );
+
+      await restoreWorkspaceFromSshExecution({ spec, localDir, baselineSnapshot });
+
+      expect(await readFile(path.join(localDir, "sub", "file"), "utf8")).toBe("hi\n");
+      expect(await readdir(path.join(localDir, "sub"))).toEqual(["file"]);
+      await stopSshEnvLabFixture(statePath);
     },
     SSH_FIXTURE_TEST_TIMEOUT_MS,
   );
