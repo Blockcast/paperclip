@@ -6,7 +6,7 @@ import {
   type PluginDetailTabProps,
   type PluginSettingsPageProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { PLUGIN_ID, ACTION_KEYS, DATA_KEYS, DEFAULT_CONFIG } from "../constants.js";
+import { PLUGIN_ID, ACTION_KEYS, DATA_KEYS, DEFAULT_CONFIG, NOT_CONNECTION_OWNER_ERROR } from "../constants.js";
 
 // ---------------------------------------------------------------------------
 // Styles
@@ -119,6 +119,7 @@ function useConnectionStatus() {
   const status = usePluginAction(ACTION_KEYS.oauthStatus);
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [ownedElsewhere, setOwnedElsewhere] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,14 +127,16 @@ function useConnectionStatus() {
       .then((result: any) => {
         if (!cancelled) setData(result);
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!cancelled) setOwnedElsewhere(errorMessage(err).includes(NOT_CONNECTION_OWNER_ERROR));
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
   }, []);
 
-  return { data, loading, refresh: async () => {
+  return { data, loading, ownedElsewhere, refresh: async () => {
     setLoading(true);
     try {
       const result = await status({});
@@ -659,7 +662,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
           <div style={rowStyle}>
             <span style={isConnected ? greenDot : redDot} />
             <strong style={{ fontSize: "14px" }}>
-              {isConnected ? "Connected to Linear" : "Not connected"}
+              {isConnected ? "Connected to Linear" : conn.ownedElsewhere ? "Another company owns the Linear connection" : "Not connected"}
             </strong>
             {isConnected && (conn.data as any)?.teamKey && (
               <span style={pillStyle}>{(conn.data as any).teamKey}</span>
@@ -675,6 +678,13 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               {(conn.data as any)?.connectedAt && (
                 <> · Connected {new Date((conn.data as any).connectedAt).toLocaleDateString()}</>
               )}
+            </div>
+          )}
+
+          {(conn.data as any)?.unowned && (
+            <div style={{ fontSize: "12px", color: "#fbbf24" }}>
+              No company owns this connection yet, so agent tools and sync actions are refused. To claim it for this
+              company, choose the team (Change team) or run Import issues.
             </div>
           )}
 
@@ -717,7 +727,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
                   Disconnect
                 </button>
               </>
-            ) : (
+            ) : conn.ownedElsewhere ? null : (
               <button type="button" style={primaryBtnStyle} onClick={handleConnect}>
                 Connect Linear
               </button>
@@ -1138,6 +1148,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
     syncDirection?: string;
     lastSyncAt?: string;
     fetchError?: boolean;
+    unavailable?: string;
   }>(DATA_KEYS.issueLink, { issueId });
 
   const triggerSync = usePluginAction(ACTION_KEYS.triggerSync);
@@ -1194,6 +1205,14 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
 
   if (linkData.loading) {
     return <div style={{ fontSize: "12px", opacity: 0.7, padding: "16px" }}>Loading…</div>;
+  }
+
+  if (linkData.data?.unavailable) {
+    return (
+      <div style={{ padding: "16px", fontSize: "13px", color: "var(--muted-foreground, #a1a1aa)" }}>
+        {linkData.data.unavailable}
+      </div>
+    );
   }
 
   // Unlinked state: prompt to attach a Linear issue.

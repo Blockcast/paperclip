@@ -22,6 +22,8 @@ vi.mock("../src/linear.js", () => ({
     token_type: "Bearer",
   }),
   revokeToken: vi.fn().mockResolvedValue(undefined),
+  updateProjectMilestone: vi.fn(),
+  deleteProjectMilestone: vi.fn(),
   createTeam: vi.fn(),
   isRateLimitError: vi.fn().mockImplementation((err: unknown) => String(err).includes("RATELIMITED")),
   getTeams: vi.fn().mockResolvedValue([
@@ -718,7 +720,8 @@ describe("paperclip-plugin-linear", () => {
       syncModule.getLink.mockResolvedValue({ linearIssueId: "lin-1", linearIdentifier: "LUC-1" });
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.connected }, { teamKey: "LUC" });
 
-      expect(await harness.getData(DATA_KEYS.issueLink, { companyId: "comp-2", issueId: "iss-1" })).toEqual({ linked: false });
+      expect(await harness.getData(DATA_KEYS.issueLink, { companyId: "comp-2", issueId: "iss-1" }))
+        .toEqual({ linked: false, unavailable: expect.stringContaining("Only the company that owns") });
       expect(await harness.getData(DATA_KEYS.connectionStatus, { companyId: "comp-2" })).toEqual({ connected: false });
       const linear = await import("../src/linear.js");
       expect(linear.getIssue).not.toHaveBeenCalled();
@@ -732,10 +735,42 @@ describe("paperclip-plugin-linear", () => {
       const agent = { companyId: "comp-1", actor: { type: "agent" as const } };
 
       await expect(harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" }, user))
-        .rejects.toThrow("owns the Linear connection");
+        .rejects.toThrow("No company owns the Linear connection yet");
+      expect(await harness.getData(DATA_KEYS.issueLink, { companyId: "comp-1", issueId: "iss-1" }))
+        .toEqual({ linked: false, unavailable: expect.stringContaining("No company owns") });
       await expect(harness.performAction(ACTION_KEYS.listTeams, {}, agent)).rejects.toThrow("Only a board user");
       await expect(harness.performAction(ACTION_KEYS.listTeams, {}, user)).resolves.toHaveProperty("teams");
       expect(await harness.performAction(ACTION_KEYS.oauthStatus, {}, user)).toEqual({ connected: false });
+
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.connected }, { teamKey: "LUC" });
+      expect(await harness.performAction(ACTION_KEYS.oauthStatus, {}, user))
+        .toMatchObject({ connected: true, unowned: true });
+    });
+
+    it("pushes nothing to Linear for a link another company holds", async () => {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "owner-token");
+      const theirs = { paperclipCompanyId: "comp-2", linearIssueId: "lin-1", syncDirection: "bidirectional" };
+      syncModule.getLink.mockResolvedValue({ ...theirs, paperclipIssueId: "iss-1" });
+      syncModule.getProjectLink.mockResolvedValue({ ...theirs, paperclipProjectId: "proj-1" });
+      syncModule.getMilestoneLink.mockResolvedValue({ ...theirs, paperclipMilestoneId: "ms-1" });
+      const from = { companyId: "comp-2" };
+
+      await harness.emit("issue.updated", { id: "iss-1", status: "done" }, { entityId: "iss-1", ...from });
+      await harness.emit("issue.comment.created", { issueId: "iss-1", body: "Hello" }, { entityId: "iss-1", ...from });
+      await harness.emit("project.updated", { id: "proj-1", name: "n" }, { entityId: "proj-1", ...from });
+      await harness.emit("milestone.updated", { id: "ms-1", name: "n" }, { entityId: "ms-1", ...from });
+      await harness.emit("milestone.deleted", { id: "ms-1" }, { entityId: "ms-1", ...from });
+
+      const linear = await import("../src/linear.js");
+      for (const mock of [
+        syncModule.syncToLinear,
+        syncModule.bridgeCommentToLinear,
+        syncModule.syncProjectToLinear,
+        linear.updateProjectMilestone,
+        linear.deleteProjectMilestone,
+      ]) {
+        expect(mock).not.toHaveBeenCalled();
+      }
     });
 
     it("links only the owner's own Paperclip issues", async () => {

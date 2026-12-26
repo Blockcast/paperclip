@@ -29,6 +29,8 @@ import {
   LINEAR_OAUTH,
   GOALS_LINEAR_PROJECT_NAME,
   ORIGIN_KIND_SELF,
+  NOT_CONNECTION_OWNER_ERROR,
+  NO_CONNECTION_OWNER_ERROR,
 } from "./constants.js";
 import * as linear from "./linear.js";
 import * as sync from "./sync.js";
@@ -579,9 +581,8 @@ async function assertConnectionOwner(ctx: PluginContext, context: PluginPerformA
  */
 async function assertConnectionCompany(ctx: PluginContext, companyId: string | null | undefined): Promise<string> {
   const owner = await getCompanyId(ctx);
-  if (!owner || companyId !== owner) {
-    throw new Error("Only the company that owns the Linear connection can use it.");
-  }
+  if (!owner) throw new Error(NO_CONNECTION_OWNER_ERROR);
+  if (companyId !== owner) throw new Error(NOT_CONNECTION_OWNER_ERROR);
   return owner;
 }
 
@@ -608,13 +609,19 @@ async function getConnectedCompanyIdForEvent(
   return connectedCompanyId;
 }
 
-function eventMatchesLinkCompany(
+/** Guards an outbound push: the link must be the event company's and, once owned, the owner's. */
+async function eventMatchesLinkCompany(
   ctx: PluginContext,
   event: PluginEvent,
   payload: Record<string, unknown> | undefined,
   linkCompanyId: string | null | undefined,
   label: string,
-): boolean {
+): Promise<boolean> {
+  const owner = await getCompanyId(ctx);
+  if (owner && linkCompanyId && linkCompanyId !== owner) {
+    ctx.logger.info(`${label}: linked company ${linkCompanyId} does not own the Linear connection, skipping`);
+    return false;
+  }
   const eventCompanyId = getEventCompanyId(event, payload);
   if (!eventCompanyId || !linkCompanyId || eventCompanyId === linkCompanyId) return true;
   ctx.logger.info(`${label}: event company ${eventCompanyId} does not match linked company ${linkCompanyId}, skipping`);
@@ -1168,7 +1175,10 @@ const plugin = definePlugin({
     /** Get connection status (called from settings UI) */
     ctx.actions.register(ACTION_KEYS.oauthStatus, async (_params, context) => {
       // With no owner yet this still answers, so a first connection can be set up.
-      if (await getCompanyId(ctx)) await assertConnectionCompany(ctx, context.companyId);
+      const owner = await getCompanyId(ctx);
+      if (owner) await assertConnectionCompany(ctx, context.companyId);
+      // Connected but unclaimed: agent tools and sync actions are still refused.
+      const unclaimed = owner ? {} : { unowned: true };
 
       const connectedRaw = await ctx.state.get({
         scopeKind: "instance",
@@ -1195,10 +1205,10 @@ const plugin = definePlugin({
             token,
             teamId,
           );
-          return { connected: true, ...info, teamId, highestNumber: highest };
+          return { connected: true, ...info, teamId, highestNumber: highest, ...unclaimed };
         }
         // Token resolved successfully — connected even without team info
-        return { connected: true, ...info };
+        return { connected: true, ...info, ...unclaimed };
       } catch (err) {
         // Token resolution / live API call failed. Surface as disconnected so
         // the settings UI doesn't keep claiming "Connected" while every Linear
@@ -2784,7 +2794,7 @@ const plugin = definePlugin({
 
       const link = await sync.getLink(ctx, issueId);
       if (!link) return;
-      if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.updated")) return;
+      if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.updated")) return;
 
       const changes: sync.SyncChanges = {};
       if (payload?.status) changes.status = payload.status as string;
@@ -3028,7 +3038,7 @@ const plugin = definePlugin({
 
       const link = await sync.getProjectLink(ctx, projectId);
       if (!link) return;
-      if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "project.updated")) return;
+      if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "project.updated")) return;
 
       const changes: { name?: string; description?: string; status?: string } = {};
       if (payload?.name) changes.name = payload.name as string;
@@ -3154,7 +3164,7 @@ const plugin = definePlugin({
 
       const link = await sync.getMilestoneLink(ctx, milestoneId);
       if (!link) return;
-      if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.updated")) return;
+      if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.updated")) return;
 
       const input: { name?: string; description?: string | null; targetDate?: string | null } = {};
       if (payload?.name !== undefined) input.name = payload.name as string;
@@ -3183,7 +3193,7 @@ const plugin = definePlugin({
 
       const link = await sync.getMilestoneLink(ctx, milestoneId);
       if (!link) return;
-      if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.deleted")) return;
+      if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "milestone.deleted")) return;
 
       try {
         const token = await resolveToken(ctx);
@@ -3207,7 +3217,7 @@ const plugin = definePlugin({
 
       const link = await sync.getLink(ctx, issueId);
       if (!link) return;
-      if (!eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.comment.created")) return;
+      if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.comment.created")) return;
 
       try {
         const token = await resolveToken(ctx);
@@ -3260,7 +3270,9 @@ const plugin = definePlugin({
     ctx.data.register(DATA_KEYS.issueLink, async (params: any) => {
       const issueId = params.issueId as string | undefined;
       const owner = await getCompanyId(ctx);
-      if (!issueId || !owner || params.companyId !== owner) return { linked: false };
+      if (!owner) return { linked: false, unavailable: NO_CONNECTION_OWNER_ERROR };
+      if (params.companyId !== owner) return { linked: false, unavailable: NOT_CONNECTION_OWNER_ERROR };
+      if (!issueId) return { linked: false };
       const link = await sync.getLink(ctx, issueId);
       if (!link) return { linked: false };
 
