@@ -4,7 +4,7 @@ import { agentConfigRevisions, agents, heartbeatRuns } from "@paperclipai/db";
 import { hasActiveJobForAgent } from "./k8s-job-liveness.js";
 import { logger } from "../middleware/logger.js";
 
-export const ELIGIBLE_ADAPTER_TYPES = ["claude_k8s", "opencode_k8s"] as const;
+export const ELIGIBLE_ADAPTER_TYPES = ["claude_k8s", "opencode_k8s", "codex_k8s"] as const;
 
 export interface EligibleAgent {
   id: string;

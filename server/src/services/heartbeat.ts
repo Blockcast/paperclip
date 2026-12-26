@@ -1897,11 +1897,11 @@ const GIT_SENSITIVE_LOCAL_ADAPTER_TYPES = new Set([
 // workspace is available, that cwd falls back to the shared, actively-
 // mutated per-agent AGENT_HOME directory on the same storage-sensitive
 // cephfs PVC implicated in BLO-17793; a clone failure there surfaces as
-// git's raw exit 128 and kills the container before `claude` even starts,
-// burning Job backoff budget instead of a recoverable error. Scoped to
-// claude_k8s only — opencode_k8s pods were observed healthy through the same
-// incident window (BLO-18145) and are not known to share this bootstrap path.
-const K8S_GIT_SENSITIVE_ADAPTER_TYPES = new Set(["claude_k8s"]);
+// git's raw exit 128 and kills the container before the CLI even starts,
+// burning Job backoff budget instead of a recoverable error. codex_k8s runs the
+// same clone. opencode_k8s pods were observed healthy through the same incident
+// window (BLO-18145) and are not listed.
+const K8S_GIT_SENSITIVE_ADAPTER_TYPES = new Set(["claude_k8s", "codex_k8s"]);
 
 // BLO-18760: does the workspace-less fallback need a repo-less clone source?
 //
@@ -7334,7 +7334,7 @@ function createAdapterRuntimeMcpAccess(
   });
 }
 
-const MANAGED_MCP_LOCAL_ADAPTERS = new Set(["codex_local"]);
+const MANAGED_MCP_LOCAL_ADAPTERS = new Set(["codex_local", "codex_k8s"]);
 
 function adapterSupportsManagedMcpConfig(adapterType: string): boolean {
   return MANAGED_MCP_LOCAL_ADAPTERS.has(adapterType);
@@ -8325,7 +8325,7 @@ export function resolveRuntimeSessionParamsForWorkspace(input: {
 }
 
 function isK8sAdapter(adapterType: string | null | undefined) {
-  return adapterType === "claude_k8s" || adapterType === "opencode_k8s";
+  return adapterType === "claude_k8s" || adapterType === "opencode_k8s" || adapterType === "codex_k8s";
 }
 
 function readK8sIsolationKeyFromContext(context: Record<string, unknown> | null | undefined) {
@@ -41926,7 +41926,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 onRuntimeProgress: async (progress) => {
                   await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
                 },
-                stageRuntimePrompt: (agent.adapterType === "opencode_k8s" || agent.adapterType === "claude_k8s") && authToken
+                stageRuntimePrompt: isK8sAdapter(agent.adapterType) && authToken
                   ? (prompt) => persistRuntimePrompt(db, {
                       runId: run.id,
                       companyId: agent.companyId,
@@ -50661,7 +50661,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       };
 
       const opencodeK8sAgentIds = allAgents
-        .filter((agent) => agent.adapterType === "opencode_k8s")
+        .filter((agent) => agent.adapterType === "opencode_k8s" || agent.adapterType === "codex_k8s")
         .map((agent) => agent.id);
       const assignedLiveWorkAgentIds = new Set<string>();
       if (opencodeK8sAgentIds.length > 0) {
@@ -50956,7 +50956,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
         }
 
-        if (agent.adapterType === "opencode_k8s" && !assignedLiveWorkAgentIds.has(agent.id)) {
+        if ((agent.adapterType === "opencode_k8s" || agent.adapterType === "codex_k8s") && !assignedLiveWorkAgentIds.has(agent.id)) {
           await writeNoInFlightWorkSkip(agent);
           recordHeartbeatTimerSchedulerExclusion("no_in_flight_work");
           logger.info(

@@ -63,6 +63,7 @@ export const sessionCodec: AdapterSessionCodec = {
 export {
   execute,
   ensureReferencedSharedDocsMaterialized,
+  extractReferencedSharedDocPaths,
   normalizeInstructionsEntryFile,
   sharedDocSourceRoots,
 } from "./execute.js";

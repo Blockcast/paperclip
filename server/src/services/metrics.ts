@@ -6115,7 +6115,7 @@ export function normalizeAgentId(
  * Anything else (local adapters, future types) collapses to "other" so the
  * `adapter` label can never be inflated by an unexpected value.
  */
-export const KNOWN_EXTERNAL_LIFECYCLE_ADAPTERS = ["claude_k8s", "opencode_k8s"] as const;
+export const KNOWN_EXTERNAL_LIFECYCLE_ADAPTERS = ["claude_k8s", "opencode_k8s", "codex_k8s"] as const;
 export const UNKNOWN_EXTERNAL_ADAPTER = "other";
 const knownExternalLifecycleAdapterSet: ReadonlySet<string> = new Set(KNOWN_EXTERNAL_LIFECYCLE_ADAPTERS);
 

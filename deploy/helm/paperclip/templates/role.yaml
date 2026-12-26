@@ -1,6 +1,7 @@
 {{- if .Values.rbac.create }}
 # Namespace-scoped Role for the paperclip pod's k8s-Job adapters
-# (paperclip-adapter-claude-k8s + paperclip-adapter-opencode-k8s).
+# (paperclip-adapter-claude-k8s + paperclip-adapter-opencode-k8s +
+# server/src/adapters/codex-k8s, which needs no verb beyond these).
 #
 # Verb set is the runtime-observed superset of:
 #   - claude-k8s v0.2.1: dist/server/test.js (SSAR self-test) + execute.js

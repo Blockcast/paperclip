@@ -22,6 +22,12 @@ const acpxLocalCLIAdapter: CLIAdapterModule = {
   formatStdoutEvent: printAcpxStreamEvent,
 };
 
+// Same JSONL as codex_local, run in a Kubernetes Job.
+const codexK8sCLIAdapter: CLIAdapterModule = {
+  type: "codex_k8s",
+  formatStdoutEvent: printCodexStreamEvent,
+};
+
 const codexLocalCLIAdapter: CLIAdapterModule = {
   type: "codex_local",
   formatStdoutEvent: printCodexStreamEvent,
@@ -66,6 +72,7 @@ const adaptersByType = new Map<string, CLIAdapterModule>(
   [
     acpxLocalCLIAdapter,
     claudeLocalCLIAdapter,
+    codexK8sCLIAdapter,
     codexLocalCLIAdapter,
     openCodeLocalCLIAdapter,
     piLocalCLIAdapter,
