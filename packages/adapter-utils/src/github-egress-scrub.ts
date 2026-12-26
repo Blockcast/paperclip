@@ -145,8 +145,8 @@ const CREDENTIALED_URI_RE =
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
-// The lookahead captures a following `=value`, which makes the last part a name.
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+(?=((?:=["']?[A-Za-z0-9+/_.-])?))/g;
+// The lookahead captures a following `=value` that ASSIGNMENT_RE would take, which makes the last part a name.
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)+(?=((?:=["']?[A-Za-z0-9+/=_.-]{16})?))/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
@@ -2466,6 +2466,8 @@ function findJwtHeader(segment: string): { start: number; header: object } | nul
  *  carries `alg` reads as a header too, so the segment after the token also goes. */
 function redactJwtRun(run: string, assigned: string): string {
   const parts = run.split(".");
+  // An assigned run ends in a name: it stays, so the assignment pass can redact the value.
+  const end = assigned ? run.lastIndexOf(".") : run.length;
   let out = "";
   let done = 0; // characters of `run` already copied or redacted
   let offset = 0; // where parts[i] starts
@@ -2473,15 +2475,13 @@ function redactJwtRun(run: string, assigned: string): string {
     const [first, third] = [parts[i]!, parts[i + 2]!];
     // No minimum on the second part: it is empty (direct-key JWE, detached JWS) or short (`{}` claims).
     if (third.length < 8) continue;
-    // Keep `NAME=value` for the assignment pass; no JWS signature is under 43 characters.
-    if (assigned && i + 3 === parts.length && third.length < 43) continue;
     const found = findJwtHeader(first);
     if (!found) continue;
     const start = offset + found.start;
     // A token starting inside the previous one's signature shares its marker.
     if (start >= done) out += run.slice(done, start) + redactionMarker("jwt");
     // Only a JWE header names `enc`, and a compact JWE has five parts.
-    done = offset + parts.slice(i, i + ("enc" in found.header ? 5 : 3)).join(".").length;
+    done = Math.min(end, offset + parts.slice(i, i + ("enc" in found.header ? 5 : 3)).join(".").length);
   }
   return out + run.slice(done);
 }
