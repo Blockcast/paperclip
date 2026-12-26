@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   buildSshSpawnTarget,
   buildSshEnvLabFixtureConfig,
@@ -98,6 +98,49 @@ describe("ssh env-lab fixture", () => {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
+
+  // Fake sshd/ssh, so these run where there is no real sshd.
+  async function fakeSshDir(sshScript: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fake-"));
+    cleanupDirs.push(dir);
+    await writeFile(path.join(dir, "sshd"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+    await writeFile(path.join(dir, "ssh"), `#!/bin/sh\n${sshScript}\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+    vi.stubEnv("PAPERCLIP_ENABLE_DARWIN_SSH_ENV_LAB", "1");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    return dir;
+  }
+
+  it.skipIf(process.platform === "win32")("starts over keys and a lock left by an interrupted start", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await writeFile(path.join(dir, "client_key"), "stale");
+    await writeFile(path.join(dir, "host_key"), "stale");
+    // Above any Linux or macOS PID limit, so never a live owner.
+    await symlink("999999999", `${dir}.lock`);
+
+    const started = await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
+    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
+
+    expect(await readFile(started.clientPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
+    expect(await readFile(started.hostPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === "win32")("refuses a second start while the first is still starting", async () => {
+    const dir = await fakeSshDir('test -e "$(dirname "$0")/ready" || { : > "$(dirname "$0")/probed"; exit 1; }');
+    const statePath = path.join(dir, "state.json");
+
+    const first = startSshEnvLabFixture({ statePath });
+    await vi.waitFor(() => readFile(path.join(dir, "probed")), { timeout: 8_000 });
+    const clientKey = await readFile(path.join(dir, "client_key"), "utf8");
+
+    await expect(startSshEnvLabFixture({ statePath })).rejects.toThrow("already being started");
+    expect(await readFile(path.join(dir, "client_key"), "utf8")).toBe(clientKey);
+
+    await writeFile(path.join(dir, "ready"), "");
+    const started = await first;
+    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
+    await expect(readdir(path.dirname(dir))).resolves.not.toContain(`${path.basename(dir)}.lock`);
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
   it("starts an isolated sshd fixture and executes commands through it", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));

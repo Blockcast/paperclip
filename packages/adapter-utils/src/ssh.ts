@@ -2360,7 +2360,40 @@ export async function stopSshEnvLabFixture(statePath: string): Promise<boolean> 
   return true;
 }
 
+// The owner's PID is the symlink target, so the lock is never visible without its owner.
+async function claimStartLock(lockPath: string): Promise<void> {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  try {
+    await fs.symlink(String(process.pid), lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const owner = Number(await fs.readlink(lockPath));
+    if (await isPidRunning(owner)) {
+      throw new Error(`SSH env-lab fixture is already being started by PID ${owner}; if it is not, remove ${lockPath}.`);
+    }
+    // shortcut: two starts reclaiming the same dead owner's lock at once can both pass; use flock if that happens.
+    await fs.rm(lockPath, { force: true });
+    await fs.symlink(String(process.pid), lockPath);
+  }
+}
+
 export async function startSshEnvLabFixture(input: {
+  statePath: string;
+  bindHost?: string;
+  host?: string;
+}): Promise<SshEnvLabFixtureState> {
+  // One start at a time: a second would replace the keys the first is still polling with.
+  // The lock sits beside the fixture directory, which a failed start removes.
+  const lockPath = `${path.resolve(path.dirname(input.statePath))}.lock`;
+  await claimStartLock(lockPath);
+  try {
+    return await startSshEnvLabFixtureLocked(input);
+  } finally {
+    await fs.rm(lockPath, { force: true });
+  }
+}
+
+async function startSshEnvLabFixtureLocked(input: {
   statePath: string;
   bindHost?: string;
   host?: string;
@@ -2401,6 +2434,8 @@ export async function startSshEnvLabFixture(input: {
   const sshdPidPath = path.join(rootDir, "sshd.pid");
 
   await fs.mkdir(workspaceDir, { recursive: true });
+  // An interrupted start leaves these behind, and ssh-keygen would block on its overwrite prompt.
+  await Promise.all([clientPrivateKeyPath, hostPrivateKeyPath].map((key) => fs.rm(key, { force: true })));
   await execFileText("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", clientPrivateKeyPath], {
     timeout: 15_000,
   });
