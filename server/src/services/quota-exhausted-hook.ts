@@ -3,6 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
+import { headChars } from "./surrogate-caps.js";
 import { instanceSettingsService } from "./instance-settings.js";
 
 // 60s gives the configured recovery command room to finish under load — a
@@ -84,11 +85,39 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       shell: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ...env },
+      // Own process group, so the timeout also reaps grandchildren that would
+      // otherwise hold the pipes open and delay `close`.
+      detached: process.platform !== "win32",
     });
+
+    // Once the shell has exited, whatever still holds the pipes is a helper the hook left
+    // running on purpose, so only a shell that is still running gets its group killed.
+    const killRunningHook = (signal: NodeJS.Signals) => {
+      if (child.exitCode !== null || child.signalCode !== null) return false;
+      try {
+        process.kill(-child.pid!, signal);
+      } catch {
+        // No process group (Windows) or it already exited.
+        child.kill(signal);
+      }
+      return true;
+    };
+    // A detached group misses the server's terminal signals, so take it down with the server.
+    // SIGTERM, not SIGKILL, so a TERM handler can clean up. The pipes die with us: the command must survive failed writes.
+    const onServerExit = () => {
+      killRunningHook("SIGTERM");
+    };
+    process.once("exit", onServerExit);
+    const forgetHook = () => {
+      process.removeListener("exit", onServerExit);
+    };
+    child.once("close", forgetHook);
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      // No `close` while a left-behind helper holds the pipes: report the timeout now.
+      if (!killRunningHook("SIGKILL")) onClose(child.exitCode);
+      forgetHook();
     }, HOOK_TIMEOUT_MS);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
@@ -119,7 +148,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       });
     });
 
-    child.on("close", (code) => {
+    const onClose = (code: number | null) => {
       clearTimeout(timer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
@@ -132,7 +161,8 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
         durationMs: Date.now() - startedAt,
         timedOut,
       });
-    });
+    };
+    child.on("close", onClose);
   });
 }
 
@@ -273,8 +303,8 @@ export async function runQuotaExhaustedHook(
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       durationMs: result.durationMs,
-      stdoutPreview: result.stdout.slice(0, 1024),
-      stderrPreview: result.stderr.slice(0, 1024),
+      stdoutPreview: headChars(result.stdout, 1024),
+      stderrPreview: headChars(result.stderr, 1024),
       error: result.error ?? null,
     },
   }).catch((err) => {

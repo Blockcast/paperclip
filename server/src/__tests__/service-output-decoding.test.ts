@@ -1,0 +1,185 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@paperclipai/db";
+
+vi.mock("../services/activity-log.js", () => ({
+  logActivity: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("../services/instance-settings.js", () => ({
+  instanceSettingsService: vi.fn(),
+}));
+
+const { logActivity } = await import("../services/activity-log.js");
+const { instanceSettingsService } = await import("../services/instance-settings.js");
+const { runLifecycleHook } = await import("../services/lifecycle-hook.js");
+const { runQuotaExhaustedHook, __resetQuotaExhaustedHookStateForTesting } = await import(
+  "../services/quota-exhausted-hook.js"
+);
+const { executeProcessForTests, startRuntimeServicesForWorkspaceControl } = await import(
+  "../services/workspace-runtime.js"
+);
+
+const input = {
+  db: {} as unknown as Db,
+  agentId: "a1",
+  companyId: "c1",
+  runId: "r1",
+  adapterType: "test",
+};
+
+function configureHooks(command: string) {
+  __resetQuotaExhaustedHookStateForTesting();
+  vi.mocked(instanceSettingsService).mockReturnValue({
+    getGeneral: vi.fn().mockResolvedValue({ preRunCmd: command, quotaExhaustedCmd: command }),
+  } as any);
+}
+
+// "€" is e2 82 ac: write one byte, wait, then write the rest.
+const splitEuro = "printf '\\342'; printf '\\342' >&2; sleep 0.2; printf '\\202\\254'; printf '\\202\\254' >&2";
+
+// Shrinks only the hook's 60s timeout.
+function shrinkHookTimeout(to: number) {
+  const realSetTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
+    realSetTimeout(fn, ms === 60_000 ? to : ms)) as unknown as typeof setTimeout);
+}
+
+async function failedServiceStart(command: string, onLog?: (stream: string, chunk: string) => Promise<void>) {
+  const cwd = os.tmpdir();
+  const error = await startRuntimeServicesForWorkspaceControl({
+    actor: { id: "a1", name: "Agent", companyId: "c1" },
+    issue: null,
+    workspace: {
+      baseCwd: cwd,
+      source: "project_primary",
+      projectId: "p1",
+      workspaceId: "w1",
+      repoUrl: null,
+      repoRef: "HEAD",
+      strategy: "project_primary",
+      cwd,
+      branchName: null,
+      worktreePath: null,
+      warnings: [],
+      created: false,
+    },
+    config: {
+      workspaceRuntime: {
+        services: [
+          {
+            name: "web",
+            command,
+            readiness: { type: "http", urlTemplate: "http://127.0.0.1:1", timeoutSec: 1, intervalMs: 100 },
+          },
+        ],
+      },
+    },
+    adapterEnv: {},
+    onLog,
+  }).then(
+    () => null,
+    (err: Error) => err,
+  );
+  return error?.message ?? "";
+}
+
+describe.skipIf(process.platform === "win32")("service and hook output", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps a character split across chunks in command output", async () => {
+    const result = await executeProcessForTests({ command: "sh", args: ["-c", splitEuro], cwd: os.tmpdir() });
+
+    expect({ stdout: result.stdout, stderr: result.stderr }).toEqual({ stdout: "€", stderr: "€" });
+  });
+
+  it("keeps a character split across chunks in service logs and excerpts", async () => {
+    const logs: string[] = [];
+    const message = await failedServiceStart(splitEuro, async (stream, chunk) => {
+      logs.push(`${stream}:${chunk}`);
+    });
+
+    expect(logs).toEqual(expect.arrayContaining(["stdout:[service:web] €", "stderr:[service:web] €"]));
+    expect(message).toContain("| stderr: €");
+  });
+
+  it("does not start the service excerpt with half of a surrogate pair", async () => {
+    // A 4-byte emoji then 4095 "a": the 4096 tail cap lands between the emoji's two UTF-16 halves.
+    const message = await failedServiceStart("{ printf '\\360\\237\\230\\200'; head -c 4095 /dev/zero | tr '\\0' a; } >&2");
+
+    expect(message.split("| stderr: ")[1]).toBe("a".repeat(4095));
+  });
+
+  it("does not end an activity preview with half of a surrogate pair", async () => {
+    // 1023 "a" then a 4-byte emoji: the 1024 cap lands between its two UTF-16 halves.
+    const emit = "{ head -c 1023 /dev/zero | tr '\\0' a; printf '\\360\\237\\230\\200'; }";
+    configureHooks(`${emit}; ${emit} >&2`);
+    vi.mocked(logActivity).mockClear();
+
+    await runLifecycleHook({ ...input, kind: "preRun" });
+    await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+
+    const details = vi.mocked(logActivity).mock.calls.map(([, entry]) => entry.details);
+    expect(details).toHaveLength(2);
+    for (const entry of details) {
+      expect(entry?.stdoutPreview).toBe("a".repeat(1023));
+      expect(entry?.stderrPreview).toBe("a".repeat(1023));
+    }
+  });
+
+  it("kills the whole process group when the quota hook times out", async () => {
+    shrinkHookTimeout(200);
+    // The backgrounded sleep inherits the pipes, so `close` waits for it unless it is killed too.
+    configureHooks("sleep 4 & wait");
+
+    const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+
+    expect(result?.timedOut).toBe(true);
+    expect(result?.durationMs).toBeLessThan(3000);
+  });
+
+  it("leaves a helper running when the hook shell has already exited at the timeout", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const marker = path.join(dir, "helper-survived");
+    const exitListeners = process.listeners("exit");
+    shrinkHookTimeout(500);
+    configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+
+    const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+
+    expect(result).toMatchObject({ ok: false, timedOut: true, exitCode: 0 });
+    expect(result?.durationMs).toBeLessThan(1500);
+    expect(process.listeners("exit")).toEqual(exitListeners);
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 4000 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("sends SIGTERM to a running quota hook when the server process exits", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const ready = path.join(dir, "ready");
+    const cleanedUp = path.join(dir, "cleaned-up");
+    const exitListeners = process.listeners("exit");
+    // `exit 1`: `sleep` can die first, and a bare `wait` then returns 0.
+    configureHooks(`trap ": > '${cleanedUp}'; exit 1" TERM; sleep 4 & : > '${ready}'; wait`);
+
+    const run = runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+    // Call only the hook's listener: emitting `exit` would run the test runner's too.
+    const onExit = await vi.waitFor(() => {
+      const [added] = process.listeners("exit").filter((listener) => !exitListeners.includes(listener));
+      expect(added).toBeDefined();
+      expect(existsSync(ready)).toBe(true);
+      return added!;
+    });
+    onExit(0);
+
+    const { result } = await run;
+    expect(result).toMatchObject({ ok: false, timedOut: false });
+    expect(result?.durationMs).toBeLessThan(3000);
+    expect(existsSync(cleanedUp)).toBe(true);
+    expect(process.listeners("exit")).toEqual(exitListeners);
+    await rm(dir, { recursive: true, force: true });
+  });
+});

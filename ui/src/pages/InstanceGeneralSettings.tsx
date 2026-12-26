@@ -193,7 +193,16 @@ export function InstanceGeneralSettings() {
               account (e.g. <code>ccrotate next -y</code>) so heartbeats can resume automatically.
               The <code>-y</code> flag matters: without it, ccrotate's non-TTY default is to deny
               extra usage and silently refuse to rotate when base accounts are also rate-limited.
-              Leave blank to disable. Calls are debounced to once per 60s and time out after 30s.
+              Leave blank to disable. Calls are debounced to once per 60s and time out after 60s.
+            </p>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              If the server exits while the command is running, the command gets{" "}
+              <code>SIGTERM</code> and no further timeout, and writing output can then kill it. If it
+              must clean up, it needs its own <code>SIGTERM</code> handler (such as a shell{" "}
+              <code>trap ... TERM</code>); also start it with{" "}
+              <code>exec &gt;&gt;/path/to/hook.log 2&gt;&amp;1;</code> (the activity record then shows
+              no output), and limit the command's own runtime. Where the server is the container's
+              main process, the command ends with the container.
             </p>
             <p className="max-w-2xl text-xs text-destructive">
               Security: this command runs as the Paperclip daemon user with full filesystem and
