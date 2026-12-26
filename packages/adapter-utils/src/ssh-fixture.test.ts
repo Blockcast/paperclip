@@ -42,6 +42,9 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 async function startSshEnvLabFixtureOrSkip(statePath: string, label: string) {
+  // A skip counts as a pass, so in CI a broken sshd has to fail (BLO-67679).
+  if (process.env.CI) return await startSshEnvLabFixture({ statePath });
+
   if (sshEnvLabUnsupportedReason) {
     console.warn(`Skipping ${label}: ${sshEnvLabUnsupportedReason}`);
     return null;
@@ -621,7 +624,7 @@ describe("ssh env-lab fixture", () => {
   // same destination must succeed.
   it("overwrites pre-existing files when re-syncing into the same remote workspace", async () => {
     const support = await getSshEnvLabSupport();
-    if (!support.supported) {
+    if (!support.supported && !process.env.CI) {
       console.warn(
         `Skipping SSH overwrite-on-import test: ${support.reason ?? "unsupported environment"}`,
       );
@@ -683,7 +686,7 @@ describe("ssh env-lab fixture", () => {
   // log.
   it("raises WorkspaceImportConflictError on a file-vs-dir path conflict", async () => {
     const support = await getSshEnvLabSupport();
-    if (!support.supported) {
+    if (!support.supported && !process.env.CI) {
       console.warn(
         `Skipping SSH import-conflict test: ${support.reason ?? "unsupported environment"}`,
       );
