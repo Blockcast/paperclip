@@ -124,3 +124,7 @@ export const DEFAULT_CONFIG = {
   syncDirection: "bidirectional" as const,
   disableLinearOriginatedCreates: true,
 };
+
+export const NOT_CONNECTION_OWNER_ERROR = "Only the company that owns the Linear connection can use it.";
+export const NO_CONNECTION_OWNER_ERROR =
+  "No company owns the Linear connection yet. A board user can claim it in the Linear plugin settings: choose the team, run Import issues, or connect Linear.";

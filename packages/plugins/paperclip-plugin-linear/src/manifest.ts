@@ -368,7 +368,7 @@ const manifest: PaperclipPluginManifestV1 = {
         properties: {
           companyId: {
             type: "string",
-            description: "Optional Paperclip company ID. Defaults to the current run company or configured plugin company.",
+            description: "Optional Paperclip company ID. Only the company that owns the Linear connection is accepted, and it is the default.",
           },
           includeLinearValidation: {
             type: "boolean",
