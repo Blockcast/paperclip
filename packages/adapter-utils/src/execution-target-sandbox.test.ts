@@ -546,8 +546,11 @@ describe("sandbox adapter execution targets", () => {
     cleanupDirs.push(rootDir);
     const pidPath = path.join(rootDir, "child.pid");
     const local = createLocalSandboxRunner();
+    let launched = false;
+    const cleanupTimeouts: Array<number | undefined> = [];
     const { start, sessions } = await startEofBridge({
       rootDir,
+      timeoutSec: 14_400,
       // Ignores stdin EOF, so only a signal to its group ends it.
       agentLines: [
         "import { writeFileSync } from 'node:fs';",
@@ -556,8 +559,12 @@ describe("sandbox adapter execution targets", () => {
       ],
       runner: {
         execute: async (request) => {
+          if (launched) cleanupTimeouts.push(request.timeoutMs);
           const result = await local.execute(request);
-          if (request.args?.some((arg) => arg.includes("nohup node"))) throw new Error("launch exec timed out");
+          if (request.args?.some((arg) => arg.includes("nohup node"))) {
+            launched = true;
+            throw new Error("launch exec timed out");
+          }
           return result;
         },
       },
@@ -567,14 +574,78 @@ describe("sandbox adapter execution targets", () => {
 
     await expectProcessGone(pidPath);
     await expect(sessions()).resolves.toHaveLength(0);
+    // Each cleanup exec is bounded on its own, not by the 4h run timeout.
+    expect(cleanupTimeouts.length).toBeGreaterThan(0);
+    expect(cleanupTimeouts.filter((value) => value !== 15_000)).toEqual([]);
+  }, 30_000);
+
+  it("kills the wrapper when the launch cannot record its pid", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-nopid-"));
+    cleanupDirs.push(rootDir);
+    const local = createLocalSandboxRunner();
+    const { start } = await startEofBridge({
+      rootDir,
+      // Ignores stdin EOF, so a wrapper left running keeps it up.
+      agentLines: ["setInterval(() => {}, 1000);"],
+      runner: {
+        execute: async (request) => {
+          const script = request.args?.find((arg) => arg.includes("nohup node"));
+          const pidFile = script?.match(/> '([^']+\/pid)'/)?.[1];
+          // A directory in the pid file's place makes the redirect fail.
+          if (pidFile) await mkdir(pidFile);
+          return local.execute(request);
+        },
+      },
+    });
+    // Matches the wrapper (script path) and the agent (its argument).
+    const running = () =>
+      execFileAsync("pgrep", ["-f", rootDir]).then(({ stdout }) => stdout.trim().split("\n").map(Number), () => []);
+
+    try {
+      await expect(start()).rejects.toThrow("Failed to start");
+      await vi.waitFor(async () => expect(await running()).toEqual([]), { timeout: 5_000 });
+    } finally {
+      for (const pid of await running()) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  }, 30_000);
+
+  it("ends the agent when an event cannot be written", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-eventfail-"));
+    cleanupDirs.push(rootDir);
+    const pidPath = path.join(rootDir, "child.pid");
+    const { start, sessions } = await startEofBridge({
+      rootDir,
+      // Survives a closed stdout, so only a signal to its group ends it.
+      agentLines: [
+        "import { writeFileSync } from 'node:fs';",
+        "process.stdout.on('error', () => {});",
+        `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+        "setInterval(() => process.stdout.write('x'), 100);",
+      ],
+    });
+
+    const bridge = await start();
+    try {
+      await vi.waitFor(() => readFile(pidPath, "utf8"), { timeout: 10_000 });
+      const [session] = await sessions();
+      const eventsDir = path.join(session!.parentPath, session!.name, "events");
+      await vi.waitFor(async () => {
+        await rm(eventsDir, { recursive: true, force: true });
+        await writeFile(eventsDir, "", { flag: "wx" });
+      });
+
+      await expectProcessGone(pidPath);
+    } finally {
+      await bridge!.stop();
+    }
   }, 30_000);
 
   it("survives an agent that closes stdin with input still queued", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-epipe-"));
     cleanupDirs.push(rootDir);
     const pidPath = path.join(rootDir, "child.pid");
-    const local = createLocalSandboxRunner();
-    let stdinDelivered = false;
     const { start } = await startEofBridge({
       rootDir,
       agentLines: [
@@ -583,24 +654,16 @@ describe("sandbox adapter execution targets", () => {
         `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
         "setInterval(() => {}, 1000);",
       ],
-      runner: {
-        execute: async (request) => {
-          const result = await local.execute(request);
-          if (request.args?.some((arg) => arg.includes("base64 -d <") && arg.includes("/stdin/000000000001.json"))) {
-            stdinDelivered = true;
-          }
-          return result;
-        },
-      },
     });
 
     const bridge = await start();
-    const proxy = spawn(bridge!.agentCommand, [], { stdio: ["pipe", "ignore", "ignore"] });
+    const proxy = spawn(bridge!.agentCommand, [], { stdio: ["pipe", "ignore", "pipe"] });
+    let stderr = "";
+    proxy.stderr!.on("data", (chunk) => (stderr += chunk));
     try {
       await vi.waitFor(() => readFile(pidPath, "utf8"), { timeout: 10_000 });
       proxy.stdin!.write("queued input\n");
-      await vi.waitFor(() => expect(stdinDelivered).toBe(true), { timeout: 10_000 });
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await vi.waitFor(() => expect(stderr).toContain("Agent stdin write failed"), { timeout: 10_000 });
       await bridge!.stop();
 
       // A wrapper that died of EPIPE reads as exited and leaves the agent running.
