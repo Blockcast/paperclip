@@ -111,8 +111,9 @@ const COMMAND_ARGS_PAYLOAD_KEY_RE = /^(commandArgs|command_?args|argv)$/i;
  * agent config the key is unambiguous, so widen there and only there.
  */
 const AGENT_CONFIG_ARGS_KEY_RE = /^args$/i;
-// The `eyJ` arm is the five-part JWE, where any part after the header may be empty.
-const JWT_VALUE_RE = /^(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){4})$/;
+// The second arm is the five-part JWE, where any part after the header may be empty. Its prefix
+// is `{` then a quote or JSON whitespace in base64url; a bare `ey` also takes host names like `eyrie`.
+const JWT_VALUE_RE = /^(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|e(?:y[AJ]|w[0-3k-r])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){4})$/;
 const CLI_SECRET_FLAG_RE = new RegExp(String.raw`^-{1,2}${SECRET_FIELD_NAME_PATTERN}$`, "i");
 // BLO-57549: the two text rules below are unanchored and SECRET_FIELD_NAME_PATTERN
 // opens with `[A-Za-z0-9_-]*`, so inside one long word-character run (base64, a
