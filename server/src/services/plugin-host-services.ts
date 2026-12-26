@@ -104,7 +104,9 @@ import {
   collectIssueHostCommandPaths,
   collectProjectExecutionWorkspaceCommandPaths,
   collectRemovedCommandPaths,
+  projectHoldsBoardCommands,
 } from "../routes/workspace-command-authz.js";
+import { parseProjectExecutionWorkspacePolicy } from "./execution-workspace-policy.js";
 import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 
 /** A plugin may write on behalf of an agent, so these stay with the board. */
@@ -1886,14 +1888,21 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         const existing = requireInCompany("Project", await projects.getById(params.projectId), companyId);
         const policy = params.patch.executionWorkspacePolicy;
-        assertNoPluginHostCommands([
-          ...collectProjectExecutionWorkspaceCommandPaths(policy),
-          // The patch replaces the policy, so leaving a command out removes it.
-          ...(policy === undefined
-            ? []
-            : collectRemovedCommandPaths<unknown>(existing.executionWorkspacePolicy, policy, (value) =>
-                collectProjectExecutionWorkspaceCommandPaths(value))),
-        ]);
+        if (policy !== undefined) {
+          const stored = existing.executionWorkspacePolicy;
+          const parsed = parseProjectExecutionWorkspacePolicy(policy);
+          assertNoPluginHostCommands([
+            // A command equal to the stored one is not a change.
+            ...collectProjectExecutionWorkspaceCommandPaths(policy, stored),
+            // The patch replaces the policy, so a command that is left out, or that the parser drops, is removed.
+            ...collectRemovedCommandPaths<unknown>(stored, parsed, (value) =>
+              collectProjectExecutionWorkspaceCommandPaths(value)),
+            ...(projectHoldsBoardCommands(existing)
+              && (parsed?.defaultProjectWorkspaceId ?? null) !== (stored?.defaultProjectWorkspaceId ?? null)
+              ? ["executionWorkspacePolicy.defaultProjectWorkspaceId"]
+              : []),
+          ]);
+        }
         return (await projects.update(params.projectId, params.patch as any)) as Project;
       },
 

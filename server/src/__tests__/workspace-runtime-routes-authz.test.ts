@@ -794,6 +794,9 @@ describe.sequential("workspace runtime service route authorization", () => {
       expect(
         keepStoredPolicyCommands({ actor: agent } as never, { workspaceStrategy: { type: "project_primary" } }, { workspaceStrategy: strategy }),
       ).toEqual({ workspaceStrategy: { ...strategy, type: "project_primary" } });
+      expect(
+        keepStoredPolicyCommands({ actor: agent } as never, { workspaceStrategy: {} }, { workspaceStrategy: strategy }),
+      ).toEqual({ workspaceStrategy: strategy });
 
       // The same for where the worktree goes. A board's odd `baseRef` may still be replaced.
       const placed = { type: "git_worktree", worktreeParentDir: ".paperclip/worktrees/a", branchTemplate: "a-{{slug}}", baseRef: "HEAD~1" };
@@ -828,7 +831,7 @@ describe.sequential("workspace runtime service route authorization", () => {
           metadata: null,
           runtimeConfig: null,
         };
-        mockProjectService.getById.mockResolvedValue(project);
+        mockProjectService.getById.mockResolvedValue({ ...project, workspaces: [workspace] });
         mockProjectService.listWorkspaces.mockResolvedValue([workspace]);
         for (const write of [
           mockProjectService.createWorkspace,
@@ -857,6 +860,46 @@ describe.sequential("workspace runtime service route authorization", () => {
       expect((await call(agent, "post", { cwd: "/tmp/x" }, {})).status).toBe(201);
       expect((await call(agent, "patch", { cwd: "/tmp/elsewhere" }, {})).status).toBe(200);
       expect((await call(agent, "delete", {}, {})).status).toBe(200);
+    });
+
+    it("keeps an agent from swapping which of the board's commands apply", async () => {
+      const ownId = "aaaaaaaa-1111-4111-8111-111111111111";
+      const siblingId = "bbbbbbbb-2222-4222-8222-222222222222";
+      const base = buildProject({ id: projectId });
+      const workspaceRow = (id: string, isPrimary: boolean, cleanupCommand: string | null) =>
+        ({ ...base.workspaces[0], id, isPrimary, cleanupCommand, metadata: null, runtimeConfig: null });
+      let workspaces = [workspaceRow(ownId, true, "make clean"), workspaceRow(siblingId, false, null)];
+      let policy: Record<string, unknown> = { enabled: true, defaultProjectWorkspaceId: ownId };
+      async function call(method: "patch" | "post" | "delete", path: string, body: Record<string, unknown> = {}) {
+        mockProjectService.getById.mockImplementation(async () => ({ ...base, executionWorkspacePolicy: policy, workspaces }));
+        mockProjectService.listWorkspaces.mockResolvedValue(workspaces);
+        mockProjectService.update.mockResolvedValue(base);
+        for (const write of [
+          mockProjectService.createWorkspace,
+          mockProjectService.updateWorkspace,
+          mockProjectService.removeWorkspace,
+        ]) write.mockClear().mockResolvedValue(workspaces[1]);
+        return request(await createProjectApp(agent))[method](`/api/projects/${projectId}${path}`).send(body);
+      }
+
+      expect((await call("post", "/workspaces", { cwd: "/tmp/x", isPrimary: true })).status).toBe(403);
+      expect((await call("patch", `/workspaces/${siblingId}`, { isPrimary: true })).status).toBe(403);
+      for (const next of [{ enabled: true, defaultProjectWorkspaceId: siblingId }, { enabled: true, defaultProjectWorkspaceId: null }, null]) {
+        expect((await call("patch", "", { executionWorkspacePolicy: next })).status).toBe(403);
+      }
+      expect((await call("patch", "", { executionWorkspacePolicy: { enabled: false } })).status).toBe(200);
+      expect(mockProjectService.update.mock.lastCall?.[1].executionWorkspacePolicy).toMatchObject({
+        defaultProjectWorkspaceId: ownId,
+      });
+      // The database reads this id as the same uuid, so the delete would still hit the row.
+      expect((await call("delete", `/workspaces/${ownId.toUpperCase()}`)).status).toBe(404);
+      expect(mockProjectService.removeWorkspace).not.toHaveBeenCalled();
+      expect((await call("delete", `/workspaces/${siblingId}`)).status).toBe(200);
+
+      workspaces = [workspaceRow(ownId, true, null), workspaceRow(siblingId, false, "make clean")];
+      policy = {};
+      expect((await call("delete", `/workspaces/${siblingId}`)).status).toBe(403);
+      expect((await call("delete", `/workspaces/${ownId}`)).status).toBe(403);
     });
 
     it("refuses an agent that repoints the workspace, and accepts the same location", async () => {
