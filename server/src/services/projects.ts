@@ -1281,7 +1281,8 @@ export function projectService(db: Db) {
               ),
             )
             .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
-            .then((rows) => rows.find((candidate) => candidate.id !== row.id) ?? null);
+            // Only a demotion moves the primary off this row. With none flagged, keep the oldest.
+            .then((rows) => rows.find((candidate) => !existing.isPrimary || candidate.id !== row.id) ?? null);
 
           await ensureSinglePrimaryWorkspace(tx, {
             companyId: row.companyId,
