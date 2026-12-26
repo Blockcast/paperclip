@@ -1439,6 +1439,75 @@ describe("hire_agent approval payload workspace-command withholding (PEN-5225)",
   });
 });
 
+describe("redactSensitiveText private keys on env-dump lines (BLO-66530)", () => {
+  it.each(["X_PRIVATE_KEY=", "export X_PRIVATE_KEY='", 'X_PRIVATE_KEY="'])("redacts every line of a key after %s", (prefix) => {
+    // Assembled at runtime so no key-shaped literal sits in the source.
+    const label = ["PRIVATE", "KEY-----"].join(" ");
+    const body = "A1".repeat(32);
+    for (const end of ["", `\n-----END ${label}`]) {
+      const output = redactSensitiveText(`${prefix}-----BEGIN ${label}\n${body}\n${body}${end}\nstatus: ok`);
+      expect(output).not.toContain(body);
+      expect(output).toContain("status: ok");
+    }
+  });
+});
+
+describe("redactSensitiveText env-dump lines around a cut key (BLO-66530)", () => {
+  const begin = `-----BEGIN ${["PRIVATE", "KEY-----"].join(" ")}`;
+  const body = "A1".repeat(32);
+
+  it.each(['"', "'"])("leaves the lines below a closed %s-quoted header alone", (quote) => {
+    const below = `PATH=/usr/local/bin/tools\ncommit ${"0f".repeat(20)}\n-----END ${["PRIVATE", "KEY-----"].join(" ")}`;
+    const output = redactSensitiveText(`X_PRIVATE_KEY=${quote}${begin}${quote}\n${below}`);
+    expect(output).toContain(below);
+  });
+
+  it.each(["\\n", "\\r\\n", "\\\\n"])("leaves the lines below a key escaped onto one line with %j alone", (newline) => {
+    const below = `PATH=/usr/local/bin/tools\ncommit ${"0f".repeat(20)}`;
+    const output = redactSensitiveText(`X_PRIVATE_KEY=${begin}${newline}${body}\n${below}`);
+    expect(output).toContain(below);
+    expect(output).not.toContain(body);
+  });
+
+  it("leaves the lines below a key joined onto one line with spaces alone", () => {
+    const below = `PATH=/usr/local/bin/tools\ncommit ${"0f".repeat(20)}`;
+    const output = redactSensitiveText(`X_PRIVATE_KEY=${begin} ${body} ${body}\n${below}`);
+    expect(output).toContain(below);
+    expect(output).not.toContain(body);
+  });
+
+  it.each([
+    `${begin}\\n${body}\n${body}`,
+    `${begin}\\nComment: C:\\keys\\releasesigningkey2024.asc\n${body}`,
+    `${begin}\\n${body}\n\n${body}\\n${body}`,
+    `${begin}\\n${body}\nProc-Type: 4,ENCRYPTED\n\n${body}`,
+    `${begin} ${body}\0${body}`,
+    `${begin}\\n${body}\n${body}...[truncated]`,
+  ])("keeps redacting when the key carries on below its first line: %j", (key) => {
+    expect(redactSensitiveText(`X_PRIVATE_KEY=${key}\nstatus: ok`)).not.toContain(body);
+  });
+
+  it("stays linear on a long backslash run after a header", () => {
+    const startedAt = performance.now();
+    redactSensitiveText(`X_PRIVATE_KEY=-----BEGIN ${"\\".repeat(100_000)}`);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it("still redacts the body of a key on a line with no escaped body", () => {
+    const output = redactSensitiveText(`X_PRIVATE_KEY=${begin}\\n\n${body}\nstatus: ok`);
+    expect(output).not.toContain(body);
+  });
+
+  it("still redacts the whole value of an assignment that follows the key", () => {
+    const output = redactSensitiveText(`${begin}\n${body}\nDBPASSWORD=Sup3rS3cretValue!tail-part`);
+    expect(output).not.toContain("tail-part");
+  });
+
+  it("still redacts the body in a NUL-separated dump", () => {
+    expect(redactSensitiveText(`${begin}\0${body}\0NEXT=1`)).not.toContain(body);
+  });
+});
+
 describe("redactSensitiveText cost on long word runs (BLO-57549)", () => {
   it("stays linear on a long base64-like run and still masks the key that follows it", () => {
     // 40 KB with no secret stem in it: before the KEY_NAME_START lookbehind the two

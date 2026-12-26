@@ -582,6 +582,10 @@ const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/gi;
 const DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/i;
+// A block cut before its END line. Requires key material under the header, so prose naming a header does not match.
+// The lookbehinds start a separator only at the head of a space run; without them a long run is quadratic.
+const DISTILLATION_PRIVATE_KEY_CUT_TEST_RE =
+  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*)*(?<![\s>])(?=[\s>]|\\+[rn])[\s>]*(?:\\+[rn][\s>]*)*[A-Za-z0-9+/]{16,}/i;
 
 type DistillationSourceProtectionResult = {
   body: string;
@@ -610,7 +614,9 @@ function protectDistillationSourceBody(input: {
 }): DistillationSourceProtectionResult {
   const redactedBody = redactDistillationSensitiveText(input.body);
   const reasons = [
-    DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE.test(input.body) ? "private_key_block" : null,
+    DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE.test(input.body) || DISTILLATION_PRIVATE_KEY_CUT_TEST_RE.test(input.body)
+      ? "private_key_block"
+      : null,
     redactedBody !== input.body ? "secret_like_token" : null,
   ].filter((reason): reason is string => Boolean(reason));
   if (reasons.length === 0) {

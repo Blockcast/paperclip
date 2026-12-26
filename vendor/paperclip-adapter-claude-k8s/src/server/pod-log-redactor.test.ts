@@ -169,6 +169,53 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     }
   });
 
+  it.each([
+    ["doubly escaped newlines", "\\\\n", ""],
+    ["a cut escaped newline", "\\n", "\\"],
+  ])("redacts all of a cut key block with %s", (_name, newline, cut) => {
+    const block = [`-----BEGIN ${"PRIVATE"} KEY-----`, "A1".repeat(32), "c2hvcnQ="].join(newline) + cut;
+
+    expect(pod.redactText(block)).toBe("***REDACTED***");
+  });
+
+  it("redacts a cut key block's short tail before closing punctuation", () => {
+    const block = [`-----BEGIN ${"PRIVATE"} KEY-----`, "A1".repeat(32), "c2hvcnQ="].join("\\n");
+
+    expect(pod.redactText(`{"out":"${block}"}`)).toBe(`{"out":"***REDACTED***"}`);
+  });
+
+  it.each([
+    ["a header value", `\nComment: ${"x".repeat(16_000_000)}\n\n`],
+    ["a whitespace run", " ".repeat(16_000_000)],
+  ])("redacts a cut key block with a very long %s", (_name, middle) => {
+    expect(pod.redactText(`-----BEGIN ${"PRIVATE"} KEY-----${middle}${"A1".repeat(32)}`)).toBe("***REDACTED***");
+  });
+
+  it("leaves no token segment or dotted key line after a cut key block", () => {
+    const begin = `-----BEGIN ${"PRIVATE"} KEY-----`;
+    const line = "A1".repeat(32);
+    const token = [`${"A".repeat(20)}_ab`, "eyJzdWIiOiJzeW50aGV0aWMifQ", "c2lnbmF0dXJlLXN5bnRoZXRpYw"];
+
+    expect(pod.redactText([begin, line, token.join(".")].join("\\\\n"))).toBe("***REDACTED***");
+    expect(pod.redactText(`${begin}\n${line}+xy.backend01.internal`)).toBe("***REDACTED***");
+  });
+
+  it("ends a doubly escaped header value before a closing quote", () => {
+    const begin = `-----BEGIN ${"PRIVATE"} KEY-----`;
+
+    expect(pod.redactText(`{"out":"${begin}\\\\nComment: x\\\\n","ok":1}`).endsWith('","ok":1}')).toBe(true);
+  });
+
+  it.each(["releasesigningkey2024.asc", "releasesigningkey2024\\\\release.asc"])(
+    "redacts the body after a header value ending in the path %s",
+    (file) => {
+      const body = "A1".repeat(32);
+      const block = `-----BEGIN ${"PRIVATE"} KEY-----\\nComment: C:\\\\keys\\\\${file}\n${body}`;
+
+      expect(pod.redactText(block)).not.toContain(body);
+    },
+  );
+
   it.each(corpus)("matches redactCommandText byte-for-byte: %s", (input) => {
     expect(pod.redactText(input)).toBe(redactCommandText(input));
   });

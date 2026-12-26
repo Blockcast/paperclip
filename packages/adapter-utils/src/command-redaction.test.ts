@@ -29,6 +29,35 @@ describe("redactCommandText private keys", () => {
     expect(redacted).toBe(REDACTED_COMMAND_TEXT_VALUE.repeat(2));
   });
 
+  it.each([
+    ["doubly escaped newlines", "\\\\n", ""],
+    ["doubly escaped CRLF", "\\\\r\\\\n", ""],
+    ["a cut escaped newline", "\\n", "\\"],
+    ["a cut doubly escaped newline", "\\\\n", "\\\\"],
+    ["a cut escaped CRLF", "\\r\\n", "\\r\\"],
+  ])("redacts all of a cut block with %s", (_name, newline, cut) => {
+    const block = [begin, first, "c2hvcnQ="].join(newline) + cut;
+
+    expect(redactCommandText(block)).toBe(REDACTED_COMMAND_TEXT_VALUE);
+  });
+
+  it.each([
+    ["a quote and brace", '{"out":"', "\\n", '"}'],
+    ["an escaped quote", '{"out":"{\\"log\\":\\"', "\\\\n", '\\"}"'],
+    ["a bracket and more lines", "(", "\n", ")\nnext line"],
+    ["a code fence", "```\n", "\n", "\n```"],
+  ])("redacts a cut block's short tail before %s", (_name, open, newline, close) => {
+    const block = [begin, first, "c2hvcnQ=", "=ab12"].join(newline);
+
+    expect(redactCommandText(open + block + close)).toBe(open + REDACTED_COMMAND_TEXT_VALUE + close);
+  });
+
+  it("leaves prose with quotes after a cut block", () => {
+    const prose = '\nand then the server said "ok"';
+
+    expect(redactCommandText(`${begin}\n${first}${prose}`)).toBe(REDACTED_COMMAND_TEXT_VALUE + prose);
+  });
+
   it("leaves text between two separate blocks", () => {
     const block = `${begin}\n${first}\n${end}`;
 
@@ -79,6 +108,74 @@ describe("redactCommandText private keys", () => {
   ])("still redacts %s after a cut-off key block (BLO-65644)", (assignment, leftover) => {
     expect(redactCommandText(`${begin}\n${first}\n${assignment}`)).not.toContain(leftover);
   });
+
+  it.each([
+    ["a header value", `\nComment: ${"x".repeat(16_000_000)}\n\n`],
+    ["a whitespace run", " ".repeat(16_000_000)],
+  ])("redacts a cut block with a very long %s (BLO-66530)", (_name, middle) => {
+    expect(redactCommandText(`${begin}${middle}${first}`)).toBe(REDACTED_COMMAND_TEXT_VALUE);
+  });
+
+  it.each(["\n", "\\n", "\\\\n"])("leaves no token segment after a cut block joined by %j (BLO-66530)", (newline) => {
+    const token = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJzeW50aGV0aWMifQ", "c2lnbmF0dXJlLXN5bnRoZXRpYw"];
+    const output = redactCommandText([begin, first, token.join(".")].join(newline));
+
+    expect(output).not.toContain(token[1]);
+    expect(output).not.toContain(token[2]);
+  });
+
+  // The walk can take a token's first segment, which hides the rest from the JWT rule.
+  it.each(["\n", "\\n", "\\\\n"])("leaves no token segment when the head has a `_` past 16 characters, joined by %j", (newline) => {
+    const token = [`${"A".repeat(20)}_ab`, "eyJzdWIiOiJzeW50aGV0aWMifQ", "c2lnbmF0dXJlLXN5bnRoZXRpYw"];
+    const output = redactCommandText([begin, first, token.join(".")].join(newline));
+
+    expect(output).not.toContain(token[1]);
+    expect(output).not.toContain(token[2]);
+  });
+
+  it.each(["\n", "\\n", "\\\\n"])("redacts a key line with dotted text attached, joined by %j", (newline) => {
+    for (const line of [first, `${first.slice(0, 60)}+xy`]) {
+      const output = redactCommandText([begin, first, `${line}.backend01.internal`].join(newline));
+
+      expect(output).not.toContain(first.slice(0, 60));
+    }
+  });
+
+  it.each(["", ".host"])("does not eat the header of a block glued to a cut one after %j", (glue) => {
+    const second = "c2Vjb25kc2Vjb25kc2Vjb25k".repeat(2);
+
+    expect(redactCommandText(`${begin}\n${first}${glue}${begin}\n${second}`)).not.toContain(second);
+  });
+
+  it.each([
+    ["a closing quote", '","ok":1}'],
+    ["an escaped newline and a closing quote", '\\\\n","ok":1}'],
+  ])("ends a doubly escaped header value before %s", (_name, rest) => {
+    const output = redactCommandText(`{"out":"${begin}\\\\nComment: x\\\\n${rest}`);
+
+    expect(output.endsWith('","ok":1}')).toBe(true);
+  });
+
+  it("ends a doubly escaped header value where the body starts", () => {
+    const output = redactCommandText(`{"out":"${begin}\\\\nComment: x\\\\n\\\\n${first}","ok":1}`);
+
+    expect(output).toBe(`{"out":"${REDACTED_COMMAND_TEXT_VALUE}","ok":1}`);
+  });
+
+  it("keeps a literal backslash-n inside a header value", () => {
+    const output = redactCommandText(`${begin}\\nComment: C:\\\\new\\n${first}`);
+
+    expect(output).toBe(REDACTED_COMMAND_TEXT_VALUE);
+  });
+
+  it.each(["releasesigningkey2024.asc", "releasesigningkey2024\\\\release.asc"])(
+    "redacts the body after a header value ending in the path %s",
+    (file) => {
+      const output = redactCommandText(`${begin}\nComment: C:\\\\keys\\\\${file}\n${first}`);
+
+      expect(output).not.toContain(first);
+    },
+  );
 
   // A regex that repeats a group per character overflows its stack at about 9M characters.
   it.each(["token=", "--token ", "Authorization: Bearer "])("redacts a very long value after %s (BLO-65644)", (prefix) => {

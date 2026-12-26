@@ -129,6 +129,11 @@ const ESCAPED_JSON_SECRET_FIELD_TEXT_RE = new RegExp(
   String.raw`((?:\\")?${KEY_NAME_START}${SECRET_FIELD_NAME_PATTERN}(?:\\")?\s*:\s*(?:\\"))[^\\\r\n]+((?:\\"))`,
   "gi",
 );
+const PRIVATE_KEY_HEADER_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+// Key body on the header's own line. No `+` or `\s*` here: both go quadratic on long runs.
+const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
+const NEXT_LINE_RE = /[\s\0]*([^\r\n\0]*)/y;
+const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{40}|[A-Za-z0-9+/]+={0,2}\s*$|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
 const ENV_DUMP_SECRET_KEY_RE =
   /[A-Za-z_][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL)[A-Za-z0-9_]*/i;
 const ENV_DUMP_SECRET_ASSIGNMENT_RE = new RegExp(
@@ -2094,9 +2099,20 @@ export function redactRunError<T>(error: T): T {
 export function redactSensitiveText(input: string): string {
   if (!maybeContainsSecretText(input)) return input;
   const envRedacted = input
-    .replace(ENV_DUMP_SECRET_ASSIGNMENT_RE, (_match, boundary, prefix, value) => {
+    .replace(ENV_DUMP_SECRET_ASSIGNMENT_RE, (match, boundary, prefix, value, offset: number, source: string) => {
       const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : "";
-      return `${boundary}${prefix}${quote}${REDACTED_EVENT_VALUE}${quote}`;
+      // This rule covers one line. Re-emit an unterminated key header so the key-block rule still gets the lines below.
+      // A closed quoted value ends here, as does one holding its own body unless the next line carries on with the key.
+      const closed = quote !== "" && value.length > 1 && value.endsWith(quote);
+      const block = value.slice(value.lastIndexOf("-----BEGIN "));
+      const carriesOn = () => {
+        NEXT_LINE_RE.lastIndex = offset + match.length;
+        const next = NEXT_LINE_RE.exec(source)?.[1] ?? "";
+        return KEY_CONTINUATION_RE.test(next.replace(/\\+[rn]?/g, ""));
+      };
+      const ended = closed || block.includes("-----END ") || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
+      const openHeader = ended ? "" : (PRIVATE_KEY_HEADER_RE.exec(block)?.[0] ?? "");
+      return `${boundary}${prefix}${quote}${REDACTED_EVENT_VALUE}${quote}${openHeader}`;
     })
     .replaceAll("\0", "\n");
   return redactCommandText(

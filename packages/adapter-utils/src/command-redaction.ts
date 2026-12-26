@@ -99,7 +99,7 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  *
  * Body segments tolerate literal `\n` / `\r` escapes because a PEM block
  * reaching a log inside a JSON tool result arrives escaped rather than as real
- * newlines.
+ * newlines, once per level of nesting. A chunk may also be cut inside an escape.
  *
  * Two branches, tried in order, because "footer present" and "footer absent"
  * want opposite things:
@@ -110,7 +110,8 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * 2. Footer absent (truncated mid-block): fall back to walking 16+ base64
  *    segments, so the scan stops at ordinary prose instead of swallowing it —
  *    plus up to three shorter trailing pieces (short line, checksum, partial
- *    `-----END`), and only at end of chunk, which is where truncation puts them.
+ *    `-----END`), only at end of chunk or before closing punctuation (a cut key
+ *    inside an unparsed JSON line or a code fence).
  *
  * Branch 1 exists because requiring 16+ chars of *every* segment left the final
  * line of a real key in the clear: PEM bodies wrap at 64 characters, so the last
@@ -119,10 +120,19 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * where there is no footer to bound the scan — it is only wrong when applied to
  * a block whose end is already known, or to the final fragment of a cut key.
  *
- * The end-anchored pieces do mean short ordinary words ending a chunk that
- * opened with a PEM header are redacted too. That is deliberate: over-redacting
+ * The anchored pieces do mean short ordinary words ahead of that anchor, after a
+ * PEM header, are redacted too. That is deliberate: over-redacting
  * <=45 characters of prose inside a chunk already carrying a private-key header
  * is strictly preferable to emitting that many characters of real key material.
+ *
+ * Groups repeat per backslash or per line, never per character, or a long value overflows the regex stack.
+ * shortcut: a multi-megabyte key body (or millions of escaped newlines) still overflows; no real key is that big.
+ *
+ * A dotted remainder attached where the walk ends goes too: the walk may have taken a token's first
+ * segment, which hides the rest from COMMAND_JWT_RE. It never takes dashes that may open the next BEGIN.
+ *
+ * A header value ends at a repeatedly escaped newline only when a blank line, another header or a
+ * closing quote follows, since the same characters also spell a literal backslash-n inside the value.
  *
  * A BEGIN may share some or all of its dashes with the END of the block before
  * it, which that END's match has already consumed, hence the lookbehind.
@@ -133,7 +143,7 @@ const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 // Branch 2, run over that rest. `^` admits its first header, whose shared dashes are out of view.
 const COMMAND_PEM_CUT_KEY_RE =
-  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[rn])+(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:[^\r\n\\]|\\\\|\\(?![rn\\]))*)*(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})*(?:(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s|\\[rn])*$)?/g;
+  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*)*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*["'\x60}\])<>])))?(?:(?![A-Za-z0-9_.-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*)?/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token

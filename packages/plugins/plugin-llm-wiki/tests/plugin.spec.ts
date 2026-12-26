@@ -2102,6 +2102,54 @@ Duplicate headings receive stable suffixes.
     expect(storedMarkdown).not.toContain(armorBody);
   });
 
+  it("suppresses an unterminated key block but not prose that names its header", async () => {
+    const harness = createTestHarness({ manifest });
+    const issue = paperclipIssue({
+      id: "77777777-7777-4777-8777-777777777787",
+      identifier: "PAP-4003",
+      title: "Cut key source issue",
+      projectId: "77777777-7777-4777-8777-777777777777",
+      description: "Keep the project page current.",
+      updatedAt: new Date("2026-05-04T10:00:00Z"),
+    });
+    const header = `-----BEGIN ${["PRIVATE", "KEY-----"].join(" ")}`;
+    const material = "c3ludGhldGljLWN1dC1ib2R5".repeat(2);
+    const prose = `The parser rejects input without ${header}\nafter the preamble.`;
+    const cuts = [
+      `${header}\n${material}`,
+      `> ${header}\n> Proc-Type: 4,ENCRYPTED\n> DEK-Info: AES-256-CBC,00FF\n> \n> ${material}`,
+      `{"out":"${header}\\\\n${material}`,
+    ];
+    // A long space run after a header once took minutes to test: quadratic backtracking.
+    const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;
+    harness.seed({
+      issues: [issue],
+      issueComments: [...cuts, prose, longRun].map((body, index) => ({
+        id: `77777777-7777-4777-8777-77777777779${index}`,
+        companyId: COMPANY_ID,
+        issueId: issue.id,
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: null,
+        body,
+        presentation: null,
+        metadata: null,
+        createdAt: new Date(`2026-05-04T11:0${index}:00Z`),
+        updatedAt: new Date(`2026-05-04T11:0${index}:00Z`),
+      })),
+    });
+    await plugin.definition.setup(harness.ctx);
+
+    const run = await harness.performAction<{ bundle: { markdown: string; warnings: string[] } }>(
+      "create-paperclip-distillation-run",
+      { companyId: COMPANY_ID, projectId: issue.projectId, maxCharacters: 20000 },
+    );
+
+    expect(run.bundle.markdown).not.toContain(material);
+    expect(run.bundle.warnings.filter((warning) => warning.includes("private_key_block"))).toHaveLength(cuts.length);
+    expect(run.bundle.markdown).toContain(prose);
+  });
+
   it("creates source snapshots and only advances cursors after successful distillation outcomes", async () => {
     const harness = createTestHarness({ manifest });
     const issue = paperclipIssue({
