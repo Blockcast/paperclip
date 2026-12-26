@@ -768,10 +768,12 @@ async function attestationLag() {
         `${f.reviewedAt}, ${published}. Stranded ${f.strandedSeconds}s; ${hold}${heldNote}. The heavy lanes stay held at this ` +
         `head and no verdict event is coming. TO RELEASE THEM -- a human comments '/test' on the PR; the PR's own ` +
         `author cannot ('/test' requires a User who is not allyblockcast, so every App seat is refused) and ` +
-        `instead re-fires the review natively: DELETE then POST ` +
+        `instead first posts a comment whose literal first byte is \`<!-- paperclip:review-request -->\` and whose ` +
+        `body includes \`@ally\`; that marker-comment path is the only enumerated way to produce the reviewer ` +
+        `wake. THEN it re-fires the review natively: DELETE then POST ` +
         `/repos/${repository}/pulls/${f.number}/requested_reviewers {"reviewers":["allyblockcast"]} -- the USER ` +
         `array ONLY, never team_reviewers, because a team re-add can 422 on its node id and strand the ` +
-        `code-owner gate. The DELETE is REQUIRED -- a bare POST against an already-outstanding request returns 200 and emits no ` +
+        `code-owner gate. The REST review outcome on this repository is unmeasured. The DELETE is REQUIRED -- a bare POST against an already-outstanding request returns 200 and emits no ` +
         `review_requested event, so it delivers nothing: read requested_reviewers first and DELETE only when the ` +
         `login is already there. If that ` +
         `run is already past attempt 1, re-run its failed jobs by hand as well: the automatic unlock fires only ` +

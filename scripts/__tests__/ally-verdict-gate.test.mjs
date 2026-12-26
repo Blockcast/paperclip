@@ -1450,6 +1450,13 @@ test("the attestation-lag warning names a remedy the PR's own author can take", 
   const warning = source.slice(start, source.indexOf("    );", start));
   assert.match(warning, /requested_reviewers/, "names the native review request");
   assert.match(warning, /DELETE/, "a bare POST against an outstanding request emits no event");
+  assert.match(warning, /literal first byte is \\`<!-- paperclip:review-request -->\\`/);
+  assert.match(warning, /body includes \\`@ally\\`/);
+  assert.ok(
+    warning.indexOf("literal first byte") < warning.indexOf("DELETE then POST"),
+    "the marker comment must precede the REST review request",
+  );
+  assert.match(warning, /REST review outcome on this repository is unmeasured/);
   assert.match(warning, /attempt 1/, "names the bound on the hand re-run");
   // Scope the re-fire to the USER array. Cycling a TEAM reviewer is asymmetric in the
   // direction that destroys state: the DELETE needs only that the team be requested, while the
