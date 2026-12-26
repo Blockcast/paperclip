@@ -36,7 +36,11 @@ import {
   releaseWorktreeClaimsForRun,
   WorktreeClaimConflictError,
 } from "../services/worktree-claims.js";
-import { realizeExecutionWorkspace } from "../services/workspace-runtime.js";
+import {
+  realizeExecutionWorkspace,
+  reclaimFsOutstandingCount,
+  resolveWorktreeClaimPath,
+} from "../services/workspace-runtime.js";
 
 const adapterExecute = vi.hoisted(() =>
   vi.fn(async (_input: unknown) => ({
@@ -198,6 +202,41 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       stalled.mockRestore();
     }
     expect(await db.select().from(worktreeClaims)).toEqual([]);
+  });
+
+  it("does not hold a stalled directory against its healthy neighbours", async () => {
+    const { companyId, runId } = await seedRunningRun();
+    const parent = path.join(os.tmpdir(), `paperclip-wt-${randomUUID()}`);
+    const [first, second, healthy] = ["first", "second", "healthy"].map((name) => path.join(parent, name));
+    const claim = (worktreePath: string) =>
+      claimWorktreeForRun(db, { companyId, runId, worktreePath }).then(() => null, (error: unknown) => error);
+    const unwedge: Array<() => void> = [];
+    const realpath = fs.realpath;
+    const stalled = vi.spyOn(fs, "realpath").mockImplementation(((target: string) =>
+      target === first || target === second
+        ? new Promise<string>((resolve) => unwedge.push(() => resolve(target)))
+        : realpath(target)) as typeof fs.realpath);
+    const stall = async (worktreePath: string) => {
+      vi.useFakeTimers();
+      const pending = resolveWorktreeClaimPath(worktreePath).catch(() => undefined);
+      await vi.runOnlyPendingTimersAsync();
+      await pending;
+      vi.useRealTimers();
+    };
+    try {
+      await stall(first!);
+      expect(await claim(healthy!)).toBeNull();
+      expect(await claim(first!)).toMatchObject({ unreadable: true });
+
+      // At the thread limit a neighbour is not read, so the refusal does not count against it.
+      await stall(second!);
+      expect(await claim(healthy!)).toMatchObject({ unreadable: false });
+    } finally {
+      vi.useRealTimers();
+      for (const release of unwedge) release();
+      await vi.waitFor(() => expect(reclaimFsOutstandingCount()).toBe(0));
+      stalled.mockRestore();
+    }
   });
 
   it.each(["on its workspace row", "on a new workspace row"] as const)(

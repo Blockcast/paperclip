@@ -2323,6 +2323,71 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
+  it("keeps a reattached run running when its worktree claim is refused", async () => {
+    const runId = await seedLiveReattach("active");
+    // One unreadable read short of the limit, which would fail the run.
+    await db
+      .update(heartbeatRuns)
+      .set({ contextSnapshot: sql`${heartbeatRuns.contextSnapshot} || '{"paperclipWorktreeUnreadableAttempt":7}'::jsonb` })
+      .where(eq(heartbeatRuns.id, runId));
+    const stalled = vi.spyOn(fs, "realpath").mockRejectedValue(Object.assign(new Error("stale"), { code: "ESTALE" }));
+    onTestFinished(() => stalled.mockRestore());
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "running",
+      externalRunId: "agent-claude-live-reattach",
+      errorCode: null,
+    });
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(0);
+    stalled.mockRestore();
+  });
+
+  it("stamps a K8s run's workspace before its reservation release drops the worktree claims", async () => {
+    const runId = await seedLiveReattach("active");
+    const { companyId } = (await heartbeat.getRun(runId))!;
+    const [project] = await db.insert(projects).values({ companyId, name: "Stamp", status: "active" }).returning();
+    const [workspace] = await db
+      .insert(executionWorkspaces)
+      .values({
+        companyId,
+        projectId: project!.id,
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        providerType: "git_worktree",
+        name: "stamp",
+        cleanupEligibleAt: new Date(0),
+      })
+      .returning();
+    // The run's own writes replace its snapshot, so pin the workspace id on every one of them.
+    await db.execute(sql.raw(`
+      create function pin_workspace() returns trigger language plpgsql as $$ begin
+        new.context_snapshot = coalesce(new.context_snapshot, '{}') || '{"executionWorkspaceId":"${workspace!.id}"}';
+        return new;
+      end $$;
+      create trigger pin_workspace before update on heartbeat_runs
+        for each row when (new.id = '${runId}') execute function pin_workspace();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function pin_workspace() cascade"));
+    });
+    let stampAtRelease: Date | null | undefined;
+    const activeJob = await mockReadAgentJobRunStatusByName("agent-claude-live-reattach");
+    mockReadAgentJobRunStatusByName.mockImplementation(async () => {
+      const run = (await heartbeat.getRun(runId))!;
+      if (run.status === "running") return activeJob;
+      const [row] = await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, workspace!.id));
+      stampAtRelease ??= row!.cleanupEligibleAt;
+      return { phase: "missing", reason: "NotFound", name: "agent-claude-live-reattach" };
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(stampAtRelease!.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it("takes a refused reattach's progress from the Job's own transcript file", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-pod-log-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));

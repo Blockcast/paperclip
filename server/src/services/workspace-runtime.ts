@@ -4731,14 +4731,21 @@ async function walkToRealPath(resolved: string, climbsPast: (code: string) => bo
 /** Errors that answer the same way every time, so two callers still get the same path. */
 const SETTLED_REALPATH_ERRORS = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"]);
 
+/** The error code of a claim path that was not read at all, which says nothing against it. */
+export const WORKTREE_CLAIM_PATH_NOT_READ = "EPAPERCLIP_PATH_NOT_READ";
+
 /**
  * For a worktree claim key: throws where `resolvePathForWorktreeComparison`
  * falls back to the lexical path, because two spellings must not get two keys.
  */
 export async function resolveWorktreeClaimPath(value: string): Promise<string> {
   const resolved = path.resolve(value);
-  if (isReclaimFsWedgedDir(path.dirname(resolved))) {
-    throw Object.assign(new Error(`filesystem stalled at ${path.dirname(resolved)}`), { code: "ETIMEDOUT" });
+  if (reclaimFsStalledTargets.has(resolved)) {
+    throw Object.assign(new Error(`filesystem stalled at ${resolved}`), { code: "ETIMEDOUT" });
+  }
+  // A stalled neighbour says nothing about this path, so read it, unless that could hold too many threads.
+  if (isReclaimFsWedgedDir(path.dirname(resolved)) && reclaimFsOutstandingCount() >= RECLAIM_FS_OUTSTANDING_LIMIT) {
+    throw Object.assign(new Error(`filesystem stalled beside ${resolved}`), { code: WORKTREE_CLAIM_PATH_NOT_READ });
   }
   return withReclaimFsDeadline(walkToRealPath(resolved, (code) => SETTLED_REALPATH_ERRORS.has(code)), resolved);
 }
@@ -6570,7 +6577,7 @@ const WORKTREE_LIST_GIT_OPTIONS = {
  */
 const WORKTREE_CLEANUP_LIST_TIMEOUT_MS = 5 * 60_000;
 
-const reclaimFsWedgedRoots = new Map<string, number>();
+const reclaimFsStalledTargets = new Map<string, number>();
 
 /**
  * Directories with an abandoned call still outstanding — threads held right
@@ -6590,13 +6597,13 @@ const reclaimFsWedgedRoots = new Map<string, number>();
  * so the count the backstop reads would understate the pool in use.
  */
 export function isReclaimFsWedgedDir(dir: string): boolean {
-  return reclaimFsWedgedRoots.has(dir);
+  return [...reclaimFsStalledTargets.keys()].some((target) => path.dirname(target) === dir);
 }
 
 /** Threads held by abandoned calls right now, summed across directories. */
 export function reclaimFsOutstandingCount(): number {
   let outstanding = 0;
-  for (const held of reclaimFsWedgedRoots.values()) outstanding += held;
+  for (const held of reclaimFsStalledTargets.values()) outstanding += held;
   return outstanding;
 }
 
@@ -6630,14 +6637,14 @@ async function withReclaimFsDeadline<T>(operation: Promise<T>, target: string): 
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const wedgedDir = path.dirname(path.resolve(target));
-      reclaimFsWedgedRoots.set(wedgedDir, (reclaimFsWedgedRoots.get(wedgedDir) ?? 0) + 1);
+      const stalled = path.resolve(target);
+      reclaimFsStalledTargets.set(stalled, (reclaimFsStalledTargets.get(stalled) ?? 0) + 1);
       // Abandoned, not cancelled: the thread returns to the pool only when the
       // syscall itself finally answers, so release the hold on settle.
       const release = () => {
-        const outstanding = (reclaimFsWedgedRoots.get(wedgedDir) ?? 1) - 1;
-        if (outstanding > 0) reclaimFsWedgedRoots.set(wedgedDir, outstanding);
-        else reclaimFsWedgedRoots.delete(wedgedDir);
+        const outstanding = (reclaimFsStalledTargets.get(stalled) ?? 1) - 1;
+        if (outstanding > 0) reclaimFsStalledTargets.set(stalled, outstanding);
+        else reclaimFsStalledTargets.delete(stalled);
       };
       void operation.then(release, release);
       reject(Object.assign(new Error(`filesystem call exceeded ${WORKTREE_RECLAIM_GIT_TIMEOUT_MS}ms`), {
