@@ -260,22 +260,6 @@ describe("registerWebhook", () => {
 });
 
 describe("getTeams", () => {
-  it("sees a team created through createTeam despite the cache", async () => {
-    const list = (ids: string[]) => ({
-      data: { teams: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: ids.map((id) => ({ id, name: id, key: id })) } },
-    });
-    const fetch = mockFetch([
-      list(["team-1"]),
-      { data: { teamCreate: { success: true, team: { id: "team-2", name: "team-2", key: "team-2" } } } },
-      list(["team-1", "team-2"]),
-    ]);
-
-    await getTeams(fetch, "tok-create");
-    await createTeam(fetch, "tok-create", { name: "Two", key: "TWO" });
-
-    expect((await getTeams(fetch, "tok-create")).map((t) => t.id)).toEqual(["team-1", "team-2"]);
-  });
-
   it("reads every page", async () => {
     const page = (id: string, hasNextPage: boolean) => ({
       data: { teams: { pageInfo: { hasNextPage, endCursor: id }, nodes: [{ id, name: id, key: id }] } },

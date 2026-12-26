@@ -1749,7 +1749,7 @@ describe("paperclip-plugin-linear", () => {
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, "team-old");
 
-      await expect(harness.performAction(ACTION_KEYS.configure, { teamId: "team-new" })).rejects.toThrow(
+      await expect(harness.performAction(ACTION_KEYS.configure, { teamId: "team-new" }, asUser)).rejects.toThrow(
         "Linear unavailable",
       );
 
@@ -1763,7 +1763,7 @@ describe("paperclip-plugin-linear", () => {
 
       const result = await harness.performAction<{ ok: boolean; warning?: string }>(ACTION_KEYS.configure, {
         teamId: "team-1",
-      });
+      }, asUser);
 
       expect(result.warning).toContain("admin scope required");
     });
@@ -1774,7 +1774,7 @@ describe("paperclip-plugin-linear", () => {
 
       const result = await harness.performAction<{ ok: boolean; warning?: string }>(ACTION_KEYS.configure, {
         teamId: "team-1",
-      });
+      }, asUser);
 
       expect(result.warning).toContain("paperclipBaseUrl not configured");
     });
