@@ -3,6 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
+import { headChars } from "./surrogate-caps.js";
 import { instanceSettingsService } from "./instance-settings.js";
 
 // preRun is awaited (blocks the agent run dispatch), so a slow hook delays
@@ -214,8 +215,8 @@ export async function runLifecycleHook(
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       durationMs: result.durationMs,
-      stdoutPreview: result.stdout.slice(0, 1024),
-      stderrPreview: result.stderr.slice(0, 1024),
+      stdoutPreview: headChars(result.stdout, 1024),
+      stderrPreview: headChars(result.stderr, 1024),
       error: result.error ?? null,
     },
   }).catch((err) => {
