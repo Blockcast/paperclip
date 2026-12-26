@@ -1384,6 +1384,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
   const stdinDir = path.posix.join(sessionDir, "stdin");
   const eventsDir = path.posix.join(sessionDir, "events");
   const remoteScriptPath = path.posix.join(bridgeRuntimeDir, PROCESS_SESSION_REMOTE_SCRIPT);
+  const pidPath = path.posix.join(sessionDir, "pid");
   const client = createCommandManagedSandboxCallbackBridgeQueueClient({
     runner,
     remoteCwd: target.remoteCwd,
@@ -1403,28 +1404,6 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
   }), "utf8").toString("base64");
 
   await onLog("stdout", `[paperclip] Starting ACP process session bridge in sandbox (${target.providerKey ?? "provider"}).\n`);
-  const startResult = await runner.execute({
-    command: shellCommand,
-    args: shellCommandArgs(
-      [
-        `mkdir -p ${shellQuote(stdinDir)} ${shellQuote(eventsDir)}`,
-        `PAPERCLIP_PROCESS_SESSION_DIR=${shellQuote(sessionDir)} ` +
-          `PAPERCLIP_PROCESS_SESSION_COMMAND_B64=${shellQuote(commandPayload)} ` +
-          `nohup node ${shellQuote(remoteScriptPath)} >/dev/null 2>&1 < /dev/null &`,
-        "printf '%s\\n' \"$!\"",
-      ].join("\n"),
-    ),
-    cwd: target.remoteCwd,
-    env: {
-      PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
-    },
-    timeoutMs,
-  });
-  if (startResult.timedOut || (startResult.exitCode ?? 1) !== 0) {
-    throw new Error(`Failed to start sandbox ACP process session bridge: ${startResult.stderr || startResult.stdout}`);
-  }
-  const remotePid = Number(startResult.stdout.trim().split("\n").pop());
-
   let socket: net.Socket | null = null;
   let stopping = false;
   let stdinSeq = 0;
@@ -1567,7 +1546,9 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await onLog("stderr", `[paperclip] ACP process session bridge poll failed: ${message}\n`);
+      // A failing run log must not swallow the error event or reject `void poll()`.
+      await onLog("stderr", `[paperclip] ACP process session bridge poll failed: ${message}\n`)
+        .catch(() => undefined);
       deliverRemoteEvent({ type: "error", message });
       return;
     } finally {
@@ -1591,25 +1572,26 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     // The detached wrapper must be gone before its directory is: a slow one
     // recreates it, and one that never reads stdinEnd polls forever. The agent
     // gets 5s after EOF to save its state before it is signalled.
-    let ended = false;
-    if (Number.isInteger(remotePid) && remotePid > 0) {
-      // A zombie still answers kill -0 where the sandbox's PID 1 does not reap.
-      const alive = `kill -0 ${remotePid} 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' /proc/${remotePid}/status`;
-      const waitFor = (ticks: number) =>
-        `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
-      ended = await runner.execute({
-        command: shellCommand,
-        args: shellCommandArgs(
-          `${waitFor(100)}; kill ${remotePid} 2>/dev/null; ${waitFor(40)}; if ${alive}; then exit 1; fi`,
-        ),
-        cwd: target.remoteCwd,
-        env: {
-          PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
-        },
-        // The script alone can take 7s; a short run timeout must not cut it off.
-        timeoutMs: timeoutMs === undefined ? undefined : Math.max(timeoutMs, 15_000),
-      }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
-    }
+    // Read from the launch script's file: the launch exec can fail after the
+    // wrapper has started. A zombie still answers kill -0 where the sandbox's
+    // PID 1 does not reap.
+    const alive = `kill -0 "$pid" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status"`;
+    const waitFor = (ticks: number) =>
+      `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
+    const ended = await runner.execute({
+      command: shellCommand,
+      args: shellCommandArgs(
+        // No pid means no confirmation: a late wrapper still needs its stdinEnd.
+        `pid=$(cat ${shellQuote(pidPath)} 2>/dev/null); case "$pid" in ''|*[!0-9]*) exit 1;; esac; ` +
+          `${waitFor(100)}; kill "$pid" 2>/dev/null; ${waitFor(40)}; if ${alive}; then exit 1; fi`,
+      ),
+      cwd: target.remoteCwd,
+      env: {
+        PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
+      },
+      // The script alone can take 7s; a short run timeout must not cut it off.
+      timeoutMs: timeoutMs === undefined ? undefined : Math.max(timeoutMs, 15_000),
+    }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
     if (ended) {
       await client.remove(sessionDir).catch(() => undefined);
     } else {
@@ -1621,6 +1603,26 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
   };
 
   try {
+    const startResult = await runner.execute({
+      command: shellCommand,
+      args: shellCommandArgs(
+        [
+          `mkdir -p ${shellQuote(stdinDir)} ${shellQuote(eventsDir)}`,
+          `PAPERCLIP_PROCESS_SESSION_DIR=${shellQuote(sessionDir)} ` +
+            `PAPERCLIP_PROCESS_SESSION_COMMAND_B64=${shellQuote(commandPayload)} ` +
+            `nohup node ${shellQuote(remoteScriptPath)} >/dev/null 2>&1 < /dev/null &`,
+          `printf '%s\\n' "$!" > ${shellQuote(pidPath)}`,
+        ].join("\n"),
+      ),
+      cwd: target.remoteCwd,
+      env: {
+        PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
+      },
+      timeoutMs,
+    });
+    if (startResult.timedOut || (startResult.exitCode ?? 1) !== 0) {
+      throw new Error(`Failed to start sandbox ACP process session bridge: ${startResult.stderr || startResult.stdout}`);
+    }
     proxyDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-proxy-"));
     const port = await waitForLocalServerListen(server);
     const agentCommand = await writeProcessSessionProxyScript(proxyDir, port, token);
@@ -1730,6 +1732,8 @@ const child = spawn(config.command, Array.isArray(config.args) ? config.args : [
   stdio: ["pipe", "pipe", "pipe"],
   detached: true,
 });
+// An agent that closes stdin with input still queued must not end the wrapper (EPIPE).
+child.stdin.on("error", () => {});
 
 function signalGroup(signal) {
   if (!child.pid) return;
