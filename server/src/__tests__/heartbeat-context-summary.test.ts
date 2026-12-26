@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildIssueParkWakeSnapshotFields,
   buildPaperclipTaskMarkdown,
+  buildPaperclipWakePayload,
+  isAcceptedPlanRefreshContext,
   countPrReviewOpenItems,
   derivePaperclipPrReview,
   parkForPrompt,
@@ -13,6 +15,7 @@ import {
   summarizeHeartbeatRunContextSnapshot,
   summarizeHeartbeatRunListResultJson,
 } from "../services/heartbeat.js";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 import { parseAllyVerdictBlock } from "../services/ally-review-detection.js";
 import {
   recoveryRunWriteClassNotice,
@@ -3103,6 +3106,50 @@ describe("mergeCoalescedContextSnapshot", () => {
     expect(merged.checkboxSelection).toBeUndefined();
     expect(merged.commentId).toBe("comment-1");
     expect(merged.wakeCommentId).toBe("comment-1");
+  });
+
+  it("gives one planning directive when a later answer merges into a queued plan acceptance", async () => {
+    const merged = mergeCoalescedContextSnapshot(
+      {
+        interactionId: "plan-card",
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+        workspaceRefreshReason: "accepted_plan_confirmation",
+      },
+      { interactionId: "question-card", interactionKind: "ask_user_questions", interactionStatus: "answered" },
+    );
+    const issue = { id: "issue-1", identifier: "PAP-1", title: "Plan it", workMode: "planning" };
+    // No issueId or comment ids, so the builder never reaches the database.
+    const payload = await buildPaperclipWakePayload({
+      db: {} as never,
+      companyId: "company-1",
+      contextSnapshot: merged,
+      issueSummary: { ...issue, status: "in_progress", priority: "medium" },
+    });
+    const prompt = renderPaperclipWakePrompt(payload);
+    const markdown = buildPaperclipTaskMarkdown({
+      issue: { ...issue, description: null },
+      interaction: { kind: "ask_user_questions", status: "answered" },
+      acceptedPlanContinuation: isAcceptedPlanRefreshContext(merged),
+    });
+
+    expect(prompt).toContain("planning directive: Create child issues from the approved plan only.");
+    expect(prompt).toContain("accepted-plan continuation");
+    expect(markdown).toContain("Create child issues from the approved plan only.");
+  });
+
+  it("ends a queued plan acceptance only when a later plan card is rejected", () => {
+    const queued = { interactionId: "plan-v1", workspaceRefreshReason: "accepted_plan_confirmation" };
+    const rejection = { interactionKind: "request_confirmation", interactionStatus: "rejected" };
+    const rejectedPlan = mergeCoalescedContextSnapshot(queued, {
+      ...rejection,
+      interactionId: "plan-v2",
+      planReviewInteraction: { id: "plan-v2", status: "rejected" },
+    });
+    const rejectedOther = mergeCoalescedContextSnapshot(queued, { ...rejection, interactionId: "other-card" });
+
+    expect(isAcceptedPlanRefreshContext(rejectedPlan)).toBe(false);
+    expect(isAcceptedPlanRefreshContext(rejectedOther)).toBe(true);
   });
 
   it("preserves resolved interaction state for the interaction wake itself", () => {

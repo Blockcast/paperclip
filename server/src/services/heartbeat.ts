@@ -11534,6 +11534,10 @@ export function mergeCoalescedContextSnapshot(
       clearInteractionContinuationWakeContext(merged);
     }
   }
+  // BLO-67231: a later plan card that was not accepted ends the queued plan acceptance.
+  if (incoming.planReviewInteraction && readNonEmptyString(incoming.interactionStatus) !== "accepted") {
+    delete merged.workspaceRefreshReason;
+  }
   // PEN-6407 review follow-up: `{...existing, ...incoming}` above overwrites
   // `wakeReason`, so an issue-local wake coalescing into a DEFERRED github row
   // erases the only evidence that a webhook is still owed a dispatch — and the
@@ -11553,6 +11557,14 @@ export function mergeCoalescedContextSnapshot(
     merged[CARRIES_GITHUB_WAKE_CONTEXT_KEY] = true;
   }
   return merged;
+}
+
+// One read of the retained plan acceptance, so the wake payload and the task markdown agree.
+export function isAcceptedPlanRefreshContext(context: Record<string, unknown>) {
+  return (
+    readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation" &&
+    Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0
+  );
 }
 
 export async function buildPaperclipWakePayload(input: {
@@ -11880,6 +11892,7 @@ export async function buildPaperclipWakePayload(input: {
       : null,
     interactionKind,
     interactionStatus,
+    acceptedPlanContinuation: isAcceptedPlanRefreshContext(input.contextSnapshot),
     checkboxSelection: Object.keys(checkboxSelection).length > 0 ? checkboxSelection : null,
     checkedOutByHarness: input.contextSnapshot[PAPERCLIP_HARNESS_CHECKOUT_KEY] === true,
     dependencyBlockedInteraction: input.contextSnapshot.dependencyBlockedInteraction === true,
@@ -39269,9 +39282,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         status: readNonEmptyString(context.interactionStatus),
       },
       prReview: paperclipPrReview,
-      acceptedPlanContinuation:
-        readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation"
-        && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
+      acceptedPlanContinuation: isAcceptedPlanRefreshContext(context),
       // PEN-3275: read from this run's persisted `contextSnapshot` (the `context` this function
       // parsed off the run row), not from the pre-merge wake payload. `mergeCoalescedContextSnapshot`
       // runs at enqueue and writes its result to that row, so by execution time the guard tuple
