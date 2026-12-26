@@ -724,11 +724,17 @@ describe("paperclip-plugin-linear", () => {
       expect(linear.getIssue).not.toHaveBeenCalled();
     });
 
-    it("refuses use while no company owns the connection, except reading the status", async () => {
+    it("allows only connection setup while no company owns the connection", async () => {
       await harness.ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.companyId });
       const user = { companyId: "comp-1", actor: { type: "user" as const } };
 
-      await expect(harness.performAction(ACTION_KEYS.listTeams, {}, user)).rejects.toThrow("owns the Linear connection");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "token");
+      const agent = { companyId: "comp-1", actor: { type: "agent" as const } };
+
+      await expect(harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" }, user))
+        .rejects.toThrow("owns the Linear connection");
+      await expect(harness.performAction(ACTION_KEYS.listTeams, {}, agent)).rejects.toThrow("Only a board user");
+      await expect(harness.performAction(ACTION_KEYS.listTeams, {}, user)).resolves.toHaveProperty("teams");
       expect(await harness.performAction(ACTION_KEYS.oauthStatus, {}, user)).toEqual({ connected: false });
     });
 
