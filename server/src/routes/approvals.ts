@@ -33,7 +33,10 @@ import {
 import { actorCanReadAgentConfig, assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import { projectApprovalPayloadForRead, type AgentWorkspaceCommandViewer } from "../agent-redaction.js";
 import { forbidden, unprocessable } from "../errors.js";
-import { changedAgentActorUnwritableConfigKeys } from "../services/agent-config-key-pins.js";
+import {
+  changedAgentActorUnwritableConfigKeys,
+  changedPinnedModelProfileKeys,
+} from "../services/agent-config-key-pins.js";
 import { assertNoAgentHostExecutionChange } from "./workspace-command-authz.js";
 import { resolveWorkspaceRuntimeViewer } from "./workspace-response.js";
 import {
@@ -388,7 +391,10 @@ function checkAgentHirePayload(
     payload = { ...payload, adapterConfig };
     effective = { ...effective, adapterConfig };
   }
-  const pinned = changed.filter((key) => Object.hasOwn(sent, key));
+  const pinned = [
+    ...changed.filter((key) => Object.hasOwn(sent, key)),
+    ...changedPinnedModelProfileKeys(sent, existing?.runtimeConfig, effective.runtimeConfig),
+  ];
   if (pinned.length > 0) throw forbidden(`Agents cannot set these adapter configuration keys: ${pinned.join(", ")}.`);
   const typeOf = (config: Record<string, unknown>) => String(config.adapterType ?? "process");
   assertNoAgentHostExecutionChange(

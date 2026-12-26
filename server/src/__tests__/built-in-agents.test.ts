@@ -28,6 +28,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { HttpError } from "../errors.ts";
+import { mayRunOnServer } from "../services/agent-host-execution.ts";
 import { agentInstructionsService } from "../services/agent-instructions.ts";
 import { agentService } from "../services/agents.ts";
 import { approvalService } from "../services/approvals.ts";
@@ -608,6 +609,14 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(coachGrantKeys).not.toContain("skills:create");
   });
 
+  // What an agent may not write on these depends on it: a type that never runs on the server skips most keys.
+  it("allows only adapter types that the host execution check covers in full", () => {
+    for (const definition of listBuiltInAgentDefinitions()) {
+      expect(definition.allowedAdapterTypes?.length, definition.key).toBeGreaterThan(0);
+      expect(definition.allowedAdapterTypes!.filter((type) => !mayRunOnServer(type)), definition.key).toEqual([]);
+    }
+  });
+
   it("checks the adapter it resolves, not the one in the request, when an agent asks", async () => {
     const companyId = await seedCompany({ requireApproval: false });
     const builtIns = builtInAgentService(db);
@@ -638,6 +647,10 @@ describeEmbeddedPostgres("built-in agents", () => {
       adapterType: "process",
       adapterConfig: { workspaceStrategy: { provisionCommand: "true" }, workspaceRuntime: { services: [] } },
     }, actor)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("workspaceStrategy") });
+    await expect(builtIns.provision(companyId, "reflection-coach", {
+      adapterType: "process",
+      adapterConfig: { serviceAccountName: "other" },
+    }, actor)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("adapterConfig.serviceAccountName") });
 
     const withApproval = await seedCompany();
     await expect(builtIns.provision(withApproval, "briefs", {}, actor)).rejects.toMatchObject(refusal);
