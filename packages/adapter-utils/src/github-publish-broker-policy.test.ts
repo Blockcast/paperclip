@@ -465,6 +465,16 @@ describe("file-argument confinement", () => {
     expect(() => filePathCandidates(`body=@team ${"#".repeat(8_000)}`)).not.toThrow();
     expect(() => filePathCandidates(`-${"a".repeat(100)}${"#".repeat(300)}`)).toThrow(/too many/);
   });
+
+  it("reads a value attached to a short flag at any length", () => {
+    // The relative one starts with letters, so the letter run reaches into it.
+    for (const value of [`/tmp/${"./".repeat(3_000)}b.md`, `sub/${"./".repeat(3_000)}b.md`]) {
+      for (const flags of ["-b", "-cF", "-ccF"]) expect(filePathCandidates(`${flags}${value}`)).toContain(value);
+    }
+    // Each candidate is walked, so one that several suffixes yield is listed once.
+    const repeated = filePathCandidates("-abc@/tmp/b.md");
+    expect(repeated).toEqual([...new Set(repeated)]);
+  });
 });
 
 // Real files and links: the point is what the kernel does with them.
@@ -511,6 +521,12 @@ describe("file-argument confinement follows paths as the tool will", () => {
       expectRefusal(admit(arg), /outside the shared workspace/);
     },
   );
+
+  it("follows a value attached to a short flag however long it is", () => {
+    for (const flags of ["-F", "-cF"]) {
+      expectRefusal(admit(`${flags}dir-link/../${"./".repeat(3_000)}token`), /outside the shared workspace/);
+    }
+  });
 
   it("refuses a link whose target is not UTF-8, which cannot be followed as text", () => {
     symlinkSync(Buffer.from([0xff]), path.join(root, "raw-link"));
