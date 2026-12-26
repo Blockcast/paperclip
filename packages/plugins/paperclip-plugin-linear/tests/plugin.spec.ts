@@ -3112,6 +3112,50 @@ describe("paperclip-plugin-linear", () => {
         .toEqual({ ok: true, unlinked: true });
     });
 
+    it("finds, refuses, replaces and removes a link stored under the identifier", async () => {
+      const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
+      for (const name of ["getLink", "getLinkByLinear", "createLink", "removeLink"] as const) {
+        syncModule[name].mockImplementation(actual[name]);
+      }
+      const set = (stateKey: string, value: unknown) =>
+        harness.ctx.state.set({ scopeKind: "instance", stateKey }, value);
+      await set(STATE_KEYS.oauthToken, "lin_token_123");
+      const issue = await harness.ctx.issues.create({ companyId: "comp-1", title: "Old link" });
+      const get = harness.ctx.issues.get.bind(harness.ctx.issues);
+      vi.spyOn(harness.ctx.issues, "get").mockImplementation(async (ref, companyId) => {
+        const found = await get(ref === "ABC-12" ? issue.id : ref, companyId);
+        return found && { ...found, identifier: "ABC-12" };
+      });
+      const seed = async () => {
+        await set(`${STATE_KEYS.linkPrefix}ABC-12`, {
+          paperclipIssueId: "ABC-12", paperclipCompanyId: "comp-1", linearIssueId: "lin-old",
+          linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection: "bidirectional",
+        });
+        await set(`${STATE_KEYS.linearPrefix}lin-old`, "ABC-12");
+      };
+      const stored = async () => Promise.all(["ABC-12", issue.id].map(async (key) =>
+        (await actual.getLink(harness.ctx, key))?.linearIdentifier ?? null));
+      const user = { companyId: "comp-1", actor: { type: "user" as const, userId: "u-1" } };
+      const by = { paperclipIssueId: issue.id, linearRef: "LUC-1" };
+
+      await seed();
+      expect(await harness.getData(DATA_KEYS.issueLink, { issueId: issue.id })).toMatchObject({ linked: true });
+      expect((await harness.executeTool(TOOL_NAMES.link, by)).data)
+        .toEqual({ error: "Already linked to LUC-9" });
+      expect(await harness.performAction(ACTION_KEYS.linkIssue, by, user)).toMatchObject({ ok: false });
+      expect((await harness.executeTool(TOOL_NAMES.setBinding, by)).data).toMatchObject({ ok: false });
+      expect(await stored()).toEqual(["LUC-9", null]);
+
+      await harness.performAction(ACTION_KEYS.linkIssue, { ...by, replaceExisting: true }, user);
+      expect(await stored()).toEqual([null, "LUC-1"]);
+
+      // Both entries present: unlinking by UUID removes both.
+      await seed();
+      expect((await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId: issue.id })).data)
+        .toEqual({ unlinked: true });
+      expect(await stored()).toEqual([null, null]);
+    });
+
     it("rejects invalid reference format", async () => {
       const result = await harness.executeTool(TOOL_NAMES.link, {
         linearRef: "not-valid",

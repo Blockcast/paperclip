@@ -586,11 +586,27 @@ async function assertConnectionCompany(ctx: PluginContext, companyId: string | n
   return owner;
 }
 
-/** Links are keyed by issue UUID; older ones can sit under the identifier that was typed. */
+/** Links are keyed by issue UUID; older ones can sit under the identifier or the ref as typed. */
+function issueLinkKeys(issueRef: string, issue: Pick<Issue, "id" | "identifier"> | null): string[] {
+  return [...new Set([issue?.id, issueRef, issue?.identifier].filter((key): key is string => Boolean(key)))];
+}
+
+/** Every link the issue holds, the UUID one first. */
+async function findIssueLinks(
+  ctx: PluginContext,
+  issueRef: string,
+  issue: Pick<Issue, "id" | "identifier"> | null,
+): Promise<sync.IssueLink[]> {
+  const links = await Promise.all(issueLinkKeys(issueRef, issue).map((key) => sync.getLink(ctx, key)));
+  return links.filter((link): link is sync.IssueLink => Boolean(link));
+}
+
 async function removeLinkByIssueRef(ctx: PluginContext, issueRef: string, companyId: string): Promise<boolean> {
-  if (await sync.removeLink(ctx, issueRef)) return true;
-  const issue = await ctx.issues.get(issueRef, companyId);
-  return issue ? sync.removeLink(ctx, issue.id) : false;
+  let removed = false;
+  for (const key of issueLinkKeys(issueRef, await ctx.issues.get(issueRef, companyId))) {
+    removed = (await sync.removeLink(ctx, key)) || removed;
+  }
+  return removed;
 }
 
 function getEventCompanyId(event: PluginEvent, payload?: Record<string, unknown>): string | null {
@@ -1744,7 +1760,7 @@ const plugin = definePlugin({
       const paperclipIssue = await ctx.issues.get(paperclipIssueId, owner);
       if (!paperclipIssue) return { ok: false, error: "Paperclip issue not found" };
 
-      const existing = await sync.getLink(ctx, paperclipIssue.id);
+      const [existing] = await findIssueLinks(ctx, paperclipIssueId, paperclipIssue);
       if (existing && !replaceExisting) {
         return {
           ok: false,
@@ -1760,9 +1776,8 @@ const plugin = definePlugin({
       );
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
-      if (existing) {
-        await sync.removeLink(ctx, paperclipIssue.id);
-      }
+      // Before createLink: removeLink also deletes the Linear reverse key.
+      if (existing) await removeLinkByIssueRef(ctx, paperclipIssueId, owner);
 
       const config = await ctx.config.get();
       const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
@@ -2474,7 +2489,8 @@ const plugin = definePlugin({
           }
           paperclipIssue = issue as unknown as Record<string, unknown>;
 
-          const existingByPaperclip = await sync.getLink(ctx, issue.id);
+          const issueLinks = await findIssueLinks(ctx, paperclipIssueId!, issue);
+          const existingByPaperclip = issueLinks.find((l) => l.linearIssueId !== linearIssue!.id) ?? issueLinks[0] ?? null;
           const existingByLinear = await sync.getLinkByLinear(ctx, linearIssue.id);
           const paperclipConflict = existingByPaperclip && existingByPaperclip.linearIssueId !== linearIssue.id;
           const linearConflict = existingByLinear && existingByLinear.paperclipIssueId !== issue.id;
@@ -2491,14 +2507,8 @@ const plugin = definePlugin({
           }
 
           if (replaceExisting) {
-            const removeIssueIds = [
-              existingByPaperclip?.paperclipIssueId,
-              existingByLinear?.paperclipIssueId,
-            ].filter((value): value is string => typeof value === "string" && value.length > 0)
-              .filter((value, index, values) => values.indexOf(value) === index);
-            for (const id of removeIssueIds) {
-              await sync.removeLink(ctx, id);
-            }
+            await removeLinkByIssueRef(ctx, paperclipIssueId!, companyId);
+            if (existingByLinear) await sync.removeLink(ctx, existingByLinear.paperclipIssueId);
           }
 
           issueLink = await sync.createLink(ctx, {
@@ -2666,7 +2676,7 @@ const plugin = definePlugin({
         const paperclipIssue = await ctx.issues.get(paperclipIssueId, companyId);
         if (!paperclipIssue) return { content: "Error: issue not found", data: { error: "Paperclip issue not found" } };
 
-        const existing = await sync.getLink(ctx, paperclipIssue.id);
+        const [existing] = await findIssueLinks(ctx, paperclipIssueId, paperclipIssue);
         if (existing) return { content: "Error: already linked", data: { error: `Already linked to ${existing.linearIdentifier}` } };
 
         const token = await resolveToken(ctx);
@@ -3287,7 +3297,8 @@ const plugin = definePlugin({
       if (!owner) return { linked: false, unavailable: NO_CONNECTION_OWNER_ERROR };
       if (params.companyId !== owner) return { linked: false, unavailable: NOT_CONNECTION_OWNER_ERROR };
       if (!issueId) return { linked: false };
-      const link = await sync.getLink(ctx, issueId);
+      // Show an older identifier-keyed link too, or it blocks linking with no Unlink button.
+      const [link] = await findIssueLinks(ctx, issueId, await ctx.issues.get(issueId, owner));
       if (!link) return { linked: false };
 
       try {
