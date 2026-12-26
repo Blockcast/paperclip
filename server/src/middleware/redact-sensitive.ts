@@ -59,6 +59,8 @@ const SENSITIVE_KEYS = new Set<string>([
 // agent's `env` next month is covered without anyone editing this file, which
 // is the property a name denylist cannot have.
 const SENSITIVE_CONTAINER_KEYS = new Set<string>([
+  // Invite-create defaults carry adapter credentials under arbitrary names.
+  "defaultspayload",
   "adapterconfig",
   "runtimeconfig",
   "env",

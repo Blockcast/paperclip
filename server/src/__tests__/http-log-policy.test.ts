@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildHttpLogProps,
   createHttpLogger,
+  HTTP_LOG_REDACT_PATHS,
   shouldOmitRequestBodyFromLog,
   shouldSilenceHttpSuccessLog,
   upgradePathForLog,
@@ -441,6 +442,36 @@ describe("httpLogger over a real webhook rejection", () => {
       const entry = await httpLine(lines);
       expect(entry.reqBody).toBe(`[OMITTED: ${body.length} unparsed bytes]`);
       expect(lines.join("")).not.toContain(SENTINEL);
+    });
+  }
+});
+
+describe("httpLogger request header redaction", () => {
+  for (const statusCode of [200, 400]) {
+    it(`keeps credential headers out of the ${statusCode} line`, async () => {
+      const lines: string[] = [];
+      const sink = new Writable({
+        write(chunk, _encoding, callback) {
+          lines.push(chunk.toString());
+          callback();
+        },
+      });
+      const app = express();
+      app.use(createHttpLogger(pino({ redact: HTTP_LOG_REDACT_PATHS }, sink)));
+      app.post("/api/invites/x/accept", (_req, res) => {
+        res.status(statusCode).json({});
+      });
+
+      await request(app)
+        .post("/api/invites/x/accept")
+        .set("authorization", "Bearer made-up-bearer")
+        .set("X-OpenClaw-Token", "made-up-openclaw-token")
+        .set("X-OpenClaw-Auth", "made-up-openclaw-auth")
+        .expect(statusCode);
+
+      await vi.waitFor(() => expect(lines.join("")).toContain('"res":'));
+      expect(lines.join("")).not.toContain("made-up");
+      expect(lines.join("")).toContain('"x-openclaw-token":"[Redacted]"');
     });
   }
 });

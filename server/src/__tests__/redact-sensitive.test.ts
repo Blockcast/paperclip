@@ -158,6 +158,18 @@ describe("redactSensitive", () => {
     });
   });
 
+  it("masks every value under an invite-create defaultsPayload", () => {
+    const out = redactSensitive({
+      allowedJoinTypes: "agent",
+      defaultsPayload: { token: "made-up-token", openclaw_gateway: { password: "p", token: "made-up-nested" } },
+    });
+
+    expect(out).toEqual({
+      allowedJoinTypes: "agent",
+      defaultsPayload: { token: "[REDACTED]", openclaw_gateway: { password: "[REDACTED]", token: "[REDACTED]" } },
+    });
+  });
+
   it("omits deeply-nested arrays at the depth cap instead of leaking null entries to JSON", () => {
     // Build an object whose array field is reached at MAX_DEPTH. Recursing
     // into the array elements would exceed the cap; without the array-level
