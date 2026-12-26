@@ -4109,9 +4109,8 @@ export function accessRoutes(
         }
       }
       let created = !inviteAlreadyAccepted
-        ? existingHumanJoinRequest
-          ? await db.transaction(async (tx) => {
-              await tx
+        ? await db.transaction(async (tx) => {
+              const consumed = await tx
                 .update(invites)
                 .set({ acceptedAt: new Date(), updatedAt: new Date() })
                 .where(
@@ -4120,20 +4119,12 @@ export function accessRoutes(
                     isNull(invites.acceptedAt),
                     isNull(invites.revokedAt)
                   )
-                );
-              return existingHumanJoinRequest;
-            })
-          : await db.transaction(async (tx) => {
-              await tx
-                .update(invites)
-                .set({ acceptedAt: new Date(), updatedAt: new Date() })
-                .where(
-                  and(
-                    eq(invites.id, invite.id),
-                    isNull(invites.acceptedAt),
-                    isNull(invites.revokedAt)
-                  )
-                );
+                )
+                .returning({ id: invites.id })
+                .then((rows) => rows[0]);
+              // Another accept or a revoke got there first.
+              if (!consumed) throw conflict("Invite is no longer available");
+              if (existingHumanJoinRequest) return existingHumanJoinRequest;
 
               const row = await tx
                 .insert(joinRequests)

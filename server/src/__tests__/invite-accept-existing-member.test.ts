@@ -204,7 +204,7 @@ function createDirectHumanInviteDbStub() {
     [{ email: "invitee@example.com" }],
     [],
   ];
-  const updateResponses = [[], [approvedJoinRequest]];
+  const updateResponses = [[{ id: invite.id }], [approvedJoinRequest]];
   const insertResponses = [[createdJoinRequest]];
 
   const db = {
