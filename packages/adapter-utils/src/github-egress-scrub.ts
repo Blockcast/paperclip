@@ -237,9 +237,9 @@ const VENDOR_KEY_RE = new RegExp(
 );
 
 // For NUL-bearing text: no edges, to try where a NUL stood (so without the short-flag rule for `sk-`);
-// and the two keys whose own tail cannot absorb a following word, so a NUL after one is its only right edge.
+// and the two keys whose own tail cannot absorb a following word, so a NUL may be their only right edge.
 const VENDOR_KEY_AT_RE = new RegExp(`(?:${VENDOR_KEYS.replace(SK_AFTER_FLAG, "")})`, "y");
-const CLOSED_TAIL_KEY_RE = /(?<![A-Za-z0-9])(?:AKIA[0-9A-Z]{16}|dop_v1_[a-f0-9]{32})/;
+const CLOSED_TAIL_KEY_RE = /(?<![A-Za-z0-9])(?:AKIA[0-9A-Z]{16}|dop_v1_[a-f0-9]{32,})/g;
 
 // A single environment assignment line, anchored to line start under /m.
 const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
@@ -257,6 +257,11 @@ const ENV_NUL_ASSIGNMENT_LINE = String.raw`(?:^|(?<=\0))[ \t]*[A-Z][A-Z0-9_]{2,}
 const ENV_INERT_LINE = String.raw`^[ \t]*(?:#[^\r\n]*)?$`;
 const ENV_NUL_INERT_LINE = String.raw`[ \t]*(?:#[^\r\n\0]*)?`;
 
+// `env -0` values may span lines, so there only a NUL ends an entry. Starting entries only at the
+// start or after a NUL, never at every line, keeps this linear.
+// shortcut: in a patch, a dump that starts mid-value counts one entry fewer.
+const ENV_NUL_ENTRY = String.raw`(?<![^\0])[ \t]*[A-Z][A-Z0-9_]{2,}=[^\0]*`;
+
 /** For testing ONE line, line ending already stripped: a run can contain an
  *  assignment or an inert line, and anything else ends it. */
 export const ENVIRONMENT_RUN_LINE_RE = new RegExp(`${ENV_ASSIGNMENT_LINE}|${ENV_INERT_LINE}`);
@@ -273,6 +278,7 @@ const environmentDump = (line: string, inert: string, end: string) =>
 // Newline runs go first and unchanged, so reading NULs as line ends only ever adds matches.
 const ENVIRONMENT_DUMP_RES = [
   environmentDump(ENV_ASSIGNMENT_LINE, ENV_INERT_LINE, String.raw`\r?\n`),
+  new RegExp(`(?:${ENV_NUL_ENTRY}\\0){${ENVIRONMENT_DUMP_MIN_RUN - 1},}${ENV_NUL_ENTRY}`, "g"),
   environmentDump(ENV_NUL_ASSIGNMENT_LINE, ENV_NUL_INERT_LINE, String.raw`(?:\r?\n|\0)`),
 ];
 
@@ -2832,10 +2838,28 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
  *  keeping them leaves the key in pieces. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
-  if (CLOSED_TAIL_KEY_RE.test(joined)) return true;
+  // 1 where a NUL stood, by offset into `joined`.
+  const nulAt = new Uint8Array(joined.length + 1);
   for (let at = text.indexOf("\0"), nuls = 0; at !== -1; at = text.indexOf("\0", at + 1), nuls += 1) {
+    nulAt[at - nuls] = 1;
+  }
+  const hasRightEdge = (key: string, start: number) => {
+    const end = start + key.length;
+    if (!/[A-Za-z0-9]/.test(joined[end] ?? "")) return true;
+    // `dop_v1_` may have run past its NUL, so any NUL after its shortest form counts.
+    return nulAt.subarray(key.startsWith("dop_v1_") ? start + 39 : end, end + 1).includes(1);
+  };
+  for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
+    if (hasRightEdge(match[0], match.index)) return true;
+  }
+  for (let at = text.indexOf("\0"), nuls = 0; at !== -1; at = text.indexOf("\0", at + 1), nuls += 1) {
+    // Only the last NUL of a run, so one position is never scanned twice.
+    if (text[at + 1] === "\0") continue;
+    // NULs two characters each side are UTF-16 padding, not an edge; the UTF-16 readings cover it.
+    if ((at < 2 || text[at - 2] === "\0") && text[at + 2] === "\0") continue;
     VENDOR_KEY_AT_RE.lastIndex = at - nuls;
-    if (VENDOR_KEY_AT_RE.test(joined)) return true;
+    const match = VENDOR_KEY_AT_RE.exec(joined);
+    if (match && hasRightEdge(match[0], at - nuls)) return true;
   }
   return false;
 }
@@ -2928,8 +2952,8 @@ const EXCERPT_MAX_LENGTH = 200;
  * without line attribution.
  *
  * PEN-6255: an empty return is therefore NOT evidence that the input is clean,
- * and this must never be used to clear a line. `scrubGitHubEgressText` is the
- * only verdict — it is what the push door itself calls
+ * and this must never be used to clear a line. `scrubGitHubEgressNulText` is the
+ * verdict — it is what the push door itself calls on file content
  * (`github-git-egress-shim.ts`), and this runs only after that has already
  * refused. A PEM is the live example: `scrub` reports `private-key-block`
  * while this returns nothing at all, by the region rule above. Two

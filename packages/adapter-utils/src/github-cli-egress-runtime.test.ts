@@ -1925,16 +1925,8 @@ describe("gh argv spellings (BLO-64621)", () => {
 
   const split = `${syntheticCredential.slice(0, 2)}\0${syntheticCredential.slice(2)}`;
 
-  it("redacts a request-body value that an escaped NUL splits", () => {
-    const result = run(nulSeparated(JSON.stringify({ body: split }))("api r --input FILE"));
-
-    expect(result.stderr).toContain("REWROTE");
-    expect(result.seen).toContain(redactionMarker("vendor-key"));
-    expect(result.seen).not.toContain(syntheticCredential.slice(2));
-  });
-
-  it("refuses request-body content that an escaped NUL splits", () => {
-    const result = run(nulSeparated(JSON.stringify({ content: split }))("api r --input FILE"));
+  it.each(["body", "content"])("refuses a request-body %s value that an escaped NUL splits", (key) => {
+    const result = run(nulSeparated(JSON.stringify({ [key]: split }))("api r --input FILE"));
 
     expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
     expect(result.seen).toBeNull();

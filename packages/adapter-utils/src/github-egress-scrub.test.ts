@@ -684,6 +684,47 @@ describe("scrubGitHubEgressText", () => {
     it("lifts the word edge only where a NUL stood", () => {
       expect(scrubGitHubEgressNulText(`\0word${fine[0]}${fine[1]}`).redacted).toBe(false);
     });
+
+    // UTF-16 puts a NUL beside every ASCII character, which is padding, not an edge.
+    it.each([
+      ["UTF-16LE", (text: string) => Buffer.from(text, "utf16le").toString("utf8")],
+      ["UTF-16BE", (text: string) => Buffer.from(text, "utf16le").swap16().toString("utf8")],
+    ])("passes a hyphenated word in %s", (_name, encode) => {
+      const word = "see tas" + "k-definition-v2-prod\r\nand dis" + "k-pressure-node-12-total\n";
+      for (const text of [word, `\ufeff${word}`]) {
+        expect(scrubGitHubEgressNulText(encode(text)).redacted).toBe(false);
+      }
+    });
+
+    it.each([
+      ["an AWS key id", `${aws[0]}${aws[1]}MOREWORD`],
+      ["a DigitalOcean key", `${ocean[0]}${"c3".repeat(16)}zz`],
+    ])("needs a right edge after %s when the value holds a NUL elsewhere", (_name, run) => {
+      expect(scrubGitHubEgressNulText(`${run}\n\0\0binary`).redacted).toBe(false);
+      expect(scrubGitHubEgressNulText(`word\0${run}`).redacted).toBe(false);
+    });
+
+    it.each([
+      ["straight after the shortest key", `word\0${ocean[0]}${ocean[1]}\0abcxyz`],
+      ["inside a longer key", `word\0${ocean[0]}${ocean[1]}\0${"c3".repeat(8)}`],
+      ["after a key that follows a clean match", `${aws[0]}${aws[1]}MORE ${aws[0]}\0${aws[1]}\0zzzz`],
+    ])("takes a NUL %s as its right edge", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+
+    // The preceding character's low byte is zero, and the key ends the input.
+    it("reads a UTF-16BE key that follows a character with a zero low byte", () => {
+      const text = Buffer.from(`\u4e00${aws[0]}${aws[1]}`, "utf16le").swap16().toString("utf8");
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+  });
+
+  it.each(["\n", "\r\n"])("reads a NUL-separated dump with a value spanning lines (%j)", (newline) => {
+    const entries = ["VAR_A=1", "VAR_B=2", `VAR_C=first${newline}second`, "VAR_D=4", "VAR_E=5"];
+    for (const text of [entries.join("\0"), `${entries.join("\0")}\0`]) {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("environment-dump");
+    }
+    expect(scrubGitHubEgressNulText(`${entries.slice(1).join("\0")}\0`).redacted).toBe(false);
   });
 
   describe("detector: environment-dump", () => {

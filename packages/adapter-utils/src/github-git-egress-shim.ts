@@ -1802,7 +1802,7 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, message } = parseTagObject(raw);
+    const { name, message } = parseGitObject(raw);
 
     if (message) {
       const scrubbed = scrubGitHubEgressNulText(message);
@@ -1839,7 +1839,7 @@ export function scanAnnotatedTags(
  * keeps header text out of the scanned body — a `tagger` line carries an email
  * address, which should not be reported as a finding.
  */
-function parseTagObject(raw: string): { name: string | null; message: string } {
+function parseGitObject(raw: string): { name: string | null; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);

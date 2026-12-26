@@ -47,6 +47,11 @@ function vendorKey(): string {
   return `${["gh", "p"].join("")}_${"Ab3".repeat(9)}`;
 }
 
+/** A raw commit object, as `cat-file commit` prints it. */
+function commitObject(message: string): string {
+  return `tree ${"c".repeat(40)}\nauthor T <t@example.invalid> 1700000000 +0000\n\n${message}`;
+}
+
 /** A git reader backed by a fixed map, so no repository is needed. */
 function fakeGit(responses: Record<string, string | null>): GitReader {
   return (args: string[]) => {
@@ -1597,6 +1602,24 @@ describe("merge commits (BLO-46233)", () => {
 
   // `--cc` ignores `--text`: these files print `Binary files differ` with no
   // `+` lines, so without the `-m` fallback the merge reads as clean.
+  // `git log` stops a message at its first NUL, which `commit-tree` refuses but `hash-object` writes.
+  it("reads a commit message past a NUL", () => {
+    withMergedBranch((git, dir) => {
+      const tree = git("rev-parse", "HEAD^{tree}").trim();
+      const parent = git("rev-parse", "HEAD").trim();
+      writeFileSync(
+        join(dir, "raw"),
+        `tree ${tree}\nparent ${parent}\nauthor T <t@example.invalid> 1700000000 +0000\n` +
+          `committer T <t@example.invalid> 1700000000 +0000\n\nwip\n\0${vendorKey()}\n`,
+      );
+      const sha = git("hash-object", "-t", "commit", "-w", "--literally", "raw").trim();
+      const reader: GitReader = (args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv }).stdout;
+      expect(scanCommit(sha, reader).map(({ where, classes }) => ({ where, classes }))).toEqual([
+        { where: "message", classes: ["vendor-key"] },
+      ]);
+    });
+  }, 60_000);
+
   // Real git: the scan has to survive how git cuts a UTF-16 file into patch lines.
   for (const [label, bytes] of [
     ["a UTF-16 file", () => Buffer.from(`\ufeffnote\n${vendorKey()}\n`, "utf16le")],
