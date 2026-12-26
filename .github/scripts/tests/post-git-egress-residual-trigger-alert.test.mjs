@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALERT_TTL_MS, buildAlert, parseReasons } from "../post-git-egress-residual-trigger-alert.mjs";
+import { ALERT_TTL_MS, buildAlert, parseReasons, shouldPage } from "../post-git-egress-residual-trigger-alert.mjs";
 
 const NOW = new Date("2026-10-29T12:00:00.000Z");
 const REPORT = [
@@ -70,4 +70,11 @@ test("the alert expires, so a resolved trigger stops paging on its own", () => {
   assert.equal(new Date(alert.endsAt) - new Date(alert.startsAt), ALERT_TTL_MS);
   // TTL must exceed the hourly cadence or the alert gaps between runs.
   assert.ok(ALERT_TTL_MS > 60 * 60 * 1000);
+});
+
+test('only a lone unreadable run is held back', () => {
+  assert.equal(shouldPage('2', 'success'), false);
+  assert.equal(shouldPage('2', 'failure'), true);
+  assert.equal(shouldPage('2', ''), true);
+  assert.equal(shouldPage('1', 'success'), true);
 });

@@ -4,7 +4,7 @@
 //
 // Usage: node scripts/check-git-egress-residual-triggers.mjs
 //   env: LOKI_URL     (default http://loki.monitoring.svc.cluster.local:3100)
-//        WINDOW_MINUTES (default 90)
+//        WINDOW_MINUTES (default 240)
 // Exit 0 = clear, 1 = trigger 2 FIRED, 2 = could not run (NOT "clear").
 //
 // WHAT IT WATCHES
@@ -56,12 +56,12 @@
 //     nothing watches.
 //   * It cannot see further back than the window, and Loki retention bounds that
 //     absolutely. Consecutive runs must OVERLAP or renders fall between them —
-//     which is why the default window (90 min) exceeds the hourly cadence.
+//     which is why the default window (240 min) covers two missed hourly runs.
 //   * It observes RENDERS, not the mount a running pod actually got. Those agree
 //     by construction today because one variable decides both.
 
 const DEFAULT_LOKI_URL = "http://loki.monitoring.svc.cluster.local:3100";
-const DEFAULT_WINDOW_MINUTES = 90;
+const DEFAULT_WINDOW_MINUTES = 240;
 
 /**
  * The stream the paperclip-api server writes to. `container="paperclip"` is

@@ -40,8 +40,8 @@
 # ("names the reason whenever the broad rw mount is emitted"), so dropping it reds
 # CI before it can blind this check. Do not delete those tests.
 #
-# ON THE WINDOW. 90 minutes against an hourly cadence, so consecutive runs OVERLAP.
-# A window equal to the cadence leaves a gap on every minute of scheduling jitter,
+# ON THE WINDOW. 240 minutes against an hourly cadence, so a run re-reads what two
+# missed runs before it could not. A window equal to the cadence leaves a gap on every minute of scheduling jitter,
 # and GitHub's cron is routinely late. Overlap costs a duplicate page on a fired
 # trigger — which Alertmanager deduplicates on stable labels — and buys the
 # guarantee that no render falls between two runs.
@@ -56,7 +56,9 @@
 # and :58 is the ONLY slot that reaches it. The earlier :59 sat 4 min from the
 # sweeper's :03. Re-derive with the set above before moving this.
 #
-# ON WHAT GOES RED. Both failure exits alert AND fail the run. The run failing is
+# ON WHAT GOES RED. Both failure exits fail the run. A fired trigger alerts at once;
+# an unreadable one alerts only if the previous scheduled run did not succeed,
+# because a busy Loki loses single runs and the next window covers them. The run failing is
 # the backstop, not the signal: a red scheduled run only notifies the last
 # committer. Alertmanager is the path that reaches a human.
 #
@@ -84,6 +86,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   residual-trigger:
@@ -124,11 +127,22 @@ jobs:
 
       # Exit 2 (could not read) must never be reported as clear, so it alerts under
       # its own alertname rather than being folded into the fired one.
+      # If this cannot be read the conclusion is empty, which pages.
+      - name: Read the previous scheduled run
+        id: previous
+        if: steps.check.outputs.exit_code == '2'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow git-egress-residual-trigger-check.yml --event schedule --status completed --limit 1 --json conclusion --jq '.[0].conclusion')" >> "$GITHUB_OUTPUT"
+
       - name: Push alert to Alertmanager
         if: steps.check.outputs.exit_code != '0'
         env:
           ALERTMANAGER_URL: ${{ vars.ALERTMANAGER_URL || 'http://alertmanager.monitoring.svc.cluster.local:9093' }}
           EXIT_CODE: ${{ steps.check.outputs.exit_code }}
+          PREVIOUS_CONCLUSION: ${{ steps.previous.outputs.conclusion }}
           DETAIL_PATH: ${{ runner.temp }}/residual-trigger.txt
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_REPO: ${{ github.repository }}

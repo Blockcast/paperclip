@@ -16,6 +16,11 @@
 const DEFAULT_ALERTMANAGER_URL = 'http://alertmanager.monitoring.svc.cluster.local:9093';
 export const ALERT_TTL_MS = 2 * 60 * 60 * 1000;
 
+/** One unreadable run is not "nothing is watching": the next run's window re-reads it. */
+export function shouldPage(exitCode, previousConclusion) {
+  return exitCode !== '2' || previousConclusion !== 'success';
+}
+
 /** Lifts the gate leg(s) out of the detector's report; that is the remedy selector. */
 export function parseReasons(detail) {
   const match = /^reasons\s*=\s*(.+)$/m.exec(detail ?? '');
@@ -87,6 +92,11 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
 }
 
 async function main() {
+  if (!shouldPage(process.env.EXIT_CODE, process.env.PREVIOUS_CONCLUSION)) {
+    console.log('Not paging: unreadable once, and the previous scheduled run succeeded.');
+    return;
+  }
+
   const { readFileSync } = await import('node:fs');
   const base = (process.env.ALERTMANAGER_URL || DEFAULT_ALERTMANAGER_URL).replace(/\/+$/, '');
 

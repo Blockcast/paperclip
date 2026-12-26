@@ -547,7 +547,8 @@ trigger because it ends the acceptance, not because this decision record can ins
 **Trigger 2 — watched.** `.github/workflows/git-egress-residual-trigger-check.yml` runs hourly on
 `arc-paperclip-light` and pages Alertmanager as `GitEgressResidualTriggerFired`; a detector that
 cannot read its source pages separately as `GitEgressResidualTriggerCheckUnreadable`, because
-"nothing is watching" must never be reported as "clear". **The Security Engineer owns both pages**,
+"nothing is watching" must never be reported as "clear". That page waits for a second consecutive
+failed run (the run still goes red at once); the 240-minute window re-reads the missed one. **The Security Engineer owns both pages**,
 as owner of this record. A fired trigger ends the acceptance *early regardless of the calendar
 date* and is raised to the CTO — it is not folded silently into the PEN-4933 rollout.
 
