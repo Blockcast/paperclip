@@ -51,6 +51,7 @@ import {
 import type { WorkspaceOperationRecorder } from "./workspace-operations.js";
 import {
   authorizeOwnedGitWorktreeCleanup,
+  findGitWorktreeRegistration,
   lockGitWorktreeForOwner,
   pruneOwnStaleGitWorktree,
 } from "./git-worktree-ownership.js";
@@ -337,6 +338,14 @@ let processGroupLivenessProbeForTests: ((processGroupId: number) => boolean) | n
  */
 export function setSubmoduleInspectSettingsForTests(override: Partial<SubmoduleInspectSettings> | null) {
   submoduleInspectSettingsOverrideForTests = override;
+}
+
+// shortcut: a slower checkout than this fails the losing run; raise it if that shows up.
+const WORKTREE_INIT_WAIT_MS = 120_000;
+let worktreeInitWaitOverrideForTests: number | null = null;
+
+export function setWorktreeInitWaitForTests(override: number | null) {
+  worktreeInitWaitOverrideForTests = override;
 }
 
 export function setSubmoduleRepairTimeoutForTests(override: number | null) {
@@ -6042,14 +6051,31 @@ export async function realizeExecutionWorkspace(input: {
         failureLabel: `git worktree add ${worktreePath}`,
       });
     } catch (attachError) {
-      if (!gitErrorIncludes(attachError, "already checked out")) {
+      // git 2.42 reworded "already checked out at" to "already used by worktree at".
+      if (
+        !gitErrorIncludes(attachError, "already checked out")
+        && !gitErrorIncludes(attachError, "already used by worktree")
+      ) {
         throw attachError;
       }
       const reusablePath = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
-      if (!reusablePath || !await isGitCheckout(reusablePath)) {
+      if (!reusablePath) {
         throw attachError;
       }
-      return await reuseExistingWorktree(reusablePath);
+      // The other `worktree add` lists the branch before its files are checked out, and holds this lock until then.
+      const deadline = Date.now() + (worktreeInitWaitOverrideForTests ?? WORKTREE_INIT_WAIT_MS);
+      while ((await findGitWorktreeRegistration({
+        ...gitWorktreeOwnershipContext(repoRoot),
+        worktreePath: reusablePath,
+      }))?.lockReason === "initializing") {
+        if (Date.now() >= deadline) throw attachError;
+        await delay(500);
+      }
+      const reusable = await validateReusableWorktree(reusablePath);
+      if (!reusable.validation?.valid) {
+        throw attachError;
+      }
+      return await reuseExistingWorktree(reusablePath, reusable.branchName, reusable.warnings);
     }
   }
   // Claim the registration before any long-running provisioning: until the lock
