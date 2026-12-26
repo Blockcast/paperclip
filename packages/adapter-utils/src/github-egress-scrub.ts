@@ -154,7 +154,10 @@ const URI_SCHEME = String.raw`(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9
 // What follows the `@`. A marker an earlier pass wrote is taken whole. A quoted value after a final `=`,
 // whose name the match swallows, goes too; a quote followed by a separator or `+` closes the text around
 // the URI, unless the `+` opens a value. shortcut: a quoted value that opens with a separator or a closing
-// bracket passes, as does one opening with `+` that is under 16 characters or runs into `(` or `[`.
+// bracket passes, as does one opening with `+` that is under 16 characters or runs into `(` or `[`,
+// or one ending in `=` with a value character after its closing quote.
+// The quoted value must end at whitespace, `<`, `>` or the end (never inside a marker), or at a quote that
+// does not open the next `name="value`: swallowing that name would hide the value from ASSIGNMENT_RE.
 // The class is greedy and loops only at a marker: `(?:marker|class)+` overflows the stack on a long run.
 const TAIL_CHAR = String.raw`[^\s<>"')\]]`;
 const QUOTED_CHAR = String.raw`[^\s"'<>]`;
@@ -162,7 +165,8 @@ const markersThen = (char: string) => String.raw`(?:(?<=\[paperclip-egress-scrub
 const URI_TAIL =
   `${TAIL_CHAR}+${markersThen(TAIL_CHAR)}` +
   String.raw`(?:(?<==)["'](?=[^\s"'<>+${"`"},;:&|)\]}]|\+[A-Za-z0-9+/=_.\-]{15,}(?![A-Za-z0-9+/=_.\-(\[]))` +
-  `${QUOTED_CHAR}*${markersThen(QUOTED_CHAR)}["']?)?`;
+  `${QUOTED_CHAR}*${markersThen(QUOTED_CHAR)}` +
+  String.raw`(?:["'](?!(?<==["'])[A-Za-z0-9+/=_.\-])|(?![^\s<>])(?!(?<=\[paperclip-egress-scrub) )))?`;
 
 // Both URI patterns match up to the `@`, and URI_TAIL_RE reads the rest, so a URI that starts inside
 // an earlier one's tail is still seen.

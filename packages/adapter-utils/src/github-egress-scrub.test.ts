@@ -249,6 +249,25 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input).text).toBe(`"${marker}${code}`);
     });
 
+    it.each([`"+searchQueryValue`, `".concat(searchQueryValue)`, `'+searchQueryValue`])(
+      "leaves the next assignment to its own rule: %s",
+      (code) => {
+        const quote = code[0]!;
+        for (const host of ["u:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+          const head = `${quote}${uri("https", `${host}/x?q=`)}`;
+          const input = `${head}${code},apiKey=${quote}${SYNTHETIC_OPAQUE_VALUE}${quote}`;
+          expect(scrubGitHubEgressText(input).text).toBe(
+            `${quote}${marker}${code},apiKey=${quote}${redactionMarker("high-entropy-assignment")}${quote}`,
+          );
+        }
+      },
+    );
+
+    it("does not split a marker inside a quoted value it gives up", () => {
+      const rest = `"a${redactionMarker("private-key-block")}="b`;
+      expect(scrubGitHubEgressText(uri("https", `u:pw@host?q=${rest}`)).text).toBe(`${marker}${rest}`);
+    });
+
     it("redacts a token userinfo followed by a placeholder host", () => {
       const input = uri("https", `${SYNTHETIC_OPAQUE_VALUE}@<host>/repo`);
       expect(scrubGitHubEgressText(input).text).toBe(`${marker}<host>/repo`);
