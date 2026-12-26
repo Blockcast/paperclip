@@ -543,6 +543,15 @@ describe("sweepOrphanedRunSecrets", () => {
     expect(h.logs.some((l) => l.stream === "stderr")).toBe(true);
   });
 
+  it.each(["-shared-docs", "-prompt-bundle"])("sweeps an ownerless %s Secret with no Job", async (suffix) => {
+    const h = harness([secret(`ac-agent-run-abc${suffix}`)]);
+
+    const result = await sweepOrphanedRunSecrets(h.opts);
+
+    expect(result.swept).toEqual([`ac-agent-run-abc${suffix}`]);
+    expect(h.readNamespacedJob).toHaveBeenCalledWith({ name: "ac-agent-run-abc", namespace: "paperclip" });
+  });
+
   it("scopes the Secret query to paperclip-managed claude_k8s run Secrets", async () => {
     const h = harness([]);
 
@@ -555,10 +564,13 @@ describe("sweepOrphanedRunSecrets", () => {
   });
 });
 
-describe("deriveOwningJobName", () => {  it("strips each known run-Secret suffix", () => {
+describe("deriveOwningJobName", () => {
+  it("strips each known run-Secret suffix", () => {
     expect(deriveOwningJobName("ac-agent-run-abc-prompt")).toBe("ac-agent-run-abc");
     expect(deriveOwningJobName("ac-agent-run-abc-env")).toBe("ac-agent-run-abc");
     expect(deriveOwningJobName("ac-agent-run-abc-mcp")).toBe("ac-agent-run-abc");
+    expect(deriveOwningJobName("ac-agent-run-abc-shared-docs")).toBe("ac-agent-run-abc");
+    expect(deriveOwningJobName("ac-agent-run-abc-prompt-bundle")).toBe("ac-agent-run-abc");
   });
 
   it("returns null for a name that does not follow the convention", () => {

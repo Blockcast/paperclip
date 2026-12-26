@@ -1,8 +1,8 @@
 /**
  * Ownerless-Secret sweep (BLO-21857).
  *
- * Run Secrets (`<jobName>-prompt`, `-env`, `-mcp`) are created *before* the Job
- * exists, then patched with an `ownerReferences` entry pointing at the Job once
+ * Run Secrets (`<jobName>-<suffix>`, see `RUN_SECRET_SUFFIXES`) are created
+ * *before* the Job exists, then patched with an `ownerReferences` entry pointing at the Job once
  * its UID is known.  Every ordinary success and failure path either sets that
  * owner reference or deletes the Secret explicitly — but a control-plane crash
  * between `createNamespacedSecret` returning and the `ownerReferences` patch
@@ -88,14 +88,14 @@ export const ADAPTER_TYPE = "claude_k8s";
 export const LAUNCH_AT_ANNOTATION = "paperclip.io/launch-at";
 
 /** Suffixes appended to `jobName` to name each run Secret (job-manifest.ts). */
-export const RUN_SECRET_SUFFIXES = ["-prompt", "-env", "-mcp"] as const;
+export const RUN_SECRET_SUFFIXES = ["-prompt", "-env", "-mcp", "-shared-docs", "-prompt-bundle"] as const;
 
 export const DEFAULT_SWEEP_INTERVAL_SEC = 300;
 /**
  * How long a Secret is immune from the sweep, measured from its latest launch
  * write (see `LAUNCH_AT_ANNOTATION`).  This is the only thing protecting a
  * launch in flight, so it is sized as a bound on "no longer plausibly
- * launching" rather than on the happy path: the three Secret creates and the Job create are bare awaits on the
+ * launching" rather than on the happy path: the Secret creates and the Job create are bare awaits on the
  * K8s API, so nothing in the code bounds the gap between them.  (An earlier
  * revision claimed the 15s concurrency-guard timeout did; that guard wraps only
  * the pre-launch Job lookup in execute.ts, not these calls.)  A launch that has
@@ -111,7 +111,7 @@ export const DEFAULT_SWEEP_AGE_FLOOR_SEC = 900;
  * Hard lower bound on the effective age floor, applied to whatever the caller
  * supplies.  The floor is the *only* thing protecting a launch in flight, so a
  * config knob must not be able to set it to nothing: `ageFloorMs: 0` would make
- * every Secret a candidate the instant it is created — including the three a
+ * every Secret a candidate the instant it is created — including the ones a
  * live launch has just written and not yet owned, whose Job does not exist yet
  * and so fails both Job checks and the pre-delete re-read (PR #1459 review).
  *
