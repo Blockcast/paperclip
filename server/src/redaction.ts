@@ -115,6 +115,8 @@ const AGENT_CONFIG_ARGS_KEY_RE = /^args$/i;
 // is `{` then a quote or JSON whitespace in base64url; a bare `ey` also takes host names like `eyrie`.
 // The minimum length after it keeps short first labels like `ewr1` readable.
 const JWT_VALUE_RE = /^(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|e(?:y[AJ]|w[0-3k-r])[A-Za-z0-9_-]{13,}(?:\.[A-Za-z0-9_-]*){4})$/;
+// For strings with no key of their own (array entries, plain bindings). Same prefix, for the same reason.
+const COMPACT_TOKEN_VALUE_RE = /^e(?:y[AJ]|w[0-3k-r])[A-Za-z0-9_-]{13,}(?:\.[A-Za-z0-9_-]*){2,4}$/;
 const CLI_SECRET_FLAG_RE = new RegExp(String.raw`^-{1,2}${SECRET_FIELD_NAME_PATTERN}$`, "i");
 // BLO-57549: the two text rules below are unanchored and SECRET_FIELD_NAME_PATTERN
 // opens with `[A-Za-z0-9_-]*`, so inside one long word-character run (base64, a
@@ -397,7 +399,9 @@ function sanitizeValue(value: unknown, options?: SanitizeOptions): unknown {
       ? { type: "plain", value: REDACTED_EVENT_VALUE }
       : { type: "plain", value: sanitizeValue(value.value, options) };
   }
-  if (typeof value === "string") return redactUriCredentialsInValue(value);
+  if (typeof value === "string") {
+    return COMPACT_TOKEN_VALUE_RE.test(value) ? REDACTED_EVENT_VALUE : redactUriCredentialsInValue(value);
+  }
   if (!isPlainObject(value)) return value;
   return sanitizeRecord(value, options);
 }

@@ -94,14 +94,14 @@ const SECRET_NAME_PATTERN =
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
-const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
+const UNQUOTED_VALUE = "(?:\\\\+[\"'])?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:([\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
+  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(\\\\*[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -121,7 +121,7 @@ const COMMAND_PEM_CUT_KEY_RE =
 const COMMAND_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b/g;
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
 
 const COMMAND_SECRET_HINTS = [
   "api", "key", "token", "auth", "bearer", "secret", "pass", "credential",
@@ -141,13 +141,32 @@ function maybeContainsSecretText(text) {
 // JWT is not), COMMAND_EMPTY_KEY_JWE_RE must too (JWT would strand the header), and COMMAND_OPENAI_KEY_RE must FOLLOW JWT (it is prefix-anchored
 // and not self-sufficient, so ahead of JWT it would replace only a prefix and
 // destroy the structure JWT matches on — the original 2-of-3-segments leak).
+// In serialized JSON a dotted match can start on the letter of an escape such as \n; keep the escape.
+function keepEscape(match, offset, input) {
+  const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;
+  return (escape ? escape[0] : "") + REDACTED;
+}
+
+// Backslashes around an unquoted match escape the quotes there, so they stay.
+function maskValue(value) {
+  const opening = /^\\+["']/.exec(value);
+  const open = opening ? opening[0] : "";
+  let end = value.length;
+  while (end > open.length && value[end - 1] === "\\") end--;
+  return end > open.length ? open + REDACTED + value.slice(end) : value;
+}
+
 export function redactText(text) {
   if (!maybeContainsSecretText(text)) return text;
   return text
-    .replace(COMMAND_AUTHORIZATION_BEARER_RE, "$1" + REDACTED)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, "$1" + REDACTED + "$3")
-    .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote) {
-      return quote ? prefix + quote + REDACTED + quote : prefix + REDACTED;
+    .replace(COMMAND_AUTHORIZATION_BEARER_RE, function (match, prefix) {
+      return prefix + maskValue(match.slice(prefix.length));
+    })
+    .replace(COMMAND_CLI_SECRET_OPTION_RE, function (match, prefix, _quote, closing) {
+      return prefix + maskValue(match.slice(prefix.length, match.length - closing.length)) + closing;
+    })
+    .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote, _quoted, unquoted) {
+      return quote ? prefix + quote + REDACTED + quote : prefix + maskValue(unquoted);
     })
     .replace(COMMAND_GITHUB_FINE_GRAINED_PAT_RE, REDACTED)
     .replace(COMMAND_GITHUB_TOKEN_RE, REDACTED)
@@ -157,12 +176,8 @@ export function redactText(text) {
     .replace(COMMAND_PEM_PRIVATE_KEY_RE, function (block, rest) {
       return rest === undefined ? REDACTED : block.replace(COMMAND_PEM_CUT_KEY_RE, REDACTED);
     })
-    // In serialized JSON the match can start on the letter of an escape; keep the escape.
-    .replace(COMMAND_EMPTY_KEY_JWE_RE, function (match, offset, input) {
-      const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;
-      return (escape ? escape[0] : "") + REDACTED;
-    })
-    .replace(COMMAND_JWT_RE, REDACTED)
+    .replace(COMMAND_EMPTY_KEY_JWE_RE, keepEscape)
+    .replace(COMMAND_JWT_RE, keepEscape)
     .replace(COMMAND_OPENAI_KEY_RE, REDACTED);
 }
 
@@ -194,14 +209,14 @@ export function redactLine(line) {
   return redactText(line);
 }
 
-// Fail OPEN per line: a throw here is our bug, and emitting the original beats
-// dropping the line (corrupts the transport and the server-side parse) or dying
-// (set -o pipefail would fail the whole run).
+// Fail CLOSED per line: a rule that throws (V8 regex stack on a multi-MB line)
+// has masked nothing, so withhold the line. Do not die: set -o pipefail would
+// fail the whole run.
 export function safeRedactLine(line) {
   try {
     return redactLine(line);
   } catch (_e) {
-    return line;
+    return REDACTED + " (log line withheld: redaction failed)";
   }
 }
 

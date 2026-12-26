@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { COMMAND_EMPTY_KEY_JWE_RE } from "@paperclipai/adapter-utils";
 import { redactCurrentUserText } from "../log-redaction.js";
 import { sanitizeRecord } from "../redaction.js";
 import { assignRecordKey } from "../record-keys.js";
@@ -48,6 +49,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     regex: /\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
+  { kind: "jwt", regex: COMMAND_EMPTY_KEY_JWE_RE, replacement: "[REDACTED_JWT]" },
   {
     kind: "jwt",
     regex: /\b[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b/g,

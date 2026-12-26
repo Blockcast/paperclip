@@ -7,14 +7,15 @@ const SECRET_NAME_PATTERN =
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
-const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
+// The optional escaped quote is how a quoted value opens in serialized text (`\"`).
+const UNQUOTED_VALUE = `(?:\\\\+["'])?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
+  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(\\*["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -153,7 +154,8 @@ const COMMAND_JWT_RE =
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
+export { COMMAND_EMPTY_KEY_JWE_RE };
 const COMMAND_SECRET_HINTS = [
   "api",
   "key",
@@ -193,13 +195,32 @@ function maybeContainsSecretText(command: string) {
 
 export function redactCommandText(command: string, redactedValue = REDACTED_COMMAND_TEXT_VALUE): string {
   if (!maybeContainsSecretText(command)) return command;
+  // In serialized JSON a dotted match can start on the letter of an escape such as `\n`; keep the escape.
+  const keepEscape = (match: string, offset: number, input: string) => {
+    const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match)?.[0] : "";
+    return (escape ?? "") + redactedValue;
+  };
+  // Backslashes around an unquoted match escape the quotes there, so they stay.
+  const maskValue = (value: string) => {
+    const open = /^\\+["']/.exec(value)?.[0] ?? "";
+    let end = value.length;
+    while (end > open.length && value[end - 1] === "\\") end--;
+    return end > open.length ? open + redactedValue + value.slice(end) : value;
+  };
   return command
-    .replace(COMMAND_AUTHORIZATION_BEARER_RE, `$1${redactedValue}`)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, `$1${redactedValue}$3`)
+    .replace(
+      COMMAND_AUTHORIZATION_BEARER_RE,
+      (match, prefix: string) => prefix + maskValue(match.slice(prefix.length)),
+    )
+    .replace(
+      COMMAND_CLI_SECRET_OPTION_RE,
+      (match, prefix: string, _quote: string, closing: string) =>
+        prefix + maskValue(match.slice(prefix.length, match.length - closing.length)) + closing,
+    )
     .replace(
       COMMAND_ENV_SECRET_ASSIGNMENT_RE,
-      (_match, prefix: string, quote: string | undefined) =>
-        quote ? `${prefix}${quote}${redactedValue}${quote}` : `${prefix}${redactedValue}`,
+      (_match, prefix: string, quote: string | undefined, _quoted: string, unquoted: string) =>
+        quote ? `${prefix}${quote}${redactedValue}${quote}` : prefix + maskValue(unquoted),
     )
     // ORDERING INVARIANT (BLO-29553) — self-sufficient prefix-anchored rules,
     // then JWT, then prefix rules that cover no dotted tail. `redactedValue`
@@ -253,11 +274,7 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
       rest === undefined ? redactedValue : block.replace(COMMAND_PEM_CUT_KEY_RE, redactedValue),
     )
     // Ahead of JWT, which would take `iv.ciphertext.tag` and strand the header.
-    // In serialized JSON the match can start on the letter of an escape such as `\n`; keep the escape.
-    .replace(COMMAND_EMPTY_KEY_JWE_RE, (match, offset: number, input: string) => {
-      const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match)?.[0] : "";
-      return (escape ?? "") + redactedValue;
-    })
-    .replace(COMMAND_JWT_RE, redactedValue)
+    .replace(COMMAND_EMPTY_KEY_JWE_RE, keepEscape)
+    .replace(COMMAND_JWT_RE, keepEscape)
     .replace(COMMAND_OPENAI_KEY_RE, redactedValue);
 }
