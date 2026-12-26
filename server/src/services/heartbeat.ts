@@ -41010,6 +41010,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         agentId: run.agentId,
         runId,
       });
+      // A reattach keeps the file, and the row's counters can lag it (BLO-66516).
+      outputSeq = Math.max(outputSeq, handle.lastSeq ?? 0);
+      persistedLogBytes = handle.bytes ?? persistedLogBytes;
 
       await db
         .update(heartbeatRuns)
@@ -41080,16 +41083,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // persists nothing, so its progress stamp points at the newest persisted seq.
         let chunkSeq = outputSeq;
         let appendedBytes = 0;
+        // The live view gets what was written, so replayed lines are not shown twice.
+        let liveChunk = handle ? "" : sanitizedChunk;
         if (carried) {
           outputSeq += 1;
           chunkSeq = outputSeq;
           if (handle) {
-            appendedBytes = await runLogStore.append(handle, {
-              stream,
-              chunk: sanitizedChunk,
-              ts,
-              seq: chunkSeq,
-            });
+            appendedBytes = await runLogStore.append(
+              handle,
+              { stream, chunk: sanitizedChunk, ts, seq: chunkSeq },
+              (written) => {
+                liveChunk = written;
+              },
+            );
             persistedLogBytes += appendedBytes;
           }
         }
@@ -41126,11 +41132,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           if (touchedStatus) publishHeartbeatRunRuntimeProgress(touchedStatus);
         }
 
-        if (!carried) return;
+        if (!liveChunk) return;
         const payloadChunk =
-          sanitizedChunk.length > MAX_LIVE_LOG_CHUNK_BYTES
-            ? sanitizedChunk.slice(sanitizedChunk.length - MAX_LIVE_LOG_CHUNK_BYTES)
-            : sanitizedChunk;
+          liveChunk.length > MAX_LIVE_LOG_CHUNK_BYTES
+            ? liveChunk.slice(liveChunk.length - MAX_LIVE_LOG_CHUNK_BYTES)
+            : liveChunk;
 
         publishLiveEvent({
           companyId: run.companyId,
@@ -41143,7 +41149,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             seq: chunkSeq,
             stream,
             chunk: payloadChunk,
-            truncated: payloadChunk.length !== sanitizedChunk.length,
+            truncated: payloadChunk.length !== liveChunk.length,
           },
         });
       };

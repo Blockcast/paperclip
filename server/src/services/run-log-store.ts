@@ -11,6 +11,26 @@ export type RunLogStoreType = "local_file";
 export interface RunLogHandle {
   store: RunLogStoreType;
   logRef: string;
+  /** Stdout lines earlier attempts persisted, not to be written twice. */
+  persisted?: PersistedLines;
+  /** Highest `seq` already in the file, so a new attempt numbers past it. */
+  lastSeq?: number;
+  /** File size when the handle was opened. */
+  bytes?: number;
+  /** Settles when the appends made so far have run. */
+  queue?: Promise<unknown>;
+}
+
+/** The longest one write can hold back the ones behind it. */
+const QUEUE_WAIT_MS = 30_000;
+
+/** Where each line sits (hash -> positions, last first), and how far the replay has got. */
+interface PersistedLines {
+  positions: Map<string, number[]>;
+  total: number;
+  next: number;
+  /** Lines this attempt has written, which shift the positions of the ones after them. */
+  added: number;
 }
 
 export interface RunLogReadOptions {
@@ -43,6 +63,8 @@ export interface RunLogStore {
   append(
     handle: RunLogHandle,
     event: { stream: "stdout" | "stderr" | "system"; chunk: string; ts: string; seq?: number },
+    /** Receives the chunk as written, which during a replay can be less than what was sent. */
+    onWritten?: (chunk: string) => void,
   ): Promise<number>;
   finalize(handle: RunLogHandle): Promise<RunLogFinalizeSummary>;
   read(handle: RunLogHandle, opts?: RunLogReadOptions): Promise<RunLogReadResult>;
@@ -158,6 +180,100 @@ function describeRunLogWriteFailure(
   (wrapped as NodeJS.ErrnoException).code = code;
   Object.defineProperty(wrapped, RUN_LOG_UNWRITABLE_BRAND, { value: true });
   return wrapped;
+}
+
+// BLO-66516: a k8s reattach calls `begin` again for the same run, and the adapter then
+// re-sends the pod log from its first line. So the file is kept, and `append` skips each
+// stdout line already in it once. `[paperclip] ` lines are the new attempt's own status.
+// A line added before the replay reached the end of the file records in `at` where it belongs,
+// so later reattaches match in stream order, not file order.
+const isStatusLine = (line: string) => line.startsWith("[paperclip] ");
+const splitLines = (chunk: string) => chunk.split(/(?<=\n)/);
+const lineKey = (line: string) => createHash("sha1").update(line).digest("base64");
+
+/** Same result as `splice`ing each insert in turn, for rising positions, in one pass. */
+function mergeInserts(order: string[], inserts: [number, string][]) {
+  const merged: string[] = [];
+  let next = 0;
+  for (const [at, key] of inserts) {
+    while (merged.length < at && next < order.length) merged.push(order[next++]!);
+    merged.push(key);
+  }
+  while (next < order.length) merged.push(order[next++]!);
+  return merged;
+}
+
+async function readPersisted(absPath: string) {
+  let order: string[] = [];
+  // Positions rise within one attempt; they are merged when they stop rising.
+  let inserts: [number, string][] = [];
+  const merge = () => {
+    if (inserts.length) order = mergeInserts(order, inserts);
+    inserts = [];
+  };
+  let lastSeq = 0;
+  let tail = "";
+  const events: { seq: number; at?: number[]; keys: string[] }[] = [];
+  const take = (record: string) => {
+    let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
+    try {
+      event = JSON.parse(record);
+    } catch {
+      return; // torn by a crash mid-append
+    }
+    if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
+    if (event.stream !== "stdout" || !event.chunk) return;
+    // Status lines are never matched, so they take no position.
+    const keys = splitLines(event.chunk).filter((line) => !isStatusLine(line)).map(lineKey);
+    events.push({ seq: event.seq ?? lastSeq, at: event.at, keys });
+  };
+  // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
+  for await (const piece of createReadStream(absPath, "utf8")) {
+    const records = (tail + piece).split("\n");
+    tail = records.pop()!;
+    records.forEach(take);
+  }
+  // A write torn just before its newline leaves a whole record here, and the newline added below keeps it.
+  if (tail) take(tail);
+  // `at` counts in call order, which `seq` follows. A late write can put the file in another order.
+  for (const { at: positions, keys } of events.sort((a, b) => a.seq - b.seq)) {
+    keys.forEach((key, index) => {
+      const at = positions?.[index];
+      if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
+      if (at === undefined) order.push(key);
+      else inserts.push([at, key]);
+    });
+  }
+  merge();
+  const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
+  for (let position = order.length - 1; position >= 0; position--) {
+    const at = persisted.positions.get(order[position]!);
+    if (at) at.push(position);
+    else persisted.positions.set(order[position]!, [position]);
+  }
+  // Without this the next record would join the torn one and be lost with it.
+  if (tail) await fs.appendFile(absPath, "\n", "utf8");
+  return { persisted, lastSeq, bytes: (await fs.stat(absPath)).size };
+}
+
+function dropPersistedLines(persisted: PersistedLines, chunk: string) {
+  const at: number[] = [];
+  let outOfPlace = false;
+  const kept = splitLines(chunk).filter((line) => {
+    if (!line || isStatusLine(line)) return true; // neither takes a position
+    const found = persisted.positions.get(lineKey(line));
+    // Matched in order: a line the replay has gone past cannot swallow new output.
+    while (found?.length && found[found.length - 1]! < persisted.next) found.pop();
+    const position = found?.pop();
+    if (position !== undefined) {
+      persisted.next = position + 1;
+      return false;
+    }
+    outOfPlace ||= persisted.next < persisted.total;
+    at.push(persisted.next + persisted.added + at.length);
+    return true;
+  });
+  return { chunk: kept.join(""), at: outOfPlace ? at : undefined, added: at.length };
 }
 
 function normalizeKeyPrefix(prefix: string | undefined): string {
@@ -277,6 +393,42 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
     });
   }
 
+  async function write(
+    handle: RunLogHandle,
+    event: Parameters<RunLogStore["append"]>[1],
+    onWritten?: (chunk: string) => void,
+  ): Promise<number> {
+    if (handle.store !== "local_file") return 0;
+    const absPath = resolveWithin(basePath, handle.logRef);
+    const { chunk, at, added } =
+      event.stream === "stdout" && handle.persisted?.positions.size
+        ? dropPersistedLines(handle.persisted, event.chunk)
+        : { chunk: event.chunk, at: undefined, added: 0 };
+    if (!chunk && event.chunk) return 0;
+    const line = JSON.stringify({
+      ts: event.ts,
+      stream: event.stream,
+      chunk,
+      // Monotonic per-run sequence so readers can dedupe and order records
+      // even when several identical chunks share the same millisecond ts
+      // (common for ACP-style token deltas).
+      ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
+      ...(at ? { at } : {}),
+    });
+    const record = `${line}\n`;
+    // Reserved before the write, so a write the queue leaves behind keeps its positions.
+    // Given back on failure: a failed write must not shift the positions of later lines.
+    if (handle.persisted) handle.persisted.added += added;
+    try {
+      await fs.appendFile(absPath, record, "utf8");
+    } catch (err) {
+      if (handle.persisted) handle.persisted.added -= added;
+      throw err;
+    }
+    onWritten?.(chunk);
+    return Buffer.byteLength(record, "utf8");
+  }
+
   return {
     async begin(input) {
       const [companyId, agentId] = safeSegments(input.companyId, input.agentId);
@@ -285,35 +437,42 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const relPath = path.join(relDir, `${runId}.ndjson`);
       await ensureDir(relDir);
       const absPath = resolveWithin(basePath, relPath);
+      let earlier: Awaited<ReturnType<typeof readPersisted>>;
       try {
-        await fs.writeFile(absPath, "", "utf8");
+        await fs.appendFile(absPath, "", "utf8");
+        earlier = await readPersisted(absPath);
       } catch (err) {
         // The other half of "open the log": the directory can be present and
         // traversable while the file itself is not creatable.
         throw describeRunLogWriteFailure(err, absPath, basePath, basePathOrigin);
       }
-      return { store: "local_file", logRef: relPath };
+      return { store: "local_file", logRef: relPath, ...earlier };
     },
 
-    async append(handle, event) {
-      if (handle.store !== "local_file") return 0;
-      const absPath = resolveWithin(basePath, handle.logRef);
-      const line = JSON.stringify({
-        ts: event.ts,
-        stream: event.stream,
-        chunk: event.chunk,
-        // Monotonic per-run sequence so readers can dedupe and order records
-        // even when several identical chunks share the same millisecond ts
-        // (common for ACP-style token deltas).
-        ...(typeof event.seq === "number" && Number.isFinite(event.seq) ? { seq: event.seq } : {}),
-      });
-      const persisted = `${line}\n`;
-      await fs.appendFile(absPath, persisted, "utf8");
-      return Buffer.byteLength(persisted, "utf8");
+    append(handle, event, onWritten) {
+      // One at a time: `opencode_k8s` does not wait for `onLog`, and a line's position depends on the writes before it.
+      const previous = handle.queue ?? Promise.resolve();
+      const result = previous.then(() => write(handle, event, onWritten));
+      // shortcut: a write stuck past the wait is left behind, so later appends and `finalize` still run.
+      // If it never lands, records written meanwhile still count its lines in `at`, so a later
+      // reattach can write a stored line again.
+      handle.queue = previous.then(
+        () =>
+          new Promise<void>((release) => {
+            const timer = setTimeout(release, QUEUE_WAIT_MS);
+            const done = () => {
+              clearTimeout(timer);
+              release();
+            };
+            result.then(done, done);
+          }),
+      );
+      return result;
     },
 
     async finalize(handle) {
       if (handle.store !== "local_file") return { bytes: 0, compressed: false };
+      await handle.queue;
       const absPath = resolveWithin(basePath, handle.logRef);
       const stat = await fs.stat(absPath).catch(() => null);
       if (!stat) throw notFound("Run log not found");
