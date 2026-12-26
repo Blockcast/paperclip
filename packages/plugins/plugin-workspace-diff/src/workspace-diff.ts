@@ -707,11 +707,9 @@ async function resolveInferredDefaultBaseRef(cwd: string) {
   const upstream = await resolveGitUpstreamRef(cwd);
   if (upstream) return upstream;
 
-  const candidates = ["origin/master", "origin/main", "master", "main"];
-  const resolvedCandidates = await Promise.all(
-    candidates.map((candidate) => resolveVerifiedGitRef(cwd, candidate)),
-  );
-  for (const resolved of resolvedCandidates) {
+  // One at a time, so a check that fails on a later candidate cannot discard an earlier one that is there.
+  for (const candidate of ["origin/master", "origin/main", "master", "main"]) {
+    const resolved = await resolveVerifiedGitRef(cwd, candidate);
     if (resolved) return resolved;
   }
 
@@ -731,14 +729,7 @@ async function resolveBaseRef(cwd: string, baseRef: string | null, workspace: Wo
       { workspaceId: workspace.id },
     );
   }
-  try {
-    await execFileAsync("git", await guardGitArgs(["-C", cwd, "rev-parse", "--verify", "--quiet", `${resolvedBaseRef}^{commit}`], cwd), {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 128 * 1024,
-    });
-  } catch (error) {
-    if (error instanceof GitExecGuardError) throw workspaceDiffError("git_command_failed", error.message, { baseRef: resolvedBaseRef });
+  if (!await readRef(cwd, ["--verify", "--quiet", `${resolvedBaseRef}^{commit}`])) {
     throw workspaceDiffError(
       "base_ref_invalid",
       `Could not resolve baseRef "${resolvedBaseRef}" in this workspace`,
@@ -783,7 +774,11 @@ export function workspaceDiffService() {
   return {
     async getDiff(workspace: WorkspaceDiffTarget, query: WorkspaceDiffQueryOptions): Promise<WorkspaceDiffResponse> {
       const { cwd, repoRoot } = await resolveWorkspacePaths(workspace);
-      const defaultBaseRef = await resolveDefaultDiffBaseRef(cwd, workspace);
+      const defaultBaseRef = await resolveDefaultDiffBaseRef(cwd, workspace).catch((error: unknown) => {
+        // The default is not used when the request names its own base ref.
+        if (query.view === "head" && query.baseRef) return null;
+        throw error;
+      });
       const workspaceWithDefaultBaseRef = { ...workspace, baseRef: defaultBaseRef };
       const paths = normalizePathFilters(query.paths);
       const warnings: WorkspaceDiffWarning[] = [];
