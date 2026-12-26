@@ -345,6 +345,7 @@ import {
   ensureRuntimeServicesForRun,
   formatManagedGitWorktreeBranchInspection,
   inspectManagedGitWorktreeBranch,
+  isGitWorktreeOffRecordedBranch,
   persistAdapterManagedRuntimeServices,
   realizeExecutionWorkspace,
   releaseRuntimeServicesForRun,
@@ -9743,11 +9744,14 @@ export function resolveExecutionWorkspaceReuseRequestForIssue(input: {
   issueExecutionWorkspacePreference?: string | null;
   existingExecutionWorkspaceStatus?: string | null;
   usesPerRunScope?: boolean;
+  /** Only read for "inherit": false means leave the inherited workspace and realize our own. */
+  inheritedWorktreeRestorable?: boolean;
 }): ExecutionWorkspaceReuseRequestForIssue {
   const requestedExecutionWorkspaceId = readNonEmptyString(input.issueExecutionWorkspaceId);
   const requestedShouldReuseExisting =
     input.usesPerRunScope !== true &&
-    input.issueExecutionWorkspacePreference === "reuse_existing" &&
+    (input.issueExecutionWorkspacePreference === "reuse_existing" ||
+      (input.issueExecutionWorkspacePreference === "inherit" && input.inheritedWorktreeRestorable !== false)) &&
     requestedExecutionWorkspaceId !== null;
 
   return {
@@ -39353,11 +39357,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       legacyUseProjectWorkspace: issueAssigneeOverrides?.useProjectWorkspace ?? null,
       issueAdapterConfig: issueAssigneeOverrides?.adapterConfig ?? null,
     });
+    // BLO-67460: restoring a worktree nobody asked to share, after it moved branch, strands the issue.
+    const inheritedWorktree =
+      issueRef?.executionWorkspacePreference === "inherit" && existingExecutionWorkspace?.strategyType === "git_worktree"
+        ? existingExecutionWorkspace
+        : null;
+    const inheritedWorktreeMoved =
+      inheritedWorktree !== null &&
+      await isGitWorktreeOffRecordedBranch(
+        inheritedWorktree.providerRef ?? inheritedWorktree.cwd,
+        inheritedWorktree.branchName,
+      );
     const workspaceReuseRequest = resolveExecutionWorkspaceReuseRequestForIssue({
       issueExecutionWorkspaceId: requestedExecutionWorkspaceId,
       issueExecutionWorkspacePreference: issueRef?.executionWorkspacePreference ?? null,
       existingExecutionWorkspaceStatus: existingExecutionWorkspace?.status ?? null,
       usesPerRunScope: executionWorkspaceUsesPerRunScopeForIssue,
+      inheritedWorktreeRestorable: inheritedWorktree !== null && !inheritedWorktreeMoved,
     });
     const requestedShouldReuseExisting = workspaceReuseRequest.requestedShouldReuseExisting;
     const reusableExistingExecutionWorkspace = workspaceReuseRequest.existingExecutionWorkspaceAvailable
@@ -40401,8 +40417,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // frozen. resolveExecutionWorkspaceReuseRequestForIssue already refuses
       // to honour such a pin; not writing it keeps the persisted state honest
       // rather than relying on that guard to paper over a contradiction.
+      // BLO-67460: still on the inherited workspace, so keep "inherit" for a later run to leave it.
+      const keepsInheritedBinding =
+        issueRef?.executionWorkspacePreference === "inherit" &&
+        issueRef.executionWorkspaceId === persistedExecutionWorkspace.id;
       const shouldSwitchIssueToExistingWorkspace =
         !executionWorkspaceUsesPerRunScopeForIssue &&
+        !keepsInheritedBinding &&
         (issueRef?.executionWorkspacePreference === "reuse_existing" ||
           requestedExecutionWorkspaceMode === "isolated_workspace" ||
           requestedExecutionWorkspaceMode === "operator_branch");
@@ -40677,6 +40698,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         : []),
       ...resolvedWorkspace.warnings,
       ...executionWorkspace.warnings,
+      ...(inheritedWorktreeMoved
+        ? [
+            `The inherited worktree is no longer on branch "${existingExecutionWorkspace?.branchName}", so this run got its own. Any earlier work is on that branch.`,
+          ]
+        : []),
       ...(sharedCheckoutWarning ? [sharedCheckoutWarning] : []),
       ...(runtimeSessionResolution.warning ? [runtimeSessionResolution.warning] : []),
       ...(isolationSessionMismatch && k8sRunIsolation

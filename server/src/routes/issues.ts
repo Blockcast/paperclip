@@ -12588,7 +12588,10 @@ export function issueRoutes(
       parentId: effectiveParentId,
       ...(normalizedAssigneeAgentId !== undefined ? { assigneeAgentId: normalizedAssigneeAgentId } : {}),
       ...(runWorkspaceInheritanceSourceIssueId
-        ? { inheritExecutionWorkspaceFromIssueId: runWorkspaceInheritanceSourceIssueId }
+        ? {
+            inheritExecutionWorkspaceFromIssueId: runWorkspaceInheritanceSourceIssueId,
+            runDerivedWorkspaceInheritance: true,
+          }
         : {}),
       ...(watchdogProductBugFollowUp
         ? {

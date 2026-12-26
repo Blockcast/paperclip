@@ -1469,6 +1469,17 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
 }
 
+// A missing directory or one with a lost `.git` link reads false: restore owns those repairs.
+export async function isGitWorktreeOffRecordedBranch(
+  worktreePath: string | null | undefined,
+  recordedBranch: string | null | undefined,
+): Promise<boolean> {
+  if (!worktreePath || !recordedBranch) return false;
+  const topLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(() => null);
+  if (!topLevel || path.resolve(topLevel) !== await resolvePathForWorktreeComparison(worktreePath)) return false;
+  return await readHeadBranch(worktreePath) !== await resolveRecordedBranchName(worktreePath, recordedBranch);
+}
+
 function formatShortSha(value: string | null | undefined) {
   return value ? value.slice(0, 12) : "unknown";
 }

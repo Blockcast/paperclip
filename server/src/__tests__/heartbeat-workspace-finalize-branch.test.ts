@@ -37,6 +37,7 @@ import {
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
+import { issueService } from "../services/issues.ts";
 import { waitForRunToFinish } from "./helpers/wait-for-run-to-finish.js";
 
 const execFileAsync = promisify(execFile);
@@ -312,6 +313,82 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     await db.$client.end();
     await tempDb?.cleanup();
   }, 120_000);
+
+  it.each([
+    { moved: true, title: "gives a run-filed follow-up its own worktree once the inherited one moved branch" },
+    { moved: false, title: "keeps a run-filed follow-up on the inherited worktree while it is on its branch" },
+  ])("$title", async ({ moved }) => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    const { companyId, projectId, agentId, issueId } = await seedRunTarget(db, repoRoot);
+    const seen: ReturnType<typeof readAdapterWorkspace>[] = [];
+    const record = async (input: unknown) => {
+      seen.push(readAdapterWorkspace(input));
+      return { exitCode: 0, signal: null, timedOut: false, resultJson: { subtype: "success" }, summary: "ok", provider: "test", model: "test-model" };
+    };
+    adapterExecute.mockImplementation(record);
+    const heartbeat = createHeartbeat();
+    const runIssue = async (id: string) => {
+      const run = await wakeIssue(heartbeat, agentId, id);
+      expect((await waitForRunToFinish(heartbeat, run!.id, 30_000))?.status).toBe("succeeded");
+      await waitForHeartbeatIdle(db);
+    };
+    await runIssue(issueId);
+    const source = seen[0]!;
+
+    // What `POST /issues` from a run sends.
+    const followUp = await issueService(db).create(companyId, {
+      projectId,
+      title: "Follow-up filed from the run",
+      status: "todo",
+      assigneeAgentId: agentId,
+      inheritExecutionWorkspaceFromIssueId: issueId,
+      runDerivedWorkspaceInheritance: true,
+    });
+    expect(followUp.executionWorkspaceId).toBe(source.executionWorkspaceId);
+    expect(followUp.executionWorkspacePreference).toBe("inherit");
+
+    if (moved) {
+      // Diverge, and keep another run live in the worktree: restoring is refused.
+      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded branch work"]);
+      await runGit(source.cwd, ["checkout", "-b", "another-task", "HEAD~1"]);
+      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "another task"]);
+      const peerAgentId = randomUUID();
+      await db.insert(agents).values({
+        id: peerAgentId,
+        companyId,
+        name: "Peer",
+        role: "engineer",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      await db.insert(heartbeatRuns).values({
+        companyId,
+        agentId: peerAgentId,
+        status: "running",
+        contextSnapshot: { issueId },
+      });
+      const run = await wakeIssue(heartbeat, agentId, followUp.id);
+      expect((await waitForRunToFinish(heartbeat, run!.id, 30_000))?.status).toBe("succeeded");
+    } else {
+      await runIssue(followUp.id);
+    }
+
+    const row = await db.select().from(issues).where(eq(issues.id, followUp.id)).then((rows) => rows[0]!);
+    const used = seen[1]!;
+    expect(row.executionWorkspaceId).toBe(used.executionWorkspaceId);
+    if (moved) {
+      expect(used.cwd).not.toBe(source.cwd);
+      expect(row.executionWorkspacePreference).toBe("reuse_existing");
+      const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });
+      expect(stdout.trim()).toBe("another-task");
+    } else {
+      expect(used.cwd).toBe(source.cwd);
+      expect(row.executionWorkspacePreference).toBe("inherit");
+    }
+  }, 90_000);
 
   it("repairs clean unrecorded branch drift before recording workspace finalization", async () => {
     const repoRoot = await createGitRepo();
