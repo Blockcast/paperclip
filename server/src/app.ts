@@ -63,7 +63,6 @@ import { linearAuthRoutes, linearOAuthPopupRoutes } from "./routes/linear-auth.j
 import { githubWebhookRoutes } from "./routes/github-webhook.js";
 import { assetRoutes } from "./routes/assets.js";
 import { accessRoutes } from "./routes/access.js";
-import { workspaceScanRoutes } from "./routes/workspace-scan.js";
 import { workspaceDirClaimRoutes } from "./routes/workspace-dir-claims.js";
 import { loadConfig } from "./config.js";
 import { pluginRoutes } from "./routes/plugins.js";
@@ -826,7 +825,6 @@ export async function createApp(
   // reports dispatch refusals here; the handler applies the cardinality
   // guardrail and increments the counter exposed on /metrics.
   api.use(metricsIngestRoutes(db));
-  api.use(workspaceScanRoutes());
   // PEN-5352: the call site for the directory claim. Agent-supplied path, so it
   // has to be a route; see the module header for how the path is bounded.
   api.use(workspaceDirClaimRoutes(db));

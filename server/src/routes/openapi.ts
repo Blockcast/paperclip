@@ -6056,8 +6056,6 @@ registerCurrentRoute({
 for (const route of [
   ["post", "/api/metrics/claude-k8s/concurrent-run-blocked", "Record a Claude Kubernetes concurrent-run block metric"],
   ["post", "/api/metrics/claude-k8s/isolated-run-started", "Record a Claude Kubernetes isolated-run start metric"],
-  ["post", "/api/workspace/scan", "Scan a local workspace"],
-  ["post", "/api/workspace/browse", "Browse local workspace directories"],
   // PEN-5352. Keyed on the directory an agent CHOSE, which is why the path
   // arrives in the body rather than being derived from anything the control
   // plane provisioned.
