@@ -533,6 +533,19 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
     expect(result.output).toContain("object store is outside");
   });
 
+  it("hands the pre-push scan no checkout key that names a program", async () => {
+    git(checkout, "config", "log.showSignature", "true");
+    git(checkout, "config", "gpg.program", "/nonexistent");
+    git(checkout, "config", "diff.submodule", "diff");
+    git(checkout, "config", "core.sshCommand", "/nonexistent");
+    git(checkout, "config", "core.fsmonitor", "/nonexistent");
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(0);
+    const seen = readFileSync(path.join(workdir, "seen-config"), "utf8");
+    expect(seen).toContain("core.bare=true");
+    expect(seen).not.toMatch(/^(log\.|gpg\.|diff\.|core\.sshcommand|core\.fsmonitor)/m);
+  });
+
   it("refuses an object store outside the workspace", async () => {
     const outside = path.join(workdir, "outside-objects");
     const objects = path.join(checkout, ".git", "objects");
