@@ -42,7 +42,7 @@
 // ⚠ THE RISK THIS TRADES INTO, AND WHY IT IS COVERED. A log-based detector goes
 // permanently silent if the producer stops emitting — and silence is byte-identical
 // to "clear". That is NOT left to trust: the warn is pinned by unit tests on all
-// three fallback legs (`isolation_disabled`, `no_claim`, `foreign_claim`) in
+// both fallback legs (`isolation_disabled`, `no_claim`) in
 // vendor/paperclip-adapter-claude-k8s/src/server/job-manifest.test.ts, under
 // "names the reason whenever the broad rw mount is emitted". A change that drops
 // the warn reds CI before it can blind this check. Do not delete those tests as
@@ -89,7 +89,7 @@ export const UNREADABLE = 2;
 
 /**
  * Pulls the `reason` leg and the Job out of each matched warn so the alert can
- * say WHICH leg of the gate fell through — all three are operator-fixable config
+ * say WHICH leg of the gate fell through — both are operator-fixable config
  * and they have different remedies.
  *
  * Tolerant by design: the line is JSON but reaches us wrapped in whatever the

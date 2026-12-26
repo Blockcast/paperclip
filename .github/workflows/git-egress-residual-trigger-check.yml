@@ -35,7 +35,7 @@
 #
 # The risk a log-based detector trades into is going silent if the producer stops
 # emitting, since silence reads as clear. That is covered in-repo rather than
-# trusted: the warn is pinned on all three gate legs by
+# trusted: the warn is pinned on both gate legs by
 # vendor/paperclip-adapter-claude-k8s/src/server/job-manifest.test.ts
 # ("names the reason whenever the broad rw mount is emitted"), so dropping it reds
 # CI before it can blind this check. Do not delete those tests.
