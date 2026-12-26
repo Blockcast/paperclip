@@ -853,6 +853,11 @@ export function scrubGitHubCliInvocation(
   if (parsed.command.join(" ") === "agent-task create") {
     for (const index of parsed.positionalIndexes) {
       const value = argv[index] as string;
+      // As for `--body`: a cut-off key is refused, not shortened and sent.
+      if (hasSplitPrivateKey(value)) {
+        refuse({ field: "task description", path: null, classes: [], locations: [], splitKey: true });
+        continue;
+      }
       const scrubbed = scrubGitHubEgressText(value);
       if (!scrubbed.redacted) continue;
       out[index] = scrubbed.text;
