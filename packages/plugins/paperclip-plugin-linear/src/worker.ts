@@ -687,6 +687,7 @@ async function refreshLinearWebhookRegistration(
  */
 async function resolveProjectIdForLinearIssue(
   ctx: PluginContext,
+  companyId: string,
   linearProject: { id?: string | null; name?: string | null } | null | undefined,
   identifierForLog?: string,
   nameLookup?: (name: string) => string | undefined,
@@ -694,7 +695,8 @@ async function resolveProjectIdForLinearIssue(
   const linearProjectId = linearProject?.id ?? null;
   if (linearProjectId) {
     const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
-    if (link) return link.paperclipProjectId;
+    // The host refuses an issue in another company's project.
+    if (link && link.paperclipCompanyId === companyId) return link.paperclipProjectId;
   }
   const linearProjectName = linearProject?.name ?? null;
   if (nameLookup && linearProjectName) {
@@ -1881,6 +1883,7 @@ const plugin = definePlugin({
       const assigneeUserId = await resolvePaperclipUserIdForEmail(ctx, linearIssue.assignee?.email);
       const projectId = await resolveProjectIdForLinearIssue(
         ctx,
+        companyId,
         linearIssue.project,
         linearIssue.identifier,
       );
@@ -3717,6 +3720,7 @@ async function handleWebhookEvent(
           webhookProject?.id ?? (data.projectId as string | null | undefined) ?? null;
         const projectId = await resolveProjectIdForLinearIssue(
           ctx,
+          companyId,
           { id: linearProjectId, name: webhookProject?.name ?? null },
           identifier,
         );
@@ -4420,8 +4424,10 @@ async function runImport(ctx: PluginContext): Promise<{
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
     const linked = await sync.getProjectLinkByLinear(ctx, lp.id);
     if (linked) {
+      // Links are instance-wide, and the host rejects a lookup in any company but the invoking one.
+      if (linked.paperclipCompanyId !== companyId) continue;
       // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
-      if (await ctx.projects.get(linked.paperclipProjectId, linked.paperclipCompanyId)) continue;
+      if (await ctx.projects.get(linked.paperclipProjectId, companyId)) continue;
       await sync.removeProjectLink(ctx, linked.paperclipProjectId);
     }
 
@@ -4574,6 +4580,7 @@ async function runImport(ctx: PluginContext): Promise<{
       // created mid-import), then the configured defaultProjectId fallback.
       const projectId = await resolveProjectIdForLinearIssue(
         ctx,
+        companyId,
         linearIssue.project,
         linearIssue.identifier,
         (name) => projectMap.get(name),

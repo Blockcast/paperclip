@@ -3566,6 +3566,30 @@ describe("paperclip-plugin-linear", () => {
         );
       });
 
+      it("a re-run import leaves another company's project link alone", async () => {
+        await connect();
+        setDirection("bidirectional");
+        const { listProjects, listOpenIssues } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Theirs", state: "planned" } as never]);
+        vi.mocked(listOpenIssues).mockResolvedValueOnce({
+          issues: [Object.assign(openIssue("lin-theirs", "Their issue"), { project: { id: "lin-proj-1", name: "Theirs" } })],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        syncModule.getProjectLinkByLinear.mockResolvedValue(
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2" });
+        const get = vi.spyOn(harness.ctx.projects, "get");
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" });
+
+        expect(get).not.toHaveBeenCalledWith("proj-theirs", expect.anything());
+        expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
+        expect(create).toHaveBeenCalledOnce();
+        expect(create.mock.calls[0]![0]).not.toHaveProperty("projectId");
+      });
+
       it("a relink back-link carries the title Linear just wrote", async () => {
         await connect();
         harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", paperclipBaseUrl: "https://pc.example.test" });
