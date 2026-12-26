@@ -953,6 +953,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["with =", ["issue", "develop", "5", `-n=${token}`]],
       ["after a grouped switch", ["issue", "develop", "5", `-cn${token}`]],
       ["after a listed switch", ["issue", "create", "-wz" + token]],
+      ["after an unlisted switch", ["issue", "create", `-xz${token}`]],
     ])("refuses an unlisted short flag's attached value: %s (BLO-66869)", (_label, argv) => {
       const result = scrubGitHubCliInvocation(argv, makeIo());
 
