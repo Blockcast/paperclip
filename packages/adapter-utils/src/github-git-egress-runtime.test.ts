@@ -44,7 +44,7 @@ function tempDir(prefix: string): string {
 // alternative -- the `beforeAll` blocks below register fixtures that later
 // tests in their describe still read.
 afterAll(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
+  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
 });
 
 const HOOKS = "/hooks";
