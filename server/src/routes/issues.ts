@@ -114,6 +114,7 @@ import { trackAgentTaskCompleted } from "@paperclipai/shared/telemetry";
 import { getTelemetryClient } from "../telemetry.js";
 import type { StorageService } from "../storage/types.js";
 import { validate } from "../middleware/validate.js";
+import { redactSensitive } from "../middleware/redact-sensitive.js";
 import {
   ISSUE_DUPLICATE_CANDIDATE_LOOKUP_OUTCOMES,
   recordIssueDuplicateCandidateLookup,
@@ -6018,6 +6019,8 @@ export function issueRoutes(
   function truncateForDenialAudit(value: unknown, depth = 0): unknown {
     if (typeof value === "string") return redactDenialAuditString(value);
     if (value === null || typeof value !== "object") return value;
+    // An unparsed body is a Buffer; walking it would store its bytes. redactSensitive omits it.
+    if (ArrayBuffer.isView(value)) return redactSensitive(value);
     if (depth >= DENIED_ISSUE_WRITE_MAX_DEPTH) return "[redacted: max nesting depth exceeded]";
     if (Array.isArray(value)) {
       const items = value.slice(0, DENIED_ISSUE_WRITE_MAX_ENTRIES).map((item) => truncateForDenialAudit(item, depth + 1));

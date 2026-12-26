@@ -17,6 +17,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { registerBodyParsers } from "../http/body-parsers.js";
 import { errorHandler } from "../middleware/index.js";
 import { issueRoutes } from "../routes/issues.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
@@ -63,9 +64,13 @@ describeEmbeddedPostgres("denied issue write recovery records (persistence path)
     await tempDb?.cleanup();
   });
 
-  function createApp(actor: Express.Request["actor"], routeDb: typeof db = db) {
+  function createApp(
+    actor: Express.Request["actor"],
+    routeDb: typeof db = db,
+    parseBodies: (app: express.Express) => void = (app) => app.use(express.json()),
+  ) {
     const app = express();
-    app.use(express.json());
+    parseBodies(app);
     app.use((req, _res, next) => {
       req.actor = actor;
       next();
@@ -201,6 +206,27 @@ describeEmbeddedPostgres("denied issue write recovery records (persistence path)
       expect(details.attemptedAction).toBe("issue:comment");
       expect(details.quarantined).toBe(true);
     }
+  });
+
+  it("stores no body bytes when a denied write carries an unparsed body", async () => {
+    const { companyId, outsiderAgentId, outsiderRunId, issueId } =
+      await seedDeniedActorAgainstForeignIssue();
+    const app = createApp(agentActor(companyId, outsiderAgentId, outsiderRunId), db, registerBodyParsers);
+    const body = "UNPARSED-BODY-MARKER";
+
+    // Release has no schema, so the Buffer reaches the audit as sent.
+    const res = await request(app)
+      .post(`/api/issues/${issueId}/release`)
+      .set("content-type", "text/plain")
+      .send(body);
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+
+    const rows = await deniedWriteRows(companyId);
+    expect(rows).toHaveLength(1);
+    expect((rows[0]!.details as Record<string, unknown>).payload).toBe(
+      `[OMITTED: ${body.length} unparsed bytes]`,
+    );
+    expect(JSON.stringify(rows[0]!.details)).not.toContain(body);
   });
 
   it("records nothing when the aggregate bound cannot be enforced", async () => {
