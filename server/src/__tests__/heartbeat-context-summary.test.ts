@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 import {
   buildIssueParkWakeSnapshotFields,
+  buildPaperclipWakePayload,
   buildPaperclipTaskMarkdown,
   countPrReviewOpenItems,
   derivePaperclipPrReview,
@@ -142,6 +144,45 @@ function webhookReviewWake(fullBody: string, state = "commented") {
 }
 
 describe("buildPaperclipTaskMarkdown", () => {
+  it("says why a retained plan acceptance is deferred on both prompts (BLO-67544)", async () => {
+    const context = mergeCoalescedContextSnapshot(
+      {
+        issueId: "issue-1",
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+        workspaceRefreshReason: "accepted_plan_confirmation",
+      },
+      {
+        issueId: "issue-1",
+        interactionKind: "ask_user_questions",
+        interactionStatus: "answered",
+      },
+    );
+    expect(context.workspaceRefreshReason).toBe("accepted_plan_confirmation");
+    // What execution stamps when the agent holds a claim on another issue.
+    context.acceptedPlanWakeRouting = {
+      reason: "other_issue_claim_in_flight",
+      otherActiveClaimIssueId: "issue-2",
+      otherActiveClaimIdentifier: "PAP-9",
+    };
+    const issue = { id: "issue-1", identifier: "PAP-1", title: "Plan first", workMode: "planning" };
+
+    // No plan document: the plan-review lookup is the only query this payload makes.
+    const noPlanDocument = { from: () => noPlanDocument, innerJoin: () => noPlanDocument, where: () => Promise.resolve([]) };
+    const wake = renderPaperclipWakePrompt(
+      await buildPaperclipWakePayload({
+        db: { select: () => noPlanDocument } as never,
+        companyId: "company-1",
+        contextSnapshot: context,
+        issueSummary: { ...issue, status: "in_progress", priority: "low" },
+      }),
+    );
+    const markdown = buildPaperclipTaskMarkdown({ issue, acceptedPlanDeferredFor: "PAP-9" });
+
+    expect(wake).toMatch(/accepted-plan decomposition: deferred.*PAP-9/);
+    expect(markdown).toMatch(/Accepted plan decomposition is deferred.*PAP-9/);
+  });
+
   it("adds planning directives for assignment and comment task context", () => {
     const assignment = buildPaperclipTaskMarkdown({
       issue: {
