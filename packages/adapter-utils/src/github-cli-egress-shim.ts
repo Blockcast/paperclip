@@ -134,6 +134,8 @@ const LONG_VALUE_FLAGS = new Set([
 const COMMAND_VALUE_FLAGS: Record<string, string[]> = {
   "release create": ["--target", "--discussion-category", "--notes-start-tag"],
   "issue artifact": ["--name", "--type"],
+  // Unlisted, the value reads as an operand, and this pass-through command's operands go unchecked.
+  "repo fork": ["--fork-name", "--org", "--remote-name"],
 };
 
 // Shorthands per command, from `gh <command> --help` (2.104). The same letter
