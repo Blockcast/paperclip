@@ -213,6 +213,7 @@ async function readPersisted(absPath: string) {
   };
   let lastSeq = 0;
   let tail = "";
+  const events: { seq: number; at?: number[]; keys: string[] }[] = [];
   const take = (record: string) => {
     let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
     try {
@@ -222,14 +223,9 @@ async function readPersisted(absPath: string) {
     }
     if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
     if (event.stream !== "stdout" || !event.chunk) return;
-    let index = 0;
-    for (const line of splitLines(event.chunk)) {
-      if (isStatusLine(line)) continue; // never matched, so it takes no position
-      const at = event.at?.[index++];
-      if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
-      if (at === undefined) order.push(lineKey(line));
-      else inserts.push([at, lineKey(line)]);
-    }
+    // Status lines are never matched, so they take no position.
+    const keys = splitLines(event.chunk).filter((line) => !isStatusLine(line)).map(lineKey);
+    events.push({ seq: event.seq ?? lastSeq, at: event.at, keys });
   };
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
   for await (const piece of createReadStream(absPath, "utf8")) {
@@ -239,6 +235,15 @@ async function readPersisted(absPath: string) {
   }
   // A write torn just before its newline leaves a whole record here, and the newline added below keeps it.
   if (tail) take(tail);
+  // `at` counts in call order, which `seq` follows. A late write can put the file in another order.
+  for (const { at: positions, keys } of events.sort((a, b) => a.seq - b.seq)) {
+    keys.forEach((key, index) => {
+      const at = positions?.[index];
+      if (at === undefined || at <= (inserts.at(-1)?.[0] ?? -1)) merge();
+      if (at === undefined) order.push(key);
+      else inserts.push([at, key]);
+    });
+  }
   merge();
   const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
   for (let position = order.length - 1; position >= 0; position--) {
@@ -448,8 +453,9 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       // One at a time: `opencode_k8s` does not wait for `onLog`, and a line's position depends on the writes before it.
       const previous = handle.queue ?? Promise.resolve();
       const result = previous.then(() => write(handle, event, onWritten));
-      // shortcut: a write stuck past the wait is left behind, so later appends and `finalize` still run;
-      // if it lands after all, it lands out of order.
+      // shortcut: a write stuck past the wait is left behind, so later appends and `finalize` still run.
+      // If it never lands, records written meanwhile still count its lines in `at`, so a later
+      // reattach can write a stored line again.
       handle.queue = previous.then(
         () =>
           new Promise<void>((release) => {

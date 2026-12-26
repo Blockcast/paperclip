@@ -667,6 +667,30 @@ describe("createDurableRunLogStore reattach", () => {
     expect((await chunksOf(logRef)).slice(-2)).toEqual(["stuck\n", "two\n"]);
   });
 
+  it("keeps positions in call order when a write the queue left behind lands last", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(begin);
+    const appendFile = fs.appendFile.bind(fs);
+    let land!: () => void;
+    const released = new Promise<void>((resolve) => (land = resolve));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.spyOn(fs, "appendFile").mockImplementationOnce((...args) => released.then(() => appendFile(...args)));
+      const [stuck, later] = ["stuck\n", "two\n"].map((chunk, index) =>
+        store.append(handle, { stream: "stdout", chunk, ts, seq: index + 1 }),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await later;
+      land();
+      await stuck;
+    } finally {
+      vi.useRealTimers();
+    }
+    const again = await store.begin(begin);
+    await store.append(again, { stream: "stdout", chunk: "stuck\ntwo\none\n", ts });
+    expect((await chunksOf(logRef)).slice(-2)).toEqual(["two\n", "stuck\n"]);
+  });
+
   it("reads a last record torn just before its newline", async () => {
     const { store, logRef } = await firstAttempt();
     const file = path.join(baseDir, logRef);
