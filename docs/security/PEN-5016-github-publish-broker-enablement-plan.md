@@ -27,6 +27,10 @@ used to carry is WITHDRAWN: #3112 was CLOSED without merging at `2026-10-30T10:2
 It must NOT be reopened and merged — see §11.2 for the measurement and for what reopening would
 cost.**
 
+**Amended (BLO-67549):** `BROKERED_POD_COMPOSITION_CONFIG_KEYS` now holds two keys, because
+`workspaceVolumeClaim` is pinned with the gate on or off. Every three-key reading in this document
+predates that; two keys is not a regression.
+
 **Revision 2 — 2026-10-29, same day.** Three §3 preconditions moved while this PR was open and one
 new one appeared, so the first revision's §3 is already wrong in the permissive direction: it reads
 as though more is outstanding than is. #3097 and #3089 **merged**; Security chose §3.2's remedy and
@@ -248,6 +252,8 @@ ancestor of `master` is reading the wrong field.
    > ⛔ **SUPERSEDED — see §11.2.** "exists on no other branch" ceased to be true when #3133 landed
    > the pin on `master`. #3112 is **closed and must not be reopened**; `master` reads all three
    > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` today.
+   >
+   > **Amended (BLO-67549):** it now reads two; `workspaceVolumeClaim` is pinned with the gate on or off.
 3. **#3098 does not interact with the other two.** It touches only the decision document, has no
    code in it, and its red check is infrastructure. It gates stage 1 by disposition, not by
    mechanism — it needs a job re-run and an owner's attention, not sequencing.
@@ -418,7 +424,7 @@ this container".
 
 Both are new since revision 1, both are **correct**, and both change the stage *population* rather
 than the design. (a) is not reachable today: it is conditional on the gate being on. (b)'s refusal
-does not read the gate and applies with it off too; only its pin is conditional on the gate.
+does not read the gate and applies with it off too; its pin no longer depends on the gate either (BLO-67549).
 
 #### (a) A brokered pod may not carry privilege outside the broker — PEN-5026, PEN-3183 §7.6, [#3123](https://github.com/Blockcast/paperclip/pull/3123)
 
@@ -467,10 +473,15 @@ scope while the gate is on, the same conditional shape as `enableDocker`. ⚠ **
 into #3112's branch rather than into `master`** (§1), so this pin now ships as commit `7cea4d40b`
 inside #3112 and is not separately trackable.
 
+> **Amended (BLO-67549):** the key is now pinned with the gate on or off, and is no longer one of
+> `BROKERED_POD_COMPOSITION_CONFIG_KEYS`, which holds two keys.
+
 > ⛔ **SUPERSEDED.** The pin is on `master` in its own right as `16fbb8aef`, landed by
 > [#3133](https://github.com/Blockcast/paperclip/pull/3133) on 2026-10-30T04:26:24Z, and #3112 is
 > closed. It is separately trackable again, and §11.6's check 1 reads **three**
 > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` precisely because of it.
+>
+> **Amended (BLO-67549):** check 1 now reads **two**; see the note above.
 
 **What (a) and (b) together do to §6:** both join the set of "the agent cannot run, and that is a
 control working correctly". §6's rollback evidence item 3 lists them, because the set presents
@@ -1124,6 +1135,9 @@ BROKERED_POD_COMPOSITION_CONFIG_KEYS  (server/src/services/heartbeat.ts:2911)
   on #3112 head  → { enableDocker, dockerImage, workspaceVolumeClaim }   ← THREE
 ```
 
+**Amended (BLO-67549):** `master` now reads two keys on purpose: `workspaceVolumeClaim` moved to
+the unconditional set, so the signature described below no longer means a dropped pin.
+
 **Two keys on `master` was the predicted signature of the pin having been dropped. There are three,
 so that signature is gone** — the pin is on `master` whatever happens to #3112.
 
@@ -1419,7 +1433,7 @@ has a stated failing value, so "I checked" is falsifiable. **Checks 1-5 and 7 ar
 
 | # | Check | Pass | Measured 2026-10-30 |
 |---|---|---|---|
-| 1 | `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` | **three** keys incl. `workspaceVolumeClaim` | ✅ **three — PASSES** since [#3133](https://github.com/Blockcast/paperclip/pull/3133) (§11.2) |
+| 1 | `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` | **two** composition keys, and `workspaceVolumeClaim` in `AGENT_SCOPE_ONLY_CONFIG_KEYS` (amended by BLO-67549; the measurement in the next column predates it and counted three) | ✅ **three — PASSES** since [#3133](https://github.com/Blockcast/paperclip/pull/3133) (§11.2) |
 | 2 | §11.1 ledger | six of six on `master` | ✅ **six of six — PASSES** as measured 2026-10-30T11:1xZ on `584068888`. ⚠ The sixth is discharged by **content on `master`**, #3112 having been closed unmerged — a check that reads `merged` fails this row wrongly (§11.1, §11.2) |
 | 3 | §4 trigger-2 query, re-read over a window overlapping stage 0 | zero broad renders **and both controls fire** — a **liveness** control (the stream is answering at all) **and** an **expressiveness** control (a sibling `"event":` needle on the same stream returns non-zero, proving this matcher can still emit). ⛔ A zero with either control missing is **not a reading** and does not pass: Loki answered this 14-day range with an empty reply on **2 of 6** measured attempts, and an empty reply renders as `0` through a naive parser — byte-identical to a pass (§4) | ❓ **re-run required under the two-control criterion.** §11.7's recorded reading is a **liveness** control only (newest `container="paperclip"` entry seconds old at 2026-10-30T01:01:02Z) and it predates the `"event":` form (#3590), so it shows nothing about whether *that* matcher can emit. ⛔ §11.7's **1634** in-window renders are **not** an expressiveness control for this query — they were counted with the **bare token**, which also matches prose quoting it. The earlier `✅ pass` is **withdrawn**: it was graded against the one-control criterion this row no longer uses |
 | 4 | §3.5a privilege pre-flight across the stage-1 population | no privileged container beside the broker | ✅ **pass** (§11.7) |

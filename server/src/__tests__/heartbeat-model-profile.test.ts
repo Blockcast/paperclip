@@ -551,12 +551,8 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
     expect(merged.dockerImage).toBe("docker:28-dind");
   });
 
-  // PEN-5027. The third composition key, and the one that reaches a REFUSAL
-  // rather than a weaker pod. `buildJobManifest` refuses to dispatch a run whose
-  // workspace the server realized when the data claim is not the server's own,
-  // so a foreign issue-scope claim fails that dispatch at manifest build. That
-  // is the per-issue denial of service the gate key's own pin declines to
-  // create, reached by a different key.
+  // PEN-5027 / BLO-67549. The data claim is pinned with the broker on or off;
+  // these cases cover it on, the two below cover it off.
   it("does not let an issue adapter override supply a foreign data claim when the broker is on", () => {
     const merged = mergeModelProfileAdapterConfig({
       baseConfig: { enableGitHubPublishBroker: true },
@@ -642,21 +638,38 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
     expect(partial.workspaceVolumeClaim).toBe("agent-claim");
   });
 
-  // The no-op proof for today's fleet, as an assertion rather than a claim:
-  // the gate is `false` on every agent, so every current render takes this
-  // branch and the overlay is honoured exactly as it was before PEN-5027.
-  //
-  // Scoped deliberately: this pin applies only while the broker is on. Whether
-  // an issue should be able to choose the data volume at all is a wider
-  // question this row does not answer.
-  it("leaves a data-claim override honoured when the broker is off", () => {
-    const merged = mergeModelProfileAdapterConfig({
+  it("discards an issue or model-profile data claim with the broker off, and reports it", () => {
+    const override = { workspaceVolumeClaim: "issue-claim" };
+    const fromIssue = mergeModelProfileAdapterConfig({
       baseConfig: { workspaceVolumeClaim: "paperclip-data" },
+      modelProfile: { ...noProfile },
+      issueAdapterConfig: override,
+    });
+    const fromProfile = mergeModelProfileAdapterConfig({
+      baseConfig: {},
+      modelProfile: {
+        ...noProfile,
+        applied: "cheap",
+        configSource: "agent_runtime",
+        adapterConfig: { workspaceVolumeClaim: "profile-claim" },
+      },
+      issueAdapterConfig: null,
+    });
+
+    expect(fromIssue.workspaceVolumeClaim).toBe("paperclip-data");
+    expect(fromProfile).not.toHaveProperty("workspaceVolumeClaim");
+    expect(agentScopeOnlyConfigKeyOverrides(override, {})).toEqual(["workspaceVolumeClaim"]);
+  });
+
+  it("still lets an environment-scope data claim win with the broker off", () => {
+    const merged = mergeModelProfileAdapterConfig({
+      baseConfig: {},
       modelProfile: { ...noProfile },
       issueAdapterConfig: { workspaceVolumeClaim: "issue-claim" },
     });
 
-    expect(merged.workspaceVolumeClaim).toBe("issue-claim");
+    expect(mergeEnvironmentConfig(merged, { workspaceVolumeClaim: "env-claim" }).workspaceVolumeClaim)
+      .toBe("env-claim");
   });
 
   // The composition pin is conditional on the AGENT-scope gate, and the
@@ -736,6 +749,7 @@ describe("mergeModelProfileAdapterConfig agent-scope-only top-level config bound
 
     expect(agentScopeOnlyConfigKeyOverrides(probe, {})).toEqual([
       "enableGitHubPublishBroker",
+      "workspaceVolumeClaim",
       "serviceAccountName",
       "kubeconfig",
     ]);

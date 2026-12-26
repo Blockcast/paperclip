@@ -2482,14 +2482,12 @@ export function agentRoutes(
    *
    * The pinned SET is run-dependent and comes from
    * `agentScopeOnlyConfigKeysFor`, shared with the heartbeat merge rather than
-   * copied: the brokered-pod composition keys (`enableDocker`, `dockerImage`,
-   * `workspaceVolumeClaim`) are pinned only when the broker is on at agent
-   * scope. It is computed against the STORED config, which is sound because
+   * copied: the brokered-pod composition keys (`enableDocker`, `dockerImage`)
+   * are pinned only when the broker is on at agent scope. It is computed against the STORED config, which is sound because
    * `enableGitHubPublishBroker` is itself unconditionally pinned — an agent
    * cannot move the conditional's own input, so "before" and "after" agree.
    * Consequence worth stating: with the broker off, as the whole fleet is
-   * today, only the two unconditional keys are refused, so this change cannot
-   * alter any current agent's behaviour.
+   * today, only the unconditional keys are refused.
    *
    * `image` IS pinned here now, and only here — PEN-6259. It is refused to an
    * agent actor on the TOP-LEVEL agent `adapterConfig` (`configScope:
