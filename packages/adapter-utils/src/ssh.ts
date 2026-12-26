@@ -2473,6 +2473,16 @@ export async function startSshEnvLabFixture(input: {
     throw new Error("Failed to start SSH env-lab fixture.");
   }
 
+  // Until state.json exists nothing else can find this detached sshd, so kill it if we die first (stdin hits EOF).
+  const startupGuard = spawn("sh", ["-c", 'read _ || kill "$1"', "sh", String(state.pid)], {
+    detached: true,
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  // Best effort: an unhandled spawn error would skip the cleanup below and leave sshd behind.
+  startupGuard.on("error", () => {});
+  // A dead sshd's PID can be reused, so disarm as soon as it exits.
+  child.once("exit", () => startupGuard.kill("SIGKILL"));
+
   try {
     await waitForCondition(async () => {
       if (!(await isPidRunning(state.pid))) {
@@ -2490,6 +2500,8 @@ export async function startSshEnvLabFixture(input: {
     }
     await fs.rm(rootDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
+  } finally {
+    startupGuard.kill("SIGKILL");
   }
 }
 
