@@ -22,6 +22,7 @@ import {
   pluginState,
   plugins,
 } from "@paperclipai/db";
+import { isUuidSecretRef } from "./json-schema-secret-refs.js";
 import { secretService } from "./secrets.js";
 
 // Structural subset of `Db` that the allocator actually uses. Same pattern
@@ -292,6 +293,10 @@ async function getLinearConfigForCompany(
 
   // PAT path takes precedence (matches worker.ts:resolveToken).
   if (settingsTokenRef && settingsTeamId) {
+    // A non-ID would fail the query, whose error prints its parameters: a mispasted API key.
+    if (!isUuidSecretRef(settingsTokenRef)) {
+      throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
+    }
     const apiKey = await secretService(db as Db).resolveSecretValue(
       companyId,
       settingsTokenRef,
