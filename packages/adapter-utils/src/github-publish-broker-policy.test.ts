@@ -391,6 +391,20 @@ describe("file-argument confinement", () => {
     expectRefusal(hashes(6), /request with too many possible file paths/);
   });
 
+  it("bounds the filesystem lookups of a request within the candidate cap", () => {
+    const notALink = Object.assign(new Error("EINVAL"), { code: "EINVAL" });
+    let lookups = 0;
+    const readlink = () => {
+      lookups += 1;
+      throw notALink;
+    };
+    // 2000 candidates, each walking 800 components: 1.6 million lookups unbounded.
+    const argv = Array<string>(2_000).fill(`/tmp/${"a/../".repeat(800)}`);
+    // Not `expectRefusal`: it calls twice, which would double the count.
+    expect(() => admitCallerFilePaths(argv, { ...confinement, readlink })).toThrow(/too many filesystem lookups/);
+    expect(lookups).toBeLessThan(1_000_000);
+  });
+
   it("refuses an absolute path to the credential, which cwd confinement does not reach", () => {
     // The hazard Ally's review named: `cwd` is confined to the workspace, and
     // an absolute path does not care what the working directory is.
