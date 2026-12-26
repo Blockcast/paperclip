@@ -107,7 +107,22 @@ function isIssueLink(value: unknown): value is IssueLink {
     && typeof value.syncDirection === "string";
 }
 
+/** Once a company owns the shared connection, another company's stored link reads as absent. */
+async function ownersLink<T extends { paperclipCompanyId: string }>(ctx: PluginContext, link: T): Promise<T | null> {
+  const owner = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.companyId });
+  return !owner || link.paperclipCompanyId === String(owner) ? link : null;
+}
+
 export async function getLink(
+  ctx: PluginContext,
+  paperclipIssueId: string,
+): Promise<IssueLink | null> {
+  const link = await readLink(ctx, paperclipIssueId);
+  return link ? ownersLink(ctx, link) : null;
+}
+
+/** Any company's link. Only for cleanup: never return or sync what this reads. */
+async function readLink(
   ctx: PluginContext,
   paperclipIssueId: string,
 ): Promise<IssueLink | null> {
@@ -234,7 +249,7 @@ export async function removeLink(
   ctx: PluginContext,
   paperclipIssueId: string,
 ): Promise<boolean> {
-  const link = await getLink(ctx, paperclipIssueId);
+  const link = await readLink(ctx, paperclipIssueId);
   if (!link) return false;
 
   await ctx.state.delete({
@@ -242,10 +257,9 @@ export async function removeLink(
     stateKey: linkStateKey(paperclipIssueId),
   });
 
-  await ctx.state.delete({
-    scopeKind: "instance",
-    stateKey: linearStateKey(link.linearIssueId),
-  });
+  // The owner may since have linked the same Linear issue; keep their reverse key.
+  const reverse = { scopeKind: "instance" as const, stateKey: linearStateKey(link.linearIssueId) };
+  if (await ctx.state.get(reverse) === paperclipIssueId) await ctx.state.delete(reverse);
 
   return true;
 }
@@ -747,8 +761,7 @@ export async function getProjectLink(
     scopeKind: "instance",
     stateKey: projectLinkStateKey(paperclipProjectId),
   });
-  if (!isProjectLink(raw)) return null;
-  return raw;
+  return isProjectLink(raw) ? ownersLink(ctx, raw) : null;
 }
 
 export async function getProjectLinkByLinear(
@@ -1019,8 +1032,7 @@ export async function getGoalLink(
     scopeKind: "instance",
     stateKey: goalLinkStateKey(paperclipGoalId),
   });
-  if (!raw) return null;
-  return copyGoalLink(raw as GoalLink);
+  return raw ? ownersLink(ctx, copyGoalLink(raw as GoalLink)) : null;
 }
 
 export async function createGoalLink(
@@ -1166,8 +1178,7 @@ export async function getMilestoneLink(
     scopeKind: "instance",
     stateKey: milestoneLinkStateKey(paperclipMilestoneId),
   });
-  if (!isMilestoneLink(raw)) return null;
-  return raw;
+  return isMilestoneLink(raw) ? ownersLink(ctx, raw) : null;
 }
 
 export async function getMilestoneLinkByLinear(
