@@ -417,7 +417,8 @@ this container".
 ### 3.5 Two fail-closed refusals that did not exist when this plan was written
 
 Both are new since revision 1, both are **correct**, and both change the stage *population* rather
-than the design. Neither is reachable today: each is conditional on the gate being on.
+than the design. (a) is not reachable today: it is conditional on the gate being on. (b)'s refusal
+does not read the gate and applies with it off too; only its pin is conditional on the gate.
 
 #### (a) A brokered pod may not carry privilege outside the broker — PEN-5026, PEN-3183 §7.6, [#3123](https://github.com/Blockcast/paperclip/pull/3123)
 
@@ -471,9 +472,9 @@ inside #3112 and is not separately trackable.
 > closed. It is separately trackable again, and §11.6's check 1 reads **three**
 > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` precisely because of it.
 
-**What (a) and (b) together do to §6:** the set of "the agent cannot run, and that is a control
-working correctly" grows from two members to four. §6's rollback evidence item 3 is updated to
-match, because all four present identically to whoever is woken up.
+**What (a) and (b) together do to §6:** both join the set of "the agent cannot run, and that is a
+control working correctly". §6's rollback evidence item 3 lists them, because the set presents
+identically to whoever is woken up.
 
 ## 4. The broad-data-mount interaction — measured, not assumed
 
@@ -753,11 +754,12 @@ than on the volume of the complaint:
    is as likely to be that agent's workspace as the broker.
 2. A statement of which door failed (`git` / `gh` / MCP) — §5.2's asymmetry means "publishing is
    broken" is not yet a diagnosis.
-3. Confirmation that the failure is not one of the **four refusals that are working as designed**:
+3. Confirmation that the failure is not one of the **refusals that are working as designed**:
    the broad data-mount refusal (§4), the env-credential refusal (§3.1, merged as #3089), the
-   privilege-beside-the-broker refusal (§3.5a, #3123), and the refusal to dispatch a server-realized
-   workspace on a claim that is not the server's own (§3.5b, PEN-5234). All four present identically as "the agent
-   cannot run", and none is a broker defect. **Rolling back on any of them would be rolling back a
+   privilege-beside-the-broker refusal (§3.5a, #3123), the refusal to dispatch a server-realized
+   workspace on a claim that is not the server's own (§3.5b, PEN-5234), and the refusal to build when
+   `GIT_CONFIG_COUNT` is already set in the agent container (BLO-65807). All present identically as
+   "the agent cannot run", and none is a broker defect. **Rolling back on any of them would be rolling back a
    control that correctly refused.** Each names its own leg in the thrown message — read the message
    before reading the gate as the cause.
 4. Whether narrowing the stage (row 1 above) already restored service — if it did, that is the
@@ -1365,7 +1367,7 @@ upstream moves everything downstream of it.
 ### 11.4 Rollback owner — bound, and the unreachable-Security gap closed
 
 §6's decision owner is **accepted as written: Security (`7500672d`)**, with §6's evidence list (two
-agents, named door, the three working-as-designed refusals ruled out, narrowing already tried)
+agents, named door, the working-as-designed refusals ruled out, narrowing already tried)
 binding as the standard of proof.
 
 PEN-5063 required the owner to be *named*, because otherwise the first bad night makes the call by
