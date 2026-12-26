@@ -2296,6 +2296,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     ["k8s_prompt_bundle_secret_create_failed", "active"],
     ["k8s_env_secret_create_failed", "failed"],
     ["k8s_concurrent_run_blocked", "failed"],
+    ["k8s_job_create_failed", "active"],
   ] as const)(
     "keeps a reattached run running, backed off and without progress, when %s hits and the Job read is %s",
     async (errorCode, jobRead) => {

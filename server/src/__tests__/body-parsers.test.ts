@@ -12,10 +12,13 @@
 // rawBody fidelity is load-bearing: the API->worker proxy forwards req.rawBody
 // verbatim so the provider's HMAC signature still matches downstream.
 
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
+import pino from "pino";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { registerBodyParsers } from "../http/body-parsers.js";
+import { errorHandler } from "../middleware/error-handler.js";
+import { COMPANY_IMPORT_API_PATH } from "../routes/company-import-paths.js";
 
 /** App that mounts only the body parsers + an echo route exposing what was parsed. */
 function buildParserApp() {
@@ -79,5 +82,39 @@ describe("registerBodyParsers", () => {
     // webhook media type. req.body becomes a Buffer here.
     expect(res.body.rawBody).toBe(raw);
     expect(res.body.rawBodyIsBuffer).toBe(true);
+  });
+
+  it.each([
+    ["/echo", '{"password":"marker-secret'],
+    ["/echo", '{"password": marker-secret}'],
+    [COMPANY_IMPORT_API_PATH, '{"password": marker-secret}'],
+  ])("answers malformed JSON on %s with 400 and drops the input (%s)", async (path, raw) => {
+    let passedOn: Error | undefined;
+    const app = buildParserApp();
+    app.use(((err, _req, _res, next) => {
+      passedOn = err;
+      next(err);
+    }) as ErrorRequestHandler);
+    app.use(errorHandler);
+
+    const res = await request(app).post(path).set("content-type", "application/json").send(raw);
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "Malformed request body" });
+    expect(passedOn).toBeInstanceOf(Error);
+    expect(JSON.stringify(pino.stdSerializers.err(passedOn!))).not.toContain("marker-secret");
+  });
+
+  it("keeps the parser's own status for other client errors", async () => {
+    const app = buildParserApp();
+    app.use(errorHandler);
+
+    const res = await request(app)
+      .post("/echo")
+      .set("content-type", "application/x-www-form-urlencoded")
+      .send("a=1&".repeat(1001));
+
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ error: "too many parameters" });
   });
 });

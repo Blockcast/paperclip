@@ -110,51 +110,56 @@ const HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5;
 
 // `BLOCK` is the PGP armor spelling.
 const PRIVATE_KEY_LABEL = String.raw`[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
-const PRIVATE_KEY_HEADER_RE = new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}`);
+export const PRIVATE_KEY_HEADER_RE = new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}`);
 const PRIVATE_KEY_END_RE = new RegExp(`-----END ${PRIVATE_KEY_LABEL}`);
 
 // Whole PEM envelope. `[\s\S]*?` because the body is newline-separated base64.
-// An END whose dashes the next key's BEGIN shares does not close the match.
+// An END whose dashes the next key's BEGIN shares does not close the match. An
+// envelope whose END never arrives (a dump truncated by a length cap, a key
+// pasted into prose that ran out) takes the rest of the text: fail closed. That
+// is a branch of the same match, so later headers are not each scanned to the end.
 const PEM_BLOCK_RE = new RegExp(
-  `${PRIVATE_KEY_HEADER_RE.source}[\\s\\S]*?${PRIVATE_KEY_END_RE.source}(?!-{0,4}BEGIN ${PRIVATE_KEY_LABEL})`,
+  `${PRIVATE_KEY_HEADER_RE.source}(?:[\\s\\S]*?${PRIVATE_KEY_END_RE.source}(?!-{0,4}BEGIN ${PRIVATE_KEY_LABEL})|[\\s\\S]*$)`,
   "g",
 );
-
-// An envelope whose END never arrives — a dump truncated by a length cap, or a
-// key pasted into prose that ran out. Fail closed: take the rest of the text.
-const PEM_BLOCK_UNTERMINATED_RE = new RegExp(`${PRIVATE_KEY_HEADER_RE.source}[\\s\\S]*$`);
 
 /**
  * True when a private-key header has no end line after it in the same text.
  * The rest of the key may be in another field, so redacting this one is not
  * enough: `gh api` fields, `--input` bodies, inline text flags, `--body-file` /
- * `--notes-file` and MCP frames refuse on this.
+ * `--notes-file` and MCP frames refuse on this. NULs are dropped first, so they
+ * hide neither marker.
  */
 export function hasSplitPrivateKey(text: string): boolean {
-  const parts = text.split(PRIVATE_KEY_HEADER_RE);
+  const parts = text.replaceAll("\0", "").split(PRIVATE_KEY_HEADER_RE);
   return parts.length > 1 && !PRIVATE_KEY_END_RE.test(parts[parts.length - 1] as string);
 }
 
 // scheme://user:pass@host. Requires a colon-separated credential pair before
 // the @, so `git@github.com` (SSH, no secret) and a bare `https://host/path`
 // are both left alone.
+// Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
+// the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
 const CREDENTIALED_URI_RE =
-  /\b[a-z][a-z0-9+.\-]*:\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
+  /(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/[^\s/@:]+:[^\s/@]*@[^\s<>"')\]]+/gi;
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
-const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/g;
+// `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).
+const DOTTED_RUN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+){2,}/g;
 
 // Vendor prefixes are load-bearing on their own: the prefix plus a long opaque
 // tail is a token by construction, whatever it is called.
 //
 // `sk-` also starts ordinary hyphenated words, so a tail of only lowercase letters and `-` passes.
 // shortcut: an `sk-` key made of only those passes, such as a hand-chosen one.
-const SK_KEY = String.raw`sk-(?![a-z-]+(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
+// Both lookaheads here stop at 200 characters so a long run is not rescanned from every prefix in it;
+// past that the run counts as a key.
+const SK_KEY = String.raw`sk-(?![a-z-]{1,200}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,}`;
 
 // After a `_`, these can also be an ordinary snake_case name (`set_psk_use_session_callback`),
 // so there the tail must look like a token: a digit, or 16 characters without a `_`.
 const snakeSafe = (prefix: string, tail: string) =>
-  `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
+  `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
 
 // The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
 const VENDOR_KEY_RE = new RegExp(
@@ -2398,37 +2403,57 @@ function decodeBase64Url(segment: string): string | null {
   }
 }
 
-/** True when the segment decodes to a JSON object carrying `alg`. This is
+/** The segment's decoded JSON object when it carries `alg`, else null. This is
  *  what separates a JWT from a dotted version string or a filename. */
-function isJwtHeader(segment: string): boolean {
+function jwtHeader(segment: string): object | null {
   const decoded = decodeBase64Url(segment);
-  if (!decoded) return false;
+  if (!decoded) return null;
   try {
     const parsed = JSON.parse(decoded) as unknown;
-    return typeof parsed === "object" && parsed !== null && "alg" in parsed;
+    return typeof parsed === "object" && parsed !== null && "alg" in parsed ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** Where in `segment` a JWT header starts, or -1. Text joined on by `_` or `-`
- *  lands in the same segment, so the header need not start it. `budget` caps the
- *  characters decoded at later offsets; once spent, the whole segment counts. */
-function jwtHeaderStart(segment: string, budget: { left: number }): number {
-  if (segment.length < 8) return -1;
-  const lead = /^[-_]*/.exec(segment)![0].length;
-  if (isJwtHeader(segment.slice(lead))) return lead;
-  // A header decodes to text ending in `}`, and offsets four apart share that ending.
-  const closes = [0, 1, 2, 3].map((at) => decodeBase64Url(segment.slice(at))?.trimEnd().endsWith("}"));
-  // `{` plus a quote or JSON whitespace always encodes as `ey` or `ew`.
-  for (let at = lead + 1; at <= segment.length - 8; at++) {
-    if (segment[at] !== "e" || (segment[at + 1] !== "y" && segment[at + 1] !== "w")) continue;
-    if (!closes[at % 4]) continue;
-    budget.left -= segment.length - at;
-    if (budget.left < 0) return 0;
-    if (isJwtHeader(segment.slice(at))) return at;
+/** Index of the `{` that a closing `}` at the end of `bytes` matches, or -1. */
+function finalObjectStart(bytes: Buffer): number {
+  let end = bytes.length - 1;
+  while (end >= 0 && " \t\r\n".includes(String.fromCharCode(bytes[end]!))) end--;
+  if (bytes[end] !== 0x7d /* } */) return -1;
+  let depth = 0;
+  let quoted = false;
+  for (let i = end; i >= 0; i--) {
+    if (bytes[i] === 0x22 /* " */) {
+      let slashes = 0;
+      while (bytes[i - 1 - slashes] === 0x5c /* \ */) slashes++;
+      if (slashes % 2 === 0) quoted = !quoted;
+    } else if (!quoted) {
+      if (bytes[i] === 0x7d) depth++;
+      else if (bytes[i] === 0x7b /* { */ && --depth === 0) return i;
+    }
   }
   return -1;
+}
+
+/** Where in `segment` a JWT header starts, and what it decodes to, or null. Text
+ *  joined on by `_` or `-` lands in the same segment, so the header need not start it. */
+function findJwtHeader(segment: string): { start: number; header: object } | null {
+  if (segment.length < 8) return null;
+  const lead = /^[-_]*/.exec(segment)![0].length;
+  const header = jwtHeader(segment.slice(lead));
+  if (header) return { start: lead, header };
+  // A header ends the segment, so it opens at the `{` its last `}` matches: one
+  // candidate for each base64 alignment, which keeps this linear.
+  const starts = [0, 1, 2, 3].flatMap((align) => {
+    const open = finalObjectStart(Buffer.from(segment.slice(align), "base64url"));
+    return open < 0 ? [] : [align + Math.floor(open / 3) * 4];
+  });
+  for (const start of starts.sort((x, y) => x - y)) {
+    const found = jwtHeader(segment.slice(start));
+    if (found) return { start, header: found };
+  }
+  return null;
 }
 
 /** Replaces each JWT in a dotted run, keeping what is around it. A payload that
@@ -2438,17 +2463,17 @@ function redactJwtRun(run: string): string {
   let out = "";
   let done = 0; // characters of `run` already copied or redacted
   let offset = 0; // where parts[i] starts
-  // Proportional to the run, so a crafted run of `ey` cannot stall the check.
-  const budget = { left: 16 * run.length };
   for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
-    const [header, payload, signature] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
-    if (payload.length < 8 || signature.length < 8) continue;
-    const headerStart = jwtHeaderStart(header, budget);
-    if (headerStart < 0) continue;
-    const start = offset + headerStart;
+    const [first, second, third] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
+    // An empty second part is a JWE with no encrypted key, or a JWS with a detached payload.
+    if ((second && second.length < 8) || third.length < 8) continue;
+    const found = findJwtHeader(first);
+    if (!found) continue;
+    const start = offset + found.start;
     // A token starting inside the previous one's signature shares its marker.
     if (start >= done) out += run.slice(done, start) + redactionMarker("jwt");
-    done = offset + header.length + payload.length + signature.length + 2;
+    // Only a JWE header names `enc`, and a compact JWE has five parts.
+    done = offset + parts.slice(i, i + ("enc" in found.header ? 5 : 3)).join(".").length;
   }
   return out + run.slice(done);
 }
@@ -2467,9 +2492,9 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   const fired = new Set<GitHubEgressScrubClass>();
   let text = input;
 
-  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string) => string) => {
-    text = text.replace(re, (match) => {
-      const replacement = replacer ? replacer(match) : redactionMarker(cls);
+  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string, group: string) => string) => {
+    text = text.replace(re, (match, group) => {
+      const replacement = replacer ? replacer(match, group) : redactionMarker(cls);
       if (replacement === match) return match;
       fired.add(cls);
       return replacement;
@@ -2479,9 +2504,6 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // PEM first: its base64 body would otherwise trip the JWT and entropy
   // detectors and produce a shredded, unreadable envelope instead of one marker.
   apply(PEM_BLOCK_RE, "private-key-block");
-  if (PRIVATE_KEY_HEADER_RE.test(text)) {
-    apply(PEM_BLOCK_UNTERMINATED_RE, "private-key-block");
-  }
 
   // Environment runs before single assignments so a dump collapses to one
   // marker rather than N.
@@ -2499,7 +2521,10 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   });
 
 
-  apply(CREDENTIALED_URI_RE, "credentialed-uri");
+  // The run may hold text before the scheme (`1.https://`), which stays.
+  apply(CREDENTIALED_URI_RE, "credentialed-uri", (match, scheme) =>
+    match.slice(0, match.indexOf(":") - scheme.length) + redactionMarker("credentialed-uri"),
+  );
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 
@@ -2629,16 +2654,19 @@ const EXCERPT_MAX_LENGTH = 200;
  * to contain one, so both read clean. A test pins the divergence so the two
  * cannot silently converge and make the warning stale.
  */
-export function locateGitHubEgressMatches(input: string): GitHubEgressMatchLocation[] {
+export function locateGitHubEgressMatches(
+  input: string,
+  scrub: (text: string) => GitHubEgressScrubResult = scrubGitHubEgressText,
+): GitHubEgressMatchLocation[] {
   if (typeof input !== "string" || input.length === 0) return [];
-  const whole = scrubGitHubEgressText(input);
+  const whole = scrub(input);
   if (whole.classes.some((cls) => GITHUB_EGRESS_REGION_CLASSES.includes(cls))) return [];
 
   const located: GitHubEgressMatchLocation[] = [];
   const lines = input.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     // The newline stays on: the AngularJS exemption accepts it as the byte after a path.
-    const scrubbed = scrubGitHubEgressText(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
+    const scrubbed = scrub(i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] as string));
     if (!scrubbed.redacted) continue;
     const text = scrubbed.text.replace(/\n$/, "");
     const excerpt = text.length > EXCERPT_MAX_LENGTH ? `${text.slice(0, EXCERPT_MAX_LENGTH)}…` : text;

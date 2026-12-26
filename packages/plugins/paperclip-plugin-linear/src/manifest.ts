@@ -98,7 +98,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "string",
         title: "Linear Webhook Signing Secret",
         description:
-          "Linear workspace webhook signing secret (begins with 'lin_wh_'). Required by the server webhook (/api/auth/linear/webhook), which refuses every delivery while this is unset or does not match. The plugin webhook endpoint verifies only when it is set, and wakes the assignee for a Linear comment only then.",
+          "Linear workspace webhook signing secret (begins with 'lin_wh_'). Required for inbound webhooks: the server webhook (/api/auth/linear/webhook) and the plugin webhook endpoint both refuse every delivery while this is unset or does not match.",
       },
       teamId: {
         type: "string",
@@ -368,7 +368,7 @@ const manifest: PaperclipPluginManifestV1 = {
         properties: {
           companyId: {
             type: "string",
-            description: "Optional Paperclip company ID. Defaults to the current run company or configured plugin company.",
+            description: "Optional Paperclip company ID. Only the company that owns the Linear connection is accepted, and it is the default.",
           },
           includeLinearValidation: {
             type: "boolean",

@@ -10,6 +10,7 @@ import {
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import {
   ClaudeSkillSourceUnavailableError,
   prepareClaudePromptBundle,
@@ -761,7 +762,7 @@ interface TailOptions {
   stopSignal: { stopped: boolean };
 }
 
-async function tailPodLogFile(
+export async function tailPodLogFile(
   filePath: string,
   opts: TailOptions,
 ): Promise<string> {
@@ -791,6 +792,8 @@ async function tailPodLogFile(
   }
 
   let offset = 0;
+  // One decoder for the whole file: a read can end inside a multibyte character.
+  const decoder = new StringDecoder("utf8");
   try {
     while (!stopSignal.stopped) {
       // BLO-58502: fstat the open handle rather than re-walking the CephFS path every
@@ -803,7 +806,7 @@ async function tailPodLogFile(
         consecutiveIdlePolls = 0;
         pollInterval = 250;
 
-        const combined = pendingLine + buf.toString("utf-8", 0, bytesRead);
+        const combined = pendingLine + decoder.write(buf.subarray(0, bytesRead));
         const lines = combined.split("\n");
         pendingLine = lines.pop() ?? "";
         for (const line of lines) {
@@ -835,7 +838,7 @@ async function tailPodLogFile(
         const buf = Buffer.alloc(size - offset);
         const { bytesRead } = await handle.read(buf, 0, buf.length, offset);
         offset += bytesRead;
-        const combined = pendingLine + buf.toString("utf-8", 0, bytesRead);
+        const combined = pendingLine + decoder.write(buf.subarray(0, bytesRead));
         const lines = combined.split("\n");
         pendingLine = lines.pop() ?? "";
         for (const line of lines) {
@@ -851,6 +854,7 @@ async function tailPodLogFile(
       if (Date.now() >= drainDeadline) break;
       await new Promise((resolve) => setTimeout(resolve, DRAIN_POLL_MS));
     }
+    pendingLine += decoder.end();
     if (pendingLine) {
       accumulator.push(pendingLine);
       await onLog("stdout", pendingLine + "\n");
@@ -3896,10 +3900,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const releaseStagedSecrets = async (...written: Array<{ name: string; namespace: string } | null | undefined>) => {
       for (const secret of written) {
         if (!secret) continue;
-        await (reattachedJobUid
-          ? ownSecretByJob(secret, reattachedJobUid)
-          : coreApi.deleteNamespacedSecret({ name: secret.name, namespace: secret.namespace })
-        ).catch(() => undefined);
+        try {
+          await (reattachedJobUid
+            ? ownSecretByJob(secret, reattachedJobUid)
+            : coreApi.deleteNamespacedSecret({ name: secret.name, namespace: secret.namespace }));
+        } catch { /* best-effort */ }
       }
     };
 
@@ -4073,31 +4078,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
         await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
-        if (promptSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: promptSecret.name, namespace: promptSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (envSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: envSecret.name, namespace: envSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (mcpConfigSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: mcpConfigSecret.name, namespace: mcpConfigSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (sharedDocsSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: sharedDocsSecret.name, namespace: sharedDocsSecret.namespace });
-          } catch { /* best-effort */ }
-        }
-        if (promptBundleSecret) {
-          try {
-            await coreApi.deleteNamespacedSecret({ name: promptBundleSecret.name, namespace: promptBundleSecret.namespace });
-          } catch { /* best-effort */ }
-        }
+        await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret, promptBundleSecret);
         return {
           exitCode: null,
           signal: null,

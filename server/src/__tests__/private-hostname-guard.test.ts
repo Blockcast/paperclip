@@ -45,6 +45,12 @@ describe("privateHostnameGuard", () => {
     expect(res.status).toBe(200);
   });
 
+  it.each(["fd00::5", "FD00:0:0::5"])("allows the IPv6 bind address %s as a Host", async (bindHost) => {
+    const app = createApp({ enabled: true, bindHost });
+    const res = await request(app).get("/api/health").set("Host", "[fd00::5]:3100");
+    expect(res.status).toBe(200);
+  });
+
   it("allows explicitly configured hostnames", async () => {
     const app = createApp({ enabled: true, allowedHostnames: ["dotta-macbook-pro"] });
     const res = await request(app).get("/api/health").set("Host", "dotta-macbook-pro:3100");

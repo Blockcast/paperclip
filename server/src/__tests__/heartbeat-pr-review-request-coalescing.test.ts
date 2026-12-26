@@ -284,3 +284,76 @@ describe("Linear comment wake during an in-flight run (BLO-65785)", () => {
     expect(merged).toMatchObject({ wakeReason, source: "assignment", wakeCommentIds: ["mirror"] });
   });
 });
+
+describe("comment wake merged into a queued interaction-resolution run (BLO-66323)", () => {
+  const resolution = (interactionKind: string, interactionStatus: string) => ({
+    wakeReason: "issue_commented",
+    interactionId: "interaction-1",
+    interactionKind,
+    interactionStatus,
+    continuationPolicy: "wake_assignee",
+    checkboxSelection: { selectedOptionIds: ["file-b"] },
+  });
+  const comments = [
+    { wakeReason: "issue_commented", source: "issue.comment", wakeCommentId: "human" },
+    { wakeReason: "linear_comment", source: "linear.comment", wakeCommentId: "mirror" },
+  ];
+
+  it.each([
+    ["ask_user_questions", "answered"],
+    ["request_checkbox_confirmation", "accepted"],
+    ["request_confirmation", "rejected"],
+  ])("keeps the %s %s resolution", (kind, status) => {
+    for (const comment of comments) {
+      expect(mergeCoalescedContextSnapshot(resolution(kind, status), comment)).toMatchObject({
+        ...resolution(kind, status),
+        wakeReason: "issue_commented",
+        wakeCommentIds: [comment.wakeCommentId],
+      });
+    }
+  });
+
+  it("drops an old plan acceptance so it does not stay in force beside a newer comment", () => {
+    for (const comment of comments) {
+      const merged = mergeCoalescedContextSnapshot(
+        { ...resolution("request_confirmation", "accepted"), workspaceRefreshReason: "accepted_plan_confirmation" },
+        comment,
+      );
+
+      expect(merged.workspaceRefreshReason).toBeUndefined();
+      expect(merged.interactionId).toBeUndefined();
+      expect(merged.interactionKind).toBeUndefined();
+      expect(merged.interactionStatus).toBeUndefined();
+      expect(merged.checkboxSelection).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["ask_user_questions", "answered"],
+    ["request_confirmation", "accepted"],
+  ])("keeps the %s %s resolution for a later wake that carries no comment (BLO-66546)", (kind, status) => {
+    const queued = { ...resolution(kind, status), workspaceRefreshReason: "accepted_plan_confirmation" };
+
+    expect(mergeCoalescedContextSnapshot(queued, { wakeReason: "issue_assigned" })).toMatchObject({
+      ...queued,
+      wakeReason: "issue_assigned",
+    });
+  });
+
+  it("does not show the first answer's selection beside a second answer (BLO-66546)", () => {
+    const first = {
+      ...resolution("request_checkbox_confirmation", "accepted"),
+      planReviewInteraction: { id: "interaction-1" },
+      toolAction: { status: "succeeded" },
+    };
+    const second = { interactionId: "interaction-2", interactionKind: "ask_user_questions", interactionStatus: "answered" };
+
+    const merged = mergeCoalescedContextSnapshot(first, second);
+
+    expect(merged).toMatchObject(second);
+    expect(merged.checkboxSelection).toBeUndefined();
+    expect(merged.planReviewInteraction).toBeUndefined();
+    expect(merged.toolAction).toBeUndefined();
+    expect(mergeCoalescedContextSnapshot(first, { interactionId: "interaction-1" })).toMatchObject(first);
+  });
+});

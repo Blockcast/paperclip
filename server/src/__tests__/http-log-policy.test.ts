@@ -11,6 +11,7 @@ import {
   upgradePathForLog,
   urlForLog,
 } from "../middleware/http-log-policy.js";
+import { registerBodyParsers } from "../http/body-parsers.js";
 
 describe("shouldSilenceHttpSuccessLog", () => {
   it("silences cached 304 responses", () => {
@@ -421,4 +422,25 @@ describe("httpLogger over a real webhook rejection", () => {
     expect(entry.reqQuery).toEqual({ cursor: "abc" });
     expect(entry.reqBody).toEqual({ title: "x", password: "[REDACTED]" });
   });
+
+  // Both routes into `reqBody`: straight from `req`, and via the error context.
+  for (const [statusCode, viaErrorContext] of [[400, false], [500, true]] as const) {
+    it(`logs only the size of an unparsed body on a ${statusCode}`, async () => {
+      const { logger, lines } = captureLogger();
+      const app = express();
+      registerBodyParsers(app);
+      app.use(createHttpLogger(logger));
+      app.post("/api/issues", (req, res) => {
+        if (viaErrorContext) (res as any).__errorContext = { reqBody: req.body };
+        res.status(statusCode).json({ error: "bad" });
+      });
+      const body = `password=${SENTINEL}`;
+
+      await request(app).post("/api/issues").set("content-type", "text/plain").send(body).expect(statusCode);
+
+      const entry = await httpLine(lines);
+      expect(entry.reqBody).toBe(`[OMITTED: ${body.length} unparsed bytes]`);
+      expect(lines.join("")).not.toContain(SENTINEL);
+    });
+  }
 });

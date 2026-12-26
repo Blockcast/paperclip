@@ -28,6 +28,7 @@ import {
 } from "./body-limits.js";
 import { COMPANY_IMPORT_API_PATH } from "../routes/company-import-paths.js";
 import { rejectRawNulInBody } from "./raw-nul-guard.js";
+import { HttpError } from "../errors.js";
 
 /** Stash the exact request bytes so downstream code can verify provider HMACs. */
 function captureRawBody(
@@ -42,6 +43,18 @@ function captureRawBody(
 function shouldCaptureRawBody(req: IncomingMessage): boolean {
   const expressRequest = req as express.Request;
   return Boolean(expressRequest.is("*/*")) && !expressRequest.is("multipart/*");
+}
+
+// Parser errors hold the request body (`err.body`, and quoted in a parse
+// message), so a client error travels on as status plus a safe message only.
+function safeParserErrors(parser: express.RequestHandler): express.RequestHandler {
+  return (req, res, next) => {
+    parser(req, res, (err?: unknown) => {
+      const { status, type, message } = (err ?? {}) as { status?: number; type?: string; message?: string };
+      if (!status || status >= 500) return next(err);
+      next(new HttpError(status, type === "entity.parse.failed" ? "Malformed request body" : String(message)));
+    });
+  };
 }
 
 /**
@@ -61,22 +74,26 @@ function shouldCaptureRawBody(req: IncomingMessage): boolean {
 export function registerBodyParsers(app: express.Express): void {
   app.use(
     COMPANY_IMPORT_API_PATH,
-    express.json({ limit: PORTABLE_JSON_BODY_LIMIT, verify: captureRawBody }),
+    safeParserErrors(express.json({ limit: PORTABLE_JSON_BODY_LIMIT, verify: captureRawBody })),
   );
-  app.use(express.json({ limit: DEFAULT_JSON_BODY_LIMIT, verify: captureRawBody }));
+  app.use(safeParserErrors(express.json({ limit: DEFAULT_JSON_BODY_LIMIT, verify: captureRawBody })));
   app.use(
-    express.urlencoded({
-      extended: false,
-      limit: DEFAULT_JSON_BODY_LIMIT,
-      verify: captureRawBody,
-    }),
+    safeParserErrors(
+      express.urlencoded({
+        extended: false,
+        limit: DEFAULT_JSON_BODY_LIMIT,
+        verify: captureRawBody,
+      }),
+    ),
   );
   app.use(
-    express.raw({
-      type: shouldCaptureRawBody,
-      limit: DEFAULT_JSON_BODY_LIMIT,
-      verify: captureRawBody,
-    }),
+    safeParserErrors(
+      express.raw({
+        type: shouldCaptureRawBody,
+        limit: DEFAULT_JSON_BODY_LIMIT,
+        verify: captureRawBody,
+      }),
+    ),
   );
   app.use(rejectRawNulInBody());
 }

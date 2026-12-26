@@ -154,6 +154,7 @@ const {
   rememberProjectionSizingUnlessUncacheable,
   peekProjectionSizing,
   buildMemoryDirective,
+  tailPodLogFile,
 } = await import("./execute.js");
 
 // Real class, not a stub: the prompt-cache mock above is a partial that passes
@@ -1728,6 +1729,22 @@ describe("execute: job creation", () => {
     expect(result.errorCode).not.toBe("k8s_prompt_secret_create_failed");
     expect(adoptPatchCalls()).toHaveLength(1);
     expect(mockBatchCreateJob).toHaveBeenCalled();
+  });
+
+  it("keeps the run Secrets when the Job create fails with a non-409 error on a reattach", async () => {
+    mockCoreCreateSecret.mockResolvedValue({});
+    mockCorePatchSecret.mockResolvedValue({});
+    mockBatchCreateJob.mockRejectedValue(new Error("request timed out"));
+
+    const result = await execute({
+      ...largePromptCtx(),
+      externalRuntime: { reservationId: "reservation-1", slotId: 0, jobName: "live-job", jobUid: "live-uid" },
+    } as AdapterExecutionContext);
+
+    expect(result.errorCode).toBe("k8s_job_create_failed");
+    expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+    expect(ownerRefPatchCalls().map(([arg]) => (arg.body[0] as { value: { uid: string }[] }).value[0].uid))
+      .toEqual(mockCoreCreateSecret.mock.calls.map(() => "live-uid"));
   });
 
   it("states the JSON Patch Content-Type explicitly on every ownerReference attach", async () => {
@@ -5068,5 +5085,32 @@ describe("execute: durable memory directive (PEN-2585)", () => {
     // that is not one of the two literals, so there is no third value to default.
     const source = await readFile(new URL("./execute.ts", import.meta.url), "utf-8");
     expect(source).toMatch(/harnessSessionIsEphemeral: jobIsolation\.storage\.session === "ephemeral",/);
+  });
+});
+
+describe("tailPodLogFile", () => {
+  it("keeps a multibyte character that is split across two reads (BLO-66798)", async () => {
+    const file = path.join(os.tmpdir(), `tail-split-${process.pid}-${Date.now()}.ndjson`);
+    const euro = Buffer.from("€");
+    await writeFile(file, Buffer.concat([Buffer.from("first\n"), euro.subarray(0, 1)]));
+    const stopSignal = { stopped: false };
+    const lines: string[] = [];
+    try {
+      const result = await tailPodLogFile(file, {
+        stopSignal,
+        onLog: async (_stream, chunk) => {
+          lines.push(chunk);
+          // The first read is done, holding only the first byte of the character.
+          if (chunk === "first\n") {
+            await fsPromises.appendFile(file, Buffer.concat([euro.subarray(1), Buffer.from("\n")]));
+            stopSignal.stopped = true;
+          }
+        },
+      });
+      expect(lines).toEqual(["first\n", "€\n"]);
+      expect(result).toBe("first\n€");
+    } finally {
+      await rm(file, { force: true });
+    }
   });
 });

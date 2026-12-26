@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
@@ -349,6 +349,7 @@ describe("Linear webhook fixture production contract", () => {
         syncDirection: "bidirectional",
         paperclipBaseUrl: "https://paperclip.test",
         linearBacklinkBestEffort: false,
+        linearWebhookSigningSecret: "lin_wh_fixture",
       },
     });
     harness.seed({
@@ -392,12 +393,13 @@ describe("Linear webhook fixture production contract", () => {
       });
     });
 
+    const rawBody = JSON.stringify(fixture!.body);
     try {
       await linearPlugin.definition.onWebhook!({
         endpointKey: "linear-events",
         parsedBody: fixture!.body,
-        headers: {},
-        rawBody: JSON.stringify(fixture!.body),
+        headers: { "linear-signature": createHmac("sha256", "lin_wh_fixture").update(rawBody).digest("hex") },
+        rawBody,
         requestId: "fixture-issue-update-production",
       });
     } finally {

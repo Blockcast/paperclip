@@ -500,6 +500,16 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(code).not.toBe(0);
     expect(Buffer.concat(stderr).toString("utf8")).toMatch(/outside the shared workspace/);
   });
+
+  it("end to end: does not print a credential-shaped file name in a refusal", async () => {
+    writeFakeTool("gh", "echo ran");
+    const socketPath = await start();
+    const name = ["ghp", "S7kq2Vt9Lm4Xb8Nd3Wp6Zc1Yr5Hj0TgAbCd"].join("_");
+    const result = await call(socketPath, "gh", ["pr", "comment", "1", "--body-file", `/proc/self/${name}.md`]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/goes through \/proc/);
+    expect(result.stderr).not.toContain(name);
+  });
 });
 
 describe("a brokered review attestation is checked by the side holding the credential (BLO-64617)", () => {

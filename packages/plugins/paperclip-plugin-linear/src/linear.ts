@@ -1142,6 +1142,8 @@ export async function createTeam(
   if (!data.teamCreate.success || !data.teamCreate.team) {
     throw new Error("Linear teamCreate returned no team");
   }
+  // The cached team list predates this team, and `configure` looks it up there.
+  staticReadCache.delete(`teams:${tokenFingerprint(token)}`);
   return data.teamCreate.team;
 }
 

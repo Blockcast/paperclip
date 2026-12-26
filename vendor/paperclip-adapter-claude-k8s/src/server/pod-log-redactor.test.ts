@@ -149,6 +149,9 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
       (prefix) => `${prefix}-----BEGIN PGP ${"PRIVATE"} KEY BLOCK-----\n${"A1".repeat(32)}\n-----END PGP ${"PRIVATE"} KEY BLOCK-----`,
     ),
     `-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\nPASSWORD=Sup3rSecret99!Extra`,
+    // Headers with no footer, after a whole block and sharing its dashes (BLO-66788).
+    `-----BEGIN ${"PRIVATE"} KEY-----\n-----END ${"PRIVATE"} KEY-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}`,
+    `-----BEGIN ${"PRIVATE"} KEY-----BEGIN ${"PRIVATE"} KEY-----\n-----BEGIN ${"PRIVATE"} KEY-----\n${"A1".repeat(32)}\nplain words`,
     // Benign controls that must survive byte-identical. These are dotted, so
     // they reach the value-shape rules rather than short-circuiting the hint
     // prefilter — which is the gap the AC called out in the AC1(a) suite.

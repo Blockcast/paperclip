@@ -113,6 +113,20 @@ describe("scrubGitHubEgressText", () => {
     });
   });
 
+  describe("private-key headers with no end line (BLO-66788)", () => {
+    const header = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+    const end = ["-----END PRIVATE", "KEY-----"].join(" ");
+
+    it.each([
+      ["headers only", `${header}\n`.repeat(40_000)],
+      ["end lines that open the next key", `${header}\n` + `${end}${header.slice(5)}\n`.repeat(20_000)],
+    ])("takes the rest of the text in one scan: %s", (_name, input) => {
+      const started = performance.now();
+      expect(scrubGitHubEgressText(`before\n${input}`).text).toBe(`before\n${redactionMarker("private-key-block")}`);
+      expect(performance.now() - started).toBeLessThan(3_000);
+    }, 600_000);
+  });
+
   describe("detector: private-key-block", () => {
     it("redacts a complete PEM envelope as a single marker", () => {
       const result = scrubGitHubEgressText(`Here is the key:\n${SYNTHETIC_PEM}\nthanks`);
@@ -138,6 +152,30 @@ describe("scrubGitHubEgressText", () => {
   });
 
   describe("detector: credentialed-uri", () => {
+    // Joined so this file does not itself hold a credentialed URI.
+    const rest = ["//user", "pass@db.internal/app"].join(":");
+    const marker = redactionMarker("credentialed-uri");
+
+    it.each([
+      [`1.x.https:${rest}`, `1.${marker}`],
+      [`_ab.cd:${rest}`, `_ab.${marker}`],
+      [`_1://a:b@https:${rest}`, `_1://a:b@${marker}`],
+      [`x.y-https:${rest}`, marker],
+    ])("redacts from the first scheme boundary: %s", (input, expected) => {
+      expect(scrubGitHubEgressText(input).text).toBe(expected);
+    });
+
+    it.each(["eyeyeyey.", "_psk_a"])("scans a long run of %s once", (unit) => {
+      const input = unit.repeat(20_000);
+      const started = performance.now();
+      scrubGitHubEgressText(input);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }, 60_000);
+
+    it("counts a lowercase sk- run past the lookahead bound as a key", () => {
+      expect(scrubGitHubEgressText(`sk-${"a-".repeat(150)}`).text).toBe(redactionMarker("vendor-key"));
+    });
+
     it("redacts a URI carrying inline credentials", () => {
       const result = scrubGitHubEgressText(
         `Connect via postgres://dbuser:${SYNTHETIC_OPAQUE_VALUE}@db.internal:5432/app now.`,
@@ -205,18 +243,77 @@ describe("scrubGitHubEgressText", () => {
       }
     });
 
-    it("redacts a run it cannot finish checking", () => {
-      // Every `ey` could open a header, because the segment ends in an encoded `  }`.
-      const closing = Buffer.from("  }").toString("base64url");
-      const result = scrubGitHubEgressText(`x_${"eyAg".repeat(2000)}${closing}.synthetic1.synthetic2`);
-      expect(result.text).toBe(redactionMarker("jwt"));
+    it("covers compact form A (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const [iv, body, tag] = ["synthetic-iv", "synthetic-ciphertext", "synthetic-tag"].map(encode);
+      const token = `${encode(JSON.stringify({ alg: "dir", enc: "A256GCM" }))}..${iv}.${body}.${tag}`;
+      const marker = redactionMarker("jwt");
+
+      for (const [text, expected] of [
+        [token, marker],
+        [`dump_${token}`, `dump_${marker}`],
+        [`a.b.${token}.txt`, `a.b.${marker}.txt`],
+        [`${token}.${token}`, `${marker}.${marker}`],
+        [`${token}...`, `${marker}...`],
+      ]) {
+        const result = scrubGitHubEgressText(text!);
+        expect(result.classes).toEqual(["jwt"]);
+        expect(result.text).toBe(expected);
+      }
     });
 
-    it("keeps a long `ey` run that cannot end a header", () => {
-      const text = `x_${"ey".repeat(2000)}.synthetic1.synthetic2`;
-      const result = scrubGitHubEgressText(text);
-      expect(result.text).toBe(text);
-      expect(result.redacted).toBe(false);
+    it("covers compact form B (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const rest = `${encode("synthetic-payload-not-real")}.${encode("synthetic-signature")}`;
+
+      for (const space of [" ", "\t", "\n", "\r"]) {
+        // The second character of the encoding depends on what follows the first.
+        for (const json of ['{"alg":"HS256"}', ' {"alg":"HS256"}', '\n{"alg":"HS256"}']) {
+          const header = encode(space + json);
+          for (const prefix of ["dump_", "dump-", "dump"]) {
+            const result = scrubGitHubEgressText(`${prefix}${header}.${rest}`);
+            expect(result.text).toBe(`${prefix}${redactionMarker("jwt")}`);
+          }
+        }
+      }
+    });
+
+    it("takes the part count from the header (BLO-66809)", () => {
+      const encode = (value: string) => Buffer.from(value).toString("base64url");
+      const [key, iv, body, tag] = ["synthetic-key", "synthetic-iv", "synthetic-ciphertext", "synthetic-tag"].map(encode);
+      const jwe = `${encode(JSON.stringify({ alg: "A256KW", enc: "A256GCM" }))}.${key}.${iv}.${body}.${tag}`;
+      const detached = `${encode(JSON.stringify({ alg: "HS256" }))}..${encode("synthetic-signature")}`;
+      const marker = redactionMarker("jwt");
+
+      expect(scrubGitHubEgressText(`${jwe}.build.log`).text).toBe(`${marker}.build.log`);
+      expect(scrubGitHubEgressText(`${detached}.build.log`).text).toBe(`${marker}.build.log`);
+    });
+
+    it("finds a joined header whose JSON has nested objects and quoted braces", () => {
+      const header = { alg: "ES256", jwk: { kty: "EC", note: 'one } and one " quote, then \\' }, crit: [{}] };
+      for (const indent of [0, 2]) {
+        const encoded = Buffer.from(JSON.stringify(header, null, indent)).toString("base64url");
+        for (const prefix of ["x", "xx", "xxx", "xxxx"]) {
+          const result = scrubGitHubEgressText(`${prefix}_${encoded}.synthetic1.synthetic2`);
+          expect(result.text).toBe(`${prefix}_${redactionMarker("jwt")}`);
+        }
+      }
+    });
+
+    it("keeps indented JSON that has no `alg`", () => {
+      const rows = Array.from({ length: 200 }, (_, id) => ({ id, tags: { name: "synthetic" } }));
+      const encoded = Buffer.from(JSON.stringify({ rows }, null, 4)).toString("base64url");
+      const text = `${encoded}.synthetic1.synthetic2`;
+      expect(scrubGitHubEgressText(text).text).toBe(text);
+    });
+
+    it("keeps long `ey` runs, whether or not they end like a header", () => {
+      for (const run of ["ey".repeat(2000), `${"eyAg".repeat(2000)}${Buffer.from("  }").toString("base64url")}`]) {
+        const text = `x_${run}.synthetic1.synthetic2`;
+        const result = scrubGitHubEgressText(text);
+        expect(result.text).toBe(text);
+        expect(result.redacted).toBe(false);
+      }
     });
 
     it("leaves a dotted identifier that is not a JWT alone", () => {

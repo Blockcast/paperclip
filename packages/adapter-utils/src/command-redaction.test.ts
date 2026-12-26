@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { redactCommandText, REDACTED_COMMAND_TEXT_VALUE } from "./command-redaction.js";
 
+describe("redactCommandText cost on private-key headers with no end line (BLO-66788)", () => {
+  it("scans to the end once", () => {
+    const header = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+    const input = `${header}\n`.repeat(40_000);
+    const started = performance.now();
+    expect(redactCommandText(input)).not.toContain("BEGIN");
+    expect(performance.now() - started).toBeLessThan(3_000);
+  }, 600_000);
+});
+
 describe("redactCommandText private keys", () => {
   // Markers are assembled so no key-shaped literal sits in the source.
   const label = ["PRIVATE", "KEY-----"].join(" ");

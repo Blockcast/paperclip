@@ -11514,8 +11514,25 @@ export function mergeCoalescedContextSnapshot(
     delete merged.wakeCommentId;
     delete merged[PAPERCLIP_WAKE_PAYLOAD_KEY];
   }
-  if (!hasInteractionContinuationWakeContext(incoming)) {
-    clearInteractionContinuationWakeContext(merged);
+  // BLO-66546: an answer to another interaction owns the per-answer fields, so none of the first
+  // answer's details show beside it.
+  const incomingInteractionId = readNonEmptyString(incoming.interactionId);
+  if (incomingInteractionId && incomingInteractionId !== readNonEmptyString(existing.interactionId)) {
+    for (const key of [...INTERACTION_CONTINUATION_CONTEXT_KEYS, "planReviewInteraction", "toolAction"]) {
+      if (!(key in incoming)) delete merged[key];
+    }
+  }
+  // BLO-66323, BLO-66546: a wake without a comment keeps the queued human answer. A newer comment keeps
+  // it too, but ends a plan acceptance. Every accepted request_confirmation, plan approval or not, is
+  // deliberately superseded: producers do not mark which one approves a plan.
+  if (mergeWakeCommentIds(incoming).length > 0 && !hasInteractionContinuationWakeContext(incoming)) {
+    delete merged.workspaceRefreshReason;
+    if (
+      readNonEmptyString(existing.interactionKind) === "request_confirmation" &&
+      readNonEmptyString(existing.interactionStatus) === "accepted"
+    ) {
+      clearInteractionContinuationWakeContext(merged);
+    }
   }
   // PEN-6407 review follow-up: `{...existing, ...incoming}` above overwrites
   // `wakeReason`, so an issue-local wake coalescing into a DEFERRED github row
@@ -41697,7 +41714,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // a reattach whose Job may still be live, which only the check after this block can tell.
       const reattachRefusal = () =>
         adapterResult?.errorCode &&
-        K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) &&
+        // BLO-66402: a non-409 Job-create error too. Not in the set, which is also the retry gate.
+        (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
+          adapterResult.errorCode === "k8s_job_create_failed") &&
         externalRuntimeReservation?.state === "launched" &&
         externalRuntimeReservation.jobName &&
         externalRuntimeReservation.jobUid
@@ -46757,6 +46776,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               const mergedDeferredPayload = {
                 ...existingDeferredPayload,
                 ...(payload ?? {}),
+                // BLO-66323: promotion strips the kept resolution unless the payload still says "interaction".
+                ...(isInteractionResolutionWakePayload(existingDeferredPayload) &&
+                hasInteractionContinuationWakeContext(mergedDeferredContext)
+                  ? { mutation: "interaction" }
+                  : {}),
                 issueId,
                 [DEFERRED_WAKE_CONTEXT_KEY]: mergedDeferredContext,
               };

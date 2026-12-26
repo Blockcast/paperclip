@@ -15,6 +15,10 @@ export interface DirectorySnapshot {
   entries: Map<string, SnapshotEntry>;
 }
 
+// Run on the remote before it is archived: `tar` fails on what the run left unreadable, and
+// skipping those paths would read as the run deleting them.
+export const MAKE_OWNER_READABLE_COMMAND = "{ chmod -R u+rX . || true; }";
+
 async function hashFile(filePath: string): Promise<string> {
   return await new Promise((resolve, reject) => {
     const hash = createHash("sha256");
@@ -55,6 +59,8 @@ async function walkDirectory(
     }
 
     if (stats.isDirectory()) {
+      // Our temporary copy must stay removable: entries of a read-only directory cannot be unlinked.
+      if (stagedCopy && (stats.mode & 0o700) !== 0o700) await fs.chmod(fullPath, 0o700);
       out.set(nextRelative, { kind: "dir" });
       await walkDirectory(root, exclude, stagedCopy, nextRelative, out);
       continue;
@@ -280,6 +286,12 @@ async function keepRunCopy(sourceDir: string): Promise<string | undefined> {
   }
 }
 
+export function runCopyLine(runCopyDir: string | undefined): string {
+  return runCopyDir
+    ? `The run's files are in ${runCopyDir} until this host restarts; copy them out soon (copies older than ${RUN_COPY_RETENTION_DAYS} days are removed)`
+    : "The run's files could not be kept on this host; recover them from the run's own workspace before it is removed";
+}
+
 export async function mergeDirectoryWithBaseline(input: {
   baseline: DirectorySnapshot;
   sourceDir: string;
@@ -302,7 +314,15 @@ export async function mergeDirectoryWithBaseline(input: {
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], kept: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
   await withDirectoryMergeLock(input.targetDir, async () => {
-    const backupDir = await input.beforeApply?.();
+    let backupDir: string | void;
+    try {
+      backupDir = await input.beforeApply?.();
+    } catch (error) {
+      // Nothing has been applied, and the caller deletes its copy of the run's files.
+      const runCopyDir = await keepRunCopy(input.sourceDir);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${message}\nThe run's files were not restored. ${runCopyLine(runCopyDir)}`, { cause: error });
+    }
     const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
     const deletedLeafEntries = [...input.baseline.entries.entries()]
       .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))

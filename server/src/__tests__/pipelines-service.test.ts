@@ -1415,6 +1415,68 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(crashLinks).toHaveLength(1);
   });
 
+  it("does not re-dispatch a failed attempt that a newer successful one superseded", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Superseded failure");
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "superseded-failure",
+      name: "Superseded failure",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "drafting", name: "Drafting", kind: "working", config: { onEnter: { type: "run_routine", routineId: routine.id } } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "superseded-failure",
+      title: "Superseded failure",
+      actor: userActor,
+    });
+    const entered = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "drafting",
+      expectedVersion: created.case.version,
+      actor: userActor,
+    });
+    const [event] = await db.insert(pipelineCaseEvents).values({
+      companyId: company.id,
+      caseId: created.case.id,
+      type: "transitioned",
+      actorType: "system",
+      toStageId: entered.case.stageId,
+      stageGeneration: entered.case.stageGeneration,
+      payload: { test: true },
+    }).returning();
+    await db.insert(pipelineAutomationExecutions).values({
+      companyId: company.id,
+      caseId: created.case.id,
+      automationId: entered.automationLedger!.automationId,
+      triggeringEventId: event!.id,
+      routineId: routine.id,
+      status: "failed",
+      stageId: entered.case.stageId,
+      stageGeneration: entered.case.stageGeneration,
+      error: "boom",
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+
+    const retried = await svc.retryAutomation({
+      companyId: company.id,
+      caseId: created.case.id,
+      automationId: entered.automationLedger!.automationId,
+      actor: userActor,
+    });
+
+    expect(retried).toMatchObject({ status: "succeeded", execution: { id: entered.automationLedger!.id } });
+    expect(await db.select().from(routineRuns)).toHaveLength(1);
+  });
+
   it("recovers a safely matchable pre-hardening pending stage-entry automation", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Legacy pending dispatch");
@@ -2490,9 +2552,21 @@ describeEmbeddedPostgres("pipelineService", () => {
     { shape: "direct", childGate: undefined },
     { shape: "nested", childGate: "done" },
     { shape: "chained", childGate: "verify" },
-  ])("does not auto-advance the retried case when retiring $shape descendants completes its rollup", async ({ childGate }) => {
+    // The retired child keeps an open grandchild, which finishes before the new attempt creates a child.
+    { shape: "kept-grandchild", childGate: undefined, keptGrandchild: true },
+    // "report": who reports an empty breakdown; only the retried case's own report after the retry releases it.
+    { shape: "kept-grandchild-reports-none", childGate: undefined, keptGrandchild: true, report: "grandchild" },
+    { shape: "kept-grandchild-old-report", childGate: undefined, keptGrandchild: true, report: "before-retry" },
+    { shape: "kept-grandchild-new-report", childGate: undefined, keptGrandchild: true, report: "after-retry", advances: true },
+    { shape: "kept-grandchild-late-old-run", childGate: undefined, keptGrandchild: true, report: "old-run" },
+    { shape: "kept-grandchild-new-run", childGate: undefined, keptGrandchild: true, report: "new-run", advances: true },
+    // The retried stage has no breakdown of its own, so the report replays the earlier stage's one.
+    { shape: "replayed-report", childGate: undefined, report: "replay", advances: true },
+    { shape: "replayed-report-resent", childGate: undefined, report: "replay", interrupted: true, advances: true },
+  ])("after a retry retires $shape descendants, auto-advances only if the new attempt reported none", async ({ childGate, keptGrandchild, report, interrupted, advances = false }) => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry mid advance");
+    const pieces = await svc.createPipeline({ companyId: company.id, key: "retry-mid-pieces", name: "Pieces", actor: userActor });
     const pipeline = await svc.createPipeline({
       companyId: company.id,
       key: "retry-mid-advance",
@@ -2541,6 +2615,16 @@ describeEmbeddedPostgres("pipelineService", () => {
       });
       await ingest("grandchild", child.case.id);
     }
+    const kept = keptGrandchild ? await ingest("grandchild", child.case.id) : null;
+    // Configured just before the report: on a retry's target stage it would also need write access to "pieces".
+    const reportNone = async (caseId: string, whenFinishedMoveTo: string, actor: PipelineActor = userActor) => {
+      const [row] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, caseId));
+      const [stage] = await db.select().from(pipelineStages).where(eq(pipelineStages.id, row!.stageId));
+      const breakdown = { targetPipelineId: pieces.id, targetStageKey: "intake", waitForPieces: true, whenFinishedMoveTo };
+      await db.update(pipelineStages).set({ config: { ...stage!.config, breakdown } }).where(eq(pipelineStages.id, stage!.id));
+      await svc.breakdownCase({ companyId: company.id, caseId, items: [], actor });
+    };
+    if (report === "before-retry" || report === "replay") await reportNone(created.case.id, "review");
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,
@@ -2552,12 +2636,64 @@ describeEmbeddedPostgres("pipelineService", () => {
       actor: userActor,
     });
 
+    if (report === "after-retry") await reportNone(created.case.id, "review");
+    if (report === "old-run" || report === "new-run") {
+      const [attempt] = await db.select().from(pipelineAutomationExecutions).where(eq(
+        pipelineAutomationExecutions.id,
+        report === "old-run" ? attemptId : retry.automationLedger.id,
+      ));
+      const runId = randomUUID();
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId: company.id,
+        agentId: routine.assigneeAgentId!,
+        status: "succeeded",
+        invocationSource: "assignment",
+        contextSnapshot: { issueId: attempt!.executionIssueId! },
+      });
+      await reportNone(created.case.id, "review", { type: "agent", agentId: routine.assigneeAgentId!, runId });
+    }
+    if (report === "replay") {
+      await db.update(pipelineStages)
+        .set({ config: { autoAdvanceOnChildrenTerminal: "review" } })
+        .where(eq(pipelineStages.id, created.case.stageId));
+      const replay = () => svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+      if (interrupted) {
+        await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
+        await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
+          for each row when (new.type = 'children_terminal') execute function fail_gate()`);
+        const failure = await replay().then(() => null, (error) => error);
+        await db.execute(sql`drop function fail_gate cascade`);
+        expect(failure).toBeInstanceOf(Error);
+      }
+      await replay();
+    }
+    if (kept && report === "grandchild") {
+      // The grandchild enters a breakdown stage and finishes by reporting that it has no pieces itself.
+      await svc.transitionCase({
+        companyId: company.id,
+        caseId: kept.case.id,
+        toStageKey: "waiting",
+        expectedVersion: kept.case.version,
+        actor: userActor,
+      });
+      await reportNone(kept.case.id, "done");
+    } else if (kept) {
+      await svc.transitionCase({
+        companyId: company.id,
+        caseId: kept.case.id,
+        toStageKey: "done",
+        expectedVersion: kept.case.version,
+        actor: userActor,
+      });
+    }
+
     const events = await svc.listCaseEvents(company.id, created.case.id);
     expect(retry.retired.caseIds).toHaveLength(1);
     expect(retry.case.stageId).toBe(created.case.stageId);
-    expect(events.some((event) => event.type === "children_terminal")).toBe(false);
+    expect(events.some((event) => event.type === "children_terminal")).toBe(advances);
     expect(events.filter((event) => event.type === "transitioned" &&
-      (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(0);
+      (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(advances ? 1 : 0);
   });
 
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
@@ -2601,6 +2737,16 @@ describeEmbeddedPostgres("pipelineService", () => {
     const reviewIssueId = review.automationExecution.status === "succeeded"
       ? review.automationExecution.execution.executionIssueId!
       : "";
+
+    const plan = await svc.getAutomationRetryPlan({
+      companyId: company.id,
+      caseId: created.case.id,
+      scope: "previous_stage",
+      targetStageId: drafting.case.stageId,
+    });
+    expect(plan.effectCounts).toMatchObject({ linkedAutomationIssues: 0, exitedStageAutomationIssues: 1 });
+    const inPlace = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "current_stage" });
+    expect(inPlace.effectCounts.exitedStageAutomationIssues).toBe(0);
 
     const retry = await svc.retryStageAutomation({
       companyId: company.id,

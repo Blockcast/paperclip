@@ -137,6 +137,7 @@ function tokenHashesMatch(left: string, right: string) {
   );
 }
 
+// Forwarded headers from any peer on purpose: the URLs go only to the sender, and Host-rewriting proxies without TRUST_PROXY need them.
 function requestBaseUrl(req: Request) {
   const forwardedProto = req.header("x-forwarded-proto");
   const proto = forwardedProto?.split(",")[0]?.trim() || req.protocol || "http";
@@ -2738,6 +2739,8 @@ export function accessRoutes(
   // operator explicitly trusts a proxy — an unforgeable key either way.
   const inviteRateLimiter = opts.inviteRateLimiter ?? createInviteRateLimiter();
   router.use("/invites/:token", (req, res, next) => {
+    // Bodies echo the forwarded host, so no cache may hand one caller's to another.
+    res.setHeader("Cache-Control", "no-store");
     const result = inviteRateLimiter.consume(
       req.ip || req.socket?.remoteAddress || "unknown",
     );
@@ -3963,6 +3966,7 @@ export function accessRoutes(
         requestType === "human"
           ? req.actor.userId ?? "local-board"
           : null;
+      // A replay only fills in a missing membership; it never revives or rewrites one.
       const canReplayHumanInviteAccept =
         inviteAlreadyAccepted &&
         requestType === "human" &&
@@ -3972,7 +3976,12 @@ export function accessRoutes(
             requestingUserId: actorRequestingUserId,
             requestEmailSnapshot: actorEmail,
           })
-        );
+        ) &&
+        !(await access.getMembership(
+          companyId,
+          "user",
+          existingJoinRequestForInvite.requestingUserId ?? "",
+        ));
       const adapterType = req.body.adapterType ?? null;
       if (
         inviteAlreadyAccepted &&
@@ -4088,6 +4097,17 @@ export function accessRoutes(
               }
             )
           : null;
+      // Only a company admin lifts a suspension. Archived members may rejoin by invite.
+      if (requestType === "human" && !inviteAlreadyAccepted) {
+        const membership = await access.getMembership(
+          companyId,
+          "user",
+          existingHumanJoinRequest?.requestingUserId ?? actorRequestingUserId!,
+        );
+        if (membership?.status === "suspended") {
+          throw forbidden("Your membership in this company is suspended");
+        }
+      }
       let created = !inviteAlreadyAccepted
         ? existingHumanJoinRequest
           ? await db.transaction(async (tx) => {

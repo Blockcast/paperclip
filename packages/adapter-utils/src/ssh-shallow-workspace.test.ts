@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -109,5 +109,111 @@ describe.skipIf(process.platform === "win32")("ssh workspace sync from a shallow
     ).rejects.toThrow(`The run's commits are kept at ${keptRef}.`);
     expect(git(local, "rev-parse", keptRef)).toBe(runHead);
     expect(git(local, "rev-parse", "HEAD")).toBe(baseHeadCommit);
+  });
+
+  it.each([
+    ["the host HEAD cannot be read", ["rev-parse --abbrev-ref HEAD"], "git-sync/conflict"],
+    ["the imported ref cannot be read", ["rev-parse refs/paperclip/ssh-sync/imported/"], "ssh-sync/imported"],
+    ["the conflict ref cannot be written", ["rev-parse --abbrev-ref HEAD", "update-ref refs/paperclip/git-sync/conflict/"], "ssh-sync/imported"],
+  ])("keeps the run's commits when %s (BLO-66234)", async (_case, failingGitArgs, keptUnder) => {
+    const patterns = failingGitArgs.map((args) => `*"${args}"*`).join("|");
+    root = await mkdtemp(path.join(os.tmpdir(), "ssh-unread-"));
+    const local = path.join(root, "local");
+    const remote = path.join(root, "remote");
+    await mkdir(local);
+    git(local, "init", "-b", "main");
+    git(local, "commit", "--allow-empty", "-m", "base");
+    const baseHeadCommit = git(local, "rev-parse", "HEAD");
+
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
+    await writeFile(
+      path.join(root, "git"),
+      `#!/bin/sh\ncase "$*" in ${patterns}) [ -e "$0.down" ] && exit 1 ;; esac\nexec ${realGit} "$@"\n`,
+    );
+    await chmod(path.join(root, "ssh"), 0o755);
+    await chmod(path.join(root, "git"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const spec = {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd: remote,
+      remoteWorkspacePath: remote,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+
+    await prepareWorkspaceForSshExecution({ spec, localDir: local });
+    const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [".git"] });
+    git(remote, "commit", "--allow-empty", "-m", "from remote");
+    const runHead = git(remote, "rev-parse", "HEAD");
+    await writeFile(path.join(root, "git.down"), "");
+
+    await expect(
+      restoreWorkspaceFromSshExecution({
+        spec,
+        localDir: local,
+        baselineSnapshot,
+        restoreGitHistory: true,
+        baseHeadCommit,
+      }),
+    ).rejects.toThrow(
+      `refs/paperclip/${keptUnder}/`,
+    );
+    await rm(path.join(root, "git.down"));
+    expect(git(local, "for-each-ref", "--format=%(objectname)", `refs/paperclip/${keptUnder}`)).toBe(runHead);
+  });
+
+  // root can read anything, so unreadable paths cannot be staged for it.
+  it.skipIf(process.getuid?.() === 0)("restores files and directories the run left unreadable (BLO-66234)", async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "ssh-unreadable-"));
+    const local = path.join(root, "local");
+    const remote = path.join(root, "remote");
+    await mkdir(local);
+    await writeFile(path.join(root, "ssh"), '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n');
+    await chmod(path.join(root, "ssh"), 0o755);
+    process.env.PATH = `${root}${path.delimiter}${originalPath}`;
+    const spec = {
+      host: "example.invalid",
+      port: 22,
+      username: "u",
+      remoteCwd: remote,
+      remoteWorkspacePath: remote,
+      privateKey: null,
+      knownHosts: null,
+      strictHostKeyChecking: false,
+    };
+    const baselineSnapshot = await captureDirectorySnapshot(local, { exclude: [] });
+    const restored = ["secret.txt", "list-only/child.txt", "locked/inner.txt", "read-only/file.txt"];
+    for (const file of restored) {
+      await mkdir(path.dirname(path.join(remote, file)), { recursive: true });
+      await writeFile(path.join(remote, file), `${file}\n`);
+    }
+    await chmod(path.join(remote, "secret.txt"), 0o000);
+    await chmod(path.join(remote, "locked", "inner.txt"), 0o000);
+    await chmod(path.join(remote, "list-only"), 0o600);
+    await chmod(path.join(remote, "locked"), 0o000);
+    await chmod(path.join(remote, "read-only"), 0o500);
+    const originalTmpdir = process.env.TMPDIR;
+    const tempDir = path.join(root, "tmp");
+    await mkdir(tempDir);
+    process.env.TMPDIR = tempDir;
+
+    try {
+      await restoreWorkspaceFromSshExecution({ spec, localDir: local, baselineSnapshot });
+      // No staged copy of the workspace is left behind.
+      expect((await readdir(tempDir)).filter((name) => name.startsWith("paperclip-ssh-sync-back-"))).toEqual([]);
+      for (const file of restored) {
+        await expect(readFile(path.join(local, file), "utf8")).resolves.toBe(`${file}\n`);
+      }
+    } finally {
+      if (originalTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = originalTmpdir;
+      for (const dir of ["list-only", "locked", "read-only"]) {
+        await chmod(path.join(remote, dir), 0o755).catch(() => undefined);
+      }
+    }
   });
 });

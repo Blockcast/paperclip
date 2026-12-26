@@ -9,7 +9,7 @@ import {
   buildRemoteShallowBoundariesScript,
   createImportedGitRef,
   createRemoteGitExportRef,
-  deleteLocalGitRef,
+  deleteImportedGitRef,
   keepUnintegratedRunCommits,
   fetchGitBundleIntoLocalRef,
   GIT_ARCHIVE_EXCLUDES,
@@ -23,7 +23,7 @@ import {
   restoreFailure,
   withShallowGitWorkspaceClone,
 } from "./git-workspace-sync.js";
-import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
+import { captureDirectorySnapshot, MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
@@ -401,6 +401,7 @@ function createRemoteTarballFromDirectoryCommand(input: {
   return [
     `mkdir -p ${shellQuote(path.posix.dirname(input.archivePath))}`,
     `cd ${shellQuote(input.remoteDir)}`,
+    MAKE_OWNER_READABLE_COMMAND,
     "set -- *",
     `if [ "$#" -eq 1 ] && [ "$1" = "*" ] && [ ! -e "$1" ] && [ ! -L "$1" ]; then set --; fi`,
     `for entry in .[!.]* ..?*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; set -- "$@" "$entry"; done`,
@@ -841,13 +842,20 @@ export async function prepareSandboxManagedRuntime(input: {
           throw await keepUnintegratedRunCommits({
             localDir: input.workspaceLocalDir,
             importedHead,
+            importedRef,
             baseCommit: gitSnapshot?.headCommit,
             error: withHistoryError(error, historyError),
           });
         } finally {
           await emitRuntimeStatus(input.onRuntimeProgress, "finalize", "Finalizing sandbox workspace");
-          if (importedRef) {
-            await deleteLocalGitRef({ localDir: input.workspaceLocalDir, ref: importedRef });
+          // A ref we could not read was never integrated, so it may be all that holds the run's commits.
+          if (importedRef && importedHead) {
+            await deleteImportedGitRef({
+              localDir: input.workspaceLocalDir,
+              ref: importedRef,
+              importedHead,
+              baseCommit: gitSnapshot?.headCommit,
+            });
           }
         }
       });

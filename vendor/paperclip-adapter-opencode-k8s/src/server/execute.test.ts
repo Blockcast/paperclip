@@ -4,7 +4,6 @@ import {
   execute,
   buildAgentDbIsolationSubPath,
   ensureAgentDbPvc,
-  tailPodLogFile,
   mergeEnvironmentConfig,
   captureContainerLogTail,
   resolveCompactThreshold,
@@ -16,9 +15,9 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { buildJobManifest, buildPodLogPath } from "./job-manifest.js";
 
-// Mock node:fs/promises so tailPodLogFile (used by execute()) reads a
-// configurable JSONL payload and returns. Individual tests override the
-// payload via setMockJsonl(...) before calling execute().
+// Mock node:fs/promises, and share a configurable JSONL payload with the log
+// stream mock. Individual tests override it via setMockJsonl(...) before
+// calling execute().
 const { readMock, statMock, fhStatMock, resetFsMocks, setMockJsonl, getMockPayload } = vi.hoisted(() => {
   const HAPPY = [
     JSON.stringify({ type: "text", part: { text: "Task complete" }, sessionID: "ses_happy" }),
@@ -2735,9 +2734,6 @@ describe("execute — skill bundle source loading", () => {
     expect(buildArgs.skillsBundleContent).toContain("skill B flat content");
   });
 });
-
-// tailPodLogFile tests deferred — requires file-system module isolation
-// not available in the shared test suite's vi.mock("node:fs/promises") setup
 
 describe("mergeEnvironmentConfig — Phase E.2 helper", () => {
   it("returns adapter config unchanged when env config is undefined", () => {

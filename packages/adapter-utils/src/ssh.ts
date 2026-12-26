@@ -12,15 +12,17 @@ import {
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
   hostDroppedBaseCommit,
+  deleteImportedGitRef,
   keepUnintegratedRunCommits,
   mergeImportedGitTree,
   overwrittenHostFilesDir,
+  readGitHead,
   reportOverwrittenHostFiles,
   withHistoryError,
   restoreFailure,
 } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
-import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
+import { MAKE_OWNER_READABLE_COMMAND, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
@@ -1478,8 +1480,8 @@ async function integrateImportedGitHead(input: {
   };
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await readLocalGitWorkspaceSnapshot(input.localDir);
-    if (!snapshot) return;
+    const snapshot = await readGitHead(input.localDir);
+    if (!snapshot) return new Error("The workspace's git state could not be read, so the run's commits were not integrated.");
 
     const currentHead = snapshot.headCommit;
     if (!currentHead || currentHead === input.importedHead) return;
@@ -1989,6 +1991,7 @@ export async function syncDirectoryFromSsh(input: {
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-sync-back-"));
   const remoteTarScript = [
     `cd ${shellQuote(input.remoteDir)}`,
+    MAKE_OWNER_READABLE_COMMAND,
     `tar ${[...tarExcludeArgs(input.exclude).map(shellQuote), "-cf", "-", "."].join(" ")}`,
   ].join(" && ");
   const sshArgs = [
@@ -2100,6 +2103,8 @@ export async function syncDirectoryFromSsh(input: {
     await progress?.fail();
     throw error;
   } finally {
+    // tar keeps the run's directory modes, and entries of a read-only directory cannot be unlinked.
+    await execFileText("chmod", ["-R", "u+rwX", stagingDir]).catch(() => undefined);
     await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     await auth.cleanup();
   }
@@ -2260,15 +2265,19 @@ export async function restoreWorkspaceFromSshExecution(input: {
       throw await keepUnintegratedRunCommits({
         localDir: input.localDir,
         importedHead,
+        importedRef,
         baseCommit: input.baseHeadCommit,
         error: withHistoryError(error, historyError),
       });
     } finally {
-      if (importedRef) {
-        await runLocalGit(input.localDir, ["update-ref", "-d", importedRef], {
-          timeout: 10_000,
-          maxBuffer: 16 * 1024,
-        }).catch(() => undefined);
+      // A ref we could not read was never integrated, so it may be all that holds the run's commits.
+      if (importedRef && importedHead) {
+        await deleteImportedGitRef({
+          localDir: input.localDir,
+          ref: importedRef,
+          importedHead,
+          baseCommit: input.baseHeadCommit,
+        });
       }
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }

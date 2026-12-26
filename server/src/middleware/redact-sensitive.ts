@@ -132,6 +132,8 @@ function stripSecretBearingUrlParts(value: string): string {
 export function redactSensitive(value: unknown, depth = 0): unknown {
   if (depth > MAX_DEPTH) return undefined;
   if (value === null || typeof value !== "object") return value;
+  // An unparsed body is a Buffer. Walking it yields its bytes, which no key rule can mask.
+  if (ArrayBuffer.isView(value)) return `[OMITTED: ${value.byteLength} unparsed bytes]`;
   if (Array.isArray(value)) {
     if (depth + 1 > MAX_DEPTH) return undefined;
     return value.map((entry) => redactSensitive(entry, depth + 1));

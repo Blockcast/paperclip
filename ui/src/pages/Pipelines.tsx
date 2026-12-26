@@ -3073,6 +3073,13 @@ export function PipelineItemDetailView({ pipelineId, caseId }: { pipelineId: str
                     </div>
                   ) : null}
 
+                  {retryPlan.data.effectCounts.exitedStageAutomationIssues > 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      Unfinished automation tasks of the current step are cancelled whatever you select:{" "}
+                      {formatNumber(retryPlan.data.effectCounts.exitedStageAutomationIssues)}.
+                    </p>
+                  ) : null}
+
                   {retryIsNonImmediateTarget ? (
                     <p className="text-xs text-muted-foreground">
                       Re-running from an earlier step affects more downstream items.

@@ -11,6 +11,7 @@ import {
   createRemoteGitExportRef,
   deleteLocalGitRef,
   fetchGitBundleIntoLocalRef,
+  integrateImportedGitHead,
   readGitWorkspaceSnapshot,
   runLocalGit,
   withShallowGitWorkspaceClone,
@@ -45,6 +46,30 @@ describe("git workspace sync", () => {
     await git(repo, ["commit", "-m", "base"]);
     return repo;
   }
+
+  it.skipIf(process.platform === "win32")("integrates run commits when an unrelated git read fails (BLO-66234)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-head-"));
+    cleanupDirs.push(rootDir);
+    const repo = await createRepo(rootDir);
+    const baseCommit = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["commit", "--allow-empty", "-m", "run commit"]);
+    const importedHead = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["reset", "--hard", baseCommit]);
+    const { stdout: realGit } = await execFile("sh", ["-c", "command -v git"]);
+    await writeFile(
+      path.join(rootDir, "git"),
+      `#!/bin/sh\ncase "$*" in *status*|*ls-files*|*diff*) exit 1 ;; esac\nexec ${realGit.trim()} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${rootDir}${path.delimiter}${originalPath}`;
+    try {
+      await expect(integrateImportedGitHead({ localDir: repo, importedHead, baseCommit })).resolves.toBeUndefined();
+    } finally {
+      process.env.PATH = originalPath;
+    }
+    expect(await git(repo, ["rev-parse", "refs/heads/main"])).toBe(importedHead);
+  });
 
   it("creates a shallow standalone clone from the local HEAD snapshot", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-"));

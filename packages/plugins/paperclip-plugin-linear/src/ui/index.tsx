@@ -6,7 +6,7 @@ import {
   type PluginDetailTabProps,
   type PluginSettingsPageProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { PLUGIN_ID, ACTION_KEYS, DATA_KEYS, DEFAULT_CONFIG } from "../constants.js";
+import { PLUGIN_ID, ACTION_KEYS, DATA_KEYS, DEFAULT_CONFIG, NOT_CONNECTION_OWNER_ERROR } from "../constants.js";
 
 // ---------------------------------------------------------------------------
 // Styles
@@ -109,10 +109,17 @@ type ReconcileResult = {
 // Hooks
 // ---------------------------------------------------------------------------
 
+// The bridge rejects with a plain `{ code, message }` object, not an Error.
+function errorMessage(err: unknown, fallback = String(err)): string {
+  const message = (err as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" && message ? message : fallback;
+}
+
 function useConnectionStatus() {
   const status = usePluginAction(ACTION_KEYS.oauthStatus);
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [ownedElsewhere, setOwnedElsewhere] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,14 +127,16 @@ function useConnectionStatus() {
       .then((result: any) => {
         if (!cancelled) setData(result);
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!cancelled) setOwnedElsewhere(errorMessage(err).includes(NOT_CONNECTION_OWNER_ERROR));
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
   }, []);
 
-  return { data, loading, refresh: async () => {
+  return { data, loading, ownedElsewhere, refresh: async () => {
     setLoading(true);
     try {
       const result = await status({});
@@ -176,7 +185,7 @@ function useSettingsConfig(companyId: string | null) {
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -204,7 +213,7 @@ function useSettingsConfig(companyId: string | null) {
       apply(saved?.configJson ?? next);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
       throw err;
     } finally {
       setSaving(false);
@@ -399,7 +408,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
           setTeamPickerMode("create");
           setTeamPickerOpen(true);
         } catch (err) {
-          setActionError(err instanceof Error ? err.message : String(err));
+          setActionError(errorMessage(err));
         }
       };
 
@@ -424,7 +433,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
         }
       }, 120000);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -435,7 +444,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setConnectWarning(null);
       await conn.refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -470,7 +479,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     } catch (err) {
       setSingleImportFeedback({
         kind: "err",
-        error: err instanceof Error ? err.message : "Import failed",
+        error: errorMessage(err, "Import failed"),
       });
     } finally {
       setSingleImportBusy(false);
@@ -492,8 +501,10 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setImportResult(result ?? null);
       setJustConnected(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
+      // A first import claims an unowned connection, even if it fails later.
+      await conn.refresh().catch(() => {});
       setImporting(false);
     }
   }
@@ -512,7 +523,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }
       setSyncResult(result ?? null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setSyncing(false);
     }
@@ -533,7 +544,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       }
       setReconcileResult(result ?? null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setReconciling(false);
     }
@@ -544,7 +555,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       const result = await listTeams({}) as any;
       setTeams(result?.teams ?? []);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
@@ -589,7 +600,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setNewTeamName("");
       setNewTeamKey("");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setTeamPickerBusy(false);
     }
@@ -619,7 +630,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
       setConnectWarning(null);
       setSelectedTeamId("");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       setTeamPickerBusy(false);
     }
@@ -635,7 +646,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
   }
 
   async function handleRemoveSecret() {
-    if (!window.confirm("Remove the stored signing secret? The plugin webhook route will then accept unsigned deliveries, and the server webhook route will refuse every delivery.")) return;
+    if (!window.confirm("Remove the stored signing secret? Both Linear webhook routes will then refuse every delivery.")) return;
     try {
       await removeSecret();
     } catch {}
@@ -653,7 +664,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
           <div style={rowStyle}>
             <span style={isConnected ? greenDot : redDot} />
             <strong style={{ fontSize: "14px" }}>
-              {isConnected ? "Connected to Linear" : "Not connected"}
+              {isConnected ? "Connected to Linear" : conn.ownedElsewhere ? "Another company owns the Linear connection" : "Not connected"}
             </strong>
             {isConnected && (conn.data as any)?.teamKey && (
               <span style={pillStyle}>{(conn.data as any).teamKey}</span>
@@ -669,6 +680,13 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               {(conn.data as any)?.connectedAt && (
                 <> · Connected {new Date((conn.data as any).connectedAt).toLocaleDateString()}</>
               )}
+            </div>
+          )}
+
+          {(conn.data as any)?.unowned && (
+            <div style={{ fontSize: "12px", color: "#fbbf24" }}>
+              No company owns this connection yet, so agent tools and sync actions are refused. To claim it for this
+              company, choose the team (Change team) or run Import issues.
             </div>
           )}
 
@@ -711,7 +729,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
                   Disconnect
                 </button>
               </>
-            ) : (
+            ) : conn.ownedElsewhere ? null : (
               <button type="button" style={primaryBtnStyle} onClick={handleConnect}>
                 Connect Linear
               </button>
@@ -1087,7 +1105,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               onChange={(e) => setField("linearWebhookSigningSecret", e.target.value || (hasStoredSecret ? SECRET_MASK : ""))}
             />
             <div style={{ fontSize: "11px", color: "var(--muted-foreground, #71717a)" }}>
-              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified and rejected on mismatch when set. The server webhook (/api/auth/linear/webhook, used by the tunnel) refuses every delivery until this is set.
+              Copy from Linear workspace webhook settings. Inbound webhooks are HMAC-SHA256 verified, and every delivery is refused until this is set.
             </div>
           </div>
 
@@ -1132,6 +1150,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
     syncDirection?: string;
     lastSyncAt?: string;
     fetchError?: boolean;
+    unavailable?: string;
   }>(DATA_KEYS.issueLink, { issueId });
 
   const triggerSync = usePluginAction(ACTION_KEYS.triggerSync);
@@ -1164,7 +1183,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
         setFeedback({ kind: "err", text: result?.error ?? "Link failed" });
       }
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Link failed" });
+      setFeedback({ kind: "err", text: errorMessage(err, "Link failed") });
     } finally {
       setBusy(false);
     }
@@ -1180,7 +1199,7 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
       setFeedback({ kind: "ok", text: "Unlinked" });
       linkData.refresh();
     } catch (err) {
-      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Unlink failed" });
+      setFeedback({ kind: "err", text: errorMessage(err, "Unlink failed") });
     } finally {
       setBusy(false);
     }
@@ -1188,6 +1207,14 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
 
   if (linkData.loading) {
     return <div style={{ fontSize: "12px", opacity: 0.7, padding: "16px" }}>Loading…</div>;
+  }
+
+  if (linkData.data?.unavailable) {
+    return (
+      <div style={{ padding: "16px", fontSize: "13px", color: "var(--muted-foreground, #a1a1aa)" }}>
+        {linkData.data.unavailable}
+      </div>
+    );
   }
 
   // Unlinked state: prompt to attach a Linear issue.

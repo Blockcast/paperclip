@@ -185,6 +185,79 @@ describe("workspace restore merge", () => {
     },
   );
 
+  // root can unlink under any directory, so it cannot show the failure.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "leaves a staged copy with read-only directories removable (BLO-66234)",
+    async () => {
+      const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-readonly-"));
+      cleanupDirs.push(rootDir);
+      const targetDir = path.join(rootDir, "target");
+      const sourceDir = path.join(rootDir, "source");
+      await mkdir(targetDir);
+      const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+      await mkdir(path.join(sourceDir, "d"), { recursive: true });
+      await writeFile(path.join(sourceDir, "d", "new.txt"), "from run\n", "utf8");
+      await chmod(path.join(sourceDir, "d"), 0o500);
+
+      await mergeDirectoryWithBaseline({ baseline, sourceDir, targetDir });
+      await expect(rm(sourceDir, { recursive: true })).resolves.toBeUndefined();
+      await expect(readFile(path.join(targetDir, "d", "new.txt"), "utf8")).resolves.toBe("from run\n");
+    },
+  );
+
+  it("keeps the run's files when the merge cannot start (BLO-66234)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-nostart-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir);
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(sourceDir);
+    await writeFile(path.join(sourceDir, "new.txt"), "from run\n", "utf8");
+
+    const error = await mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      beforeApply: async () => {
+        throw new Error("no backup directory");
+      },
+    }).then(() => null, (caught: Error) => caught);
+
+    expect(error?.message).toMatch(/^no backup directory\n/);
+    const kept = error?.message.match(/The run's files are in (.+) until this host restarts/)?.[1] ?? "";
+    cleanupDirs.push(path.dirname(kept));
+    await expect(readFile(path.join(kept, "new.txt"), "utf8")).resolves.toBe("from run\n");
+  });
+
+  it("says so when the run's files are neither restored nor kept", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(targetDir);
+    await mkdir(sourceDir);
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    const originalTmpdir = process.env.TMPDIR;
+
+    const error = await mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      beforeApply: async () => {
+        // No temp directory to keep the run's copy in.
+        process.env.TMPDIR = path.join(rootDir, "missing");
+        throw new Error("no backup directory");
+      },
+    }).then(() => null, (caught: Error) => caught).finally(() => {
+      if (originalTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = originalTmpdir;
+    });
+
+    expect(error?.message).toMatch(/^no backup directory\n/);
+    expect(error?.message).toContain("could not be kept on this host");
+  });
+
   it("uses one backup directory for every path it saves", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
     cleanupDirs.push(rootDir);
