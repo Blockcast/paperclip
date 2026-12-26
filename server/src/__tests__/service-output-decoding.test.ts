@@ -157,15 +157,19 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("kills a running quota hook when the server process exits", async () => {
+  it("sends SIGTERM to a running quota hook when the server process exits", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const ready = path.join(dir, "ready");
+    const cleanedUp = path.join(dir, "cleaned-up");
     const exitListeners = process.listeners("exit");
-    configureHooks("sleep 4 & wait");
+    configureHooks(`trap ": > '${cleanedUp}'" TERM; sleep 4 & : > '${ready}'; wait`);
 
     const run = runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
     // Call only the hook's listener: emitting `exit` would run the test runner's too.
     const onExit = await vi.waitFor(() => {
       const [added] = process.listeners("exit").filter((listener) => !exitListeners.includes(listener));
       expect(added).toBeDefined();
+      expect(existsSync(ready)).toBe(true);
       return added!;
     });
     onExit(0);
@@ -173,6 +177,8 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     const { result } = await run;
     expect(result).toMatchObject({ ok: false, timedOut: false });
     expect(result?.durationMs).toBeLessThan(3000);
+    expect(existsSync(cleanedUp)).toBe(true);
     expect(process.listeners("exit")).toEqual(exitListeners);
+    await rm(dir, { recursive: true, force: true });
   });
 });

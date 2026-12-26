@@ -86,27 +86,31 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     // Once the shell has exited, whatever still holds the pipes is a helper the hook left
     // running on purpose, so only a shell that is still running gets its group killed.
-    const killRunningHook = () => {
+    const killRunningHook = (signal: NodeJS.Signals) => {
       if (child.exitCode !== null || child.signalCode !== null) return false;
       try {
-        process.kill(-child.pid!, "SIGKILL");
+        process.kill(-child.pid!, signal);
       } catch {
         // No process group (Windows) or it already exited.
-        child.kill("SIGKILL");
+        child.kill(signal);
       }
       return true;
     };
     // A detached group misses the server's terminal signals, so take it down with the server.
-    process.once("exit", killRunningHook);
+    // SIGTERM, not SIGKILL: a command rewriting credentials must get to finish or clean up.
+    const onServerExit = () => {
+      killRunningHook("SIGTERM");
+    };
+    process.once("exit", onServerExit);
     const forgetHook = () => {
-      process.removeListener("exit", killRunningHook);
+      process.removeListener("exit", onServerExit);
     };
     child.once("close", forgetHook);
 
     const timer = setTimeout(() => {
       timedOut = true;
       // No `close` while a left-behind helper holds the pipes: report the timeout now.
-      if (!killRunningHook()) onClose(child.exitCode);
+      if (!killRunningHook("SIGKILL")) onClose(child.exitCode);
       forgetHook();
     }, HOOK_TIMEOUT_MS);
 
