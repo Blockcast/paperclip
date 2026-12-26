@@ -238,6 +238,8 @@ export function runPublishBrokerClient(options: PublishBrokerClientOptions): Pro
     };
 
     socket.on("error", (error: NodeJS.ErrnoException) => {
+      // Input still arriving after EXIT fails to send; the exit code is already known.
+      if (exitCode !== null) return;
       fail(
         new Error(
           `paperclip-github-broker: cannot reach the publish broker at ${options.socketPath} ` +
