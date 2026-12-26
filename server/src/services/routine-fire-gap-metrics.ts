@@ -69,7 +69,9 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
   // A slot the scheduler skipped on purpose (BLO-66882), read from the 10 newest runs so the probe
   // stays bounded on a routine that never had one.
   // shortcut: 10 newer runs of any source hide an older slot, so 10 manual, API or webhook runs during
-  // a project pause lose it. If that ever pages, index the skip reasons and drop the window.
+  // a project pause lose it. The quiet slots after an unpause count too: the 10th drops the `paused`
+  // row, and a fire that died before the pause holds the completion age again. If either ever pages,
+  // index the skip reasons and drop the window.
   const lastSkippedSlotAt = (reason: "paused" | "no_external_activity") => sql<Date | string | null>`(
     select max(recent.created_at) from (
       select ${routineRuns.createdAt}, ${routineRuns.source}, ${routineRuns.status}, ${routineRuns.failureReason}
@@ -234,7 +236,8 @@ export async function refreshRoutineFireGapMetrics(db: Db, now = new Date()): Pr
     for (const row of scheduledRoutines) {
       // A resume restarts both clocks: neither age may span a pause or a disabled schedule.
       // So does a slot skipped for a paused project or a quiet activity gate, except that a quiet
-      // gate does not forgive the completion age for a fire that is still unfinished.
+      // gate does not forgive the completion age for an unfinished fire newer than both the newest
+      // completed fire and the latest resume or paused slot.
       const toMs = (value: Date | string | null) => (value === null ? 0 : new Date(value).getTime());
       const restartedMs = Math.max(toMs(row.resumedAt), toMs(row.pausedSlotAt));
       const quietMs = toMs(row.quietSlotAt);
