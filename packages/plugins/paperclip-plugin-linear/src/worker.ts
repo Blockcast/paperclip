@@ -4922,7 +4922,7 @@ async function auditLinearBindings(
     let reverse: sync.IssueLink | null = null;
     let reverseCheckAvailable = true;
     try {
-      reverse = await sync.getLinkByLinear(ctx, link.linearIssueId);
+      reverse = await sync.getLinkByLinear(ctx, link.linearIssueId, { keyOnly: true });
     } catch (err) {
       reverseCheckAvailable = false;
       ctx.logger.warn("audit-linear-bindings issue reverse mapping check failed", { linearIssueId: link.linearIssueId, error: String(err) });
@@ -5061,7 +5061,7 @@ async function auditLinearBindings(
     let reverse: sync.ProjectLink | null = null;
     let reverseCheckAvailable = true;
     try {
-      reverse = await sync.getProjectLinkByLinear(ctx, link.linearProjectId);
+      reverse = await sync.getProjectLinkByLinear(ctx, link.linearProjectId, { keyOnly: true });
     } catch (err) {
       reverseCheckAvailable = false;
       ctx.logger.warn("audit-linear-bindings project reverse mapping check failed", { linearProjectId: link.linearProjectId, error: String(err) });
@@ -5217,8 +5217,6 @@ async function runFullSync(ctx: PluginContext, requestedCompanyId?: string | nul
 
         try {
           await sync.syncFromLinear(ctx, link, linearIssue);
-          // Another company's later link can hold the reverse key; take it back for webhooks.
-          if (connectedCompanyId) await sync.repairReverseLink(ctx, link);
           synced++;
         } catch (err) {
           if (sync.isPaperclipIssueNotFoundError(err)) {
@@ -5656,7 +5654,6 @@ async function runProjectSync(
   let skippedDrift = 0;
   let skippedCreate = 0;
   let skippedOtherCompany = 0;
-  let ownLinks: sync.ProjectLink[] | undefined;
 
   for (const lp of linearProjects) {
     // Don't mirror the goal-bridge project back — it's Paperclip-managed and
@@ -5664,18 +5661,7 @@ async function runProjectSync(
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
 
     try {
-      let existing = await sync.getProjectLinkByLinear(ctx, lp.id);
-      if (!existing) {
-        // Another company's later link can hold the reverse key; don't mirror the project twice.
-        ownLinks ??= (await listProjectLinksForAudit(ctx, companyId, 5000)).links;
-        existing = ownLinks.find((link) => link.linearProjectId === lp.id) ?? null;
-        if (existing) {
-          await ctx.state.set(
-            { scopeKind: "instance", stateKey: `${STATE_KEYS.projectLinearPrefix}${lp.id}` },
-            existing.paperclipProjectId,
-          );
-        }
-      }
+      const existing = await sync.getProjectLinkByLinear(ctx, lp.id);
       if (existing) {
         if (existing.paperclipCompanyId !== companyId) {
           skippedOtherCompany++;

@@ -890,8 +890,38 @@ describe("paperclip-plugin-linear", () => {
       }
     });
 
-    it("takes the reverse keys back for the owner instead of mirroring a project twice", async () => {
+    it("takes a reverse key back for the owner's own link instead of reading it as unlinked", async () => {
       const { actual } = await storeTheirLink();
+      const cases = [
+        [STATE_KEYS.linkPrefix, STATE_KEYS.linearPrefix, "paperclipIssueId", "linearIssueId", actual.getLinkByLinear],
+        [STATE_KEYS.projectLinkPrefix, STATE_KEYS.projectLinearPrefix, "paperclipProjectId", "linearProjectId", actual.getProjectLinkByLinear],
+        [STATE_KEYS.milestoneLinkPrefix, STATE_KEYS.milestoneLinearPrefix, "paperclipMilestoneId", "linearMilestoneId", actual.getMilestoneLinkByLinear],
+        [STATE_KEYS.goalLinkPrefix, STATE_KEYS.goalLinearPrefix, "paperclipGoalId", "linearIssueId", actual.getGoalLinkByLinear],
+      ] as const;
+
+      for (const [forward, reverse, idField, linearField, find] of cases) {
+        const link = (id: string, paperclipCompanyId: string) => ({
+          ...linkFor(id, paperclipCompanyId),
+          linearProjectName: "n",
+          linearMilestoneName: "n",
+          [idField]: id,
+          [linearField]: "lin-x",
+        });
+        await harness.ctx.state.set(instance(`${forward}mine`), link("mine", "comp-1"));
+        await harness.ctx.state.set(instance(`${forward}other`), link("other", "comp-2"));
+        await harness.ctx.state.set(instance(`${reverse}lin-x`), "other");
+
+        if (forward === STATE_KEYS.linkPrefix || forward === STATE_KEYS.projectLinkPrefix) {
+          expect(await find(harness.ctx, "lin-x", { keyOnly: true })).toBeNull();
+          expect(harness.getState(instance(`${reverse}lin-x`))).toBe("other");
+        }
+        expect(await find(harness.ctx, "lin-x")).toMatchObject({ [idField]: "mine" });
+        expect(harness.getState(instance(`${reverse}lin-x`))).toBe("mine");
+      }
+    });
+
+    it("does not mirror the owner's project twice when another company holds its reverse key", async () => {
+      await storeTheirLink();
       const linear = await import("../src/linear.js");
       const project = { linearProjectId: "lin-proj-1", linearProjectName: "Linear name", syncDirection: "bidirectional" };
       await harness.ctx.state.set(instance(`${STATE_KEYS.projectLinkPrefix}mine`),
@@ -899,19 +929,30 @@ describe("paperclip-plugin-linear", () => {
       await harness.ctx.state.set(instance(`${STATE_KEYS.projectLinkPrefix}other`),
         { ...project, paperclipProjectId: "other", paperclipCompanyId: "comp-2" });
       await harness.ctx.state.set(instance(`${STATE_KEYS.projectLinearPrefix}lin-proj-1`), "other");
-      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}mine-iss`), linkFor("mine-iss", "comp-1"));
-      syncModule.repairReverseLink.mockImplementation(actual.repairReverseLink as never);
-      syncModule.syncFromLinear.mockResolvedValue(undefined);
       vi.mocked(linear.listProjects).mockResolvedValueOnce(
         [{ id: "lin-proj-1", name: "Linear name", description: null, state: "started" }] as never,
       );
-      vi.mocked(linear.listIssuesByIds).mockResolvedValueOnce([{ id: "lin-iss-1" }] as never);
 
       await harness.performAction(ACTION_KEYS.triggerSync);
 
       expect(syncModule.createProjectLink).not.toHaveBeenCalled();
       expect(harness.getState(instance(`${STATE_KEYS.projectLinearPrefix}lin-proj-1`))).toBe("mine");
-      expect(harness.getState(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`))).toBe("mine-iss");
+    });
+
+    it("leaves a reverse key that already points at one of the owner's links", async () => {
+      await storeTheirLink();
+      const linear = await import("../src/linear.js");
+      for (const id of ["mine-a", "mine-b"]) {
+        await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}${id}`), linkFor(id, "comp-1"));
+      }
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`), "mine-a");
+      syncModule.syncFromLinear.mockResolvedValue(undefined);
+      vi.mocked(linear.listIssuesByIds).mockResolvedValueOnce([{ id: "lin-iss-1" }] as never);
+
+      await harness.performAction(ACTION_KEYS.triggerSync);
+
+      expect(syncModule.syncFromLinear).toHaveBeenCalledTimes(2);
+      expect(harness.getState(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`))).toBe("mine-a");
     });
 
     it("unlinks theirs without dropping the owner's reverse lookup", async () => {
