@@ -351,6 +351,31 @@ describe("PATCH /api/agents/:id — agent-scope pinned adapterConfig keys (PEN-6
   });
 });
 
+describe("agent-actor write pin on `workspaceVolumeClaim` (BLO-67549)", () => {
+  const config = { adapterConfig: { workspaceVolumeClaim: "some-claim" } };
+
+  it.each([
+    ["adapterConfig", config],
+    ["a model profile", { runtimeConfig: { modelProfiles: { cheap: config } } }],
+  ])("refuses an agent setting it in %s with the broker off", async (_where, body) => {
+    mockAgentService.getById.mockResolvedValue(makeBrokeredAgent({ adapterConfig: { model: "stored-model" } }));
+    const app = await createApp(selfAgentActor());
+    const res = await patchAgent(app, body);
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toContain("workspaceVolumeClaim");
+    expect(mockAgentService.update).not.toHaveBeenCalled();
+  });
+
+  it("allows a board actor to set it", async () => {
+    mockAgentService.getById.mockResolvedValue(makeBrokeredAgent({ adapterConfig: { model: "stored-model" } }));
+    const app = await createApp(boardActor());
+    const res = await patchAgent(app, config);
+
+    expect(res.status).toBe(200);
+  });
+});
+
 // PEN-6259. `image` is pinned on the WRITE side only — it is NOT in
 // `AGENT_SCOPE_ONLY_CONFIG_KEYS`, so the heartbeat overlay still honours a
 // lower scope's agent-container image, and it IS in

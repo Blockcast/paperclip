@@ -1179,6 +1179,8 @@ agent/base value, and one the base lacks is absent. Three grounds.
    than severity — a Job that never renders presents as *"dispatch broke when we enabled the
    broker"*, the misattribution most likely to force the §7.3 rollback, and stage 1 exists to
    produce a readable signal from one agent.
+   **Amended (BLO-67549):** `workspaceVolumeClaim` is now pinned with the broker on or off
+   (`AGENT_SCOPE_ONLY_CONFIG_KEYS`); it is operator configuration.
 
    ⚠ **An environment-supplied claim still wins, and that is a property of the site, not of the
    list.** The environment's `K8sRemoteSpec` is the only legitimate writer of this key, and the
@@ -1270,7 +1272,7 @@ the boundary moved.
 
 ⚠ **Scope of the claim, stated so it is not read wider than it is.** What is now agent-scope-only
 is the **gate key**, the **broker's image**, and — while the gate is on — `enableDocker`,
-`dockerImage` and `workspaceVolumeClaim`. The rendered broker boundary *as a whole* is not,
+`dockerImage`; `workspaceVolumeClaim` is pinned with the gate on or off (BLO-67549). The rendered broker boundary *as a whole* is not,
 and this document should not be cited as saying so: `AGENT_SCOPE_ONLY_CONFIG_KEYS` is a list, and
 every route closed after the first — `image`, then `enableDocker`, then `workspaceVolumeClaim` —
 was found by review of the previous fix rather than by the list itself. Five keys are closed; the
