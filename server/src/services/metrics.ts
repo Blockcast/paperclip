@@ -8991,7 +8991,7 @@ function ensureRegistry(): {
       help:
         "Seconds since the most recent COMPLETED fire of an active, schedule-triggered routine "
         + "(BLO-32638), counted no further back than its last resume (BLO-65870), schedule re-enable (BLO-66073) or "
-        + "deliberately skipped slot (BLO-66882; a quiet activity gate does not pass an unfinished fire). A routine's receipt that it took a measurement is a `done` issue row, "
+        + "deliberately skipped slot (BLO-66882; a quiet activity gate does not pass an unfinished fire newer than the newest completed fire and the latest restart). A routine's receipt that it took a measurement is a `done` issue row, "
         + "which nothing else on this surface can see -- so a silently-disabled routine and a "
         + "healthy quiet one are identical to Prometheus without this. Distinct from "
         + ROUTINE_DISPATCH_METRIC
