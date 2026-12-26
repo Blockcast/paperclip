@@ -31,6 +31,8 @@ const LINEAR_WEBHOOK_MAX_SKEW_MS = 5 * 60_000;
 const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 // Per Linear issue: the time of the newest event applied.
 const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
+// The same, written by the plugin's webhook and full sync.
+const LINEAR_PLUGIN_APPLIED_NAMESPACE = "linear-plugin-webhook-applied";
 
 type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret" | "linearTokenRef";
 
@@ -189,6 +191,20 @@ async function claimLinearIssueEvent(tx: Db, pluginId: string, stateKey: string,
     })
     .returning({ id: pluginState.id });
   return claimed.length > 0;
+}
+
+/** True when the plugin already applied a newer change to this Linear issue. */
+async function pluginAppliedNewer(tx: Db, pluginId: string, linearIssueId: string, eventAt: number) {
+  const [row] = await tx
+    .select({ at: pluginState.valueJson })
+    .from(pluginState)
+    .where(and(
+      eq(pluginState.pluginId, pluginId),
+      eq(pluginState.scopeKind, "instance"),
+      eq(pluginState.namespace, LINEAR_PLUGIN_APPLIED_NAMESPACE),
+      eq(pluginState.stateKey, linearIssueId),
+    ));
+  return Number(row?.at) > eventAt;
 }
 
 /**
@@ -1454,6 +1470,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           // retry. Anything else takes the removal key, so a restore still stops an older removal.
           const applied = type === "Issue" && (action === "update" || action === "remove");
           fresh = await claimLinearIssueEvent(tx, plugin.id, applied ? linearIssueId : `remove:${linearIssueId}`, eventAt);
+          if (applied && (await pluginAppliedNewer(tx, plugin.id, linearIssueId, eventAt))) fresh = false;
           const newerApplied = !fresh;
           // A removal has its own key, so a later update cannot turn its retry into a no-op.
           // It still advances the shared key above, so older updates stay skipped.

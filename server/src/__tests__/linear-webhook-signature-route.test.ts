@@ -184,6 +184,25 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).status).toBe("cancelled");
   });
 
+  it("does not apply an event older than one the plugin applied", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await db.insert(pluginState).values({
+      pluginId,
+      scopeKind: "instance",
+      namespace: "linear-plugin-webhook-applied",
+      stateKey: issue.linearId,
+      valueJson: Date.parse("2026-01-02T00:00:00.000Z"),
+    });
+    expect((await send(update(issue.linearId, "2026-01-01T00:00:00.000Z", "older"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("linked");
+    // With no token to ask Linear with, a late removal leaves the issue visible.
+    const remove = { type: "Issue", action: "remove", createdAt: "2026-01-01T12:00:00.000Z", data: { id: issue.linearId } };
+    expect((await send(remove, SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).hiddenAt).toBeNull();
+    expect((await send(update(issue.linearId, "2026-01-02T00:00:00.000Z", "same"), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).title).toBe("same");
+  });
+
   /** An issue with a newer update applied, plus the older removal that is still to be delivered. */
   async function seedLateRemoval() {
     const issue = await seedLinkedIssue(signingCompany);
