@@ -762,8 +762,14 @@ function applyJoinReplayToAgentConfig(input: {
       Object.keys(sentHeaders).map((name) => name.toLowerCase())
     );
     const base = moved ? normalizedJoin.headers : current.headers;
+    // As in the replay merge: the adapter would keep using an older credential under another name.
+    const rotates = Object.entries(sentHeaders as Record<string, string>).some(
+      isGatewayCredentialHeader
+    );
     const kept = Object.entries(isPlainObject(base) ? base : {}).filter(
-      ([name]) => !sentNames.has(name.toLowerCase())
+      ([name, value]) =>
+        !sentNames.has(name.toLowerCase()) &&
+        !(rotates && isGatewayCredentialHeader([name, String(value)]))
     );
     patch.headers = { ...Object.fromEntries(kept), ...sentHeaders };
   }
@@ -4080,10 +4086,20 @@ export function accessRoutes(
         }
       }
 
+      // What this re-accept sent, with its token derived before the saved values are merged in.
+      // No inbound HTTP headers: a stale one would replace a rotated token.
+      const replaySent =
+        inviteAlreadyAccepted && requestType === "agent"
+          ? ((buildJoinDefaultsPayloadForAccept({
+              adapterType,
+              defaultsPayload: req.body.agentDefaultsPayload,
+              paperclipApiUrl: req.body.paperclipApiUrl ?? null
+            }) ?? {}) as Record<string, unknown>)
+          : {};
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(
             existingJoinRequestForInvite?.agentDefaultsPayload ?? null,
-            req.body.agentDefaultsPayload ?? null
+            replaySent
           )
         : req.body.agentDefaultsPayload ?? null;
 
@@ -4118,16 +4134,6 @@ export function accessRoutes(
         throw badRequest(joinDefaults.fatalErrors.join("; "));
       }
 
-      // What an approved re-accept writes to the live agent. No inbound HTTP headers:
-      // a stale one would replace a rotated token.
-      const replaySent =
-        inviteAlreadyAccepted && requestType === "agent"
-          ? ((buildJoinDefaultsPayloadForAccept({
-              adapterType,
-              defaultsPayload: req.body.agentDefaultsPayload,
-              paperclipApiUrl: req.body.paperclipApiUrl ?? null
-            }) ?? {}) as Record<string, unknown>)
-          : {};
       // Validation above ran on the saved+sent merge, where a saved token can hide this one.
       const sentToken = headerMapGetIgnoreCase(
         normalizeHeaderMap(replaySent.headers) ?? {},

@@ -121,6 +121,10 @@ const CLAIM_SECRET = "pcp_claim_right-secret-000000";
 function createReplayApp(
   actor: Record<string, unknown>,
   status: "pending_approval" | "approved" = "approved",
+  savedDefaults: unknown = {
+    url: "wss://gateway.example",
+    headers: { "x-openclaw-token": "saved-token-1234567890" },
+  },
 ) {
   const invite = {
     id: "invite-1",
@@ -139,10 +143,7 @@ function createReplayApp(
     adapterType: "openclaw_gateway",
     status,
     agentName: "Gateway Agent",
-    agentDefaultsPayload: {
-      url: "wss://gateway.example",
-      headers: { "x-openclaw-token": "saved-token-1234567890" },
-    },
+    agentDefaultsPayload: savedDefaults,
     claimSecretHash: createHash("sha256").update(CLAIM_SECRET).digest("hex"),
     createdAgentId: status === "approved" ? "agent-1" : null,
   };
@@ -296,7 +297,8 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
   });
 
   it("keeps live fields when only a header is sent", async () => {
-    mockLiveAgent(live);
+    const authorization = "Bearer live-token-1234567890";
+    mockLiveAgent({ ...live, headers: { ...live.headers, authorization } });
     const sent = { headers: { "x-openclaw-token": "next-token-1234567890" } };
     expect(await replayedConfig({ agentDefaultsPayload: sent })).toEqual({
       ...live,
@@ -364,6 +366,29 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       url: "wss://other.example/",
       headers: { "x-openclaw-token": "saved-token-1234567890" },
     });
+  });
+
+  it.each([
+    { authorization: "Bearer next-token-1234567890" },
+    { "x-openclaw-auth": "next-token-1234567890" },
+    { "X-OpenClaw-Token": "next-token-1234567890" },
+  ])("keeps a rotated token across a url move %o", async (headers) => {
+    mockLiveAgent({}, "process");
+    const first = createReplayApp(ANONYMOUS);
+    const rotate = { claimSecret: CLAIM_SECRET, agentDefaultsPayload: { headers } };
+    await replay(first.app, rotate, { "x-openclaw-token": "stale-token-1234567890" });
+    const rotated = agentServiceMock.update.mock.calls[0]![1].adapterConfig;
+
+    mockLiveAgent(rotated);
+    const second = createReplayApp(ANONYMOUS, "approved", first.updates[0]!.agentDefaultsPayload);
+    await replay(second.app, { claimSecret: CLAIM_SECRET });
+    const moved = agentServiceMock.update.mock.calls[1]![1].adapterConfig;
+
+    expect(moved.url).toBe("wss://other.example/");
+    for (const config of [rotated, moved]) {
+      expect(JSON.stringify(config.headers)).toContain("next-token");
+      expect(JSON.stringify(config.headers)).not.toMatch(/saved-token|stale-token/);
+    }
   });
 
   it("stores the forwarded IP from a trusted proxy", async () => {
