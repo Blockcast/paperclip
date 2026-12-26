@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,8 +13,11 @@ function isRunning(pid: number): boolean {
   }
 }
 
+// Not getSshEnvLabSupport(): it needs a real sshd, which CI lacks, so these would never run there.
+const cannotRun = process.platform === "win32" || spawnSync("ssh-keygen", ["-?"]).error !== undefined;
+
 // Fake sshd/ssh on PATH: `sshExit` decides whether readiness passes, and no real sshd is needed.
-describe.skipIf(process.platform === "win32")("ssh env-lab fixture startup (BLO-67707)", () => {
+describe.skipIf(cannotRun)("ssh env-lab fixture startup (BLO-67707)", () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
