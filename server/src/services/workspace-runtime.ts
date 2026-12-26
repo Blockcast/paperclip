@@ -4308,6 +4308,8 @@ async function recordSubmoduleInspectionDegradation(
     attempts: number;
     stage: "initial" | "post_repair";
     cause: "inconclusive_probe" | "repair_withheld";
+    /** Text to record when the probe itself did not stall. */
+    warning?: string;
   },
 ): Promise<void> {
   if (!recorder) return;
@@ -4329,7 +4331,7 @@ async function recordSubmoduleInspectionDegradation(
       run: async () => ({
         status: "skipped",
         exitCode: null,
-        system: `${describeSubmoduleInspectionDegradation(input.cwd, input)}\n`,
+        system: `${input.warning ?? describeSubmoduleInspectionDegradation(input.cwd, input)}\n`,
       }),
     });
   } catch {
@@ -4563,15 +4565,16 @@ async function ensureGitSubmodulesReady(input: {
       );
     }
     // Nothing to repair as far as the probe can see, so warn rather than strand the run (BLO-18784).
+    const warning = `Git submodules in execution workspace "${input.cwd}": ${reason}. Continuing without that check.`;
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
       reason,
       attempts: 1,
       stage: "initial",
       cause: "inconclusive_probe",
+      warning,
     });
-    // Not `describeSubmoduleInspectionDegradation`: the probe itself did not stall.
-    return [`Git submodules in execution workspace "${input.cwd}": ${reason}. Continuing without that check.`];
+    return [warning];
   }
   const { marker, unfinished } = repairMarker;
   const missingPaths = [
