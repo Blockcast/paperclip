@@ -549,7 +549,7 @@ async function findTeamId(ctx: PluginContext): Promise<string | null> {
   if (stored) return String(stored);
 
   const config = await ctx.config.get();
-  return (config.teamId as string | undefined) || null;
+  return (config.teamId as string | undefined)?.trim() || null;
 }
 
 async function getTeamId(ctx: PluginContext): Promise<string> {
@@ -1212,7 +1212,7 @@ const plugin = definePlugin({
       // Try to fetch live stats
       try {
         const token = await resolveToken(ctx);
-        const teamId = (info.teamId ?? config.teamId) as string;
+        const teamId = (info.teamId ?? (config.teamId as string | undefined)?.trim()) as string;
         if (teamId) {
           const highest = await linear.getHighestIssueNumber(
             ctx.http.fetch.bind(ctx.http),

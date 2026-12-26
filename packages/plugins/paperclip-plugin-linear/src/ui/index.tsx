@@ -596,7 +596,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
         setNewTeamName("");
         setNewTeamKey("");
         await handleLoadTeams();
-        setActionError(`Team ${key} was created and saved, but setup did not finish: ${err instanceof Error ? err.message : String(err)}. Select it under "Use existing team" to finish.`);
+        setActionError(`Team ${key} was created and saved, but setup did not finish: ${errorMessage(err)}. Select it under "Use existing team" to finish.`);
         return;
       }
       await conn.refresh();

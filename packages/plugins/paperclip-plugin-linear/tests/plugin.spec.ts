@@ -1813,6 +1813,14 @@ describe("paperclip-plugin-linear", () => {
       expect(syncModule.createLink).toHaveBeenCalled();
     });
 
+    it("trims the configured team id when no team is stored", async () => {
+      harness.setConfig({ ...(await harness.ctx.config.get()), teamId: " team-1 " });
+
+      await sendCreate("Issue", issue("team-1"));
+
+      expect(syncModule.createLink).toHaveBeenCalled();
+    });
+
     it("mirrors no team's new issue while no team is bound", async () => {
       harness.setConfig({ ...(await harness.ctx.config.get()), teamId: undefined });
 
