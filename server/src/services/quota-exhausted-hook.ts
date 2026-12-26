@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
@@ -65,6 +66,11 @@ function resolveCommand(configured: string | null): {
   return { command: envCmd, source: "env" };
 }
 
+// The cut must not leave the high half of a surrogate pair.
+function headWithinCap(text: string): string {
+  return text.slice(0, MAX_OUTPUT_BYTES).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 function runCommand(command: string, env: Record<string, string>): Promise<RunResult> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -85,15 +91,19 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       child.kill("SIGKILL");
     }, HOOK_TIMEOUT_MS);
 
+    // Decode across chunk boundaries so a split multibyte character stays whole.
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
+
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes >= MAX_OUTPUT_BYTES) return;
       stdoutBytes += chunk.length;
-      stdout += chunk.toString("utf8");
+      stdout += stdoutDecoder.write(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       if (stderrBytes >= MAX_OUTPUT_BYTES) return;
       stderrBytes += chunk.length;
-      stderr += chunk.toString("utf8");
+      stderr += stderrDecoder.write(chunk);
     });
 
     child.on("error", (err: Error) => {
@@ -111,11 +121,14 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      // Flush a truncated final character, unless the cap is what cut it.
+      if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
+      if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
       resolve({
         ok: !timedOut && code === 0,
         exitCode: code,
-        stdout: stdout.slice(0, MAX_OUTPUT_BYTES),
-        stderr: stderr.slice(0, MAX_OUTPUT_BYTES),
+        stdout: headWithinCap(stdout),
+        stderr: headWithinCap(stderr),
         durationMs: Date.now() - startedAt,
         timedOut,
       });

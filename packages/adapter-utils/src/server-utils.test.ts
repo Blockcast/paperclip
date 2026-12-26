@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyPaperclipWorkspaceEnv,
   appendWithByteCap,
+  appendWithCap,
   buildPersistentSkillSnapshot,
   buildRuntimeMountedSkillSnapshot,
   buildInvocationEnvForLogs,
@@ -2752,5 +2753,12 @@ describe("appendWithByteCap", () => {
     expect(output).not.toContain("\uFFFD");
     expect(Buffer.from(output, "utf8").toString("utf8")).toBe(output);
     expect(Buffer.byteLength(output, "utf8")).toBeLessThanOrEqual(7);
+  });
+});
+
+describe("appendWithCap", () => {
+  it("does not start the kept tail with half of a surrogate pair", () => {
+    expect(appendWithCap("", "a\u{1F600}b", 2)).toBe("b");
+    expect(appendWithCap("", "a\u{1F600}b", 3)).toBe("\u{1F600}b");
   });
 });
