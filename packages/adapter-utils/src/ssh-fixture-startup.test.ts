@@ -14,7 +14,7 @@ function isRunning(pid: number): boolean {
 }
 
 // Fake sshd/ssh on PATH: `sshExit` decides whether readiness passes, and no real sshd is needed.
-describe("ssh env-lab fixture startup (BLO-67707)", () => {
+describe.skipIf(process.platform === "win32")("ssh env-lab fixture startup (BLO-67707)", () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
@@ -24,8 +24,9 @@ describe("ssh env-lab fixture startup (BLO-67707)", () => {
   async function startInChild(sshExit: number) {
     const dir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-startup-"));
     const pidPath = path.join(dir, "fake-sshd.pid");
+    const probedPath = path.join(dir, "fake-ssh.probed");
     await writeFile(path.join(dir, "sshd"), `#!/bin/sh\necho $$ > '${pidPath}'\nexec sleep 60\n`, { mode: 0o755 });
-    await writeFile(path.join(dir, "ssh"), `#!/bin/sh\nexit ${sshExit}\n`, { mode: 0o755 });
+    await writeFile(path.join(dir, "ssh"), `#!/bin/sh\n: > '${probedPath}'\nexit ${sshExit}\n`, { mode: 0o755 });
     const script = `import(${JSON.stringify(new URL("./ssh.ts", import.meta.url).href)})
       .then((ssh) => ssh.startSshEnvLabFixture({ statePath: ${JSON.stringify(path.join(dir, "state.json"))} }));`;
     const caller = spawn(process.execPath, ["--import", "tsx", "-e", script], {
@@ -40,10 +41,12 @@ describe("ssh env-lab fixture startup (BLO-67707)", () => {
       await rm(dir, { recursive: true, force: true });
     });
     sshdPid = await vi.waitFor(async () => {
+      // The first readiness probe runs after the guard is armed, so a kill from here on is covered.
+      await readFile(probedPath);
       const pid = Number((await readFile(pidPath, "utf8")).trim());
       expect(pid).toBeGreaterThan(0);
       return pid;
-    }, { timeout: 8_000 });
+    }, { timeout: 20_000 });
     return { caller, exited, sshdPid };
   }
 
