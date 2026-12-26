@@ -191,3 +191,12 @@ describe("redactCommandText private keys", () => {
     expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
   });
 });
+
+describe("redactCommandText on serialized JSON (BLO-67097)", () => {
+  it.each(["\n", "\t", "\r", "\b", "\f", "\u001b"])("keeps a three-part match parseable after %j", (gap) => {
+    const part = (value: string) => Buffer.from(value).toString("base64url");
+    const token = [part('{"alg":"HS256"}'), part("synthetic-claims"), part("synthetic-signature")].join(".");
+    const line = JSON.stringify({ text: `got${gap}${token} end` });
+    expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
+  });
+});

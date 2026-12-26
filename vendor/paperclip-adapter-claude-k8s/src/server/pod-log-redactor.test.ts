@@ -157,6 +157,7 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     JSON.stringify({ text: `got\n${[SEG(0), "", SEG(1), SEG(2), SEG(3).repeat(2)].join(".")} end` }),
     // Two in a row (BLO-67097).
     `got ${[SEG(0), "", SEG(1), "", SEG(3).repeat(2)].join(".")}...${[SEG(4), "", SEG(5), "", SEG(6).repeat(2)].join(".")} end`,
+    JSON.stringify({ text: `got\n${[SEG(4), SEG(5), SEG(6)].join(".")} end` }),
     // Benign controls that must survive byte-identical. These are dotted, so
     // they reach the value-shape rules rather than short-circuiting the hint
     // prefilter — which is the gap the AC called out in the AC1(a) suite.
