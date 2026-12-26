@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { promises as fsPromises } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { readlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -107,7 +106,7 @@ describe("ssh env-lab fixture", () => {
   async function fakeSshDir(sshScript: string): Promise<string> {
     const dir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fake-"));
     cleanupDirs.push(dir);
-    await writeFile(path.join(dir, "sshd"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+    await writeFile(path.join(dir, "sshd"), '#!/bin/sh\n# Stays as sh so ps shows the config path.\nwhile :; do sleep 1; done\n', { mode: 0o755 });
     await writeFile(path.join(dir, "ssh"), `#!/bin/sh\n${sshScript}\n`, { mode: 0o755 });
     vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
     vi.stubEnv("PAPERCLIP_ENABLE_DARWIN_SSH_ENV_LAB", "1");
@@ -145,6 +144,40 @@ describe("ssh env-lab fixture", () => {
     onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
     await expect(readdir(path.dirname(dir))).resolves.not.toContain(`${path.basename(dir)}.lock`);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === "win32")("returns a running fixture to concurrent starts", async () => {
+    const dir = await fakeSshDir("exit 0");
+    const statePath = path.join(dir, "state.json");
+    const started = await startSshEnvLabFixture({ statePath });
+    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
+
+    const again = await Promise.all([startSshEnvLabFixture({ statePath }), startSshEnvLabFixture({ statePath })]);
+
+    expect(again.map((state) => state.pid)).toEqual([started.pid, started.pid]);
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === "win32")("leaves a dead owner's lock alone while another start reclaims it", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await symlink("999999999", `${dir}.lock`);
+    await symlink(String(process.pid), `${dir}.lock.reclaim`);
+    onTestFinished(() => Promise.all([rm(`${dir}.lock`, { force: true }), rm(`${dir}.lock.reclaim`, { force: true })]).then(() => {}));
+
+    await expect(startSshEnvLabFixture({ statePath: path.join(dir, "state.json") })).rejects.toThrow("already being started");
+    expect(await readlink(`${dir}.lock`)).toBe("999999999");
+  });
+
+  it.skipIf(process.platform === "win32")("treats a lock owner it may not signal as alive", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await symlink("999999999", `${dir}.lock`);
+    onTestFinished(() => rm(`${dir}.lock`, { force: true }));
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    onTestFinished(() => kill.mockRestore());
+
+    await expect(startSshEnvLabFixture({ statePath: path.join(dir, "state.json") })).rejects.toThrow("already being started");
+    expect(await readlink(`${dir}.lock`)).toBe("999999999");
+  });
 
   it("starts an isolated sshd fixture and executes commands through it", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));

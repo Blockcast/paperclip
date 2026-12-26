@@ -2368,20 +2368,48 @@ export async function stopSshEnvLabFixture(statePath: string): Promise<boolean> 
   return true;
 }
 
-// The owner's PID is the symlink target, so the lock is never visible without its owner.
-async function claimStartLock(lockPath: string): Promise<void> {
-  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+// The owner's PID is the symlink target, so a lock is never visible without its owner.
+async function linkOwnPid(linkPath: string): Promise<boolean> {
   try {
-    await fs.symlink(String(process.pid), lockPath);
+    await fs.symlink(String(process.pid), linkPath);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const owner = Number(await fs.readlink(lockPath));
-    if (await isPidRunning(owner)) {
-      throw new Error(`SSH env-lab fixture is already being started by PID ${owner}; if it is not, remove ${lockPath}.`);
+    return false;
+  }
+}
+
+// Unlike isPidRunning, EPERM counts as alive: another user's start still owns its lock.
+function isLockOwnerAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function claimStartLock(lockPath: string): Promise<void> {
+  const busy = (link: string) =>
+    new Error(`SSH env-lab fixture is already being started; if it is not, remove ${link}.`);
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  if (await linkOwnPid(lockPath)) return;
+  // Only the holder of this second link may remove a dead owner's lock.
+  // shortcut: a start killed while holding it leaves it for a person to remove.
+  const reclaimPath = `${lockPath}.reclaim`;
+  if (!(await linkOwnPid(reclaimPath))) throw busy(reclaimPath);
+  try {
+    const owner = await fs.readlink(lockPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (owner !== null) {
+      if (isLockOwnerAlive(Number(owner))) throw busy(lockPath);
+      await fs.rm(lockPath, { force: true });
     }
-    // shortcut: two starts reclaiming the same dead owner's lock at once can both pass; use flock if that happens.
-    await fs.rm(lockPath, { force: true });
-    await fs.symlink(String(process.pid), lockPath);
+    if (!(await linkOwnPid(lockPath))) throw busy(lockPath);
+  } finally {
+    await fs.rm(reclaimPath, { force: true });
   }
 }
 
@@ -2390,6 +2418,9 @@ export async function startSshEnvLabFixture(input: {
   bindHost?: string;
   host?: string;
 }): Promise<SshEnvLabFixtureState> {
+  // A running fixture needs no lock; the locked path checks again.
+  const running = await readSshEnvLabFixtureState(input.statePath);
+  if (running && await isSshEnvLabFixtureProcess(running)) return running;
   // One start at a time: a second would replace the keys the first is still polling with.
   // The lock sits beside the fixture directory, which a failed start removes.
   const lockPath = `${path.resolve(path.dirname(input.statePath))}.lock`;
