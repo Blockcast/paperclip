@@ -565,6 +565,12 @@ async function isOtherTeamEvent(ctx: PluginContext, teamIds: unknown): Promise<b
   return boundTeamId === null || !teamIds.includes(boundTeamId);
 }
 
+/** Without a company this is the marker written before the import was tracked per company. */
+const importDoneKey = (companyId?: string) => ({
+  scopeKind: "instance" as const,
+  stateKey: companyId ? `initial-import-done:${companyId}` : "initial-import-done",
+});
+
 async function getCompanyId(ctx: PluginContext): Promise<string | null> {
   const stored = await ctx.state.get({
     scopeKind: "instance",
@@ -1223,7 +1229,20 @@ const plugin = definePlugin({
         // Best effort — token may already be invalid
       }
 
+      // The company letting go keeps its finished import; the next one gets its own.
+      // shortcut: a connection released before this shipped still blocks the next import; an operator clears the marker.
+      const owner = await getCompanyId(ctx);
+      const unscopedImport = owner ? await ctx.state.get(importDoneKey()) : null;
+      if (owner && unscopedImport) {
+        await ctx.state.set(importDoneKey(owner), unscopedImport);
+        await ctx.state.delete(importDoneKey());
+      }
+
       // Clear all OAuth state
+      // Caches of the Linear workspace, which the next connection may not share.
+      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.workspaceUrlKey });
+      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.goalsLinearProjectId });
+      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.initiativesSupported });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTokenOwner });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthActor });
@@ -4461,10 +4480,9 @@ async function runImport(ctx: PluginContext): Promise<{
   projects: number;
 }> {
   // Check if already ran
-  const importDone = await ctx.state.get({
-    scopeKind: "instance",
-    stateKey: "initial-import-done",
-  });
+  const companyId = await getCompanyId(ctx);
+  const importDone = (companyId && await ctx.state.get(importDoneKey(companyId)))
+    || await ctx.state.get(importDoneKey());
   if (importDone) {
     ctx.logger.info("Initial import already completed, skipping");
     return { imported: 0, skipped: 0, labels: 0, projects: 0 };
@@ -4472,7 +4490,6 @@ async function runImport(ctx: PluginContext): Promise<{
 
   const token = await resolveToken(ctx);
   const teamId = await getTeamId(ctx);
-  const companyId = await getCompanyId(ctx);
   if (!companyId) {
     throw new Error("No company ID stored. Connect via OAuth settings first.");
   }
@@ -4789,10 +4806,7 @@ async function runImport(ctx: PluginContext): Promise<{
 
   // Not marked done when nothing could be imported, so a later direction change can re-run it.
   if (fromLinear) {
-    await ctx.state.set(
-      { scopeKind: "instance", stateKey: "initial-import-done" },
-      new Date().toISOString(),
-    );
+    await ctx.state.set(importDoneKey(companyId), new Date().toISOString());
   }
 
   const companyIdForLog = companyId;
