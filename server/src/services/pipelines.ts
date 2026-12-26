@@ -5234,20 +5234,6 @@ export function pipelineService(
         throw new HttpError(status, message, failed.error.details);
       }
 
-      let parent = detail.case;
-      if (!replayingCompletedBreakdown && config.advanceTo) {
-        const transitioned = await service.transitionCase({
-          companyId: input.companyId,
-          caseId: detail.case.id,
-          toStageKey: config.advanceTo,
-          expectedVersion: detail.case.version,
-          actor: input.actor,
-          reason: "breakdown",
-          skipChildrenTerminalGate: true,
-        });
-        parent = transitioned.case;
-      }
-
       const report = {
         companyId: input.companyId,
         caseId: detail.case.id,
@@ -5264,31 +5250,41 @@ export function pipelineService(
           config,
         },
       };
-      // A report can end a retry hold without creating a child, after the other children already finished.
-      const held = await awaitsRetryChildren(db, input.companyId, parent);
-      // Otherwise not in the gate's transaction: with advanceTo the stage already moved, so the report must survive.
-      if (!replayingCompletedBreakdown && !held) await writeCaseEvent(db, report);
-      if (held ||
-        (!replayingCompletedBreakdown && items.length === 0 && config.waitForPieces && config.whenFinishedMoveTo)) {
-        const runningRunIdsToCancel = new Set<string>();
-        const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
-        await db.transaction(async (tx) => {
-          if (held) {
-            // Commit the report with the gate, so that an interrupted request can be sent again.
-            const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
-            // A replay stage records a report only while a retry holds the item.
-            if (replayingCompletedBreakdown && !(await awaitsRetryChildren(tx, input.companyId, locked))) return;
-            await writeCaseEvent(tx, report);
-          }
+      const emptyReportRunsGate = !replayingCompletedBreakdown &&
+        items.length === 0 && config.waitForPieces && Boolean(config.whenFinishedMoveTo);
+      const runningRunIdsToCancel = new Set<string>();
+      const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
+      // One transaction: a failed gate undoes the advance and the report, so the same report can be sent again.
+      await db.transaction(async (tx) => {
+        if (!replayingCompletedBreakdown && config.advanceTo) {
+          await transitionCaseInTransaction(tx, {
+            companyId: input.companyId,
+            caseId: detail.case.id,
+            toStageKey: config.advanceTo,
+            expectedVersion: detail.case.version,
+            actor: input.actor,
+            reason: "breakdown",
+            skipChildrenTerminalGate: true,
+            automationLedgers,
+            runningRunIdsToCancel,
+          });
+        }
+        const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
+        // A report can end a retry hold without creating a child, after the other children already finished.
+        const held = await awaitsRetryChildren(tx, input.companyId, locked);
+        // A replay stage records a report only while a retry holds the item.
+        if (replayingCompletedBreakdown && !held) return;
+        await writeCaseEvent(tx, report);
+        if (held || emptyReportRunsGate) {
           await handleChildrenTerminal(tx, input.companyId, detail.case.id, automationLedgers, {
             allowExplicitZeroChildrenPass: items.length === 0,
             runningRunIdsToCancel,
           });
-        });
-        await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
-        await executeAutomationLedgers(automationLedgers, { type: "system" });
-        parent = await getCaseOrThrow(db, input.companyId, detail.case.id);
-      }
+        }
+      });
+      await cancelRetiredStageAutomationRuns(runningRunIdsToCancel);
+      await executeAutomationLedgers(automationLedgers, { type: "system" });
+      const parent = await getCaseOrThrow(db, input.companyId, detail.case.id);
 
       return {
         parentCase: parent,
