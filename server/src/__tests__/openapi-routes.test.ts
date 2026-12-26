@@ -66,7 +66,6 @@ const apiPrefixes: Record<string, string> = {
   "tool-gateway.ts": "/api",
   "user-profiles.ts": "/api",
   "workspace-dir-claims.ts": "/api",
-  "workspace-scan.ts": "/api",
 };
 
 // Captures the first argument of every route registration, whatever form it takes:
