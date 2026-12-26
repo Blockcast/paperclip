@@ -4291,13 +4291,13 @@ function describeSubmoduleInspectionDegradation(cwd: string, inspection: { reaso
  * recorder itself fails we swallow it and still let the run proceed -- the
  * human-readable warning is returned to the caller either way.
  *
- * `cause` separates two operationally distinct degrades that used to share
- * this one action name with no other structured distinction: `inconclusive_
- * probe` means the probe itself never reached a conclusion (retries
- * exhausted with no evidence either way); `repair_withheld` means the probe
- * *did* find a real fault (missing submodules, from salvaged partial output)
- * but automatic repair was skipped because the previous timed-out process
- * group was still alive. Evidence queries need this to be a stable field, not
+ * `cause` separates operationally distinct degrades that share this one action
+ * name with no other structured distinction: `inconclusive_probe` means the
+ * probe never reached a conclusion (retries exhausted with no evidence either
+ * way); `repair_withheld` means it found missing submodules, in salvaged partial
+ * output, but repair was skipped because the previous timed-out process group
+ * was still alive; `marker_unreadable` means the repair marker could not be
+ * checked. Evidence queries need this to be a stable field, not
  * a prose match on `reason`.
  */
 async function recordSubmoduleInspectionDegradation(
@@ -4307,7 +4307,9 @@ async function recordSubmoduleInspectionDegradation(
     reason: string;
     attempts: number;
     stage: "initial" | "post_repair";
-    cause: "inconclusive_probe" | "repair_withheld";
+    cause: "inconclusive_probe" | "repair_withheld" | "marker_unreadable";
+    /** Text to record instead of the stalled-probe description. */
+    warning?: string;
   },
 ): Promise<void> {
   if (!recorder) return;
@@ -4315,7 +4317,7 @@ async function recordSubmoduleInspectionDegradation(
   try {
     await recorder.recordOperation({
       phase: "worktree_prepare",
-      command: formatCommandForDisplay("git", ["submodule", "status", "--recursive"]),
+      command: input.cause === "marker_unreadable" ? null : formatCommandForDisplay("git", ["submodule", "status", "--recursive"]),
       cwd: input.cwd,
       metadata: {
         cwd: input.cwd,
@@ -4323,13 +4325,13 @@ async function recordSubmoduleInspectionDegradation(
         stage: input.stage,
         cause: input.cause,
         attempts: input.attempts,
-        timeoutMs: settings.timeoutMs,
+        timeoutMs: input.cause === "marker_unreadable" ? undefined : settings.timeoutMs,
         reason: input.reason,
       },
       run: async () => ({
         status: "skipped",
         exitCode: null,
-        system: `${describeSubmoduleInspectionDegradation(input.cwd, input)}\n`,
+        system: `${input.warning ?? describeSubmoduleInspectionDegradation(input.cwd, input)}\n`,
       }),
     });
   } catch {
@@ -4372,28 +4374,32 @@ async function listSubmodulePaths(cwd: string, env: NodeJS.ProcessEnv): Promise<
 }
 
 // A failed update leaves submodules it cloned but never reached with no files, and git skips them
-// next time when HEAD already is the pin. Only a directory with nothing but a `.git` file and nothing
-// staged is restored, so at most unstaged deletions of every file are undone (BLO-65659).
+// next time when HEAD already is the pin. A directory with nothing but a `.git` file and nothing
+// staged is checked out again, so at most unstaged deletions of every file are undone (BLO-65659).
+// A checkout that fails part way leaves some files. A file git never wrote has no mtime in the index,
+// while one deleted later keeps its own, so only the former is written. A reset drops the mtime too,
+// so a deletion that was staged and then unstaged comes back (BLO-66441).
 async function checkOutEmptySubmodules(input: {
   cwd: string;
   paths: string[];
   env: NodeJS.ProcessEnv;
   recorder?: WorkspaceOperationRecorder | null;
+  /** Set by the recursion: where this level sits, and the partly written reports so far. */
+  prefix?: string;
+  partly?: string[];
 }) {
+  const prefix = input.prefix ?? "";
+  const partly = input.partly ?? [];
   for (const submodulePath of input.paths) {
+    const name = prefix + submodulePath;
     const cwd = path.join(input.cwd, submodulePath);
     const git = (args: string[], at = cwd) => runGit(args, at, { env: input.env, timeoutMs: 60_000 });
     const names = await fs.readdir(cwd).catch((): string[] => []);
     // Only a `.git` file: with a broken `.git` directory git walks up and would reset the superproject.
     const gitFile = await fs.lstat(path.join(cwd, ".git")).then((entry) => entry.isFile(), () => false);
-    if (gitFile && names.length === 1) {
-      const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
-      // A checkout that cannot write its files still writes the index, so an index proves nothing.
-      const indexed = await fs.stat(index).then(() => true, () => false);
-      // `--ignore-submodules=none`: config or `.gitmodules` can otherwise hide a staged pointer.
-      const staged = ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none"];
-      if (!indexed || !(await git(staged))) {
-        // A `.git` file can point anywhere, so the checkout must land here, from a gitdir under `modules/`.
+    if (gitFile) {
+      // A `.git` file can point anywhere, so writes must land here, from a gitdir under `modules/`.
+      const assertLandsHere = async () => {
         const [top, gitDir] = (await git(["rev-parse", "--show-toplevel", "--absolute-git-dir"])).split("\n");
         const modules = path.resolve(input.cwd, await git(["rev-parse", "--git-path", "modules"], input.cwd));
         if (
@@ -4402,19 +4408,99 @@ async function checkOutEmptySubmodules(input: {
         ) {
           throw new Error(`Submodule ${submodulePath} has a .git file pointing outside its checkout`);
         }
+      };
+      const checkOut = async (args: string[]) => {
+        await assertLandsHere();
         await recordGitOperation(input.recorder, {
           phase: "worktree_prepare",
-          args: ["checkout", "-f"],
+          args,
           cwd,
           env: input.env,
           timeoutMs: submoduleRepairTimeoutOverrideForTests ?? WORKSPACE_SUBMODULE_REPAIR_TIMEOUT_MS,
           metadata: { cwd, action: "check_out_empty_submodule" },
           failureLabel: `git checkout of empty submodule ${submodulePath}`,
         });
+      };
+      const index = path.resolve(cwd, await git(["rev-parse", "--git-path", "index"]));
+      const hasIndex = () => fs.stat(index).then(() => true, () => false);
+      const indexed = await hasIndex();
+      // `--ignore-submodules=none`: config or `.gitmodules` can otherwise hide a staged pointer.
+      const staged = ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none"];
+      // A checkout that cannot write its files still writes the index, so an index proves nothing.
+      if (names.length === 1) {
+        if (!indexed || !(await git(staged))) await checkOut(["checkout", "-f"]);
+      } else if (!indexed) {
+        // No index: git died part way, or someone removed it. The files may be leftovers or edits, so
+        // index the pin without touching them (HEAD can still be the clone's branch tip).
+        const pin = await git(["rev-parse", `:${submodulePath}`], input.cwd);
+        // HEAD first: dying between these leaves no index, so the next pass runs this again.
+        await checkOut(["update-ref", "--no-deref", "HEAD", pin]);
+        await checkOut(["read-tree", pin]);
       }
+      // Every pass: one that fails here leaves an index, so the next does not rebuild it. The refresh
+      // records present files' mtime, and `read-tree` sets no skip-worktree bits.
+      let refreshError: unknown;
+      try {
+        await checkOut(["update-index", "-q", "--unmerged", "--refresh"]);
+        if ((await git(["config", "--type=bool", "--default=false", "core.sparseCheckout"])) === "true") {
+          await checkOut(["sparse-checkout", "reapply"]);
+        }
+      } catch (error) {
+        if (error instanceof GitCommandTimeoutError) throw error;
+        refreshError = error;
+      }
+      const list = (args: string[]) =>
+        runGit(args, cwd, {
+          env: input.env,
+          timeoutMs: 60_000,
+          maxStdoutBytes: 32 * 1024 * 1024,
+          rejectTruncatedStdout: true,
+        });
+      // A staged, unmerged or intent-to-add entry has no mtime because someone put it there.
+      const touched = new Set((await list([...staged, "-z", "--ita-visible-in-index"])).split("\0"));
+      // `--modified` includes deleted files. Entries git recorded writing have an mtime and are skipped.
+      const neverRecorded = async (which: "--deleted" | "--modified") => {
+        const listing = await list(["ls-files", "-z", which, "--debug"]);
+        return [...listing.matchAll(/([^\0]+)\0  ctime: .*\n  mtime: (.*)(?:\n  .*){3}\n?/g)]
+          .filter((entry) => entry[2] === "0:0" && !touched.has(entry[1]!))
+          .map((entry) => entry[1]!);
+      };
+      const unwritten = await neverRecorded("--deleted");
+      const unfinished = await neverRecorded("--modified");
+      // A failed refresh (a stale `index.lock`, say) must not fail a submodule with nothing to repair.
+      if (refreshError && (unwritten.length || unfinished.length)) throw refreshError;
+      // `-u` records their mtime; without `-f` a file that appeared meanwhile is left alone.
+      for (let i = 0; i < unwritten.length; i += 500) {
+        await checkOut(["checkout-index", "-u", "--", ...unwritten.slice(i, i + 500)]);
+      }
+      // A write that failed part way leaves a short file. It may also be someone's edit, so keep it.
+      const short: string[] = [];
+      for (const file of unfinished) {
+        if (await fs.lstat(path.join(cwd, file)).then((entry) => !entry.isDirectory(), () => false)) short.push(file);
+      }
+      // Reported after the loop, so the other submodules are still restored.
+      if (short.length) partly.push(`Submodule ${name} may hold partly written files: ${short.join(", ")}`);
     }
-    await checkOutEmptySubmodules({ ...input, cwd, paths: await listSubmodulePaths(cwd, input.env) });
+    const paths = await listSubmodulePaths(cwd, input.env);
+    await checkOutEmptySubmodules({ ...input, cwd, paths, prefix: `${name}/`, partly });
   }
+  if (!input.partly && partly.length) {
+    throw new Error(`${partly.join(". ")}. \`git add\` any that are edits; delete the others and they will be restored`);
+  }
+}
+
+// Paths of a repair that never finished: git can read them as healthy with files missing (BLO-66441).
+async function readSubmoduleRepairMarker(cwd: string, env: NodeJS.ProcessEnv) {
+  const marker = path.resolve(
+    cwd,
+    await runGit(["rev-parse", "--git-path", "paperclip-submodule-repair"], cwd, { env, timeoutMs: 60_000 }),
+  );
+  const listed = await fs.readFile(marker, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  const unfinished = listed.split("\0").filter(Boolean);
+  return { marker, unfinished };
 }
 
 async function ensureGitSubmodulesReady(input: {
@@ -4433,10 +4519,20 @@ async function ensureGitSubmodulesReady(input: {
     // warning rather than throwing: stranding an in-progress issue because a
     // read-only probe on a network filesystem was slow is strictly worse than
     // letting the run proceed. See BLO-18784.
-    const warning = describeSubmoduleInspectionDegradation(input.cwd, inspection);
+    const markerNote = await readSubmoduleRepairMarker(input.cwd, env).then(
+      ({ unfinished }) =>
+        unfinished.length
+          ? `; an earlier submodule repair of ${unfinished.join(", ")} never finished, so files may be missing there`
+          : "",
+      (error) =>
+        "; could not check for an unfinished submodule repair, so files may be missing: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+    const reason = `${inspection.reason}${markerNote}`;
+    const warning = describeSubmoduleInspectionDegradation(input.cwd, { ...inspection, reason });
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
-      reason: inspection.reason,
+      reason,
       attempts: inspection.attempts,
       stage: "initial",
       cause: "inconclusive_probe",
@@ -4459,9 +4555,39 @@ async function ensureGitSubmodulesReady(input: {
     );
   }
 
-  const missingPaths = entries
-    .filter((entry) => entry.state === "uninitialized")
-    .map((entry) => entry.path);
+  let repairMarker: Awaited<ReturnType<typeof readSubmoduleRepairMarker>> | undefined;
+  let declared: string[] = [];
+  try {
+    repairMarker = await readSubmoduleRepairMarker(input.cwd, env);
+    if (repairMarker.unfinished.length) declared = await listSubmodulePaths(input.cwd, env);
+  } catch (error) {
+    const reason =
+      "could not check for an unfinished submodule repair, so files may be missing: " +
+      (error instanceof Error ? error.message : String(error));
+    if (repairMarker?.unfinished.length || entries.some((entry) => entry.state === "uninitialized")) {
+      throw new WorkspaceGitSubmoduleError(
+        `Execution workspace "${input.cwd}" has uninitialized or partly restored git submodules, and Paperclip ${reason}`,
+      );
+    }
+    // Nothing to repair as far as the probe can see, so warn rather than strand the run (BLO-18784).
+    const warning = `Git submodules in execution workspace "${input.cwd}": ${reason}. Continuing without that check.`;
+    await recordSubmoduleInspectionDegradation(input.recorder, {
+      cwd: input.cwd,
+      reason,
+      attempts: 1,
+      stage: "initial",
+      cause: "marker_unreadable",
+      warning,
+    });
+    return [warning];
+  }
+  const { marker, unfinished } = repairMarker;
+  const missingPaths = [
+    ...new Set([
+      ...entries.filter((entry) => entry.state === "uninitialized").map((entry) => entry.path),
+      ...unfinished.filter((candidate) => declared.includes(candidate)),
+    ]),
+  ];
   if (missingPaths.length === 0) return [];
 
   if (inspection.partial && inspection.processGroupAliveAfterTimeout) {
@@ -4469,18 +4595,19 @@ async function ensureGitSubmodulesReady(input: {
       `${inspection.timeoutReason ?? "git submodule status --recursive timed out"}; ` +
       "previous timed-out git process group remained alive after SIGKILL, " +
       "so automatic submodule repair was skipped to avoid overlapping repair commands against the same checkout";
+    const warning =
+      `Could not safely initialize git submodules for execution workspace "${input.cwd}" (${missingPaths.join(", ")}): ` +
+      `${reason}. Continuing without automatic submodule repair -- the partial probe found uninitialized ` +
+      "submodules, but starting a recursive repair over a still-live git process group could amplify the checkout stall.";
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
       reason,
       attempts: inspection.attempts ?? 1,
       stage: "initial",
       cause: "repair_withheld",
+      warning,
     });
-    return [
-      `Could not safely initialize git submodules for execution workspace "${input.cwd}" (${missingPaths.join(", ")}): ` +
-        `${reason}. Continuing without automatic submodule repair -- the partial probe found uninitialized ` +
-        "submodules, but starting a recursive repair over a still-live git process group could amplify the checkout stall.",
-    ];
+    return [warning];
   }
 
   const metadata = {
@@ -4489,6 +4616,7 @@ async function ensureGitSubmodulesReady(input: {
   };
 
   try {
+    await fs.writeFile(marker, missingPaths.join("\0"), "utf8");
     // `sync` skips submodules that were never initialised, so register them first.
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
@@ -4572,10 +4700,11 @@ async function ensureGitSubmodulesReady(input: {
         previousFailure = failure;
       }
     }
+    await fs.rm(marker, { force: true });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new WorkspaceGitSubmoduleError(
-      `Execution workspace "${input.cwd}" has uninitialized git submodules (${missingPaths.join(", ")}), and Paperclip could not restore them before starting the agent: ${reason}`,
+      `Execution workspace "${input.cwd}" has uninitialized or partly restored git submodules (${missingPaths.join(", ")}), and Paperclip could not restore them before starting the agent: ${reason}`,
     );
   }
 
