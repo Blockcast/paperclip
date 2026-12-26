@@ -590,7 +590,14 @@ function tokenFromAuthorizationHeader(rawHeader: string | null): string | null {
   if (bearerMatch?.[1]) {
     return nonEmptyTrimmedString(bearerMatch[1]);
   }
-  return trimmed;
+  // Another scheme ("Basic ...") is not a gateway token.
+  return /\s/.test(trimmed) ? null : trimmed;
+}
+
+function isGatewayCredentialHeader([name, value]: [string, string]): boolean {
+  const key = name.toLowerCase();
+  if (key === "authorization") return tokenFromAuthorizationHeader(value) !== null;
+  return key === "x-openclaw-token" || key === "x-openclaw-auth";
 }
 
 function parseBooleanLike(value: unknown): boolean | null {
@@ -700,10 +707,16 @@ export function mergeJoinDefaultsPayloadForReplay(
     (nextDefaultsPayload as Record<string, unknown>).headers
   );
   if (existingHeaders || nextHeaders) {
-    merged.headers = {
-      ...(existingHeaders ?? {}),
-      ...(nextHeaders ?? {})
-    };
+    const sent = nextHeaders ?? {};
+    const sentNames = new Set(Object.keys(sent).map((name) => name.toLowerCase()));
+    // A new credential in any form replaces every saved one, or a saved one would outrank it.
+    const rotates = Object.entries(sent).some(isGatewayCredentialHeader);
+    const kept = Object.entries(existingHeaders ?? {}).filter(
+      (entry) =>
+        !sentNames.has(entry[0].toLowerCase()) &&
+        !(rotates && isGatewayCredentialHeader(entry))
+    );
+    merged.headers = { ...Object.fromEntries(kept), ...sent };
   } else if (Object.prototype.hasOwnProperty.call(merged, "headers")) {
     delete merged.headers;
   }
