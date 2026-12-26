@@ -30,7 +30,7 @@
 // a hole with a release cadence. So this module scrubs EVERY string in the
 // frame's payload members and keys on nothing at all — a tool added upstream
 // tomorrow is covered on the day it ships, with no change here.
-// Refusal does key on names: see `labelNames`.
+// Refusal does key on names: see `writtenValues`.
 //
 // ## Direction
 //
@@ -45,6 +45,7 @@ import {
   type GitHubEgressScrubClass,
   hasSplitPrivateKey,
   scrubGitHubEgressNulText,
+  sentNameScrubClasses,
 } from "./github-egress-scrub.js";
 
 /**
@@ -68,8 +69,37 @@ const MAX_DEPTH = 200;
 
 /** Sent in place of a refused frame: the server answers its id with "method not found". */
 const SPLIT_KEY_METHOD = "paperclip/refused-private-key-header-without-end-line";
-const LABEL_NAME_METHOD = "paperclip/refused-credential-shaped-label-name";
+const WRITTEN_VALUE_METHOD = "paperclip/refused-credential-shaped-value-sent-as-written";
 const NUL_METHOD = "paperclip/refused-credential-in-text-with-nul-bytes-save-as-utf-8";
+
+/**
+ * Tool arguments that are prose, where a redaction marker is a usable result.
+ * Direct members of `params.arguments` only: a nested `message` is input data.
+ * A rewrite anywhere else would change a file, a name or a lookup, so it is
+ * refused: an argument added upstream is refused until listed here.
+ */
+const PROSE_ARGUMENTS = new Set([
+  "body",
+  "title",
+  "message",
+  "description",
+  "commit_title",
+  "commit_message",
+  "custom_instructions",
+]);
+
+/** Names, paths and refs, where `sk-` also starts ordinary hyphenated words. Label `name` is not one. */
+const REF_ARGUMENTS = new Set(["owner", "repo", "path", "branch", "from_branch", "base", "head", "ref", "sha", "tag"]);
+
+/** Argument names that a refusal path may print. Any other key prints as `?`: it could be a secret. */
+const NAMED_IN_PATHS = new Set([...PROSE_ARGUMENTS, ...REF_ARGUMENTS, "files", "content", "inputs", "labels", "name"]);
+
+/** A direct argument in `REF_ARGUMENTS`, or `files[i].path`, by position in the message. */
+function isRefArgument([params, args, name, index, member, ...rest]: Array<string | number>): boolean {
+  if (params !== "params" || args !== "arguments" || rest.length > 0) return false;
+  if (index === undefined) return REF_ARGUMENTS.has(String(name));
+  return name === "files" && typeof index === "number" && member === "path";
+}
 
 class RefusedCall extends Error {
   constructor(
@@ -97,6 +127,8 @@ export interface GitHubMcpFrameScrubResult {
   refused?: boolean;
   /** Which classes fired, deduped, in a stable order. */
   classes: GitHubEgressScrubClass[];
+  /** The arguments that a refusal was for, e.g. `files[1].content`. Never their values. */
+  paths?: string[];
 }
 
 const CLASS_ORDER: readonly GitHubEgressScrubClass[] = [
@@ -147,9 +179,11 @@ export function scrubGitHubMcpClientFrame(line: string): GitHubMcpFrameScrubResu
   }
   if (fired.size === 0) return clean;
   const classes = CLASS_ORDER.filter((cls) => fired.has(cls));
-  // A label name is stored as written, so a rewrite would save the marker: refuse instead.
-  if (JSON.stringify(labelNames(parsed)) !== JSON.stringify(labelNames(scrubbed))) {
-    return refuseFrame(parsed, LABEL_NAME_METHOD, classes);
+  const sent = writtenValues(parsed);
+  const kept = writtenValues(scrubbed);
+  if (JSON.stringify(sent) !== JSON.stringify(kept)) {
+    const paths = sent.filter(([, value], i) => value !== kept[i]?.[1]).map(([path]) => path);
+    return { ...refuseFrame(parsed, WRITTEN_VALUE_METHOD, classes), paths };
   }
 
   return {
@@ -183,13 +217,23 @@ function refuseFrame(
   };
 }
 
-/** The label names in a frame's tool calls: any `labels`, plus `name`/`new_name` on a label tool. */
-function labelNames(frame: unknown): unknown[] {
-  return [frame].flat().map((message) => {
-    const { params } = (message ?? {}) as { params?: { name?: unknown; arguments?: Record<string, unknown> } };
-    const args = params?.arguments;
-    const isLabelTool = /label/i.test(String(params?.name));
-    return [args?.labels, ...(isLabelTool ? [args?.name, args?.new_name] : [])];
+/** The values in a frame's tool arguments that are not prose, each with its argument path. */
+function writtenValues(frame: unknown): Array<[path: string, value: unknown]> {
+  // Keys are not scrubbed, and a path is logged.
+  const segment = (key: string) => (NAMED_IN_PATHS.has(key) ? key : "?");
+  const walk = (value: unknown, path: string): Array<[string, unknown]> => {
+    if (Array.isArray(value)) return value.flatMap((entry, i) => walk(entry, `${path}[${i}]`));
+    if (typeof value === "object" && value !== null) {
+      return Object.entries(value).flatMap(([name, member]) =>
+        walk(member, path ? `${path}.${segment(name)}` : segment(name)),
+      );
+    }
+    return [[path, value]];
+  };
+  return [frame].flat().flatMap((message) => {
+    const { params } = (message ?? {}) as { params?: { arguments?: unknown } };
+    // A nested path has a `.` or `[`, so only a direct member can be prose.
+    return walk(params?.arguments, "").filter(([path]) => !PROSE_ARGUMENTS.has(path));
   });
 }
 
@@ -214,7 +258,7 @@ function scrubMessage(
 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(message)) {
-    out[key] = ENVELOPE_MEMBERS.has(key) ? value : scrubValue(value, fired, depth + 1);
+    out[key] = ENVELOPE_MEMBERS.has(key) ? value : scrubValue(value, fired, depth + 1, [key]);
   }
   return out;
 }
@@ -224,6 +268,7 @@ function scrubValue(
   value: unknown,
   fired: Set<GitHubEgressScrubClass>,
   depth: number,
+  path: Array<string | number> = [],
 ): unknown {
   if (depth > MAX_DEPTH) {
     throw new GitHubMcpEgressFrameError(
@@ -237,18 +282,19 @@ function scrubValue(
     if (!result.redacted) return value;
     // The whole value would go, and a file tool would commit the markers as the file.
     if (value.includes("\0")) throw new RefusedCall(NUL_METHOD, result.classes);
+    if (isRefArgument(path) && sentNameScrubClasses(value).length === 0) return value;
     for (const cls of result.classes) fired.add(cls);
     return result.text;
   }
 
   if (Array.isArray(value)) {
-    return value.map((entry) => scrubValue(entry, fired, depth + 1));
+    return value.map((entry, i) => scrubValue(entry, fired, depth + 1, [...path, i]));
   }
 
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [key, member] of Object.entries(value)) {
-      out[key] = scrubValue(member, fired, depth + 1);
+      out[key] = scrubValue(member, fired, depth + 1, [...path, key]);
     }
     return out;
   }
