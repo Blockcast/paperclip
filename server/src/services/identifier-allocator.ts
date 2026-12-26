@@ -326,6 +326,9 @@ async function getLinearConfigForCompany(
   // Token: prefer the new secret-ref key, fall back to legacy direct-storage.
   const tokenRefValue = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_SECRET_TOKEN_REF);
   if (typeof tokenRefValue === "string" && tokenRefValue !== "") {
+    if (!PG_UUID_RE.test(tokenRefValue)) {
+      throw new Error(`${LINEAR_PLUGIN_KEY} state secret-token-ref is not a secret ID`);
+    }
     const apiKey = await secretService(db as Db).resolveSecretValue(
       companyId,
       tokenRefValue,
