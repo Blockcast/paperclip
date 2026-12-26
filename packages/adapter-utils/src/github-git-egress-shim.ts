@@ -1374,6 +1374,8 @@ export function addedLinesFromPatch(patch: string): string {
     }
     if (line.startsWith("@@")) {
       width = /^@+/.exec(line)![0].length - 1;
+      // Not an assignment or an inert line, so no environment-dump run spans two hunks.
+      if (added.length > 0) added.push("@@");
       continue;
     }
     if (line.startsWith("+++ ")) continue;
