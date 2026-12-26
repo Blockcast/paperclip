@@ -45,7 +45,8 @@
 # scripts/check-scheduled-guard-liveness.mjs) and a run can fail to read Loki, so
 # the window is sized for the gap between two good reads, not for the cadence.
 # Good reads more than 24 hours apart DO leave renders unread, and the run does not
-# say so. The cost of the overlap: one fired render is re-pushed for up to 24
+# say so; after such a hole, dispatch by hand with a larger window_minutes. The
+# cost of the overlap: one fired render is re-pushed for up to 24
 # hours, under the same labels.
 #
 # ON THE CADENCE. Hourly at :58. The guard-liveness header asks for >=6 min from
@@ -83,6 +84,10 @@ on:
   schedule:
     - cron: "58 * * * *"
   workflow_dispatch:
+    inputs:
+      window_minutes:
+        description: "Minutes of Loki to re-read; empty = the script default"
+        required: false
 
 permissions:
   contents: read
@@ -105,6 +110,7 @@ jobs:
         continue-on-error: true
         env:
           LOKI_URL: ${{ vars.LOKI_URL || '' }}
+          WINDOW_MINUTES: ${{ inputs.window_minutes }}
         run: |
           set +e
           node scripts/check-git-egress-residual-triggers.mjs 2>&1 | tee "$RUNNER_TEMP/residual-trigger.txt"

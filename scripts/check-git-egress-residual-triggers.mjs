@@ -126,17 +126,21 @@ export function summariseEntries(streams) {
       });
     }
   }
-  return occurrences;
+  // Loki orders lines within a stream only, and the report shows the first 20.
+  return occurrences.sort((a, b) => b.ts.localeCompare(a.ts, "en", { numeric: true }));
 }
+
+const isoTime = (ns) => new Date(Number(ns) / 1e6).toISOString();
 
 /** Renders the report the workflow tees to the step summary and the alert reads. */
 export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
+  const capped = occurrences.length >= LOKI_LINE_LIMIT;
   const lines = [
     "PEN-3183 §7.2 trigger 2 — agent Job rendered a broad data mount",
     `window_minutes = ${windowMinutes}`,
     `loki           = ${lokiUrl}`,
     `query          = ${LOKI_QUERY}`,
-    `occurrences    = ${occurrences.length}${occurrences.length >= LOKI_LINE_LIMIT ? "+ (truncated)" : ""}`,
+    `occurrences    = ${occurrences.length}${capped ? "+ (truncated)" : ""}`,
   ];
   if (occurrences.length === 0) {
     lines.push("verdict        = clear");
@@ -146,9 +150,12 @@ export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
   // Distinct reasons first: that is the remedy selector, and a flood of renders
   // from one cause should not bury a second cause further down the list.
   const reasons = [...new Set(occurrences.map((o) => o.reason))].sort();
-  lines.push(`reasons        = ${reasons.join(", ")}`);
+  // The alert carries only this line, so it has to say when causes may be missing.
+  lines.push(`reasons        = ${reasons.join(", ")}${capped ? " (possibly incomplete: line limit reached)" : ""}`);
+  lines.push(`newest         = ${isoTime(occurrences[0].ts)}`);
+  lines.push(`${capped ? "oldest returned" : "oldest        "} = ${isoTime(occurrences.at(-1).ts)}`);
   for (const o of occurrences.slice(0, 20)) {
-    lines.push(`  ${o.ts}  reason=${o.reason}  job=${o.jobName}  run=${o.runId}`);
+    lines.push(`  ${isoTime(o.ts)}  reason=${o.reason}  job=${o.jobName}  run=${o.runId}`);
   }
   if (occurrences.length > 20) lines.push(`  ... and ${occurrences.length - 20} more`);
   return lines.join("\n");

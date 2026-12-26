@@ -102,7 +102,21 @@ test("the report lists distinct reasons and truncates the per-line detail", () =
   assert.match(report, /and 5 more/);
   assert.doesNotMatch(report, /truncated/);
   const capped = summariseEntries(stream(...Array(1000).fill(REAL_WARN)));
-  assert.match(renderReport({ occurrences: capped, windowMinutes: 1440, lokiUrl: "x" }), /= 1000\+ \(truncated\)/);
+  assert.doesNotMatch(report, /possibly incomplete/);
+  const cappedReport = renderReport({ occurrences: capped, windowMinutes: 1440, lokiUrl: "x" });
+  assert.match(cappedReport, /= 1000\+ \(truncated\)/);
+  assert.match(cappedReport, /reasons\s+= isolation_disabled \(possibly incomplete: line limit reached\)/);
+  assert.match(cappedReport, /oldest returned = /);
+});
+
+test("the newest render is listed even when an older stream comes first", () => {
+  const at = (iso, jobName) => [`${Date.parse(iso)}000000`, JSON.stringify({ reason: "no_claim", jobName })];
+  const older = { values: Array.from({ length: 25 }, (_, i) => at("2026-10-29T01:00:00.000Z", `old-${i}`)) };
+  const newer = { values: [at("2026-10-29T09:00:00.000Z", "new-job")] };
+  const report = renderReport({ occurrences: summariseEntries([older, newer]), windowMinutes: 1440, lokiUrl: "x" });
+  assert.match(report, /newest\s+= 2026-10-29T09:00:00\.000Z/);
+  assert.match(report, /oldest\s+= 2026-10-29T01:00:00\.000Z/);
+  assert.match(report, /job=new-job/);
 });
 
 test("the Loki query is scoped to the server container, not the namespace", () => {
@@ -151,7 +165,11 @@ test("the window covers the longest recorded cron gap, and the workflow does not
   // 712 minutes: the longest hourly-cron gap in check-scheduled-guard-liveness.mjs.
   assert.ok(DEFAULT_WINDOW_MINUTES > 712, `${DEFAULT_WINDOW_MINUTES} minutes leaves renders unread`);
   const workflow = fs.readFileSync(new URL("../.github/workflows/git-egress-residual-trigger-check.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(workflow, /^\s*WINDOW_MINUTES:/m);
+  // Only a manual dispatch may set it; on the schedule the input is empty.
+  assert.deepEqual(
+    workflow.match(/^\s*WINDOW_MINUTES:.*$/gm).map((line) => line.trim()),
+    ["WINDOW_MINUTES: ${{ inputs.window_minutes }}"],
+  );
 });
 
 const ok = { ok: true, json: async () => ({ status: "success" }) };
