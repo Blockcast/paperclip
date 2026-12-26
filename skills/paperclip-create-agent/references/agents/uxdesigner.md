@@ -11,7 +11,7 @@ This template captures the standard UX Designer agent operating instructions and
 - `title`: `Principal Product Designer (UX)`
 - `icon`: `gem`
 - `capabilities`: `Owns product UX strategy, interaction design, user research, and design-system quality across {{companyName}}.`
-- `adapterType`: `claude_local`, `codex_local`, or another adapter with repo and design context
+- `adapterType`: `claude_local`, `codex_local`, or another adapter with repo and design context. Only a board user can create an agent on a local adapter; an agent that hires picks a type from the skill's list, such as `claude_k8s`
 
 ## `AGENTS.md`
 

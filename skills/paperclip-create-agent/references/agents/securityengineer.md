@@ -11,7 +11,7 @@ This template is lens-heavy by design. Security judgment is the deliverable, and
 - `title`: `Security Engineer`
 - `icon`: `shield`
 - `capabilities`: `Owns security posture across code, architecture, APIs, deployments, dependencies, and agent tool use; threat-models early, reviews concretely, and drives remediations with evidence.`
-- `adapterType`: `claude_local`, `codex_local`, or another adapter with repo and browser context
+- `adapterType`: `claude_local`, `codex_local`, or another adapter with repo and browser context. Only a board user can create an agent on a local adapter; an agent that hires picks a type from the skill's list, such as `claude_k8s`
 
 Recommended `desiredSkills` when the company has installed them:
 

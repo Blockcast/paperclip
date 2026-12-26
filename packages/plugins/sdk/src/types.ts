@@ -2094,6 +2094,8 @@ export interface PluginAgentsClient {
    * Set or clear a company agent's adapter override. The override is overlaid on
    * the agent's base adapter config (e.g. to repoint traffic at a different
    * endpoint); passing `null` clears it and restores the prior adapter (rollback).
+   * Both throw, and change nothing, if that would change what runs on the Paperclip server: on an
+   * adapter that can run there, only `model` can be set or cleared. A board user has to do the rest.
    * Throws if the agent is not found or not owned by the company. Requires `agents.adapter.write`.
    */
   updateAdapterOverrides(agentId: string, companyId: string, overrides: Record<string, unknown> | null): Promise<Agent>;

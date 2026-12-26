@@ -208,7 +208,7 @@ curl -sS "$PAPERCLIP_API_URL/api/agents/<agent-id>/skills" \
 
 ## Include Skills During Hire Or Create
 
-Use the same company skill keys or references in `desiredSkills` when hiring or creating an agent:
+Use the same company skill keys or references in `desiredSkills` when hiring or creating an agent. An agent may choose `claude_k8s`, `opencode_k8s`, `cursor_cloud`, `openclaw_gateway` or `hermes_gateway`; use one that this instance has. Only a board user creates an agent on another adapter type or sets its `cwd`.
 
 ```sh
 curl -sS -X POST "$PAPERCLIP_API_URL/api/companies/$PAPERCLIP_COMPANY_ID/agent-hires" \
@@ -217,10 +217,7 @@ curl -sS -X POST "$PAPERCLIP_API_URL/api/companies/$PAPERCLIP_COMPANY_ID/agent-h
   -d '{
     "name": "QA Browser Agent",
     "role": "qa",
-    "adapterType": "codex_local",
-    "adapterConfig": {
-      "cwd": "/abs/path/to/repo"
-    },
+    "adapterType": "claude_k8s",
     "desiredSkills": [
       "agent-browser"
     ]
@@ -236,10 +233,7 @@ curl -sS -X POST "$PAPERCLIP_API_URL/api/companies/$PAPERCLIP_COMPANY_ID/agents"
   -d '{
     "name": "QA Browser Agent",
     "role": "qa",
-    "adapterType": "codex_local",
-    "adapterConfig": {
-      "cwd": "/abs/path/to/repo"
-    },
+    "adapterType": "claude_k8s",
     "desiredSkills": [
       "agent-browser"
     ]

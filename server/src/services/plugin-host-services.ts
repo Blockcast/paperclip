@@ -113,9 +113,9 @@ function assertNoPluginHostCommands(paths: string[]) {
 }
 
 /** The same for an agent's configuration, which also decides which program runs. */
-function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: AgentExecutionConfig) {
+function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: AgentExecutionConfig, outcome = "") {
   const refusal = refuseHostExecutionChange("Plugins", stored, next);
-  if (refusal) throw forbidden(refusal);
+  if (refusal) throw forbidden(outcome + refusal);
 }
 
 // ---------------------------------------------------------------------------
@@ -3122,7 +3122,7 @@ export function buildHostServices(
           }
           const before = lastApply.beforeConfig as Record<string, unknown> | null;
           const beforeAdapterType = before?.adapterType;
-          const beforeAdapterConfig = before?.adapterConfig;
+          const beforeAdapterConfig = { ...(before?.adapterConfig as Record<string, unknown> | undefined) };
           if (
             adapterSnapshotContainsRedaction(beforeAdapterType) ||
             adapterSnapshotContainsRedaction(beforeAdapterConfig)
@@ -3130,16 +3130,24 @@ export function buildHostServices(
             // Fail closed rather than write redaction sentinels back into live config.
             throw new Error("Cannot clear adapter override: pre-override snapshot contains redacted values");
           }
-          assertNoPluginHostExecutionChange(agent, {
-            ...agent,
-            ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
-            adapterConfig: beforeAdapterConfig,
-          });
+          // The apply stored `env` in this form. An older row can hold bare strings.
+          if (beforeAdapterConfig.env !== undefined) {
+            beforeAdapterConfig.env = await secretService(db).normalizeEnvBindingsForPersistence(companyId, beforeAdapterConfig.env);
+          }
+          assertNoPluginHostExecutionChange(
+            agent,
+            {
+              ...agent,
+              ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
+              adapterConfig: beforeAdapterConfig,
+            },
+            "Adapter override not cleared; nothing was changed. ",
+          );
           const restored = await agents.update(
             params.agentId,
             {
               ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
-              adapterConfig: (beforeAdapterConfig as Record<string, unknown> | undefined) ?? {},
+              adapterConfig: beforeAdapterConfig,
             },
             { recordRevision: { source: ADAPTER_OVERRIDE_CLEAR_SOURCE, rolledBackFromRevisionId: lastApply.id } },
           );

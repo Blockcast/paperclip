@@ -17,6 +17,8 @@ In the hire comment, state which path you took so the board can audit the reason
 
 ## Index
 
+Only a board user can create an agent on a local adapter. An agent that hires picks a type from the skill's list instead, such as `claude_k8s`.
+
 | Template | Use when hiring | Typical adapter | Lens density |
 |---|---|---|---|
 | [`Coder`](agents/coder.md) | Software engineers who implement code, debug issues, write tests, and coordinate with QA/CTO | `codex_local`, `claude_local`, `cursor`, or another coding adapter | Low (operational) |
