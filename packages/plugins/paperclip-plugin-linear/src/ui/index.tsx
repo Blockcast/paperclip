@@ -583,17 +583,30 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     }
     setTeamPickerBusy(true);
     try {
-      const created = (await createTeam({ name, key })) as any;
-      const newTeamId = created?.team?.id as string | undefined;
+      const { team } = (await createTeam({ name, key })) as { team: { id: string; name: string; key: string } };
       // Sync the company's issuePrefix + issueCounter and rebind the
       // plugin/webhook to the new team. startAt: 0 because a freshly-created
       // team has no prior issues.
-      await configureAction({
-        companyId: context.companyId,
-        prefix: key,
-        startAt: 0,
-        teamId: newTeamId,
-      }).catch(() => undefined);
+      try {
+        await configureAction({
+          companyId: context.companyId,
+          prefix: key,
+          startAt: 0,
+          teamId: team.id,
+        });
+      } catch (err) {
+        // The team exists now, so the retry must select it, not create it again.
+        setTeamPickerMode("existing");
+        setNewTeamName("");
+        setNewTeamKey("");
+        await handleLoadTeams();
+        setTeams((loaded) => (loaded.some((t) => t.id === team.id) ? loaded : [...loaded, team]));
+        setSelectedTeamId(team.id);
+        setActionError(
+          `Team ${team.key} was created, but switching to it failed. Choose "Use this team" to retry. Error: ${errorMessage(err)}`,
+        );
+        return;
+      }
       await conn.refresh();
       setTeamPickerOpen(false);
       setConnectWarning(null);

@@ -601,6 +601,49 @@ describe("paperclip-plugin-linear", () => {
       expect((await start(otherUser)).state).toBeTruthy();
     });
 
+    describe("handover", () => {
+      beforeEach(async () => {
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        await setInstanceState(STATE_KEYS.companyId, "comp-1");
+        await setInstanceState("initial-import-done", "2025-01-01T00:00:00Z");
+      });
+      const disconnect = (options: typeof asUser) =>
+        harness.performAction(ACTION_KEYS.oauthDisconnect, {}, options);
+      const connectAndImport = async (options: typeof asUser) => {
+        const { state } = await start(options);
+        await redeem(state, options);
+        await harness.performAction(ACTION_KEYS.triggerImport, {}, options);
+      };
+
+      it("gives a new owner its own import and drops the previous workspace's caches", async () => {
+        const caches = [STATE_KEYS.workspaceUrlKey, STATE_KEYS.goalsLinearProjectId, STATE_KEYS.initiativesSupported];
+        for (const key of caches) await setInstanceState(key, "first-workspace");
+        const { listProjects } = await import("../src/linear.js");
+
+        await disconnect(asUser);
+        expect(caches.filter((key) => instanceState(key) !== undefined)).toEqual([]);
+        await connectAndImport(otherUser);
+
+        expect(listProjects).toHaveBeenCalledTimes(1);
+        // An unscoped marker would block whoever owns the connection next.
+        expect(instanceState("initial-import-done")).toBeUndefined();
+      });
+
+      it("does not import again for a company that takes the connection back", async () => {
+        const { listProjects } = await import("../src/linear.js");
+
+        await disconnect(asUser);
+        await connectAndImport(asUser);
+        expect(listProjects).not.toHaveBeenCalled();
+        await disconnect(asUser);
+        await connectAndImport(otherUser);
+        await disconnect(otherUser);
+        await connectAndImport(asUser);
+
+        expect(listProjects).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it("redeems a state once when two callbacks arrive together", async () => {
       const { exchangeCodeForToken } = await import("../src/linear.js");
       const { state } = await start(asUser);
