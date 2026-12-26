@@ -3,7 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import type { PluginExecutionWorkspaceMetadata } from "@paperclipai/plugin-sdk";
 import type {
   WorkspaceDiffCaps,
@@ -63,10 +63,26 @@ function toErrorMessage(error: unknown) {
   return String(error);
 }
 
-/** `diffStart` is the guarded start of a `git diff` command, for one command per file of a request. */
-async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER, diffStart?: string[]) {
+/** The guarded start of a `git diff` command. Reused for the next files of a request, but only for a short time. */
+type DiffStart = () => Promise<string[]>;
+const DIFF_START_MAX_AGE_MS = 500;
+
+function createDiffStart(cwd: string): DiffStart {
+  let start: string[] = [];
+  let readAt = -Infinity;
+  return async () => {
+    const now = Date.now();
+    if (now - readAt > DIFF_START_MAX_AGE_MS) {
+      start = await guardGitArgs(["-C", cwd, "diff"], cwd);
+      readAt = now;
+    }
+    return start;
+  };
+}
+
+async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFFER, diffStart?: DiffStart) {
   try {
-    const guarded = diffStart ? [...diffStart, ...args.slice(1)] : await guardGitArgs(["-C", cwd, ...args], cwd);
+    const guarded = diffStart ? [...await diffStart(), ...args.slice(1)] : await guardGitArgs(["-C", cwd, ...args], cwd);
     return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
@@ -77,7 +93,7 @@ async function runGit(cwd: string, args: string[], maxBuffer = GIT_LIST_MAX_BUFF
       ? String((error as { stderr?: unknown }).stderr).trim()
       : "";
     const message = stderr || toErrorMessage(error);
-    throw workspaceDiffError("git_command_failed", message, { args });
+    throw Object.assign(workspaceDiffError("git_command_failed", message, { args }), { cause: error });
   }
 }
 
@@ -116,6 +132,8 @@ async function resolveWorkspacePaths(workspace: WorkspaceDiffTarget) {
   try {
     repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).stdout.trim();
   } catch (error: unknown) {
+    // Git was never asked, so this says nothing about the path.
+    if ((error as Error).cause instanceof GitExecGuardError) throw error;
     // Quote git's own stderr: this message asserts something about the repo,
     // and it is wrong whenever the probe itself was what failed (BLO-40279 —
     // a hidden secret mount made the `git` wrapper exit 1 before git ran).
@@ -305,7 +323,7 @@ function parseNumstat(output: string) {
   };
 }
 
-async function readNumstat(cwd: string, scopeArgs: string[], filePath: string, diffStart: string[]) {
+async function readNumstat(cwd: string, scopeArgs: string[], filePath: string, diffStart: DiffStart) {
   const result = await runGit(cwd, [
     "diff",
     "--numstat",
@@ -360,9 +378,9 @@ function isMaxBufferError(error: unknown) {
     && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 }
 
-async function readPatchOutput(cwd: string, args: string[], diffStart: string[]) {
+async function readPatchOutput(cwd: string, args: string[], diffStart: DiffStart) {
   try {
-    const guarded = [...diffStart, ...args.slice(1)];
+    const guarded = [...await diffStart(), ...args.slice(1)];
     return await execFileAsync("git", guarded, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
@@ -404,7 +422,7 @@ async function buildTrackedPatch(input: {
   filePath: string;
   kind: WorkspaceDiffPatchKind;
   scopeArgs: string[];
-  diffStart: string[];
+  diffStart: DiffStart;
   budget: PatchBudget;
 }): Promise<WorkspaceDiffFilePatch> {
   const warnings: WorkspaceDiffWarning[] = [];
@@ -729,7 +747,8 @@ async function resolveBaseRef(cwd: string, baseRef: string | null, workspace: Wo
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 128 * 1024,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof GitExecGuardError) throw workspaceDiffError("git_command_failed", error.message, { baseRef: resolvedBaseRef });
     throw workspaceDiffError(
       "base_ref_invalid",
       `Could not resolve baseRef "${resolvedBaseRef}" in this workspace`,
@@ -794,10 +813,7 @@ export function workspaceDiffService() {
       }
 
       const patchBudget: PatchBudget = { totalPatchBytes: 0 };
-      // Reads every submodule's config, so once for the request and not for each file.
-      const diffStart = await guardGitArgs(["-C", cwd, "diff"], cwd).catch((error: unknown) => {
-        throw workspaceDiffError("git_command_failed", toErrorMessage(error), { args: ["diff"] });
-      });
+      const diffStart = createDiffStart(cwd);
       for (const file of cappedFiles) {
         if (query.view === "head") {
           const patch = await buildTrackedPatch({
