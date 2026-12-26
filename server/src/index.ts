@@ -1402,6 +1402,12 @@ export async function startServer(): Promise<StartedServer> {
   // the chain's stamp it reports and does not act.
   let executionWorkspaceCollectorInFlight = false;
   let executionWorkspaceCollectorStartedAt = 0;
+  // BLO-65713: the productivity sweep has its own slot. Inside the recovery chain
+  // it ran once per whole chain (6 min and up), too slowly to cover its queue
+  // within the 1 h churn window.
+  const PRODUCTIVITY_SWEEP_MIN_INTERVAL_MS = 5 * 60_000;
+  let productivitySweepInFlight = false;
+  let productivitySweepStartedAt = 0;
   // PEN-5346: the same latch, for the cancelled-monitor handoff pass. Unlike
   // its sibling `reconcileUndeliverableIssueMonitors` — which only CASes
   // columns and is safe to overlap — this pass CREATES ROWS and ENQUEUES
@@ -2731,6 +2737,35 @@ export async function startServer(): Promise<StartedServer> {
 
           if (heartbeatSchedulerStopped) return;
 
+          // Single-flighted like the chain below, and rate-limited: a tick is far
+          // more often than the queue needs covering.
+          if (!productivitySweepInFlight) {
+            if (Date.now() - productivitySweepStartedAt >= PRODUCTIVITY_SWEEP_MIN_INTERVAL_MS) {
+              productivitySweepInFlight = true;
+              productivitySweepStartedAt = Date.now();
+              trackHeartbeatSchedulerWork(heartbeat
+                .reconcileProductivityReviews()
+                .then((reviewed) => {
+                  // BLO-30303 AC4: unconditional — see the startup pass above.
+                  logger.info({ ...reviewed }, "periodic productivity reconciliation funnel");
+                  if (reviewed.created > 0 || reviewed.updated > 0 || reviewed.failed > 0) {
+                    logger.warn({ ...reviewed }, "periodic productivity reconciliation created or updated review work");
+                  }
+                })
+                .catch((err) => {
+                  logger.error({ err }, "periodic productivity reconciliation failed");
+                })
+                .finally(() => {
+                  productivitySweepInFlight = false;
+                }));
+            }
+          } else if (Date.now() - productivitySweepStartedAt > HEARTBEAT_RECOVERY_CHAIN_STALL_MS) {
+            logger.warn(
+              { inFlightMs: Date.now() - productivitySweepStartedAt },
+              "periodic productivity sweep still in flight across many ticks; reviews are not being evaluated",
+            );
+          }
+
           // The lock-taking tail, single-flighted across ticks. Block form (not
           // an early `return`) so a pass appended after it still runs while a
           // chain is in flight — at 147 sequential candidates against a 30 s
@@ -2817,21 +2852,13 @@ export async function startServer(): Promise<StartedServer> {
                   logger.warn({ ...scanned }, "periodic active-run output watchdog created review work");
                 }
               }))
-              .then(chainTimer.pass(5, "reconcileProductivityReviews", async () => {
-                const reviewed = await heartbeat.reconcileProductivityReviews();
-                // BLO-30303 AC4: unconditional — see the startup pass above.
-                logger.info({ ...reviewed }, "periodic productivity reconciliation funnel");
-                if (reviewed.created > 0 || reviewed.updated > 0 || reviewed.failed > 0) {
-                  logger.warn({ ...reviewed }, "periodic productivity reconciliation created or updated review work");
-                }
-              }))
-              .then(chainTimer.pass(6, "reconcileResolvedBlockerDependents", async () => {
+              .then(chainTimer.pass(5, "reconcileResolvedBlockerDependents", async () => {
                 const swept = await heartbeat.reconcileResolvedBlockerDependents();
                 if (swept.woken > 0 || swept.failed > 0) {
                   logger.warn({ ...swept }, "periodic resolved-blocker-dependents sweep enqueued wakes");
                 }
               }))
-              .then(chainTimer.pass(7, "reconcileFailedWakeDispatches", async () => {
+              .then(chainTimer.pass(6, "reconcileFailedWakeDispatches", async () => {
                 const failedWakeDispatches = await heartbeat.reconcileFailedWakeDispatches();
                 if (failedWakeDispatches.recovered > 0 || failedWakeDispatches.exhausted > 0) {
                   logger.warn(
@@ -2840,7 +2867,7 @@ export async function startServer(): Promise<StartedServer> {
                   );
                 }
               }))
-              .then(chainTimer.pass(8, "reconcileContendedPrReviewerWakes", async () => {
+              .then(chainTimer.pass(7, "reconcileContendedPrReviewerWakes", async () => {
                 // BLO-21995: replay PR-reviewer wakes that lost their PR-scope
                 // advisory lock at webhook time. GitHub never redelivers a 200,
                 // so this pass is the only path back for a sanctioned review
@@ -2862,7 +2889,7 @@ export async function startServer(): Promise<StartedServer> {
                   );
                 }
               }))
-              .then(chainTimer.pass(9, "reapUnclaimableQueuedRuns", async () => {
+              .then(chainTimer.pass(8, "reapUnclaimableQueuedRuns", async () => {
                 // PEN-4385: cancel `queued` runs whose issue is
                 // dependency-blocked. Nothing else reaps them -- every dispatch
                 // lane pages past an unclaimable row and the only disposition
