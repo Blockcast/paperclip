@@ -709,12 +709,20 @@ export function mergeJoinDefaultsPayloadForReplay(
   if (existingHeaders || nextHeaders) {
     const sent = nextHeaders ?? {};
     const sentNames = new Set(Object.keys(sent).map((name) => name.toLowerCase()));
+    const saved = existingHeaders ?? {};
+    // A saved Bearer that differs from the gateway token belongs to a proxy, so each is replaced alone.
+    const savedBearer = tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "authorization"));
+    const savedToken = tokenFromAuthorizationHeader(
+      headerMapGetIgnoreCase(saved, "x-openclaw-token") ??
+        headerMapGetIgnoreCase(saved, "x-openclaw-auth")
+    );
+    const separate = savedBearer !== null && savedToken !== null && savedBearer !== savedToken;
+    const isCredential = (entry: [string, string]) =>
+      isGatewayCredentialHeader(entry) && !(separate && entry[0].toLowerCase() === "authorization");
     // A new credential in any form replaces every saved one, or a saved one would outrank it.
-    const rotates = Object.entries(sent).some(isGatewayCredentialHeader);
-    const kept = Object.entries(existingHeaders ?? {}).filter(
-      (entry) =>
-        !sentNames.has(entry[0].toLowerCase()) &&
-        !(rotates && isGatewayCredentialHeader(entry))
+    const rotates = Object.entries(sent).some(isCredential);
+    const kept = Object.entries(saved).filter(
+      (entry) => !sentNames.has(entry[0].toLowerCase()) && !(rotates && isCredential(entry))
     );
     merged.headers = { ...Object.fromEntries(kept), ...sent };
   } else if (Object.prototype.hasOwnProperty.call(merged, "headers")) {
