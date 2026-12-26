@@ -252,8 +252,14 @@ import {
   acquireBranchRunClaim,
   BranchClaimConflictError,
   computeBranchClaimKey,
+  releaseBranchRunClaim,
   releaseBranchRunClaimForKey,
 } from "./branch-run-claims.js";
+import {
+  claimWorktreeForRun,
+  releaseWorktreeClaimsForRun,
+  WorktreeClaimConflictError,
+} from "./worktree-claims.js";
 import { getServerAdapter, listAdapterModelProfiles, runningProcesses } from "../adapters/index.js";
 import type {
   AdapterRunIsolationDescriptor,
@@ -933,6 +939,10 @@ const K8S_ISOLATION_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipK8sIsolationRetryAttem
 const K8S_ISOLATION_RETRY_BASE_DELAY_MS = 15_000;
 const K8S_ISOLATION_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipBranchClaimRetryAttempt";
+const WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY = "paperclipWorktreeClaimRetryAttempt";
+const WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY = "paperclipWorktreeUnreadableAttempt";
+/** About 18 minutes of backoff before a directory that cannot be read goes to recovery. */
+const WORKTREE_UNREADABLE_MAX_ATTEMPTS = 8;
 // BLO-55110: a run that was claimed (and so announced agent.run.started) and
 // then deferred back to `queued` carries its own id here, so its re-claims do
 // not announce started again. The value is this run's id, not `true`, so a copy
@@ -9555,6 +9565,8 @@ const RUN_SCOPED_SNAPSHOT_MARKER_KEYS = [
   K8S_ISOLATION_WAIT_KEY_CONTEXT_KEY,
   BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
   BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY,
+  WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY,
+  WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY,
   RUN_STARTED_ANNOUNCED_CONTEXT_KEY,
 ] as const;
 
@@ -26577,7 +26589,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         : null;
     const shouldQuarantineWorkspaceForRetry =
       workspaceValidationRetryPayload !== null &&
-      Object.keys(workspaceValidationRetryPayload).length > 0;
+      Object.keys(workspaceValidationRetryPayload).length > 0 &&
+      // An unreadable path says nothing against the workspace itself.
+      workspaceValidationRetryPayload.reason !== "worktree_path_unreadable";
     const carriedRetryContextSnapshot = carryRetryContextSnapshot(contextSnapshot);
     // Resume markers are scoped to the run that resolved them, and this mint may
     // not re-resolve one — only the rate-limit family does, above. Drop an
@@ -38739,14 +38753,30 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
     const now = new Date();
     const context = parseObject(latestRun.contextSnapshot);
-    const retryAttempt = Math.max(
-      1,
-      Math.floor(asNumber(context[BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY], 0)) + 1,
-    );
+    // A worktree claim is not branch contention, so it backs off on its own counter.
+    // An unreadable path has a limit, so it does not share one with collector waits.
+    const worktreeConflict = conflict instanceof WorktreeClaimConflictError ? conflict : null;
+    const worktreePath = worktreeConflict?.worktreePath ?? null;
+    const attemptKey = !worktreeConflict
+      ? BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY
+      : worktreeConflict.unreadable
+        ? WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY
+        : WORKTREE_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY;
+    const retryAttempt = Math.max(1, Math.floor(asNumber(context[attemptKey], 0)) + 1);
     const retryAt = new Date(now.getTime() + computeK8sIsolationRetryDelayMs(retryAttempt));
-    context[BRANCH_CLAIM_RETRY_ATTEMPT_CONTEXT_KEY] = retryAttempt;
+    context[attemptKey] = retryAttempt;
+    // A branch refusal means no worktree claim of this dispatch refused, so earlier failed reads no longer count.
+    if (!worktreeConflict) delete context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY];
     context[BRANCH_CLAIM_RETRY_AT_CONTEXT_KEY] = retryAt.toISOString();
     context[RUN_STARTED_ANNOUNCED_CONTEXT_KEY] = run.id;
+
+    // A queued run must not hold an agent slot while the tree is busy. A reservation that names a Job stays.
+    const reservation = worktreePath ? await getActiveExternalRuntimeReservation(db, run.id) : null;
+    if (reservation && externalRuntimeReservationCanRelease(reservation, null)) {
+      delete context.paperclipExternalRuntimeReservation;
+      delete context.paperclipK8sIsolation;
+      await releaseExternalRuntimeReservation(db, { runId: run.id, reason: "worktree_claim_deferred", now });
+    }
 
     const deferredRun = await db
       .update(heartbeatRuns)
@@ -38778,6 +38808,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .then((rows) => rows[0] ?? null);
     if (!deferredRun) return null;
 
+    // A later worktree claim can refuse after the branch claim, and a queued run must not hold the branch.
+    if (worktreePath) {
+      await releaseBranchRunClaim(db, { runId: run.id, reason: "worktree_claim_deferred" });
+    }
     await setWakeupStatus(deferredRun.wakeupRequestId, "queued", {
       claimedAt: null,
       finishedAt: null,
@@ -38787,9 +38821,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       eventType: "lifecycle",
       stream: "system",
       level: "info",
-      message: "Deferred run because another active run already claims this branch",
+      message: worktreePath
+        ? `Deferred run: ${conflict.message}`
+        : "Deferred run because another active run already claims this branch",
       payload: {
-        branchKey: conflict.branchKey,
+        ...(worktreePath ? { worktreePath } : { branchKey: conflict.branchKey }),
         holderRunId: conflict.holderRunId,
         holderIssueId: conflict.holderIssueId,
         retryAttempt,
@@ -38816,18 +38852,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // reason as the isolation twin -- the UPDATE is guarded on `status =
     // running`, so a run finalized underneath this path returns null above
     // without ever being re-queued, and counting that would overstate the cost.
-    recordBranchClaimConflictDeferral({ retryAttempt });
+    if (!worktreePath) recordBranchClaimConflictDeferral({ retryAttempt });
     logger.info(
       {
         runId: deferredRun.id,
         agentId: deferredRun.agentId,
-        branchKey: conflict.branchKey,
+        ...(worktreePath ? { worktreePath } : { branchKey: conflict.branchKey }),
         holderRunId: conflict.holderRunId,
         holderIssueId: conflict.holderIssueId,
         retryAttempt,
         retryAt: retryAt.toISOString(),
       },
-      "deferred run behind active branch claim",
+      worktreePath ? "deferred run behind a worktree claim" : "deferred run behind active branch claim",
     );
     return deferredRun;
   }
@@ -39936,6 +39972,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           sessionCodec.deserialize(taskSessionForRun?.sessionParamsJson ?? null),
         ),
       );
+    const claimWorktree = (worktreePath: string, mustExist?: boolean) =>
+      claimWorktreeForRun(db, { companyId: agent.companyId, runId: run.id, worktreePath, mustExist }).catch((error) => {
+        const failedReads = asNumber(context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY], 0) + 1;
+        const giveUp = error instanceof WorktreeClaimConflictError && error.unreadable
+          && failedReads >= WORKTREE_UNREADABLE_MAX_ATTEMPTS;
+        if (!giveUp) throw error;
+        throw new WorkspaceValidationFailure(
+          `Cannot use worktree "${worktreePath}" after ${failedReads} attempts: it is missing, not a directory, ` +
+            "or unreadable. Check the filesystem under it.",
+          { workspaceValidation: { reason: "worktree_path_unreadable", worktreePath, failedReads } },
+        );
+      });
+    // A resumed session can work in a worktree that no row of this run names.
+    // Claimed before the directory is looked at.
+    const resumedSessionCwd = readNonEmptyString(previousSessionParams?.cwd);
+    if (resumedSessionCwd) await claimWorktree(resumedSessionCwd);
     const {
       selectedEnvironmentDriver: lowTrustPreflightEnvironmentDriver,
       workspace: resolvedWorkspace,
@@ -40101,6 +40153,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // one shared workspace. A brand-new workspace has no persisted branch
     // yet and cannot collide with an existing claim, so it is correctly
     // claimed post-realization by the re-key step further down.
+    // Before the branch claim, so a run that the collector turns away holds nothing while queued.
+    const reusableWorktreePath =
+      reusableExistingExecutionWorkspace?.providerRef ?? reusableExistingExecutionWorkspace?.cwd;
+    if (reusableWorktreePath) await claimWorktree(reusableWorktreePath);
     let activeBranchClaimKey: string | null = null;
     if (issueRef && reusableExistingExecutionWorkspace?.branchName) {
       activeBranchClaimKey = computeBranchClaimKey({
@@ -40187,8 +40243,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           enableWorkspaceDirtyQuarantineRepair:
             resolvedInstanceSettings.experimental.enableWorkspaceDirtyQuarantineRepair,
           recorder: workspaceOperationRecorder,
+          claimWorktree,
         }),
       });
+    // Every worktree claim of this dispatch held, so earlier failed reads no longer count. Not reset per
+    // claim: a readable first path would restart the count for an unreadable second one every time.
+    if (context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY] !== undefined) {
+      delete context[WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY];
+      await db
+        .update(heartbeatRuns)
+        .set({
+          contextSnapshot: sql`${heartbeatRuns.contextSnapshot} - ${WORKTREE_UNREADABLE_ATTEMPT_CONTEXT_KEY}::text`,
+        })
+        .where(eq(heartbeatRuns.id, run.id));
+    }
     const resolvedProjectId = executionWorkspace.projectId ?? issueRef?.projectId ?? executionProjectId ?? null;
     const resolvedProjectWorkspaceId = issueRef?.projectWorkspaceId ?? resolvedWorkspace.workspaceId ?? null;
     let persistedExecutionWorkspace: ExecutionWorkspace | null = null;
@@ -43633,6 +43701,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   });
               }
             }
+            // After the stamp, so the collector never sees the old stamp without the claim.
+            // Best-effort: a claim left behind goes when the run's runtime reservation is
+            // released, or when the collector next looks at the path.
+            await releaseWorktreeClaimsForRun(db, run.id).catch(() => undefined);
             if (runScratch && latestRun && isHeartbeatRunTerminalStatus(latestRun.status)) {
               const scratchForCleanup = runScratch;
               let scratchCleanup: Awaited<ReturnType<typeof cleanupHeartbeatRunScratch>> | null = null;

@@ -4710,24 +4710,42 @@ export function deriveRepoNameFromRepoUrlForRuntime(repoUrl: string | null | und
   }
 }
 
+/** The real path of the nearest ancestor `realpath` can read, with the rest appended. */
+async function walkToRealPath(resolved: string, climbsPast: (code: string) => boolean): Promise<string> {
+  const missingSegments: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const realPath = await fs.realpath(current);
+      return path.resolve(realPath, ...missingSegments);
+    } catch (error) {
+      if (!climbsPast((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missingSegments.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Errors that answer the same way every time, so two callers still get the same path. */
+const SETTLED_REALPATH_ERRORS = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"]);
+
+/**
+ * For a worktree claim key: throws where `resolvePathForWorktreeComparison`
+ * falls back to the lexical path, because two spellings must not get two keys.
+ */
+export async function resolveWorktreeClaimPath(value: string): Promise<string> {
+  const resolved = path.resolve(value);
+  if (isReclaimFsWedgedDir(path.dirname(resolved))) {
+    throw Object.assign(new Error(`filesystem stalled at ${path.dirname(resolved)}`), { code: "ETIMEDOUT" });
+  }
+  return withReclaimFsDeadline(walkToRealPath(resolved, (code) => SETTLED_REALPATH_ERRORS.has(code)), resolved);
+}
+
 /** Exported for the registry-walk ceiling test; the runtime injects it as `normalizePath`. */
 export async function resolvePathForWorktreeComparison(value: string): Promise<string> {
   const resolved = path.resolve(value);
-  const walk = async (): Promise<string> => {
-    const missingSegments: string[] = [];
-    let current = resolved;
-    while (true) {
-      try {
-        const realPath = await fs.realpath(current);
-        return path.resolve(realPath, ...missingSegments);
-      } catch {
-        const parent = path.dirname(current);
-        if (parent === current) return resolved;
-        missingSegments.unshift(path.basename(current));
-        current = parent;
-      }
-    }
-  };
   // One deadline for the whole walk, not one per segment. The loop's `catch`
   // reads any failure as "this segment is missing" and climbs to the parent, so
   // a per-segment bound on a wedged mount would abandon a thread per segment.
@@ -4750,7 +4768,7 @@ export async function resolvePathForWorktreeComparison(value: string): Promise<s
   // lock is the backstop for, and the collector only reaches here after
   // `inspectWorktreeReclaimSafety` has proven the tree clean and pushed.
   if (isReclaimFsWedgedDir(path.dirname(resolved))) return resolved;
-  return withReclaimFsDeadline(walk(), resolved).catch(() => resolved);
+  return withReclaimFsDeadline(walkToRealPath(resolved, () => true), resolved).catch(() => resolved);
 }
 
 async function listLinkedGitWorktreePaths(repoRoot: string): Promise<Set<string>> {
@@ -5713,10 +5731,14 @@ export async function realizeExecutionWorkspace(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
+  /** Called before an existing or new worktree path is touched. Throws to defer the run. */
+  claimWorktree?: (worktreePath: string, mustExist?: boolean) => Promise<void>;
 }): Promise<RealizedExecutionWorkspace> {
   const rawStrategy = parseObject(input.config.workspaceStrategy);
   const strategyType = asString(rawStrategy.type, "project_primary");
   if (strategyType !== "git_worktree") {
+    // The base checkout can itself be, or sit inside, a worktree the collector removes.
+    await input.claimWorktree?.(input.base.baseCwd, true);
     const baseIsGitCheckout = await isGitCheckout(input.base.baseCwd);
     let warnings: string[] = [];
     if (input.base.source === "project_primary" && baseIsGitCheckout) {
@@ -5943,6 +5965,7 @@ export async function realizeExecutionWorkspace(input: {
     return { validation, branchName, warnings: [] };
   }
 
+  await input.claimWorktree?.(worktreePath);
   const existingWorktree = await directoryExists(worktreePath);
   if (existingWorktree) {
     const reusable = await validateReusableWorktree(worktreePath);
@@ -5956,13 +5979,19 @@ export async function realizeExecutionWorkspace(input: {
 
   const registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
   if (registeredBranchWorktree) {
+    await input.claimWorktree?.(registeredBranchWorktree);
     const reusable = await validateReusableWorktree(registeredBranchWorktree);
     if (reusable.validation?.valid) {
       return await reuseExistingWorktree(registeredBranchWorktree, reusable.branchName, reusable.warnings);
     }
-    const validation = reusable.validation;
-    const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
-    throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);
+    // Removed between the list and the claim: no longer registered, so create it again below.
+    // A failed list proves nothing, so it keeps the refusal.
+    const entries = await listRegisteredGitWorktrees(repoRoot);
+    if (!entries || findGitWorktreeEntryByBranch(entries, branchName)) {
+      const validation = reusable.validation;
+      const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
+      throw new Error(`Registered worktree for branch "${branchName}" at "${registeredBranchWorktree}" is not reusable${reason}.`);
+    }
   }
 
   let createdBaseRefSha = currentBaseRefSha;
@@ -6021,6 +6050,7 @@ export async function realizeExecutionWorkspace(input: {
       if (!reusablePath || !await isGitCheckout(reusablePath)) {
         throw attachError;
       }
+      await input.claimWorktree?.(reusablePath, true);
       return await reuseExistingWorktree(reusablePath);
     }
   }
@@ -6785,6 +6815,11 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
    * run-attributable work arrives here as `trigger="collector"`.
    */
   cleanupReason?: ExecutionWorkspaceCleanupReason;
+  /**
+   * Asked before the last git probe, so no run can arrive during it, and also when the
+   * worktree is already missing. `false` keeps the worktree and its branch.
+   */
+  claimForRemoval?: () => Promise<boolean>;
   /** Asked right before the removal, after the slow checks; `false` keeps the worktree. */
   isStillIdle?: () => Promise<boolean>;
   /**
@@ -6846,6 +6881,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
   // A stat that hits its deadline proves nothing either way: skip removal,
   // and do not stat the same wedged path again for the final check.
   let worktreeStatExpired = false;
+  let missingPathClaimRefused = false;
   if (input.workspace.providerType === "git_worktree" && workspacePath) {
     const worktreeExists = await withReclaimFsDeadline(directoryExists(workspacePath), workspacePath).catch((err) => {
       worktreeStatExpired = true;
@@ -6853,6 +6889,12 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
       return false;
     });
     let worktreeKept = worktreeExists || worktreeStatExpired;
+    // A run claims the path before it restores a missing worktree.
+    if (!worktreeKept && input.claimForRemoval && !(await input.claimForRemoval())) {
+      missingPathClaimRefused = true;
+      worktreeKept = true;
+      warnings.push(`Refusing to clean up missing git worktree "${workspacePath}": its path is claimed or cannot be read.`);
+    }
     if (worktreeExists) {
       if (!repoRoot) {
         warnings.push(`Could not resolve git repo root for "${workspacePath}".`);
@@ -6892,6 +6934,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         // The collector's own probe ran before the registry list above, which can
         // take minutes, and a run can take the worktree up again in that time. So
         // probe again here, and refuse any unpushed commit as that probe does.
+        const claimed = !authorization.authorized || !input.claimForRemoval || (await input.claimForRemoval());
         const safety = authorization.authorized && (trigger === "operator" || trigger === "collector")
           ? await inspectWorktreeReclaimSafety(workspacePath, { trigger, cleanupReason })
           : null;
@@ -6910,7 +6953,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           warnings.push(
             `Refusing to remove git worktree "${workspacePath}": ${safetyMessage} (${safety?.detail}).`,
           );
-        } else if (authorization.authorized && input.isStillIdle && !(await input.isStillIdle())) {
+        } else if (!claimed || (authorization.authorized && input.isStillIdle && !(await input.isStillIdle()))) {
           warnings.push(`Refusing to remove git worktree "${workspacePath}": its workspace is no longer idle.`);
         } else if (authorization.authorized) {
           // Monotonic, for the reason given at `inspectWorktreeReclaimSafety`.
@@ -7037,6 +7080,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
   const cleaned =
     !workspacePath ||
     (!worktreeStatExpired &&
+      !missingPathClaimRefused &&
       (await withReclaimFsDeadline(directoryExists(workspacePath), workspacePath).then((exists) => !exists, () => false)));
 
   return {

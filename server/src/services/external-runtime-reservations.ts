@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lt, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { externalRuntimeReservations, heartbeatRuns } from "@paperclipai/db";
+import { externalRuntimeReservations, heartbeatRuns, worktreeClaims } from "@paperclipai/db";
 import {
   recordExternalRuntimeReservationEvent,
   setExternalRuntimeReservationMetrics,
@@ -807,6 +807,20 @@ export async function releaseExternalRuntimeReservation(
     .returning()
     .then((rows) => rows[0] ?? null);
   if (reservation) {
+    // A run that ended kept its worktree claims for this reservation, and the collector
+    // never visits a shared directory to drop them.
+    await db
+      .delete(worktreeClaims)
+      .where(and(
+        eq(worktreeClaims.heartbeatRunId, input.runId),
+        notExists(db
+          .select({ id: heartbeatRuns.id })
+          .from(heartbeatRuns)
+          .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.status, "running")))),
+      ))
+      .catch((error) => {
+        logger.warn({ error, runId: input.runId }, "failed to release worktree claims with the reservation");
+      });
     recordExternalRuntimeReservationEvent("released");
     refreshExternalRuntimeReservationMetricsBestEffort(db, now, "release");
     // PEN-5684: the acquire side and the release side MUST test the same axis.

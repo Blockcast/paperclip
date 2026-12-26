@@ -58,6 +58,7 @@
     "src/__tests__/heartbeat-shared-doc-contents-not-persisted.test.ts",
     "src/__tests__/heartbeat-strict-git-probe-stderr.test.ts",
     "src/__tests__/heartbeat-timer-pre-dispatch-exclusions.test.ts",
+    "src/__tests__/heartbeat-worktree-claim.test.ts",
     "src/__tests__/hook-output-decoding.test.ts",
     "src/__tests__/http-metrics-transient-db-sqlstate.test.ts",
     "src/__tests__/http-request-duration-histogram.test.ts",
