@@ -2401,6 +2401,8 @@ export async function startSshEnvLabFixture(input: {
   const sshdPidPath = path.join(rootDir, "sshd.pid");
 
   await fs.mkdir(workspaceDir, { recursive: true });
+  // An interrupted start leaves these behind, and ssh-keygen would block on its overwrite prompt.
+  await Promise.all([clientPrivateKeyPath, hostPrivateKeyPath].map((key) => fs.rm(key, { force: true })));
   await execFileText("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", clientPrivateKeyPath], {
     timeout: 15_000,
   });

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   buildSshSpawnTarget,
   buildSshEnvLabFixtureConfig,
@@ -98,6 +98,25 @@ describe("ssh env-lab fixture", () => {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
+
+  // Fake sshd/ssh, so this runs where there is no real sshd.
+  it.skipIf(process.platform === "win32")("starts over keys left by an interrupted start", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-stale-keys-"));
+    cleanupDirs.push(dir);
+    await writeFile(path.join(dir, "sshd"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+    await writeFile(path.join(dir, "ssh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await writeFile(path.join(dir, "client_key"), "stale");
+    await writeFile(path.join(dir, "host_key"), "stale");
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+    vi.stubEnv("PAPERCLIP_ENABLE_DARWIN_SSH_ENV_LAB", "1");
+    onTestFinished(() => void vi.unstubAllEnvs());
+
+    const started = await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
+    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
+
+    expect(await readFile(started.clientPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
+    expect(await readFile(started.hostPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
   it("starts an isolated sshd fixture and executes commands through it", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
