@@ -18,7 +18,9 @@
 // without a repository, a remote, or a network.
 
 import {
+  ENVIRONMENT_DUMP_MAX_INERT_GAP,
   ENVIRONMENT_DUMP_MIN_RUN,
+  ENVIRONMENT_RUN_LINE_RE,
   type GitHubEgressScrubClass,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
@@ -1342,9 +1344,16 @@ export function commitsForRefUpdate(
  * for content, but any OTHER `+` line is still kept. Git emits no content
  * outside a hunk, so that branch is unreachable on real `git show` output; it
  * is there so malformed or synthetic input over-reports rather than
- * under-reports. Every uncertainty in this function resolves toward scanning
- * more, because the cost of a spurious line is a false refusal the author can
- * read, and the cost of a dropped one is a credential on the remote.
+ * under-reports. Every uncertainty about what is content resolves toward
+ * scanning more, because the cost of a spurious line is a false refusal the
+ * author can read, and the cost of a dropped one is a credential on the remote.
+ *
+ * A `@@` line marks where an environment-dump run ends: between hunks, and at an
+ * unchanged line of real code inside one. `--inter-hunk-context` makes git keep
+ * gaps of up to ENVIRONMENT_DUMP_MAX_INERT_GAP lines, so blank, comment or
+ * assignment lines there do not split a run.
+ * shortcut: longer gaps and combined (`--cc`) hunks always split; reading the
+ * new blob would close both, if a dump ever slips through that way.
  */
 export function addedLinesFromPatch(patch: string): string {
   const added: string[] = [];
@@ -1366,6 +1375,8 @@ export function addedLinesFromPatch(patch: string): string {
       // no-newline marker, and the bare empty line git emits for an empty
       // context line.
       if (/^[ +-]*$/.test(marker) || line.startsWith("\\")) {
+        // Not scanned, but real code in the new file ends a run.
+        if (/^[ +]+$/.test(marker) && !ENVIRONMENT_RUN_LINE_RE.test(line.slice(width))) added.push("@@");
         continue;
       }
       // Anything else has left the body — a `diff --git` for the next file, or
@@ -1374,7 +1385,6 @@ export function addedLinesFromPatch(patch: string): string {
     }
     if (line.startsWith("@@")) {
       width = /^@+/.exec(line)![0].length - 1;
-      // Not an assignment or an inert line, so no environment-dump run spans two hunks.
       if (added.length > 0) added.push("@@");
       continue;
     }
@@ -1469,9 +1479,11 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // honour `--text`. That restores the pre-BLO-46233 over-report for that merge.
   // ponytail: whole-commit fallback; narrow it to the binary paths if merges
   // with binary resolutions start refusing on parent content in practice.
+  // Pinned, so `diff.interHunkContext` config cannot change which lines join.
+  const hunkArgs = ["--unified=0", `--inter-hunk-context=${ENVIRONMENT_DUMP_MAX_INERT_GAP}`];
   let patch = readGit(
     runGit,
-    ["show", "--format=", "--no-color", "--cc", "--unified=0", "--text", "--no-textconv", commit],
+    ["show", "--format=", "--no-color", "--cc", ...hunkArgs, "--text", "--no-textconv", commit],
     commit,
   );
   // A merge's combined diff labels every file `diff --cc`; a non-merge's says
@@ -1481,7 +1493,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   if (/^Binary files /m.test(patch)) {
     patch = readGit(
       runGit,
-      ["show", "--format=", "--no-color", "-m", "--unified=0", "--text", "--no-textconv", commit],
+      ["show", "--format=", "--no-color", "-m", ...hunkArgs, "--text", "--no-textconv", commit],
       commit,
     );
   }
