@@ -90,14 +90,30 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       detached: process.platform !== "win32",
     });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    // Once the shell has exited, whatever still holds the pipes is a helper the hook left
+    // running on purpose, so only a shell that is still running gets its group killed.
+    const killRunningHook = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return false;
       try {
         process.kill(-child.pid!, "SIGKILL");
       } catch {
         // No process group (Windows) or it already exited.
         child.kill("SIGKILL");
       }
+      return true;
+    };
+    // A detached group misses the server's terminal signals, so take it down with the server.
+    process.once("exit", killRunningHook);
+    const forgetHook = () => {
+      process.removeListener("exit", killRunningHook);
+    };
+    child.once("close", forgetHook);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      // No `close` while a left-behind helper holds the pipes: report the timeout now.
+      if (!killRunningHook()) onClose(child.exitCode);
+      forgetHook();
     }, HOOK_TIMEOUT_MS);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
@@ -128,7 +144,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       });
     });
 
-    child.on("close", (code) => {
+    const onClose = (code: number | null) => {
       clearTimeout(timer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
@@ -141,7 +157,8 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
         durationMs: Date.now() - startedAt,
         timedOut,
       });
-    });
+    };
+    child.on("close", onClose);
   });
 }
 
