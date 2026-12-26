@@ -2696,6 +2696,92 @@ describeEmbeddedPostgres("pipelineService", () => {
       (event.payload as Record<string, unknown>).transitionClass === "auto")).toHaveLength(advances ? 1 : 0);
   });
 
+  it("re-runs the gate when an empty report with advanceTo is sent again after the gate failed", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Resend advance");
+    const pieces = await svc.createPipeline({ companyId: company.id, key: "resend-pieces", name: "Pieces", actor: userActor });
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "resend-advance",
+      name: "Resend advance",
+      actor: userActor,
+      stages: [
+        {
+          key: "plan",
+          name: "Plan",
+          kind: "working",
+          config: {
+            breakdown: {
+              targetPipelineId: pieces.id,
+              targetStageKey: "intake",
+              advanceTo: "waiting",
+              waitForPieces: true,
+              whenFinishedMoveTo: "review",
+            },
+          },
+        },
+        {
+          key: "waiting",
+          name: "Waiting",
+          kind: "working",
+          config: { autoAdvanceOnChildrenTerminal: "review", onEnter: { type: "run_routine", routineId: routine.id } },
+        },
+        {
+          key: "review",
+          name: "Review",
+          kind: "working",
+          config: { onEnter: { type: "run_routine", routineId: routine.id } },
+        },
+        { key: "publish", name: "Publish", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "parent",
+      title: "Parent",
+      actor: userActor,
+    });
+    const report = () => svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+    await db.execute(sql`create function fail_gate() returns trigger language plpgsql as $$ begin raise exception 'interrupted'; end $$`);
+    await db.execute(sql`create trigger fail_gate before insert on pipeline_case_events
+      for each row when (new.type = 'children_terminal') execute function fail_gate()`);
+    const failure = await report().then(() => null, (error) => error);
+    await db.execute(sql`drop function fail_gate cascade`);
+    expect(failure).toBeInstanceOf(Error);
+
+    const resent = await report();
+
+    const stages = await svc.listStages(company.id, pipeline.id);
+    expect(resent.parentCase.stageId).toBe(stages.find((stage) => stage.key === "review")!.id);
+    // The gate skips past "waiting" in the same transaction, so only "review" runs and nothing fails.
+    const stageId = (key: string) => stages.find((stage) => stage.key === key)!.id;
+    const executions = await db.select().from(pipelineAutomationExecutions)
+      .where(eq(pipelineAutomationExecutions.caseId, created.case.id));
+    expect(executions.map(({ stageId, status }) => ({ stageId, status })))
+      .toEqual([{ stageId: stageId("review"), status: "succeeded" }]);
+    expect((await svc.listCaseEvents(company.id, created.case.id)).map((event) => event.type))
+      .not.toContain("automation_failed");
+
+    // The two moves share a timestamp; give the older one the higher id so that id order gets it wrong.
+    await db.update(pipelineCaseEvents).set({ id: "ffffffff-ffff-ffff-ffff-ffffffffffff" }).where(and(
+      eq(pipelineCaseEvents.caseId, created.case.id),
+      eq(pipelineCaseEvents.type, "transitioned"),
+      eq(pipelineCaseEvents.toStageId, stageId("waiting")),
+    ));
+    await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "publish",
+      expectedVersion: resent.parentCase.version,
+      actor: userActor,
+    });
+    const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "previous_stage" });
+    expect(plan.targetStage?.id).toBe(stageId("review"));
+  });
+
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry previous stage");
