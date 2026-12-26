@@ -45,9 +45,10 @@
 # scripts/check-scheduled-guard-liveness.mjs) and a run can fail to read Loki, so
 # the window is sized for the gap between two good reads, not for the cadence.
 # Good reads more than 24 hours apart DO leave renders unread, and the run does not
-# say so; after such a hole, dispatch by hand with a larger window_minutes. The
-# cost of the overlap: one fired render is re-pushed for up to 24
-# hours, under the same labels.
+# say so; after such a hole, dispatch by hand with a larger window_minutes, at most
+# 4320 (3 days): Loki answered that on 2026-12-26 and timed out on 7 and 14 days.
+# The cost of the overlap: one fired render is re-pushed for up to 24 hours, under
+# the same labels.
 #
 # ON THE CADENCE. Hourly at :58. The guard-liveness header asks for >=6 min from
 # every other cron in this repo; that is NOT achievable here, and saying it was
@@ -86,7 +87,7 @@ on:
   workflow_dispatch:
     inputs:
       window_minutes:
-        description: "Minutes of Loki to re-read; empty = the script default"
+        description: "Minutes of Loki to re-read, at most 4320; empty = the script default"
         required: false
 
 permissions:
@@ -99,6 +100,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A bad value must fail here: the check would exit 2 and page `critical`.
+      - name: Validate the manual window
+        if: inputs.window_minutes != ''
+        env:
+          RAW_WINDOW: ${{ inputs.window_minutes }}
+        run: |
+          if ! [[ "$RAW_WINDOW" =~ ^[1-9][0-9]{0,3}$ ]] || (( RAW_WINDOW > 4320 )); then
+            echo "::error::window_minutes must be a whole number from 1 to 4320"
+            exit 1
+          fi
 
       # `continue-on-error` so exit 1 (fired) and exit 2 (unreadable) both reach
       # the alert step. An explicit `if:` without a status function still carries

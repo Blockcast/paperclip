@@ -16,6 +16,7 @@
 // stream labels ever change; this file cannot, since it has no Loki.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { test } from "node:test";
 
@@ -170,6 +171,18 @@ test("the window covers the longest recorded cron gap, and the workflow does not
     workflow.match(/^\s*WINDOW_MINUTES:.*$/gm).map((line) => line.trim()),
     ["WINDOW_MINUTES: ${{ inputs.window_minutes }}"],
   );
+});
+
+test("a mistyped or over-long manual window fails before the check can page", () => {
+  const workflow = fs.readFileSync(new URL("../.github/workflows/git-egress-residual-trigger-check.yml", import.meta.url), "utf8");
+  const [step, script] = workflow.match(/- name: Validate the manual window\n[\s\S]*?run: \|\n([\s\S]*?)\n\n/) ?? [];
+  assert.ok(step.includes("if: inputs.window_minutes != ''"));
+  assert.ok(workflow.indexOf(step) < workflow.indexOf("id: check"), "must run before the check");
+  const run = (value) => spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, RAW_WINDOW: value } }).status;
+  for (const good of ["1", "1440", "4320"]) assert.equal(run(good), 0, good);
+  for (const bad of ["0", "48h", "-5", "1.5", " 60", "010", "4321", "43200", "99999999999999999999"]) {
+    assert.equal(run(bad), 1, bad);
+  }
 });
 
 const ok = { ok: true, json: async () => ({ status: "success" }) };
