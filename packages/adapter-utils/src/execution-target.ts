@@ -1574,8 +1574,9 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     // gets 5s after EOF to save its state before it is signalled.
     // Read from the launch script's file: the launch exec can fail after the
     // wrapper has started. A zombie still answers kill -0 where the sandbox's
-    // PID 1 does not reap.
-    const alive = `kill -0 "$pid" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status"`;
+    // PID 1 does not reap. kill -0 comes last: a reap between the two checks
+    // would otherwise read as alive.
+    const alive = `! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status" && kill -0 "$pid" 2>/dev/null`;
     const waitFor = (ticks: number) =>
       `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
     const ended = await runner.execute({
