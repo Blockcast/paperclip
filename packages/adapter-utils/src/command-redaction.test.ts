@@ -191,3 +191,35 @@ describe("redactCommandText private keys", () => {
     expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
   });
 });
+
+describe("redactCommandText serialized input (BLO-67473)", () => {
+  // Assembled so no literal here has a credential shape.
+  const body = "NOTAREAL0123456789abcdefghijklmn";
+  const values = [
+    "ghp_" + body,
+    "github_pat_" + body,
+    "AKIA" + "NOTAREAL01234567",
+    "AIza" + body,
+    "xoxb-" + body,
+    "sk-" + body,
+  ];
+
+  describe.each(["\b", "\f", "\n", "\r", "\t", "\u0001", "\u001b"])("case group %#", (gap) => {
+    it.each(values)("value %#", (value) => {
+      const line = JSON.stringify({ text: `got${gap}${value} end` });
+      expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
+    });
+
+    it.each(["Authorization: Bearer ", "-password "])("prefix %#", (prefix) => {
+      const line = JSON.stringify({ text: `got${gap}${prefix}${body} end` });
+      expect(JSON.parse(redactCommandText(line))).toEqual({
+        text: `got${gap}${prefix}${REDACTED_COMMAND_TEXT_VALUE} end`,
+      });
+    });
+  });
+
+  it("leaves benign words unchanged", () => {
+    const line = JSON.stringify({ text: `got\ntask-${body} disk-${body}` });
+    expect(redactCommandText(line)).toBe(line);
+  });
+});

@@ -165,6 +165,24 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     "node_modules/.vite/deps/chunk-ABCDEFGH.js",
   ];
 
+  it.each([
+    vendor("ghp", "_NOTAREAL0123456789abcdefghij"),
+    vendor("github", "_pat_NOTAREAL0123456789abcdefghij"),
+    vendor("AKIA", "NOTAREAL01234567"),
+    vendor("AIza", "NOTAREAL0123456789abcdefghij"),
+    vendor("xox", "b-NOTAREAL0123456789"),
+    vendor("sk", "-NOTAREAL0123456789abcdefghij"),
+  ])("matches redactCommandText on serialized input (BLO-67473): case %#", (value) => {
+    // One input per rule: a longer match must not hide another rule.
+    for (const prefix of ["", "Authorization: Bearer ", "-password "]) {
+      for (const gap of ["\\n", "\\u001b"]) {
+        const line = `got${gap}${prefix}${value}`;
+        expect(pod.redactText(line)).toBe(redactCommandText(line));
+        expect(pod.redactText(line)).not.toContain(value);
+      }
+    }
+  });
+
   // A regex that repeats a group per character overflows its stack at about 9M characters.
   it.each(["token=", "--token ", "Authorization: Bearer "])("redacts a very long value after %s (BLO-65644)", (prefix) => {
     for (const value of ["a".repeat(12_000_000), "a-".repeat(6_000_000)]) {

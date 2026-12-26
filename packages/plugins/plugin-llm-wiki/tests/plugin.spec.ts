@@ -28,6 +28,7 @@ import {
   LINT_PROMPT,
   QUERY_PROMPT,
 } from "../src/templates.js";
+import { redactDistillationSensitiveText } from "../src/wiki/core.js";
 import { SettingsPage, SidebarLink, WikiPage, WikiRouteSidebar } from "../src/ui/index.js";
 import plugin from "../src/worker.js";
 import { OPERATION_ORIGIN_KIND, type WikiSkillResource } from "../src/wiki.js";
@@ -3811,5 +3812,16 @@ Duplicate headings receive stable suffixes.
     expect(harness.dbExecutes.some((execute) => execute.sql.includes("wiki_operations"))).toBe(true);
     expect(harness.dbExecutes.some((execute) => execute.sql.includes("wiki_page_revisions"))).toBe(true);
     expect(harness.dbExecutes.some((execute) => execute.sql.includes("filed_outputs"))).toBe(true);
+  });
+});
+
+describe("distillation text (BLO-67473)", () => {
+  it("handles serialized input", () => {
+    const body = "NOTAREAL0123456789abcdefghijklmn";
+    const line = JSON.stringify({ text: `got\nghp_${body} \u001bsk-${body} \nAuthorization: Bearer ${body} end` });
+
+    expect(redactDistillationSensitiveText(line)).not.toContain(body);
+    const url = JSON.stringify({ text: `got\n${["postgres://u", `${body}@h/db`].join(":")}` });
+    expect(redactDistillationSensitiveText(url)).not.toContain(body);
   });
 });

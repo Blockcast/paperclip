@@ -450,6 +450,16 @@ describe("buildPartialRunError", () => {
     expect(diagnostic).not.toContain("eyJhbGciOiFake");
     expect(diagnostic).not.toContain("secret-value");
   });
+
+  it("handles serialized diagnostic lines (BLO-67473)", () => {
+    const diagnostic = extractContainerLogDiagnostic(
+      String.raw`{"text":"OAuth\nBearer abc123\ntoken=secret-value \u001bsk-NOTAREAL0123"}`,
+    );
+
+    expect(diagnostic).not.toContain("abc123");
+    expect(diagnostic).not.toContain("secret-value");
+    expect(diagnostic).not.toContain("NOTAREAL0123");
+  });
 });
 
 describe("classifyOrphan", () => {

@@ -571,13 +571,13 @@ const DISTILLATION_ESCAPED_JSON_SECRET_FIELD_TEXT_RE =
   /((?:\\")?(?:api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)(?:\\")?\s*:\s*(?:\\"))[^\\\r\n]+((?:\\"))/gi;
 const DISTILLATION_ENV_SECRET_ASSIGNMENT_RE =
   /(\b[A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTHORIZATION|JWT)[A-Za-z0-9_]*\s*=\s*)[^\s"'`]+/gi;
-const DISTILLATION_AUTHORIZATION_BEARER_RE = /(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi;
-const DISTILLATION_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
-const DISTILLATION_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g;
+const DISTILLATION_AUTHORIZATION_BEARER_RE = /((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)[^\s"'`]+/gi;
+const DISTILLATION_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]{12,}\b/g;
+const DISTILLATION_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}\b/g;
 const DISTILLATION_JWT_RE =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b/g;
 const DISTILLATION_CONNECTION_STRING_RE =
-  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
+  /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
 const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----/gi;
 const DISTILLATION_PRIVATE_KEY_BLOCK_TEST_RE =
@@ -593,7 +593,7 @@ type DistillationSourceProtectionResult = {
   refPatch: Pick<PaperclipSourceRef, "redactionStatus" | "redactionReasons">;
 };
 
-function redactDistillationSensitiveText(input: string): string {
+export function redactDistillationSensitiveText(input: string): string {
   return input
     .replace(DISTILLATION_PRIVATE_KEY_BLOCK_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_JSON_SECRET_FIELD_TEXT_RE, `$1${DISTILLATION_REDACTED_VALUE}$2`)

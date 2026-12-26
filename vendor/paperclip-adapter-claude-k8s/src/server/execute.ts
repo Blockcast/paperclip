@@ -1428,14 +1428,14 @@ function truncateMiddle(value: string, max = 800): string {
 
 function redactDiagnosticLogLine(value: string): string {
   return value
-    .replace(/\bBearer\s+[A-Za-z0-9._:=/-]+/gi, "Bearer <redacted>")
-    .replace(/\beyJ[A-Za-z0-9._-]+/g, "<jwt-redacted>")
-    .replace(/\bfigd_[A-Za-z0-9._-]+/g, "figd_<redacted>")
-    .replace(/\bgbrain_at_[A-Za-z0-9._-]+/g, "gbrain_at_<redacted>")
-    .replace(/\bGOCSPX-[A-Za-z0-9_-]+/g, "GOCSPX-<redacted>")
-    .replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-<redacted>")
-    .replace(/\b[A-Za-z0-9_-]{20,}:[A-Za-z0-9_-]{10,}:[A-Za-z0-9_-]{20,}\b/g, "<compound-token-redacted>")
-    .replace(/\b(token|secret|password|api[_-]?key)=\S+/gi, "$1=<redacted>");
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Bearer\s+[A-Za-z0-9._:=/-]+/gi, "Bearer <redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})eyJ[A-Za-z0-9._-]+/g, "<jwt-redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})figd_[A-Za-z0-9._-]+/g, "figd_<redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gbrain_at_[A-Za-z0-9._-]+/g, "gbrain_at_<redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})GOCSPX-[A-Za-z0-9_-]+/g, "GOCSPX-<redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]+/g, "sk-<redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})[A-Za-z0-9_-]{20,}:[A-Za-z0-9_-]{10,}:[A-Za-z0-9_-]{20,}\b/g, "<compound-token-redacted>")
+    .replace(/(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(token|secret|password|api[_-]?key)=\S+/gi, "$1=<redacted>");
 }
 
 export function extractContainerLogDiagnostic(raw: string): string | null {
