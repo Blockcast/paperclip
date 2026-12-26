@@ -34,15 +34,16 @@ function defaultGitStatusCommand() {
 }
 
 function defaultGitBranchCommand() {
+  // `--short` prints `heads/<name>` when a tag shares the branch name.
   return execFileSync(
     "git",
-    ["symbolic-ref", "--quiet", "--short", "HEAD"],
+    ["symbolic-ref", "--quiet", "HEAD"],
     {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 1500,
     },
-  );
+  ).replace(/^refs\/heads\//, "");
 }
 
 function parseGitLocalChanges(output: string): ServerGitLocalChanges {

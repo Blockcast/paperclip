@@ -314,7 +314,9 @@ async function inspectExecutionWorkspaceBranchForReconcile(
     );
   }
 
-  const toBranch = await readGitStdout(["symbolic-ref", "--quiet", "--short", "HEAD"], worktreePath).catch(() => null);
+  // `--short` prints `heads/<name>` when a tag shares the branch name.
+  const headRef = await readGitStdout(["symbolic-ref", "--quiet", "HEAD"], worktreePath).catch(() => null);
+  const toBranch = headRef?.replace(/^refs\/heads\//, "");
   if (!toBranch) {
     throw unprocessable("Execution workspace is detached; Paperclip cannot reconcile it to a branch name");
   }

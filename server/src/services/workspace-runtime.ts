@@ -1421,6 +1421,12 @@ async function runGit(
   return proc.stdout.trim();
 }
 
+// `symbolic-ref --short` prints `heads/<name>` when a tag shares the branch name.
+async function readHeadBranch(cwd: string): Promise<string | null> {
+  const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], cwd).catch(() => null);
+  return ref?.replace(/^refs\/heads\//, "") ?? null;
+}
+
 function formatShortSha(value: string | null | undefined) {
   return value ? value.slice(0, 12) : "unknown";
 }
@@ -2864,7 +2870,7 @@ async function recordDirtyQuarantineOperation(input: {
 }
 
 async function isWorktreeRepairedTo(worktreePath: string, expectedBranchName: string) {
-  const branch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktreePath).catch(() => null);
+  const branch = await readHeadBranch(worktreePath);
   if (branch !== expectedBranchName) return false;
   const status = await runGit(["status", "--porcelain", "--untracked-files=all"], worktreePath).catch(() => null);
   if (status === null || status.trim().length > 0) return false;
@@ -3024,8 +3030,7 @@ async function quarantineDirtyWorktreeBranchIncoherence(input: {
       clearedInProgressOperation = lingeringOperation;
     }
 
-    const repairedBranch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], input.worktreePath)
-      .catch(() => null);
+    const repairedBranch = await readHeadBranch(input.worktreePath);
     if (repairedBranch !== input.expectedBranchName) {
       input.evidence.safeRepair.succeeded = false;
       input.evidence.safeRepair.reason =
@@ -3311,7 +3316,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
 
   const currentBranch = input.actualBranchName !== undefined
     ? input.actualBranchName
-    : await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], input.worktreePath).catch(() => null);
+    : await readHeadBranch(input.worktreePath);
   if (currentBranch === expectedBranchName) {
     return { branchName: expectedBranchName, reconciledForward: false, warnings: [] };
   }
@@ -3558,8 +3563,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
       throw branchIncoherenceValidationFailure(evidence);
     }
 
-    const repairedBranch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], input.worktreePath)
-      .catch(() => null);
+    const repairedBranch = await readHeadBranch(input.worktreePath);
     if (repairedBranch !== expectedBranchName) {
       evidence.safeRepair.succeeded = false;
       evidence.safeRepair.reason = `reattach completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -3658,8 +3662,7 @@ export async function ensureGitWorktreeBranchCoherent(input: {
     throw branchIncoherenceValidationFailure(evidence);
   }
 
-  const repairedBranch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], input.worktreePath)
-    .catch(() => null);
+  const repairedBranch = await readHeadBranch(input.worktreePath);
   if (repairedBranch !== expectedBranchName) {
     evidence.safeRepair.succeeded = false;
     evidence.safeRepair.reason = `checkout completed but HEAD is ${formatBranchForMessage(repairedBranch)}`;
@@ -5153,10 +5156,7 @@ export async function inspectManagedGitWorktreeBranch(input: {
     };
   }
 
-  const actualBranchName = await runGit(
-    ["symbolic-ref", "--quiet", "--short", "HEAD"],
-    worktreePath,
-  ).catch(() => null);
+  const actualBranchName = await readHeadBranch(worktreePath);
   if (expectedBranchName && actualBranchName !== expectedBranchName) {
     return {
       ...base,

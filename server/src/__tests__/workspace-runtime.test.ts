@@ -3430,6 +3430,8 @@ describe("realizeExecutionWorkspace", () => {
     await runGit(worktreePath, ["add", "detached.txt"]);
     await runGit(worktreePath, ["commit", "-m", "Add detached work"]);
     const detachedHead = await readGit(worktreePath, ["rev-parse", "HEAD"]);
+    // A same-named tag must not make the reattached branch read back as `heads/<name>`.
+    await runGit(repoRoot, ["tag", branchName, `refs/heads/${branchName}`]);
 
     const restored = await ensurePersistedExecutionWorkspaceAvailable({
       base: {
@@ -4003,6 +4005,27 @@ describe("realizeExecutionWorkspace", () => {
   // branch holds. The checkout would succeed and orphan nothing, so this is not
   // a no-loss problem; it would leave live bisect state pointing at a branch the
   // worktree is no longer on, for the next run to inherit silently.
+  it("restores a recorded branch whose name a tag shares", async () => {
+    const expectedBranch = "PAP-463-tag-recorded";
+    const actualBranch = "PAP-463-tag-sibling";
+    const { repoRoot, worktreePath } = await createCleanDivergedSiblingRepo({ expectedBranch, actualBranch });
+    await runGit(repoRoot, ["tag", expectedBranch, `refs/heads/${expectedBranch}`]);
+
+    const realized = await ensureGitWorktreeBranchCoherent({
+      db: null,
+      repoRoot,
+      worktreePath,
+      expectedBranchName: expectedBranch,
+      sourceIssue: null,
+      executionWorkspaceId: null,
+      heartbeatRunId: null,
+      enableWorkspaceBranchReconcileForward: true,
+    });
+
+    expect(realized.branchName).toBe(expectedBranch);
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(expectedBranch);
+  }, 20_000);
+
   it("keeps a clean diverged worktree ineligible while a git bisect is in progress", async () => {
     const expectedBranch = "PAP-463-bisect-recorded";
     const actualBranch = "PAP-463-bisect-sibling";
@@ -10113,6 +10136,19 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     const rescue = (await readGit(repoRoot, ["branch", "--list", "paperclip/rescue/PAP-463/*", "--format=%(refname:short)"])).trim();
     expect(rescue).toMatch(/^paperclip\/rescue\/PAP-463\/\d{8}T\d{6}Z$/);
     await expect(readGit(repoRoot, ["show", `${rescue}:untracked.txt`])).resolves.toBe("dirty untracked work");
+  }, 20_000);
+
+  it("quarantines and restores the recorded branch when a tag shares its name", async () => {
+    const { expectedBranch, repoRoot, worktreePath, coherent } = await seedUnboundDirtyMismatch("PAP-466");
+    await runGit(repoRoot, ["tag", expectedBranch, `refs/heads/${expectedBranch}`]);
+
+    await coherent();
+
+    await expect(readGit(worktreePath, ["branch", "--show-current"])).resolves.toBe(expectedBranch);
+    // Already coherent: the second call reads the current branch and finds no mismatch.
+    await expect(coherent()).resolves.toMatchObject({ branchName: expectedBranch, warnings: [] });
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: expectedBranch }))
+      .resolves.toMatchObject({ valid: true, actualBranchName: expectedBranch });
   }, 20_000);
 
   async function insertOrphanRuntimeService(ids: Awaited<ReturnType<typeof seedUnboundDirtyMismatch>>["ids"], cwd: string) {

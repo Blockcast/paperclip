@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createServerInfoSnapshot,
   getServerInfoSnapshot,
@@ -43,6 +47,29 @@ describe("server info snapshot", () => {
         },
       },
     });
+  });
+
+  it("reports the plain branch name when a tag shares it", () => {
+    const repo = mkdtempSync(path.join(os.tmpdir(), "paperclip-server-info-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@paperclip.local", ...args]);
+    try {
+      git("init", "-b", "main");
+      git("commit", "--allow-empty", "-m", "init");
+      git("tag", "main");
+      // The default branch command has no cwd argument; GIT_DIR points it at this repo.
+      vi.stubEnv("GIT_DIR", path.join(repo, ".git"));
+
+      const snapshot = createServerInfoSnapshot({
+        gitCommand: gitCommandFor("0123456", "init"),
+        gitStatusCommand: () => "",
+      });
+
+      expect(snapshot.git).toMatchObject({ branchName: "main" });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it("summarizes local checkout changes without exposing file paths", () => {

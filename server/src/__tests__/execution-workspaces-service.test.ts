@@ -617,7 +617,9 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     const projectId = randomUUID();
     const issueId = randomUUID();
     const executionWorkspaceId = randomUUID();
-    const actualBranch = await readGit(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    // A same-named tag must not turn the reconciled name into `heads/<name>`.
+    await runGit(repoRoot, ["tag", "feature/current", "refs/heads/feature/current"]);
+    const actualBranch = "feature/current";
     const fingerprint = await fingerprintWorkspaceBranchIncoherenceForTest({
       repoRoot,
       worktreePath,
