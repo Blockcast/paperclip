@@ -642,8 +642,15 @@ async function advanceRemoteMaster(sourceRepo: string, remotePath: string, fileN
   return readGit(sourceRepo, ["rev-parse", "master"]);
 }
 
-function realizeWorktreeForTest(repoRoot: string, repoRef: string | null) {
+function realizeWorktreeForTest(
+  repoRoot: string,
+  repoRef: string | null,
+  db?: Db | null,
+  claimBranch?: (branchName: string) => Promise<void>,
+) {
   return realizeExecutionWorkspace({
+    db,
+    claimBranch,
     base: {
       baseCwd: repoRoot,
       source: "project_primary",
@@ -916,7 +923,50 @@ describe("ensureServerWorkspaceLinksCurrent", () => {
   });
 });
 
+// Leaves the registration behind, locked, with its directory deleted.
+async function createLockedMissingWorktree(lockReason: string, head: "zero" | "branch") {
+  const repoRoot = await createTempRepo();
+  const { cwd, branchName } = await realizeWorktreeForTest(repoRoot, "main");
+  await runGit(repoRoot, ["worktree", "unlock", cwd]);
+  await runGit(repoRoot, ["worktree", "lock", "--reason", lockReason.replace("{branch}", branchName!), cwd]);
+  if (head === "zero") {
+    const gitDir = await readGit(cwd, ["rev-parse", "--absolute-git-dir"]);
+    await fs.writeFile(path.join(gitDir, "HEAD"), `${"0".repeat(40)}\n`, "utf8");
+  }
+  await fs.rm(cwd, { recursive: true, force: true });
+  return { repoRoot, cwd, branchName: branchName! };
+}
+
 describe("realizeExecutionWorkspace", () => {
+  it.each(["zero", "branch"] as const)(
+    "replaces its own locked registration whose directory is gone, HEAD %s (BLO-67159)",
+    async (head) => {
+      const stale = await createLockedMissingWorktree("paperclip-owned branch={branch} workspace=- run=-", head);
+
+      const workspace = await realizeWorktreeForTest(stale.repoRoot, "main");
+
+      expect(await readGit(workspace.cwd, ["branch", "--show-current"])).toBe(stale.branchName);
+    },
+  );
+
+  it("keeps a locked registration it does not own, though its directory is gone (BLO-67159)", async () => {
+    const stale = await createLockedMissingWorktree("held by a person", "zero");
+
+    await expect(realizeWorktreeForTest(stale.repoRoot, "main")).rejects.toThrow("locked worktree");
+
+    expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked held by a person");
+  });
+
+  it("claims the branch before it removes a stale registration (BLO-67159)", async () => {
+    const stale = await createLockedMissingWorktree("paperclip-owned branch={branch} workspace=- run=-", "zero");
+    const claimBranch = vi.fn().mockRejectedValue(new Error("branch is claimed"));
+
+    await expect(realizeWorktreeForTest(stale.repoRoot, "main", null, claimBranch)).rejects.toThrow("branch is claimed");
+
+    expect(claimBranch).toHaveBeenCalledWith(stale.branchName);
+    expect(await readGit(stale.repoRoot, ["worktree", "list", "--porcelain"])).toContain("locked paperclip-owned");
+  });
+
   it("counts a failed base-ref fetch, so a silently stale base can page (BLO-64231)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote();
     await fs.rm(remotePath, { recursive: true, force: true });
@@ -9420,6 +9470,53 @@ describe("readLocalServicePortOwner", () => {
       await new Promise<void>((resolve) => child.once("exit", () => resolve()));
       await fs.rm(paperclipHome, { recursive: true, force: true });
     }
+  });
+});
+
+describeEmbeddedPostgres("stale locked worktree of another run (BLO-67159)", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-workspace-stale-lock-");
+    db = createDb(tempDb.connectionString);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it.each([
+    { status: "running", kept: true },
+    { status: "failed", kept: false },
+  ])("keeps the lock of a $status run: $kept", async ({ status, kept }) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `S${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Codex Coder",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status });
+    const stale = await createLockedMissingWorktree(`paperclip-owned branch={branch} workspace=- run=${runId}`, "zero");
+
+    const realized = realizeWorktreeForTest(stale.repoRoot, "main", db);
+
+    if (kept) await expect(realized).rejects.toThrow("locked worktree");
+    else await expect(realized).resolves.toMatchObject({ cwd: stale.cwd });
   });
 });
 

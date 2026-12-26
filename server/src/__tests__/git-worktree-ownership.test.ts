@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { logger } from "../middleware/logger.js";
 import { cleanupExecutionWorkspaceArtifacts, ensurePersistedExecutionWorkspaceAvailable } from "../services/workspace-runtime.ts";
 import {
   authorizeOwnedGitWorktreeCleanup,
@@ -368,6 +369,72 @@ describe("concurrent runs sharing one worktree registry (BLO-19607)", () => {
     expect(result.warnings.join(" ")).toContain("simulated remove failure");
     expect(calls).toContainEqual(["worktree", "remove", "--force", "--force", "/missing-owned"]);
     expect(calls).not.toContainEqual(["worktree", "unlock", "/missing-owned"]);
+  });
+
+  /** A fake registry holding one locked entry of run-a, and the calls made against it. */
+  function lockedEntry(worktreePath: string) {
+    const calls: string[] = [];
+    return {
+      calls,
+      input: {
+        git: async (args: string[]) => {
+          calls.push(args[1]!);
+          return args[1] === "list"
+            ? `worktree ${worktreePath}\nHEAD ${"a".repeat(40)}\ndetached\n`
+              + "locked paperclip-owned branch=run-a workspace=- run=run-a\n"
+            : "";
+        },
+        repoRoot: "/repo",
+        worktreePath,
+        token: { branchName: "run-a", executionWorkspaceId: null, runId: "run-b" },
+        normalizePath: async (value: string) => value,
+      },
+    };
+  }
+
+  it("records the HEAD and lock reason before removing a stale registration", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const { input } = lockedEntry("/missing-owned");
+
+    await pruneOwnStaleGitWorktree(input);
+
+    expect(warn).toHaveBeenCalledWith(
+      {
+        worktreePath: "/missing-owned",
+        head: "a".repeat(40),
+        lockReason: "paperclip-owned branch=run-a workspace=- run=run-a",
+      },
+      "removing stale git worktree registration",
+    );
+    warn.mockRestore();
+  });
+
+  it("keeps the registration when the directory reappears during the live-run check", async () => {
+    const worktreePath = path.join(path.dirname(createRepo()), "re-added");
+    const { calls, input } = lockedEntry(worktreePath);
+
+    const outcome = await pruneOwnStaleGitWorktree({
+      ...input,
+      isRunLive: async () => {
+        fs.mkdirSync(worktreePath);
+        return false;
+      },
+    });
+
+    expect(outcome.removed).toBe(false);
+    expect(calls).not.toContain("remove");
+  });
+
+  it("keeps the registration when the directory cannot be checked", async () => {
+    const worktreePath = path.join(path.dirname(createRepo()), "loop");
+    fs.symlinkSync(worktreePath, worktreePath); // stat fails with ELOOP, not ENOENT
+    const { calls, input } = lockedEntry(worktreePath);
+
+    const outcome = await pruneOwnStaleGitWorktree(input);
+
+    expect(outcome.removed).toBe(false);
+    expect(outcome.warnings.join(" ")).toContain("could not be checked");
+    expect(calls).not.toContain("remove");
   });
 
   it("refuses to prune a stale registration when the worktree registry cannot be read", async () => {

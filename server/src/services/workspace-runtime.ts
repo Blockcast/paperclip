@@ -5741,6 +5741,8 @@ export async function realizeExecutionWorkspace(input: {
   enableWorkspaceBranchReconcileForward?: boolean;
   enableWorkspaceDirtyQuarantineRepair?: boolean;
   recorder?: WorkspaceOperationRecorder | null;
+  /** Called with the branch before fresh create touches the registry; throws to refuse. */
+  claimBranch?: (branchName: string) => Promise<void>;
 }): Promise<RealizedExecutionWorkspace> {
   const rawStrategy = parseObject(input.config.workspaceStrategy);
   const strategyType = asString(rawStrategy.type, "project_primary");
@@ -5981,6 +5983,30 @@ export async function realizeExecutionWorkspace(input: {
     const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
     throw new Error(`Configured worktree path "${worktreePath}" already exists and is not a reusable git worktree${reason}.`);
   }
+
+  // Claimed first, so a second run on this branch cannot re-add the path while the prune below removes it.
+  await input.claimBranch?.(branchName);
+
+  // A locked registration whose directory is gone fails both the branch lookup and `worktree add` below.
+  const stalePrune = await pruneOwnStaleGitWorktree({
+    ...gitWorktreeOwnershipContext(repoRoot),
+    worktreePath,
+    token: {
+      branchName,
+      executionWorkspaceId: input.executionWorkspaceId ?? null,
+      runId: input.heartbeatRunId ?? null,
+    },
+    isRunLive: async (runId) => {
+      if (!input.db) return false;
+      const live = await input.db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, runId), notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES)));
+      return live.length > 0;
+    },
+  });
+  // A declined cleanup is followed by a git error that does not say why.
+  for (const warning of stalePrune.warnings) logger.warn({ worktreePath, branchName }, warning);
 
   const registeredBranchWorktree = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);
   if (registeredBranchWorktree) {
