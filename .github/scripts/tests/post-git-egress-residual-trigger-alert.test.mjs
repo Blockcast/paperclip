@@ -15,7 +15,7 @@ const REPORT = [
   "PEN-3183 §7.2 trigger 2 — agent Job rendered a broad data mount",
   "occurrences    = 3",
   "verdict        = fired",
-  "reasons        = foreign_claim, isolation_disabled",
+  "reasons        = isolation_disabled, no_claim",
 ].join("\n");
 
 const base = { detail: REPORT, runUrl: "https://run", repo: "Blockcast/paperclip", now: NOW };
@@ -38,7 +38,7 @@ test("anything that is not exactly '1' is treated as unreadable, never as fired"
 
 test("the fired alert carries the gate leg, which is the remedy selector", () => {
   const alert = buildAlert({ ...base, exitCode: "1" });
-  assert.match(alert.annotations.description, /foreign_claim, isolation_disabled/);
+  assert.match(alert.annotations.description, /isolation_disabled, no_claim/);
   assert.match(alert.annotations.description, /ENDS THE RESIDUAL ACCEPTANCE EARLY/);
   assert.match(alert.annotations.summary, /trigger 2 FIRED/);
 });

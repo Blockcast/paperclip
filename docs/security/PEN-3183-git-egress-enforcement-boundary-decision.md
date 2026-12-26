@@ -560,7 +560,7 @@ broad Job that starts and finishes between two polls; and the annotation is on t
 so reading it needs a `batch/jobs: list` grant that the only least-privilege credential this repo's
 CI holds (`paperclip-ci-deploy`) does not have. The risk a log-based detector trades into — going
 silent if the producer stops, where silence reads as clear — is covered in-repo rather than
-trusted: the warn is pinned on all three gate legs by `job-manifest.test.ts` ("names the reason
+trusted: the warn is pinned on both gate legs by `job-manifest.test.ts` ("names the reason
 whenever the broad rw mount is emitted"), so dropping it reds CI before it can blind the check. Do
 not delete those tests as redundant with the annotation assertions beside them.
 

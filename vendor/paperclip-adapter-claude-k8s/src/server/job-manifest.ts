@@ -5340,7 +5340,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // already names `data-mount-scope: broad:*` as a trigger that ENDS the
   // residual acceptance — so a broad-scope Job is the one case where shipping
   // a degraded broker is worse than shipping none. The message names the leg
-  // that failed because all three are operator-fixable config.
+  // that failed because both are operator-fixable config.
   if (enableGitHubPublishBroker && brokerSecretMounts.length > 0 && !narrowWritableSurface) {
     throw new Error(
       `claude_k8s: refusing to build Job manifest — enableGitHubPublishBroker is set, but the data volume ` +
