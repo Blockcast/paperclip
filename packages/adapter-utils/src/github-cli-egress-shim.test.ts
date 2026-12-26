@@ -1045,7 +1045,6 @@ describe("scrubGitHubCliInvocation", () => {
         "--hostname",
         "--cache",
         "--preview",
-        "--template",
         "--add-assignee",
         "--add-blocked-by",
         "--add-blocking",
@@ -1081,6 +1080,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["repo", "create", "n", "--remote", token],
       ["repo", "create", "n", "--source", token],
       ["repo", "create", "n", "--team", token],
+      ["repo", "create", "n", "--template", token],
       ["variable", "set", "N", "--body", "v", "--env", token],
       ["variable", "set", "N", "--body", "v", "--org", token],
       ["variable", "set", "N", "--body", "v", "--repos", token],
@@ -1100,6 +1100,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["api", "user", `--header=authorization: token ${token}`],
       // Runs on this machine.
       ["api", "user", "--jq", `.[] | select(. == "${token}")`],
+      // A local format string, which may print `KEY=value` lines.
+      ["api", "user", "--template", "A_KEY=1\nB_KEY=2\nC_KEY=3\nD_KEY=4\nE_KEY=5\nF_KEY=6\nG_KEY=7\nH_KEY=8\nI_KEY=9\n"],
       // Takes down what is already there.
       ["issue", "edit", "1", "--remove-label", token],
     ])("allows %s %s", (...argv) => {
