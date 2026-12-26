@@ -1217,7 +1217,9 @@ const plugin = definePlugin({
 
     /** List available Linear teams */
     ctx.actions.register(ACTION_KEYS.listTeams, async (_params, context) => {
-      await assertConnectionCompany(ctx, context.companyId);
+      // With no owner yet, a board user may list teams to set up the first connection.
+      if (await getCompanyId(ctx)) await assertConnectionCompany(ctx, context.companyId);
+      else await assertConnectionOwner(ctx, context);
       const token = await resolveToken(ctx);
       const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
       return { teams };
