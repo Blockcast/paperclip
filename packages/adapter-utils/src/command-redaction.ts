@@ -243,7 +243,11 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
       rest === undefined ? redactedValue : block.replace(COMMAND_PEM_CUT_KEY_RE, redactedValue),
     )
     // Ahead of JWT, which would take `iv.ciphertext.tag` and strand the header.
-    .replace(COMMAND_EMPTY_KEY_JWE_RE, redactedValue)
+    // In serialized JSON the match can start on the letter of an escape such as `\n`; keep the escape.
+    .replace(COMMAND_EMPTY_KEY_JWE_RE, (match, offset: number, input: string) => {
+      const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match)?.[0] : "";
+      return (escape ?? "") + redactedValue;
+    })
     .replace(COMMAND_JWT_RE, redactedValue)
     .replace(COMMAND_OPENAI_KEY_RE, redactedValue);
 }

@@ -157,7 +157,11 @@ export function redactText(text) {
     .replace(COMMAND_PEM_PRIVATE_KEY_RE, function (block, rest) {
       return rest === undefined ? REDACTED : block.replace(COMMAND_PEM_CUT_KEY_RE, REDACTED);
     })
-    .replace(COMMAND_EMPTY_KEY_JWE_RE, REDACTED)
+    // In serialized JSON the match can start on the letter of an escape; keep the escape.
+    .replace(COMMAND_EMPTY_KEY_JWE_RE, function (match, offset, input) {
+      const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;
+      return (escape ? escape[0] : "") + REDACTED;
+    })
     .replace(COMMAND_JWT_RE, REDACTED)
     .replace(COMMAND_OPENAI_KEY_RE, REDACTED);
 }
