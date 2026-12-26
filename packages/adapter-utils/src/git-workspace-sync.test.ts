@@ -12,6 +12,7 @@ import {
   deleteLocalGitRef,
   fetchGitBundleIntoLocalRef,
   integrateImportedGitHead,
+  readGitHead,
   readGitWorkspaceSnapshot,
   runLocalGit,
   withShallowGitWorkspaceClone,
@@ -84,6 +85,18 @@ describe("git workspace sync", () => {
     expect((await readGitWorkspaceSnapshot(repo))?.branchName).toBe("main");
     await expect(integrateImportedGitHead({ localDir: repo, importedHead, baseCommit })).resolves.toBeUndefined();
     expect(await git(repo, ["rev-parse", "refs/heads/main"])).toBe(importedHead);
+  });
+
+  it("snapshots a HEAD that points outside refs/heads as detached (BLO-66721)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-symref-"));
+    cleanupDirs.push(rootDir);
+    const repo = await createRepo(rootDir);
+    const head = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, ["update-ref", "refs/remotes/origin/main", head]);
+    await git(repo, ["symbolic-ref", "HEAD", "refs/remotes/origin/main"]);
+
+    expect(await readGitWorkspaceSnapshot(repo)).toMatchObject({ headCommit: head, branchName: null });
+    await expect(readGitHead(repo)).resolves.toBeNull();
   });
 
   it("creates a shallow standalone clone from the local HEAD snapshot", async () => {

@@ -8,6 +8,7 @@ import { Transform } from "node:stream";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
 import {
+  branchFromHeadRef,
   buildRemoteGitOpenCheckScript,
   buildRemoteShallowBoundariesScript,
   fetchGitBundleRecoveringShallow,
@@ -1110,13 +1111,16 @@ async function clearLocalDirectory(
 async function copyDirectoryContents(sourceDir: string, targetDir: string): Promise<void> {
   await fs.mkdir(targetDir, { recursive: true });
   const entries = await fs.readdir(sourceDir);
-  await Promise.all(entries.map(async (entry) => {
+  // Wait for every copy, so none is still writing when the caller removes the staging directory.
+  const results = await Promise.allSettled(entries.map(async (entry) => {
     await fs.cp(path.join(sourceDir, entry), path.join(targetDir, entry), {
       recursive: true,
       force: true,
       preserveTimestamps: true,
     });
   }));
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGitWorkspaceSnapshot | null> {
@@ -1134,7 +1138,7 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
-      runLocalGit(localDir, ["branch", "--show-current"], {
+      runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
         timeout: 10_000,
         maxBuffer: 16 * 1024,
       }),
@@ -1144,10 +1148,9 @@ async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGit
       }),
     ]);
 
-    const branchName = branchResult.stdout.trim();
     return {
       headCommit: headCommitResult.stdout.trim(),
-      branchName: branchName || null,
+      branchName: branchFromHeadRef(branchResult.stdout),
       deletedPaths: deletedResult.stdout
         .split("\0")
         .map((entry) => entry.trim())

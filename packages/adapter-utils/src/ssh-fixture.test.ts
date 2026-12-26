@@ -197,6 +197,16 @@ describe("ssh env-lab fixture", () => {
 
     const result = await runSshCommand(config, `git -C ${JSON.stringify(started.workspaceDir)} branch --show-current`);
     expect(result.stdout.trim()).toBe("main");
+
+    // A HEAD outside refs/heads still uploads with its history, detached.
+    await git(localDir, ["update-ref", "refs/remotes/origin/main", "refs/heads/main"]);
+    await git(localDir, ["symbolic-ref", "HEAD", "refs/remotes/origin/main"]);
+    await prepareWorkspaceForSshExecution({ spec, localDir });
+    const detached = await runSshCommand(
+      config,
+      `git -C ${JSON.stringify(started.workspaceDir)} rev-parse --symbolic-full-name HEAD && git -C ${JSON.stringify(started.workspaceDir)} log -1 --format=%s`,
+    );
+    expect(detached.stdout.trim()).toBe("HEAD\nbase");
     await stopSshEnvLabFixture(statePath);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 

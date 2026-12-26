@@ -1349,7 +1349,7 @@ describe("sandbox managed runtime", () => {
       const originalTmpDir = process.env.TMPDIR;
       process.env.TMPDIR = tmpDir;
       try {
-        await expect(prepared.restoreWorkspace()).rejects.toThrow(/Unexpected EOF/);
+        await expect(prepared.restoreWorkspace()).rejects.toThrow(/Unexpected EOF|Truncated/);
         expect(await readdir(tmpDir)).toEqual([]);
       } finally {
         if (originalTmpDir === undefined) delete process.env.TMPDIR;
