@@ -89,7 +89,7 @@ jobs:
       # merely tested; ci-cache-routing.test.mjs asserts the wiring stays.
       - name: Save the actionlint tarball to the master cache
         if: steps.actionlint.outputs.cache_hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.actionlint.outputs.cache_path }}
           key: ${{ steps.actionlint.outputs.cache_key }}
