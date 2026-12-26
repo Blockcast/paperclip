@@ -5214,6 +5214,7 @@ describe("agent issue mutation checkout ownership", () => {
       expect.objectContaining({
         title: "Follow-up in same worktree",
         inheritExecutionWorkspaceFromIssueId: issueId,
+        runDerivedWorkspaceInheritance: true,
       }),
     );
   });
@@ -6943,6 +6944,7 @@ describe("agent issue mutation checkout ownership", () => {
       expect.objectContaining({
         title: "Follow-up in same worktree",
         inheritExecutionWorkspaceFromIssueId: issueId,
+        runDerivedWorkspaceInheritance: true,
       }),
     );
   });
