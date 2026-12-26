@@ -914,7 +914,8 @@ export function scrubGitHubCliInvocation(
 function decodeEndpoint(endpoint: string): string {
   return endpoint
     .replace(/\?.*/s, (query) => query.replace(/\+/g, " "))
-    .replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    // Each run is read as UTF-8: byte by byte, `%C3%A0` yields U+00A0, which `\s` matches.
+    .replace(/(?:%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll("%", ""), "hex").toString("utf8"));
 }
 
 /** How a nested helper reports a value it rewrote. */
