@@ -94,6 +94,8 @@ const LONG_VALUE_FLAGS = new Set([
   "--jq",
   "--preview",
   "--template",
+  // `gh repo fork`.
+  "--fork-name",
   // `issue`/`pr` `create`/`edit`. Unlisted, `-b` or `--` as their value reads as a flag.
   "--add-assignee",
   "--add-blocked-by",
@@ -919,6 +921,20 @@ export function scrubGitHubCliInvocation(
       for (let i = 0; i < depth && refusals.length === before; i += 1) {
         checkSent(written, value.slice(i), refuse, "high-entropy-assignment");
       }
+    }
+  }
+
+  // `--fork-name` names a new repo, though its command is pass-through. An attached `--flag=value` of a
+  // flag we do not list is sent like the operand its spaced form parses as.
+  const publishes = !SELECTING_COMMANDS.test(subcommand) && !PASSTHROUGH_COMMANDS.test(subcommand);
+  const listed = new Set([
+    ...LONG_VALUE_FLAGS,
+    ...COMMAND_TEXT_FLAGS,
+    ...Object.values(SHORTHANDS[subcommand] ?? COMMON_SHORTHANDS),
+  ]);
+  for (const { name, written, value } of flags) {
+    if (name === "--fork-name" || (publishes && !listed.has(name))) {
+      checkSent(written, value, "high-entropy-assignment");
     }
   }
 
