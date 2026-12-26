@@ -175,6 +175,14 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
   "serviceAccountName",
   // Cluster credentials are operator configuration.
   "kubeconfig",
+  // BLO-67549. Which volume backs the run's data mount is operator
+  // configuration, set at agent scope by a board actor or by an environment,
+  // whether or not the publish broker is on. An environment value still wins:
+  // `mergeEnvironmentConfig` applies it downstream of this merge, in the
+  // adapter's execute.ts, so moving this guard adapter-side would have to
+  // re-establish that order. Whatever scope sets it, a claim other than the
+  // server's own only works for runs with no server-realized workspace.
+  "workspaceVolumeClaim",
 ]);
 
 // PEN-5017, added in review. Keys pinned to agent scope ONLY WHEN the broker
@@ -203,8 +211,8 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 // builder refuses it whatever scope turned it on.
 //
 // The membership rule, so this stays a rule and not a list of incidents: WHEN
-// THE CREDENTIAL IS BROKERED, WHAT CODE RUNS IN THE POD, AT WHAT PRIVILEGE,
-// AND OFF WHICH VOLUME IS AGENT SCOPE'S TO DECIDE.
+// THE CREDENTIAL IS BROKERED, WHAT CODE RUNS IN THE POD AND AT WHAT PRIVILEGE
+// IS AGENT SCOPE'S TO DECIDE.
 //
 // `image` is still deliberately NOT in THIS set — the OVERLAY set — and that
 // half stands: the adapter resolves the broker's image from the agent row
@@ -231,47 +239,19 @@ const AGENT_SCOPE_ONLY_CONFIG_KEYS = new Set([
 // the point of use. Add it to the write-side set instead when the question it
 // answers is WHO MAY SET IT, not WHICH SCOPE WINS.
 //
-// PEN-5027 adds the third clause and `workspaceVolumeClaim` under it.
-// `workspaceVolumeClaim` chooses the Job's data volume, and `buildJobManifest`
-// refuses to dispatch a run whose workspace this server realized when that
-// claim is not the server's own, because the pod could not reach the tree
-// (job-manifest.ts, the `!serverHoldsDataClaim && workspaceCwd &&
-// serverRealizedTree` throw). An issue-scope claim is therefore not a
-// preference: on such a run it fails the dispatch, and anyone able to assign
-// the agent an issue can do it. That is the same per-issue denial of service
-// AGENT_SCOPE_ONLY_CONFIG_KEYS declines to create above, reached by a
-// different key — discarding the overlay closes it the same way, and for the
-// same reason.
+// ⚠ The cost, stated: an issue override cannot request docker on a
+// broker-enabled agent. That is a real capability loss. It is accepted because
+// it is narrow — docker stays freely overridable for every agent not running
+// the broker, which is the whole fleet today. Agent scope buys nothing back:
+// §7.6 refuses the brokered + privileged combination at render regardless of
+// which scope asked for it. Discarding the overlay there turns a refusal into a
+// working pod without docker, which is the kinder failure.
 //
-// ⚠ An ENVIRONMENT-supplied claim must still win, and does: the environment
-// overlay is applied DOWNSTREAM of this merge, by `mergeEnvironmentConfig` in
-// the adapter's own execute.ts, over the config this function returns. That
-// ordering is what makes the discard safe here and is a property of the SITE,
-// not of this list — moving this guard adapter-side would have to re-establish
-// it explicitly (PEN-5027 constraint 1).
-//
-// ⚠ Not pinned when the broker is OFF. Whether an issue should be able to
-// choose the data volume at all is a wider question about the override
-// surface; it is deliberately not answered here.
-//
-// ⚠ The cost, stated: an issue override cannot request docker, or choose the
-// data volume, on a broker-enabled agent. That is a real capability loss. It
-// is accepted because it is narrow — both stay freely overridable for every
-// agent not running the broker, which is the whole fleet today.
-//
-// The two keys differ in what agent scope buys back, and §7.6 is why. For
-// `workspaceVolumeClaim` the loss is close to nominal: an agent that needs a
-// particular data volume for brokered work can have it set at agent scope,
-// which like any claim that is not the server's own only works for runs with
-// no server-realized workspace.
-// For `enableDocker` agent scope buys back NOTHING: §7.6 refuses the
-// brokered + privileged combination at render regardless of which scope asked
-// for it. Discarding the overlay there turns a refusal into a working pod
-// without docker, which is the kinder failure, not a way to obtain docker.
+// `workspaceVolumeClaim` used to be listed here (PEN-5027). It is now pinned
+// unconditionally, above.
 const BROKERED_POD_COMPOSITION_CONFIG_KEYS = new Set([
   "enableDocker",
   "dockerImage",
-  "workspaceVolumeClaim",
 ]);
 
 /**

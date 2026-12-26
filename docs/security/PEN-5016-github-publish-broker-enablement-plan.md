@@ -467,6 +467,9 @@ scope while the gate is on, the same conditional shape as `enableDocker`. ⚠ **
 into #3112's branch rather than into `master`** (§1), so this pin now ships as commit `7cea4d40b`
 inside #3112 and is not separately trackable.
 
+> **Amended (BLO-67549):** the key is now pinned with the gate on or off, and is no longer one of
+> `BROKERED_POD_COMPOSITION_CONFIG_KEYS`, which holds two keys.
+
 > ⛔ **SUPERSEDED.** The pin is on `master` in its own right as `16fbb8aef`, landed by
 > [#3133](https://github.com/Blockcast/paperclip/pull/3133) on 2026-10-30T04:26:24Z, and #3112 is
 > closed. It is separately trackable again, and §11.6's check 1 reads **three**
