@@ -2547,7 +2547,12 @@ export function pipelineService(
         ne(pipelineStages.id, input.currentStageId),
         isNotNull(pipelineCaseEvents.toStageId),
       ))
-      .orderBy(desc(pipelineCaseEvents.createdAt), desc(pipelineCaseEvents.id));
+      // One transaction's events share created_at, so stage moves are told apart by generation.
+      .orderBy(
+        desc(pipelineCaseEvents.createdAt),
+        sql`${pipelineCaseEvents.stageGeneration} desc nulls last`,
+        desc(pipelineCaseEvents.id),
+      );
     const seenStageIds = new Set<string>();
     const stages: Array<typeof pipelineStages.$inferSelect> = [];
     for (const { stage } of rows) {
@@ -4140,6 +4145,15 @@ export function pipelineService(
       },
     });
     if (fromStage.id !== toStage.id) {
+      // A ledger queued for this visit by this same transaction was never dispatched. Dropping it
+      // keeps a passed-through stage from being recorded as a failed automation.
+      const undispatched = input.automationLedgers.findIndex(
+        (queued) => queued.caseId === current.id && queued.stageGeneration === current.stageGeneration,
+      );
+      if (undispatched >= 0) {
+        const [dropped] = input.automationLedgers.splice(undispatched, 1);
+        await tx.delete(pipelineAutomationExecutions).where(eq(pipelineAutomationExecutions.id, dropped!.id));
+      }
       await retireStageAutomationForExitedStage(tx, {
         companyId: input.companyId,
         caseId: current.id,
