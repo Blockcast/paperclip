@@ -115,7 +115,8 @@ describe("plugin workspace diff service", () => {
   it.each(["@{upstream}", "origin/main^{commit}"])("does not take a check that failed on %s for a missing base ref", async (ref) => {
     const repoRoot = await createTempRepo();
     await runGit(repoRoot, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    const headView = () => workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery({ view: "head" }));
+    const headView = (baseRef: string | null = null) =>
+      workspaceDiffService().getDiff(createWorkspace(repoRoot), workingTreeQuery({ view: "head", baseRef }));
     await expect(headView()).resolves.toMatchObject({ baseRef: "origin/main" });
     const check = vi.mocked(guardGitArgs).getMockImplementation()!;
     vi.mocked(guardGitArgs).mockImplementation(async (args, ...rest) => {
@@ -124,6 +125,12 @@ describe("plugin workspace diff service", () => {
     });
     try {
       await expect(headView()).rejects.toMatchObject({ code: "git_command_failed", message: "the check timed out" });
+      // The request names its base ref, so it does not need the default.
+      await expect(headView("main")).resolves.toMatchObject({ baseRef: "main", defaultBaseRef: null });
+      if (ref !== "@{upstream}") await expect(headView("origin/main")).rejects.toMatchObject({ code: "git_command_failed" });
+      // A base ref that comes first is used, whatever happens to a later one.
+      await runGit(repoRoot, ["update-ref", "refs/remotes/origin/master", "HEAD"]);
+      if (ref !== "@{upstream}") await expect(headView()).resolves.toMatchObject({ baseRef: "origin/master" });
     } finally {
       vi.mocked(guardGitArgs).mockImplementation(check);
     }
