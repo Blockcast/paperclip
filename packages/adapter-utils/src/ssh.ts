@@ -2478,6 +2478,10 @@ export async function startSshEnvLabFixture(input: {
     detached: true,
     stdio: ["pipe", "ignore", "ignore"],
   });
+  // Best effort: an unhandled spawn error would skip the cleanup below and leave sshd behind.
+  startupGuard.on("error", () => {});
+  // A dead sshd's PID can be reused, so disarm as soon as it exits.
+  child.once("exit", () => startupGuard.kill("SIGKILL"));
 
   try {
     await waitForCondition(async () => {
