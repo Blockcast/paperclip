@@ -48,7 +48,11 @@ export interface InstanceGeneralSettings {
   /**
    * Shell command fired when an adapter run reports `provider_quota_exhausted`.
    * Typical use: `ccrotate next --yes` to rotate to a non-rate-limited account.
-   * Reactive — runs after the failure surfaces. Debounced to once per 60s.
+   * Reactive — runs after the failure surfaces. Debounced to once per 60s,
+   * killed after 60s. If the server exits first, the command gets SIGTERM and no
+   * further timeout, and writing to stdout/stderr can then kill it: a TERM handler
+   * should start with `exec >/dev/null 2>&1`, and the command should limit its own
+   * runtime. Where the server is the container's main process, it ends with the container.
    */
   quotaExhaustedCmd: string | null;
   /**
