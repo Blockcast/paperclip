@@ -10,6 +10,7 @@ import {
   type GitHubEgressScrubClass,
   locateGitHubEgressMatches,
   redactionMarker,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
@@ -400,6 +401,36 @@ describe("scrubGitHubEgressText", () => {
     it("still redacts a token that follows such words", () => {
       const text = `${["sk", "notes-for-the"].join("-")}-${tokens[0]}`;
       expect(scrubGitHubEgressText(text).classes).toEqual(["vendor-key"]);
+    });
+  });
+
+  describe("a key with one NUL before it and another inside it", () => {
+    // Built at runtime, so no token-shaped literal is committed.
+    const tail = "Ab3".repeat(9);
+    const fine = [["gh", "p_"].join("") + tail.slice(0, 10), tail] as const;
+    const aws = [["AK", "IA"].join("") + "ABCD1234", "EFGH5678"] as const;
+    const ocean = [["dop", "_v1_"].join("") + "a1".repeat(10), "b2".repeat(6)] as const;
+
+    it.each([
+      ["a GitHub token", fine],
+      ["an sk- key", [["s", "k-"].join("") + tail.slice(0, 10), tail] as const],
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}`).classes).toContain("vendor-key");
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}\0more`).classes).toContain("vendor-key");
+    });
+
+    // These two have a closed tail, so a following word hides the edge a NUL gave them.
+    it.each([
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s with only a NUL between it and the next word", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(` ${head}\0${rest}\0zzzz`).classes).toContain("vendor-key");
+    });
+
+    it("lifts the word edge only where a NUL stood", () => {
+      expect(scrubGitHubEgressNulText(`\0word${fine[0]}${fine[1]}`).redacted).toBe(false);
     });
   });
 

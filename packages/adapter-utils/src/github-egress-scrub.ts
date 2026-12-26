@@ -161,24 +161,26 @@ const SK_KEY = String.raw`sk-(?![a-z-]{1,200}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{16,
 const snakeSafe = (prefix: string, tail: string) =>
   `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
 
+const VENDOR_KEYS = [
+  snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
+  snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT
+  snakeSafe("psk_", "[A-Za-z0-9_-]{16,}"), // Paperclip service key
+  SK_KEY, // OpenAI / Anthropic
+  String.raw`xox[baprs]-[A-Za-z0-9-]{10,}`, // Slack
+  String.raw`glpat-[A-Za-z0-9_-]{16,}`, // GitLab
+  String.raw`AKIA[0-9A-Z]{16}`, // AWS access key id
+  String.raw`AIza[0-9A-Za-z_-]{30,}`, // Google API key
+  String.raw`dop_v1_[a-f0-9]{32,}`, // DigitalOcean
+  String.raw`npm_[A-Za-z0-9]{30,}`, // npm
+].join("|");
+
 // The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
-const VENDOR_KEY_RE = new RegExp(
-  "(?<![A-Za-z0-9])(?:" +
-    [
-      snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
-      snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT
-      snakeSafe("psk_", "[A-Za-z0-9_-]{16,}"), // Paperclip service key
-      SK_KEY, // OpenAI / Anthropic
-      String.raw`xox[baprs]-[A-Za-z0-9-]{10,}`, // Slack
-      String.raw`glpat-[A-Za-z0-9_-]{16,}`, // GitLab
-      String.raw`AKIA[0-9A-Z]{16}`, // AWS access key id
-      String.raw`AIza[0-9A-Za-z_-]{30,}`, // Google API key
-      String.raw`dop_v1_[a-f0-9]{32,}`, // DigitalOcean
-      String.raw`npm_[A-Za-z0-9]{30,}`, // npm
-    ].join("|") +
-    ")(?![A-Za-z0-9])",
-  "g",
-);
+const VENDOR_KEY_RE = new RegExp(`(?<![A-Za-z0-9])(?:${VENDOR_KEYS})(?![A-Za-z0-9])`, "g");
+
+// For NUL-bearing text: no edges, to try where a NUL stood; and the two keys whose own tail
+// cannot absorb a following word, so a NUL after one is its only right edge.
+const VENDOR_KEY_AT_RE = new RegExp(`(?:${VENDOR_KEYS})`, "y");
+const CLOSED_TAIL_KEY_RE = /(?<![A-Za-z0-9])(?:AKIA[0-9A-Z]{16}|dop_v1_[a-f0-9]{32})/;
 
 // A single environment assignment line, anchored to line start under /m.
 const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
@@ -2617,15 +2619,29 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
   return out.toString("utf16le", 0, length);
 }
 
+/** A key split by one NUL and set off from a word by another: deleting NULs loses that edge,
+ *  keeping them leaves the key in pieces. */
+function hasNulBoundedVendorKey(text: string): boolean {
+  const joined = text.replaceAll("\0", "");
+  if (CLOSED_TAIL_KEY_RE.test(joined)) return true;
+  for (let at = text.indexOf("\0"), nuls = 0; at !== -1; at = text.indexOf("\0", at + 1), nuls += 1) {
+    VENDOR_KEY_AT_RE.lastIndex = at - nuls;
+    if (VENDOR_KEY_AT_RE.test(joined)) return true;
+  }
+  return false;
+}
+
 /**
  * `scrubGitHubEgressText` for a value that may hold NULs, which hide text from the detectors.
- * Shared by the `gh` and MCP doors.
+ * Shared by the `gh`, MCP and `git push` doors.
  */
 export function scrubGitHubEgressNulText(text: string): GitHubEgressScrubResult {
   if (!text.includes("\0")) return scrubGitHubEgressText(text);
   // As written, with NULs deleted, and as UTF-16 (LE, then BE) misread as UTF-8.
   const readings = [text, text.replaceAll("\0", ""), readAsUtf16(text, true), readAsUtf16(text, false)];
-  const classes = [...new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes))];
+  const found = new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes));
+  if (hasNulBoundedVendorKey(text)) found.add("vendor-key");
+  const classes = [...found];
   if (classes.length === 0) return { text, redacted: false, classes };
   // A match in one reading has no reliable span in the original, so the whole value goes.
   return { text: classes.map(redactionMarker).join(" "), redacted: true, classes };
