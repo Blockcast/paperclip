@@ -603,7 +603,9 @@ async function inspectGitCloseReadiness(workspace: ExecutionWorkspace): Promise<
   let branchName = workspace.branchName;
   if (repoRoot && !branchName) {
     try {
-      branchName = (await runGit(["rev-parse", "--abbrev-ref", "HEAD"], workspacePath)).stdout.trim() || null;
+      // `--abbrev-ref` prints `heads/<name>` when a tag shares the branch name.
+      const { stdout } = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], workspacePath);
+      branchName = stdout.trim().replace(/^refs\/heads\//, "") || null;
     } catch {
       branchName = workspace.branchName;
     }
