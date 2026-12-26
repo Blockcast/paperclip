@@ -733,6 +733,62 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(20 * HOUR_S));
   });
 
+  it("does not revive a dead fire that a later one succeeded past, when an older run completes late (BLO-66882)", async () => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    const ago = (hours: number) => new Date(NOW.getTime() - hours * HOUR_S * 1000);
+    await insertRun({ companyId, routineId, status: "completed", createdAt: ago(50), completedAt: ago(10) });
+    await insertRun({ companyId, routineId, status: "failed", triggeredAt: ago(45), completedAt: null });
+    await insertRun({ companyId, routineId, status: "completed", createdAt: ago(40), completedAt: ago(39) });
+    await insertRun({
+      companyId,
+      routineId,
+      status: "skipped",
+      completedAt: ago(1),
+      failureReason: "no_external_activity",
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(HOUR_S));
+  });
+
+  // A fire that died before a restart is forgiven; one that died after it still holds the completion age.
+  it.each(
+    (["pause", "resume"] as const).flatMap((restart) => [
+      { restart, diedHoursAgo: [30], age: HOUR_S },
+      { restart, diedHoursAgo: [30, 10], age: 10 * HOUR_S },
+    ]),
+  )("after a $restart, fires dead $diedHoursAgo h ago (BLO-66882)", async ({ restart, diedHoursAgo, age }) => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    const ago = (hours: number) => new Date(NOW.getTime() - hours * HOUR_S * 1000);
+    await insertRun({ companyId, routineId, status: "completed", completedAt: ago(40) });
+    for (const hours of diedHoursAgo) {
+      await insertRun({ companyId, routineId, status: "failed", triggeredAt: ago(hours), completedAt: null });
+    }
+    if (restart === "pause") {
+      await insertRun({ companyId, routineId, status: "skipped", completedAt: ago(20), failureReason: "paused" });
+    } else {
+      await insertRevisions(companyId, routineId, [
+        ["active", 50 * HOUR_S],
+        ["paused", 25 * HOUR_S],
+        ["active", 20 * HOUR_S],
+      ]);
+    }
+    await insertRun({
+      companyId,
+      routineId,
+      status: "skipped",
+      completedAt: ago(1),
+      failureReason: "no_external_activity",
+    });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    expect(await gaugeValue(ROUTINE_LAST_DONE_FIRE_AGE_METRIC, routineId)).toBe(String(age));
+  });
+
   it("emits no series at all for a paused routine", async () => {
     const companyId = await insertCompany();
     const routineId = await insertRoutine({ companyId, status: "paused" });
