@@ -81,7 +81,7 @@ import {
   collectRemovedCommandPaths,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
-import { normalizeSnapshotBudgetCents } from "../services/agents.js";
+import { liftsAgentPause, normalizeSnapshotBudgetCents } from "../services/agents.js";
 import { environmentService } from "../services/environments.js";
 import { resolveEnvironmentExecutionTarget } from "../services/environment-execution-target.js";
 import { environmentRuntimeService } from "../services/environment-runtime.js";
@@ -4787,6 +4787,10 @@ export function agentRoutes(
     const requestedAdapterType = hasOwn(patchData, "adapterType")
       ? assertKnownAdapterType(patchData.adapterType as string | null | undefined)
       : existing.adapterType;
+    // Pausing and resuming are board actions; this route must not be a way around that.
+    if (req.actor.type === "agent" && existing.status === "paused" && liftsAgentPause(patchData)) {
+      throw forbidden("Only a board actor can resume a paused agent.");
+    }
     let requestedRuntimeConfig: Record<string, unknown> | null = null;
     if (hasOwn(patchData, "runtimeConfig")) {
       const runtimeConfig = asRecord(patchData.runtimeConfig);
@@ -4983,6 +4987,7 @@ export function agentRoutes(
 
     const actor = getActorInfo(req);
     const agent = await svc.update(id, patchData, {
+      keepPaused: req.actor.type === "agent",
       recordRevision: {
         createdByAgentId: actor.agentId,
         createdByUserId: actor.actorType === "user" ? actor.actorId : null,

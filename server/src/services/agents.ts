@@ -39,7 +39,7 @@ import {
   EXTERNAL_LIFECYCLE_ADAPTER_TYPES,
   EXTERNAL_LIFECYCLE_MAX_CONCURRENT_RUNS,
 } from "@paperclipai/shared/validators/agent";
-import { conflict, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { consumptionCentsSum } from "./consumption-metric.js";
 import { describeAgentStartLockDispatchHealth } from "./agent-start-lock.js";
 import { syncAgentAdapterEnvBindings } from "./agent-secret-bindings.js";
@@ -94,6 +94,17 @@ interface UpdateAgentOptions {
   recordRevision?: RevisionMetadata;
   allowBuiltInAgentMetadata?: boolean;
   allowPendingApprovalConfigUpdate?: boolean;
+  /** Refuse, under the row lock, a write that would lift a pause. */
+  keepPaused?: boolean;
+}
+
+// Any pause field counts: `pauseReason: "budget"` alone lets the next wake clear the pause.
+export function liftsAgentPause(data: object): boolean {
+  return (
+    "pauseReason" in data ||
+    "pausedAt" in data ||
+    ("status" in data && data.status !== "paused")
+  );
 }
 
 interface CreateAgentOptions {
@@ -756,6 +767,11 @@ export function agentService(db: Db) {
         .where(eq(agents.id, id))
         .then((rows) => rows[0] ?? null);
       if (!locked) return null;
+
+      // The caller's own check read the row unlocked; a board pause may have landed since.
+      if (options?.keepPaused && locked.status === "paused" && liftsAgentPause(data)) {
+        throw forbidden("Only a board actor can resume a paused agent.");
+      }
 
       if (locked.status === "terminated" && data.status && data.status !== "terminated") {
         throw conflict("Terminated agents cannot be resumed");
