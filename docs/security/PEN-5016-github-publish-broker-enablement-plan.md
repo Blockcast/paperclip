@@ -456,12 +456,12 @@ So §7.6 costs stage 1 and stage 2 nothing — and the docker exclusion Security
 rather than written down* is enforced, in the stronger form: on the rendered pod rather than on the
 key. Bounds in §10.
 
-#### (b) A per-issue `workspaceVolumeClaim` throws once the gate is on — PEN-5027, [#3121](https://github.com/Blockcast/paperclip/pull/3121)
+#### (b) A per-issue `workspaceVolumeClaim` can refuse dispatch — PEN-5027, [#3121](https://github.com/Blockcast/paperclip/pull/3121)
 
-`workspaceVolumeClaim` is read off the merged config and feeds `narrowWritableSurface`; a foreign
-claim reaches the broad-data-mount refusal of §4 and `buildJobManifest` throws. Fail-closed, so no
-confidentiality loss — but it is the *same* per-issue denial of service §3.2's ground 1 declines to
-create, reached by a different key, and it becomes reachable at stage 1. #3121 pins the key to agent
+`workspaceVolumeClaim` is read off the merged config and chooses the Job's data volume.
+`buildJobManifest` refuses to dispatch a server-realized workspace on a claim that is not the
+server's own (PEN-5234). That refusal is fail-closed, but it is the *same* per-issue denial of
+service §3.2's ground 1 declines to create, reached by a different key. #3121 pins the key to agent
 scope while the gate is on, the same conditional shape as `enableDocker`. ⚠ **#3121 has since merged
 into #3112's branch rather than into `master`** (§1), so this pin now ships as commit `7cea4d40b`
 inside #3112 and is not separately trackable.
@@ -849,6 +849,10 @@ filed to stop:
 > dispatch", and that is the misattribution most likely to force a rollback — which §7.3 makes a
 > Security decision that re-opens §7.1. **Stage 1's precondition set is therefore #3097, #3089,
 > #3098, #3112 and PEN-5027.**
+
+The mechanism in that quote is out of date (BLO-67546): since PEN-4932 stage 4a a claim other than
+the server's own is narrowed and does not reach the broad-data-mount refusal. §3.5b names what
+refuses it now. The disposition is kept as written.
 
 Two mechanical notes on that last sentence, which was accurate when written and has moved twice
 since. PEN-5027 briefly shipped **inside #3112** rather than as #3121 — it is now on `master` in its

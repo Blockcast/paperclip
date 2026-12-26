@@ -78,7 +78,8 @@ root-owned image wrappers come first and that `git` resolves to the publish-guar
 The hooks directory is still owned `node:node`. What makes it unwritable is
 `ROOT_TOOLCHAIN_SUBPATHS` in `vendor/paperclip-adapter-claude-k8s/src/server/job-manifest.ts`,
 which re-exposes it `readOnly: true` over an `emptyDir` root overlay — and only when
-`narrowWritableSurface` holds (isolation enabled **and** the data claim matches the server's own).
+`narrowWritableSurface` holds (isolation enabled **and** the data volume is a persistent claim; since
+PEN-4932 stage 4a it need not be the server's own).
 When that gate falls through, the pod gets the whole PVC read-write and **bypass 3 re-opens**.
 
 This is observable per Job rather than inferred: the manifest stamps
@@ -1166,15 +1167,16 @@ agent/base value, and one the base lacks is absent. Three grounds.
    agent and fail every dispatch of it at manifest build. Discarding the overlay renders the pod
    exactly as agent scope specifies and strands nobody.
    ⚠ **That argument is about *this key*, and does not generalise to the merged config.** A sibling
-   key already reached a refusal: `workspaceVolumeClaim` feeds `narrowWritableSurface`, and a
-   foreign claim makes `buildJobManifest` throw on the broad-data-mount check once the broker is
-   on. That is fail-closed — no confidentiality loss — but it is the same per-issue denial of
-   service, reached by a different key, and it would have become reachable at D1 stage 1. So what
-   this ground buys is **not adding a new denial of service**, not the absence of one. Owned as
-   **PEN-5027** and now closed there, before stage 1 rather than during it: the key is pinned to
-   agent provenance by the same conditional guard as the composition keys below
+   key reaches a refusal: `workspaceVolumeClaim` chooses the data volume, and `buildJobManifest`
+   refuses to dispatch a server-realized workspace on a claim that is not the server's own
+   (PEN-5234). That refusal is fail-closed, but it is the same per-issue denial of service, reached
+   by a different key. So what this ground buys is **not adding a new denial of service**, not the
+   absence of one. Owned as **PEN-5027**, closed there before stage 1: while the broker is on, the
+   key is pinned to agent provenance by the same conditional guard as the composition keys below
    (`BROKERED_POD_COMPOSITION_CONFIG_KEYS`), so a lower-scope claim is discarded and logged
-   instead of reaching the throw. The CTO disposition refused acceptance on cost asymmetry rather
+   instead of reaching the refusal. The refusal itself does not depend on the broker (corrected
+   under BLO-67546: since PEN-4932 stage 4a it is not the broad-data-mount check). The CTO
+   disposition refused acceptance on cost asymmetry rather
    than severity — a Job that never renders presents as *"dispatch broke when we enabled the
    broker"*, the misattribution most likely to force the §7.3 rollback, and stage 1 exists to
    produce a readable signal from one agent.
@@ -1190,7 +1192,7 @@ agent/base value, and one the base lacks is absent. Three grounds.
    real site-order test would have to go through `execute()`.
 
    ⚠ **Not closed, and deliberately: `resolveJobIsolation`'s descriptor-absent fallback to
-   `SHARED_JOB_ISOLATION` reaches the same throw by a route no provenance pin touches.** That is
+   `SHARED_JOB_ISOLATION` reaches the broad-data-mount throw by a route no provenance pin touches.** That is
    not an override at all, so no merge guard can see it; it stays with PEN-5016's stage-0
    broad-data-mount pre-flight. This paragraph closes the *override* route and should not be read
    as having closed the refusal.
