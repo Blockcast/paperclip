@@ -11534,6 +11534,10 @@ export function mergeCoalescedContextSnapshot(
       clearInteractionContinuationWakeContext(merged);
     }
   }
+  // BLO-67231: a later plan card that was not accepted ends the queued plan acceptance.
+  if (incoming.planReviewInteraction && readNonEmptyString(incoming.interactionStatus) !== "accepted") {
+    delete merged.workspaceRefreshReason;
+  }
   // PEN-6407 review follow-up: `{...existing, ...incoming}` above overwrites
   // `wakeReason`, so an issue-local wake coalescing into a DEFERRED github row
   // erases the only evidence that a webhook is still owed a dispatch — and the
