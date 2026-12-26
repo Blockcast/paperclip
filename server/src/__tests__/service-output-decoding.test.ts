@@ -162,7 +162,8 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     const ready = path.join(dir, "ready");
     const cleanedUp = path.join(dir, "cleaned-up");
     const exitListeners = process.listeners("exit");
-    configureHooks(`trap ": > '${cleanedUp}'" TERM; sleep 4 & : > '${ready}'; wait`);
+    // `exit 1`: `sleep` can die first, and a bare `wait` then returns 0.
+    configureHooks(`trap ": > '${cleanedUp}'; exit 1" TERM; sleep 4 & : > '${ready}'; wait`);
 
     const run = runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
     // Call only the hook's listener: emitting `exit` would run the test runner's too.
