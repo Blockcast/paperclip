@@ -1,9 +1,19 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
-import { realizeExecutionWorkspace, resolveServerGitInvocation } from "../services/workspace-runtime.ts";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import {
+  GitCommandTimeoutError,
+  inspectManagedGitWorktreeBranch,
+  realizeExecutionWorkspace,
+  resolveServerGitInvocation,
+} from "../services/workspace-runtime.ts";
+
+vi.mock("@paperclipai/adapter-utils/git-exec-guard", async (original) => {
+  const real = await original<typeof import("@paperclipai/adapter-utils/git-exec-guard")>();
+  return { ...real, guardGitArgs: vi.fn(real.guardGitArgs) };
+});
 
 // BLO-42838 / BLO-41987. The chart publishes an agent publish-guard `git` at
 // `${PAPERCLIP_HOME}/bin/git` and puts that directory ahead of /usr/bin on the
@@ -298,6 +308,13 @@ describe("server git does not use the programs a checkout names", () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("does not call a path no checkout when the check before git took too long", async () => {
+    const input = { worktreePath: tmpDir, expectedBranchName: null };
+    await expect(inspectManagedGitWorktreeBranch(input)).resolves.toMatchObject({ reasonCode: "not_a_git_checkout" });
+    vi.mocked(guardGitArgs).mockRejectedValueOnce(new GitExecGuardError("took too long", true));
+    await expect(inspectManagedGitWorktreeBranch(input)).rejects.toBeInstanceOf(GitCommandTimeoutError);
   });
 
   it("starts git through guardGitArgs in every source file", async () => {

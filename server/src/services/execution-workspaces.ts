@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
+import { GitExecGuardError, guardGitArgs } from "@paperclipai/adapter-utils/git-exec-guard";
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, executionWorkspaces, heartbeatRuns, issueComments, issues, projects, projectWorkspaces, workspaceRuntimeServices } from "@paperclipai/db";
@@ -307,6 +307,7 @@ async function inspectExecutionWorkspaceBranchForReconcile(
   try {
     repoRoot = await readGitStdout(["rev-parse", "--show-toplevel"], worktreePath);
   } catch (error: unknown) {
+    if (error instanceof GitExecGuardError) throw unprocessable(error.message);
     throw unprocessable(`Execution workspace path is not inside a git repository (git: ${describeGitFailure(error)})`);
   }
   if (!repoRoot) {

@@ -1509,6 +1509,17 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     expect(workspace?.branchName).toBe("feature/recorded");
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments).toHaveLength(0);
+
+    // A config that the server's git refuses is named, and is not "not inside a git repository".
+    await runGit(repoRoot, ["config", "filter.a=b.clean", "cat"]);
+    await expect(svc.reconcileExecutionWorkspaceBranch(executionWorkspaceId, {
+      mode: "override",
+      reason: "the config is refused",
+      actor: { actorType: "user", actorId: "local-board", agentId: null, runId: null },
+    })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringMatching(/^git: refusing to use this repository: its config sets "filter\.a=b\.clean"/),
+    });
   }, 20_000);
 
   it("rejects branch reconciliation while the workspace lifecycle is active", async () => {
