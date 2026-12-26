@@ -103,6 +103,7 @@ import { redactInviteRecord } from "../routes/invite-response.js";
 import {
   collectIssueHostCommandPaths,
   collectProjectExecutionWorkspaceCommandPaths,
+  collectRemovedCommandPaths,
 } from "../routes/workspace-command-authz.js";
 import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 
@@ -1883,8 +1884,16 @@ export function buildHostServices(
       async update(params: { projectId: string; companyId: string; patch: Record<string, unknown> }) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        requireInCompany("Project", await projects.getById(params.projectId), companyId);
-        assertNoPluginHostCommands(collectProjectExecutionWorkspaceCommandPaths(params.patch.executionWorkspacePolicy));
+        const existing = requireInCompany("Project", await projects.getById(params.projectId), companyId);
+        const policy = params.patch.executionWorkspacePolicy;
+        assertNoPluginHostCommands([
+          ...collectProjectExecutionWorkspaceCommandPaths(policy),
+          // The patch replaces the policy, so leaving a command out removes it.
+          ...(policy === undefined
+            ? []
+            : collectRemovedCommandPaths<unknown>(existing.executionWorkspacePolicy, policy, (value) =>
+                collectProjectExecutionWorkspaceCommandPaths(value))),
+        ]);
         return (await projects.update(params.projectId, params.patch as any)) as Project;
       },
 

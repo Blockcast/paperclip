@@ -785,6 +785,7 @@ Workspace rules:
 - Provide at least one of `cwd` or `repoUrl`.
 - For repo-only setup, omit `cwd` and provide `repoUrl`.
 - The first workspace is primary by default.
+- Once a project or workspace has board-configured commands, only a board user can move it (`cwd`, `repoUrl`, `sourceType`, primary workspace).
 
 Project responses include `primaryWorkspace` and `workspaces`, which agents can use for execution context resolution.
 

@@ -4047,10 +4047,12 @@ export function accessRoutes(
         // The approver decides on the type, so only the keys are checked here. `process` is what
         // approval falls back to.
         const joinType = adapterType ?? "process";
+        // Onboarding asks every joiner for this URL, and no adapter that runs on the server reads it.
+        const { paperclipApiUrl: _, ...checked } = joinDefaults.normalized ?? {};
         const refusal = refuseHostExecutionChange(
           "Join requests",
           { adapterType: joinType },
-          { adapterType: joinType, adapterConfig: joinDefaults.normalized },
+          { adapterType: joinType, adapterConfig: checked },
         );
         if (refusal) throw badRequest(refusal);
       }
@@ -4574,8 +4576,8 @@ export function accessRoutes(
 
       await logActivity(db, {
         companyId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
+        actorType: req.actor.type === "agent" ? "agent" : "user",
+        actorId: (req.actor.type === "agent" ? req.actor.agentId : req.actor.userId) ?? "board",
         action: "join.approved",
         entityType: "join_request",
         entityId: requestId,
@@ -4632,8 +4634,8 @@ export function accessRoutes(
 
       await logActivity(db, {
         companyId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
+        actorType: req.actor.type === "agent" ? "agent" : "user",
+        actorId: (req.actor.type === "agent" ? req.actor.agentId : req.actor.userId) ?? "board",
         action: "join.rejected",
         entityType: "join_request",
         entityId: requestId,

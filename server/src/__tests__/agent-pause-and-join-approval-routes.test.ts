@@ -34,7 +34,7 @@ vi.mock("../services/index.js", () => ({
   heartbeatService: () => ({}),
   issueApprovalService: () => ({}),
   issueService: () => ({}),
-  logActivity: vi.fn(),
+  logActivity,
   notifyHireApproved: async () => {},
   secretService: () => ({
     normalizeAdapterConfigForPersistence: async (_c: string, config: unknown) => config,
@@ -42,6 +42,8 @@ vi.mock("../services/index.js", () => ({
   syncInstructionsBundleConfigFromFilePath: (_agent: unknown, config: unknown) => config,
   workspaceOperationService: () => ({}),
 }));
+
+const logActivity = vi.hoisted(() => vi.fn());
 
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const self = { type: "agent", agentId: AGENT_ID, companyId: "company-1", source: "agent_key" };
@@ -125,7 +127,8 @@ describe("join approval", () => {
     [null, "paused"],
     ["openclaw_gateway", "idle"],
     ["hermes_gateway", "idle"],
-  ])("creates a %s joiner %s", async (adapterType, status) => {
+    ["hermes_gateway", "idle", self],
+  ])("creates a %s joiner %s", async (adapterType, status, actor: Record<string, unknown> = board) => {
     agents.create.mockReset().mockResolvedValue({ id: "agent-1" });
     agents.list.mockResolvedValue([{ id: "ceo", name: "CEO", role: "ceo", status: "idle", reportsTo: null }]);
     const joinRequest = {
@@ -150,10 +153,16 @@ describe("join approval", () => {
       allowedHostnames: [],
     });
 
-    const res = await request(app(routes, board))
+    logActivity.mockClear();
+    const res = await request(app(routes, actor))
       .post("/api/companies/company-1/join-requests/join-1/approve");
 
     expect(res.status).toBe(200);
     expect(agents.create.mock.calls[0]![1]).toMatchObject({ status });
+    expect(logActivity.mock.calls.at(-1)![1]).toMatchObject({
+      action: "join.approved",
+      actorType: actor.type === "agent" ? "agent" : "user",
+      actorId: actor.type === "agent" ? actor.agentId : actor.userId,
+    });
   });
 });
