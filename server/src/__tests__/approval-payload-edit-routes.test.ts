@@ -60,6 +60,7 @@ const mockSecretService = vi.hoisted(() => ({
   normalizeHireApprovalPayloadForPersistence: vi.fn(),
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
+const mockAgentService = vi.hoisted(() => ({ getById: vi.fn() }));
 const mockAccessService = vi.hoisted(() => ({ decide: vi.fn() }));
 const mockGetWorkflowRun = vi.hoisted(() => vi.fn());
 const mockGetPullRequestGate = vi.hoisted(() => vi.fn());
@@ -67,6 +68,7 @@ const mockGetPullRequestGate = vi.hoisted(() => vi.fn());
 function registerModuleMocks() {
   vi.doMock("../services/index.js", () => ({
     accessService: () => mockAccessService,
+    agentService: () => mockAgentService,
     approvalService: () => mockApprovalService,
     heartbeatService: () => mockHeartbeatService,
     issueApprovalService: () => mockIssueApprovalService,
@@ -453,6 +455,7 @@ describe("PATCH /approvals/:id", () => {
     );
     mockApprovalService.resubmit.mockResolvedValue(pendingApproval({ type: "hire_agent" }));
     mockApprovalService.updatePayload.mockResolvedValue(pendingApproval({ type: "hire_agent" }));
+    mockAgentService.getById.mockResolvedValue({ adapterType: "claude_k8s" });
     const app = await createAppWithActor(agentActor(REQUESTER_AGENT_ID));
     const storedPayload = { title: "hire", adapterType: "claude_k8s", adapterConfig: { agentCommand: "launcher" } };
     const send = async (payload: Record<string, unknown>, linkedAgentId: string | null = null) => {
@@ -493,6 +496,13 @@ describe("PATCH /approvals/:id", () => {
     for (const res of await send({ ...storedPayload, adapterType: ["claude_k8s"] }, "agent-9")) {
       expect(res.status).toBe(422);
     }
+    // The pending agent's type counts, not the one an earlier edit of the card named.
+    mockAgentService.getById.mockResolvedValueOnce({ adapterType: "claude_local" })
+      .mockResolvedValueOnce({ adapterType: "claude_local" });
+    for (const res of await send({ title: "hire", adapterConfig: storedPayload.adapterConfig }, "agent-9")) {
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain('adapter type "claude_local"');
+    }
     for (const write of ["createWithIdempotency", "resubmit", "updatePayload"] as const) {
       expect(mockApprovalService[write]).not.toHaveBeenCalled();
     }
@@ -503,6 +513,14 @@ describe("PATCH /approvals/:id", () => {
     ]) {
       expect(res.status, JSON.stringify(res.body)).toBe(200);
     }
+
+    // A card that never named a type takes the pending agent's on both sides, so an edit changes nothing.
+    mockAgentService.getById.mockResolvedValue({ adapterType: "claude_local" });
+    mockApprovalService.getById.mockResolvedValue(
+      pendingApproval({ type: "hire_agent", linkedAgentId: "agent-9", payload: { title: "hire" } }),
+    );
+    const retitled = await patchPayload(app, { title: "hire an engineer" });
+    expect(retitled.status, JSON.stringify(retitled.body)).toBe(200);
 
     // The agent that filed the card may not be shown its config, so it cannot send these back.
     Object.assign(storedPayload.adapterConfig, { instructionsFilePath: "/bundle/AGENTS.md", image: "tools:1" });

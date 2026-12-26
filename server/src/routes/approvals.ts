@@ -19,6 +19,7 @@ import { validate } from "../middleware/validate.js";
 import { parseUnsupportedPaginationParams } from "../lib/issue-list-query.js";
 import {
   accessService,
+  agentService,
   approvalService,
   issueApprovalService,
   issueService,
@@ -361,6 +362,7 @@ function checkAgentHirePayload(
   req: Request,
   payload: Record<string, unknown>,
   existing?: Record<string, unknown>,
+  pendingAdapterType?: string,
 ): Record<string, unknown> {
   if (req.actor.type !== "agent") return payload;
   // Approval reads only a string.
@@ -372,7 +374,10 @@ function checkAgentHirePayload(
   }
   // Approval creates the agent from the payload, with `process` as the default type. Once the agent
   // exists, a field the payload leaves out keeps the agent's own value.
-  let effective: Record<string, unknown> = payload.agentId ? { ...existing, ...payload } : payload;
+  // The type a payload leaves out is the pending agent's, which the previous payload may not name.
+  let effective: Record<string, unknown> = payload.agentId
+    ? { ...existing, ...payload, adapterType: payload.adapterType ?? pendingAdapterType }
+    : payload;
   const configOf = (value: Record<string, unknown> | undefined) => (value?.adapterConfig ?? {}) as Record<string, unknown>;
   const stored = configOf(existing);
   const sent = configOf(effective);
@@ -388,7 +393,7 @@ function checkAgentHirePayload(
   const typeOf = (config: Record<string, unknown>) => String(config.adapterType ?? "process");
   assertNoAgentHostExecutionChange(
     req,
-    existing ? { ...existing, adapterType: typeOf(existing) } : null,
+    existing ? { ...existing, adapterType: typeOf({ adapterType: existing.adapterType ?? pendingAdapterType }) } : null,
     { ...effective, adapterType: typeOf(effective) },
   );
   return payload;
@@ -400,6 +405,8 @@ export function approvalRoutes(
 ) {
   const router = Router();
   const svc = approvalService(db);
+  const pendingAdapterType = async (agentId: string | null) =>
+    agentId ? (await agentService(db).getById(agentId))?.adapterType : undefined;
   const access = accessService(db);
   const issueApprovalsSvc = issueApprovalService(db);
   const issuesSvc = issueService(db);
@@ -1165,7 +1172,12 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
-      normalizedPayload = checkAgentHirePayload(req, normalizedPayload, existing.payload);
+      normalizedPayload = checkAgentHirePayload(
+        req,
+        normalizedPayload,
+        existing.payload,
+        await pendingAdapterType(existing.linkedAgentId),
+      );
     }
     // Guard the payload that will actually end up `pending`. `svc.resubmit()` keeps
     // the existing one when the caller supplies none, so checking only the supplied
@@ -1410,7 +1422,12 @@ export function approvalRoutes(
       if (existing.linkedAgentId) {
         normalizedPayload = { ...normalizedPayload, agentId: existing.linkedAgentId };
       }
-      normalizedPayload = checkAgentHirePayload(req, normalizedPayload, existing.payload);
+      normalizedPayload = checkAgentHirePayload(
+        req,
+        normalizedPayload,
+        existing.payload,
+        await pendingAdapterType(existing.linkedAgentId),
+      );
     }
 
     const budgetRefusal = budgetAssertionRefusal(existing.type, normalizedPayload);

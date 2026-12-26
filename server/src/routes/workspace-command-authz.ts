@@ -540,6 +540,36 @@ function dropNullish<T>(value: T): T {
   ) as T;
 }
 
+/** Whether the project policy, or this workspace, holds commands only the board may set. */
+export function holdsBoardCommands(policy: unknown, workspace?: unknown): boolean {
+  return (
+    collectProjectExecutionWorkspaceCommandPaths(dropNullish(policy)).length > 0
+    || collectProjectWorkspaceCommandPaths(dropNullish(workspace)).length > 0
+  );
+}
+
+/**
+ * The same, counting every workspace: which workspace is primary or default decides whose commands
+ * new issues get.
+ */
+export function projectHoldsBoardCommands(project: {
+  executionWorkspacePolicy?: unknown;
+  workspaces?: unknown[];
+}): boolean {
+  return (
+    holdsBoardCommands(project.executionWorkspacePolicy)
+    || (project.workspaces ?? []).some((workspace) => holdsBoardCommands(null, workspace))
+  );
+}
+
+/** The board's commands run wherever the project's workspaces point, so an agent may not move them. */
+export function assertNoAgentWorkspaceMove(req: Request, moved: string[]) {
+  if (req.actor.type !== "agent" || moved.length === 0) return;
+  throw forbidden(
+    `Agent keys cannot change where the board's workspace commands run (${moved.join(", ")}). Ask a board user.`,
+  );
+}
+
 /**
  * `metadata` as an agent may write it. The route replaces `metadata` as a whole and an agent reads it
  * as `null`, so the part that holds the board's commands is carried over unless the agent wrote its own.
@@ -565,6 +595,8 @@ export function keepStoredPolicyCommands(req: Request, policy: unknown, stored: 
     const kept = refusedStrategyKeys(strategy, null).filter((key) => strategy[key]);
     if (kept.length > 0) {
       next.workspaceStrategy = {
+        // The parser drops a strategy that has no `type`, the board's commands with it.
+        type: strategy.type,
         ...Object.fromEntries(kept.map((key) => [key, strategy[key]])),
         // Whatever the agent wrote here has passed the check above.
         ...(isRecord(policy.workspaceStrategy) ? policy.workspaceStrategy : strategy),

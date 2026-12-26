@@ -84,7 +84,7 @@ import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
-import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
+import { assertAuthenticated, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { changedAgentActorUnwritableConfigKeys } from "../services/agent-config-key-pins.js";
 import { refuseHostExecutionChange } from "../services/agent-host-execution.js";
 import { redactInviteRecord, redactJoinRequestRecord } from "./invite-response.js";
@@ -4047,10 +4047,13 @@ export function accessRoutes(
         // The approver decides on the type, so only the keys are checked here. `process` is what
         // approval falls back to.
         const joinType = adapterType ?? "process";
+        // Onboarding asks every joiner for this URL. A server-run adapter puts it in the prompt at
+        // most (hermes_local), and a joiner may set the whole prompt already.
+        const { paperclipApiUrl: _, ...checked } = joinDefaults.normalized ?? {};
         const refusal = refuseHostExecutionChange(
           "Join requests",
           { adapterType: joinType },
-          { adapterType: joinType, adapterConfig: joinDefaults.normalized },
+          { adapterType: joinType, adapterConfig: checked },
         );
         if (refusal) throw badRequest(refusal);
       }
@@ -4572,10 +4575,13 @@ export function accessRoutes(
         .returning()
         .then((rows) => rows[0]);
 
+      const actor = getActorInfo(req);
       await logActivity(db, {
         companyId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
         action: "join.approved",
         entityType: "join_request",
         entityId: requestId,
@@ -4630,10 +4636,13 @@ export function accessRoutes(
         .returning()
         .then((rows) => rows[0]);
 
+      const actor = getActorInfo(req);
       await logActivity(db, {
         companyId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
         action: "join.rejected",
         entityType: "join_request",
         entityId: requestId,

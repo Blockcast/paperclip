@@ -103,13 +103,28 @@ import { redactInviteRecord } from "../routes/invite-response.js";
 import {
   collectIssueHostCommandPaths,
   collectProjectExecutionWorkspaceCommandPaths,
+  collectRemovedCommandPaths,
+  projectHoldsBoardCommands,
 } from "../routes/workspace-command-authz.js";
+import { parseProjectExecutionWorkspacePolicy } from "./execution-workspace-policy.js";
 import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 
 /** A plugin may write on behalf of an agent, so these stay with the board. */
 function assertNoPluginHostCommands(paths: string[]) {
   if (paths.length === 0) return;
   throw forbidden(`Plugins cannot set fields that can decide what the server runs (${paths.join(", ")}).`);
+}
+
+// A project or goal patch is written to the row as given, so only these keys get through.
+const PLUGIN_PROJECT_PATCH_KEYS = [
+  "name", "description", "status", "goalId", "goalIds", "leadAgentId", "targetDate", "color", "icon",
+  "executionWorkspacePolicy", "archivedAt",
+];
+const PLUGIN_GOAL_PATCH_KEYS = ["title", "description", "level", "status", "parentId", "ownerAgentId", "targetDate"];
+
+function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: string[]) {
+  const refused = Object.keys(patch).filter((key) => !allowed.includes(key));
+  if (refused.length > 0) throw forbidden(`Plugins cannot set these fields (${refused.join(", ")}).`);
 }
 
 /** The same for an agent's configuration, which also decides which program runs. */
@@ -1883,8 +1898,27 @@ export function buildHostServices(
       async update(params: { projectId: string; companyId: string; patch: Record<string, unknown> }) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        requireInCompany("Project", await projects.getById(params.projectId), companyId);
-        assertNoPluginHostCommands(collectProjectExecutionWorkspaceCommandPaths(params.patch.executionWorkspacePolicy));
+        const existing = requireInCompany("Project", await projects.getById(params.projectId), companyId);
+        assertPluginPatchKeys(params.patch, PLUGIN_PROJECT_PATCH_KEYS);
+        const policy = params.patch.executionWorkspacePolicy;
+        if (policy !== undefined) {
+          const stored = existing.executionWorkspacePolicy;
+          const parsed = parseProjectExecutionWorkspacePolicy(policy);
+          const keptStrategy: Record<string, unknown> = { ...parsed?.workspaceStrategy };
+          assertNoPluginHostCommands([
+            // A strategy command equal to the stored one is not a change.
+            ...collectProjectExecutionWorkspaceCommandPaths(policy, stored),
+            // The patch replaces the policy, so a command that is left out, or that the parser drops, is removed.
+            // A key still there holds a safe value, which the check above allows.
+            ...collectRemovedCommandPaths<unknown>(stored, parsed, (value) =>
+              collectProjectExecutionWorkspaceCommandPaths(value))
+              .filter((path) => keptStrategy[path.slice(path.lastIndexOf(".") + 1)] == null),
+            ...(projectHoldsBoardCommands(existing)
+              && (parsed?.defaultProjectWorkspaceId ?? null) !== (stored?.defaultProjectWorkspaceId ?? null)
+              ? ["executionWorkspacePolicy.defaultProjectWorkspaceId"]
+              : []),
+          ]);
+        }
         return (await projects.update(params.projectId, params.patch as any)) as Project;
       },
 
@@ -2196,6 +2230,10 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         const existing = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         const patch = { ...(params.patch as Record<string, unknown>) };
+        // The patch is written to the row, so it must not move it to another id or company.
+        if ((patch.id ?? existing.id) !== existing.id || (patch.companyId ?? companyId) !== companyId) {
+          throw forbidden("Plugins cannot change an issue's id or company.");
+        }
         assertNoPluginHostCommands(collectIssueHostCommandPaths(patch));
         const actorAgentId = typeof patch.actorAgentId === "string" ? patch.actorAgentId : null;
         const actorUserId = typeof patch.actorUserId === "string" ? patch.actorUserId : null;
@@ -3223,6 +3261,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Goal", await goals.getById(params.goalId), companyId);
+        assertPluginPatchKeys(params.patch as Record<string, unknown>, PLUGIN_GOAL_PATCH_KEYS);
         return (await goals.update(params.goalId, params.patch as any)) as Goal;
       },
     },

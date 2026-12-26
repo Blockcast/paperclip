@@ -552,6 +552,8 @@ describe("POST /invites/:token/accept", () => {
       expect(res.body.error).toContain("adapterConfig.env");
     }
     expect((await join({ command: "sh" })).body.error).toContain("(adapterConfig.command)");
+    const withUrl = await join({ paperclipApiUrl: "https://paperclip.example" }, "claude_local");
+    expect(withUrl.body.error ?? "").not.toContain("paperclipApiUrl");
     expect((await join({ image: "x" })).body.error).toContain("cannot set image");
     expect((await join({ model: "m" })).body.error ?? "").not.toMatch(/commands the server runs|adapter type|program/);
   });

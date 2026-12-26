@@ -27,11 +27,14 @@ import {
 } from "../services/workspace-runtime.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
+  assertNoAgentWorkspaceMove,
   collectProjectExecutionWorkspaceCommandPaths,
   collectProjectWorkspaceCommandPaths,
   collectRemovedCommandPaths,
+  holdsBoardCommands,
   keepStoredCommandConfig,
   keepStoredPolicyCommands,
+  projectHoldsBoardCommands,
 } from "./workspace-command-authz.js";
 import { assertCanManageProjectWorkspaceRuntimeServices } from "./workspace-runtime-service-authz.js";
 import {
@@ -264,6 +267,22 @@ export function projectRoutes(db: Db) {
         existing.executionWorkspacePolicy,
       );
     }
+    if (
+      req.actor.type === "agent"
+      && body.executionWorkspacePolicy !== undefined
+      && projectHoldsBoardCommands(existing)
+    ) {
+      const stored = existing.executionWorkspacePolicy?.defaultProjectWorkspaceId ?? null;
+      const sent = body.executionWorkspacePolicy === null
+        ? null
+        : body.executionWorkspacePolicy.defaultProjectWorkspaceId;
+      // Left out of a policy, the stored default is kept. `null` clears it.
+      if (sent === undefined) {
+        if (stored) body.executionWorkspacePolicy = { ...body.executionWorkspacePolicy, defaultProjectWorkspaceId: stored };
+      } else if (sent !== stored) {
+        assertNoAgentWorkspaceMove(req, ["executionWorkspacePolicy.defaultProjectWorkspaceId"]);
+      }
+    }
     await assertProjectEnvironmentSelection(
       existing.companyId,
       readProjectPolicyEnvironmentId(body.executionWorkspacePolicy),
@@ -333,6 +352,10 @@ export function projectRoutes(db: Db) {
       req,
       collectProjectWorkspaceCommandPaths(req.body),
     );
+    if (holdsBoardCommands(existing.executionWorkspacePolicy)) assertNoAgentWorkspaceMove(req, ["new workspace"]);
+    if (req.body.isPrimary === true && projectHoldsBoardCommands(existing)) {
+      assertNoAgentWorkspaceMove(req, ["isPrimary"]);
+    }
     const workspace = await svc.createWorkspace(id, req.body);
     if (!workspace) {
       res.status(422).json({ error: "Invalid project workspace payload" });
@@ -378,6 +401,19 @@ export function projectRoutes(db: Db) {
         res.status(404).json({ error: "Project workspace not found" });
         return;
       }
+      const held = holdsBoardCommands(existing.executionWorkspacePolicy, stored);
+      const primaryHeld = projectHoldsBoardCommands(existing);
+      // Flagging a row demotes every other, so it is a move even on a flagged row that is not the primary.
+      const flagsAnother = req.body.isPrimary === true && stored.id !== existing.primaryWorkspace?.id;
+      assertNoAgentWorkspaceMove(
+        req,
+        (["cwd", "repoUrl", "sourceType", "isPrimary"] as const).filter(
+          (key) =>
+            req.body[key] !== undefined
+            && (req.body[key] !== stored[key] || (key === "isPrimary" && flagsAnother))
+            && (key === "isPrimary" ? primaryHeld : held),
+        ),
+      );
       const patch = { ...req.body };
       if (patch.metadata !== undefined || patch.runtimeConfig !== undefined) {
         patch.metadata = keepStoredCommandConfig(req, patch.metadata, stored.metadata, "runtimeConfig");
@@ -702,6 +738,25 @@ export function projectRoutes(db: Db) {
     const workspaceId = req.params.workspaceId as string;
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
     if (!existing) return;
+    if (req.actor.type === "agent") {
+      const stored = (await svc.listWorkspaces(id)).find((workspace) => workspace.id === workspaceId);
+      // The delete matches the id as a uuid, so it can hit a row that this comparison misses.
+      if (!stored) {
+        res.status(404).json({ error: "Project workspace not found" });
+        return;
+      }
+      // With no workspace flagged, `primaryWorkspace` is the one inferred to be primary.
+      const selected = stored.isPrimary
+        || stored.id === existing.primaryWorkspace?.id
+        || stored.id === existing.executionWorkspacePolicy?.defaultProjectWorkspaceId?.toLowerCase();
+      // A delete takes the workspace's commands with it, and moves its issues, the primary or the default.
+      if (
+        holdsBoardCommands(existing.executionWorkspacePolicy, stored)
+        || (selected && projectHoldsBoardCommands(existing))
+      ) {
+        assertNoAgentWorkspaceMove(req, ["deleted workspace"]);
+      }
+    }
     const workspace = await svc.removeWorkspace(id, workspaceId);
     if (!workspace) {
       res.status(404).json({ error: "Project workspace not found" });
