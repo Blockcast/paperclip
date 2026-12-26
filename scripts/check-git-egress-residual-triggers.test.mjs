@@ -16,10 +16,12 @@
 // stream labels ever change; this file cannot, since it has no Loki.
 
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import { test } from "node:test";
 
 import {
   CLEAR,
+  DEFAULT_WINDOW_MINUTES,
   FIRED,
   LOKI_QUERY,
   UNREADABLE,
@@ -98,6 +100,9 @@ test("the report lists distinct reasons and truncates the per-line detail", () =
   assert.match(report, /reasons\s+= isolation_disabled, no_claim/);
   assert.match(report, /occurrences\s+= 25/);
   assert.match(report, /and 5 more/);
+  assert.doesNotMatch(report, /truncated/);
+  const capped = summariseEntries(stream(...Array(1000).fill(REAL_WARN)));
+  assert.match(renderReport({ occurrences: capped, windowMinutes: 1440, lokiUrl: "x" }), /= 1000\+ \(truncated\)/);
 });
 
 test("the Loki query is scoped to the server container, not the namespace", () => {
@@ -140,6 +145,13 @@ test("exit codes are distinct and UNREADABLE is not CLEAR", () => {
   assert.equal(FIRED, 1);
   assert.equal(UNREADABLE, 2);
   assert.notEqual(UNREADABLE, CLEAR);
+});
+
+test("the window covers the longest recorded cron gap, and the workflow does not narrow it", () => {
+  // 712 minutes: the longest hourly-cron gap in check-scheduled-guard-liveness.mjs.
+  assert.ok(DEFAULT_WINDOW_MINUTES > 712, `${DEFAULT_WINDOW_MINUTES} minutes leaves renders unread`);
+  const workflow = fs.readFileSync(new URL("../.github/workflows/git-egress-residual-trigger-check.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(workflow, /^\s*WINDOW_MINUTES:/m);
 });
 
 const ok = { ok: true, json: async () => ({ status: "success" }) };

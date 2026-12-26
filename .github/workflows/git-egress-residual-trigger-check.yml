@@ -40,11 +40,13 @@
 # ("names the reason whenever the broad rw mount is emitted"), so dropping it reds
 # CI before it can blind this check. Do not delete those tests.
 #
-# ON THE WINDOW. 90 minutes against an hourly cadence, so consecutive runs OVERLAP.
-# A window equal to the cadence leaves a gap on every minute of scheduling jitter,
-# and GitHub's cron is routinely late. Overlap costs a duplicate page on a fired
-# trigger — which Alertmanager deduplicates on stable labels — and buys the
-# guarantee that no render falls between two runs.
+# ON THE WINDOW. Every run re-reads the last 24 hours. GitHub's cron has gone
+# hours between hourly runs (up to 712 minutes recorded in
+# scripts/check-scheduled-guard-liveness.mjs) and a run can fail to read Loki, so
+# the window is sized for the gap between two good reads, not for the cadence.
+# Good reads more than 24 hours apart DO leave renders unread, and the run does not
+# say so. The cost of the overlap: one fired render is re-pushed for up to 24
+# hours, under the same labels.
 #
 # ON THE CADENCE. Hourly at :58. The guard-liveness header asks for >=6 min from
 # every other cron in this repo; that is NOT achievable here, and saying it was
@@ -103,7 +105,6 @@ jobs:
         continue-on-error: true
         env:
           LOKI_URL: ${{ vars.LOKI_URL || '' }}
-          WINDOW_MINUTES: ${{ vars.GIT_EGRESS_TRIGGER_WINDOW_MINUTES || '' }}
         run: |
           set +e
           node scripts/check-git-egress-residual-triggers.mjs 2>&1 | tee "$RUNNER_TEMP/residual-trigger.txt"

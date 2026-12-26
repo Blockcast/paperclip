@@ -4,7 +4,7 @@
 //
 // Usage: node scripts/check-git-egress-residual-triggers.mjs
 //   env: LOKI_URL     (default http://loki.monitoring.svc.cluster.local:3100)
-//        WINDOW_MINUTES (default 90)
+//        WINDOW_MINUTES (default 1440)
 // Exit 0 = clear, 1 = trigger 2 FIRED, 2 = could not run (NOT "clear").
 //
 // WHAT IT WATCHES
@@ -55,13 +55,17 @@
 //     here; §7.2 records what watches each of the others, including the two that
 //     nothing watches.
 //   * It cannot see further back than the window, and Loki retention bounds that
-//     absolutely. Consecutive runs must OVERLAP or renders fall between them —
-//     which is why the default window (90 min) exceeds the hourly cadence.
+//     absolutely. Two good reads further apart than the window leave the renders
+//     between them unread, and no run says so.
 //   * It observes RENDERS, not the mount a running pod actually got. Those agree
 //     by construction today because one variable decides both.
 
 const DEFAULT_LOKI_URL = "http://loki.monitoring.svc.cluster.local:3100";
-const DEFAULT_WINDOW_MINUTES = 90;
+// Must exceed the longest gap between two good reads, not the hourly cadence:
+// hourly crons here have gone 712 minutes (check-scheduled-guard-liveness.mjs).
+export const DEFAULT_WINDOW_MINUTES = 24 * 60;
+/** Loki returns at most this many lines, so a count that reaches it is a floor. */
+export const LOKI_LINE_LIMIT = 1000;
 
 /**
  * The stream the paperclip-api server writes to. `container="paperclip"` is
@@ -132,7 +136,7 @@ export function renderReport({ occurrences, windowMinutes, lokiUrl }) {
     `window_minutes = ${windowMinutes}`,
     `loki           = ${lokiUrl}`,
     `query          = ${LOKI_QUERY}`,
-    `occurrences    = ${occurrences.length}`,
+    `occurrences    = ${occurrences.length}${occurrences.length >= LOKI_LINE_LIMIT ? "+ (truncated)" : ""}`,
   ];
   if (occurrences.length === 0) {
     lines.push("verdict        = clear");
@@ -189,7 +193,7 @@ async function main() {
   url.searchParams.set("query", LOKI_QUERY);
   url.searchParams.set("start", startNs);
   url.searchParams.set("end", endNs);
-  url.searchParams.set("limit", "1000");
+  url.searchParams.set("limit", String(LOKI_LINE_LIMIT));
 
   let body;
   try {
