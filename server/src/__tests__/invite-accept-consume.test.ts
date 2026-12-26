@@ -156,6 +156,47 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     expect(await memberships(companyId)).toHaveLength(1);
   });
 
+  it("leaves the invite usable when a reused join fails to grant access", async () => {
+    const companyId = await createCompany();
+    const userId = `user-${randomUUID()}`;
+    const old = await createInvite(companyId, new Date());
+    await db.insert(joinRequests).values({
+      inviteId: old.id,
+      companyId,
+      requestType: "human",
+      status: "approved",
+      requestIp: "127.0.0.1",
+      requestingUserId: userId,
+    });
+    // An archived member rejoining: a replay would refuse them, so only a rollback helps.
+    await db.insert(companyMemberships).values({
+      companyId,
+      principalType: "user",
+      principalId: userId,
+      status: "archived",
+      membershipRole: "operator",
+    });
+    const invite = await createInvite(companyId);
+
+    await db.execute(sql`alter table principal_permission_grants add constraint fail_grants check (false) not valid`);
+    let failed;
+    try {
+      failed = await accept(userId, invite.token);
+    } finally {
+      await db.execute(sql`alter table principal_permission_grants drop constraint fail_grants`);
+    }
+
+    expect(failed.status).toBe(500);
+    expect((await memberships(companyId))[0]!.status).toBe("archived");
+    const [unused] = await db.select().from(invites).where(eq(invites.id, invite.id));
+    expect(unused!.acceptedAt).toBeNull();
+
+    const retried = await accept(userId, invite.token);
+
+    expect(retried.status).toBe(202);
+    expect((await memberships(companyId))[0]!.status).toBe("active");
+  });
+
   it("admits nobody when the invite is revoked mid-accept", async () => {
     const companyId = await createCompany();
     const invite = await createInvite(companyId);
