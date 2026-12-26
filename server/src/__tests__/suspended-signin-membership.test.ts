@@ -1,7 +1,7 @@
 import type { Request } from "express";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { companies, companyMemberships, createDb } from "@paperclipai/db";
+import { companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -78,10 +78,18 @@ describeEmbeddedPostgres("sign-in paths and suspended memberships", () => {
     expect((await signIn("member"))!.companyIds).toHaveLength(1);
     await suspend("cloud-user");
     const before = await membershipOf("cloud-user");
+    const grantsBefore = await db.select().from(principalPermissionGrants);
 
     const actor = await signIn("owner");
 
     expect(actor).toMatchObject({ companyIds: [], memberships: [] });
     expect(await membershipOf("cloud-user")).toEqual(before);
+    expect(await db.select().from(principalPermissionGrants)).toEqual(grantsBefore);
+
+    await db
+      .update(companyMemberships)
+      .set({ status: "archived" })
+      .where(eq(companyMemberships.principalId, "cloud-user"));
+    expect((await signIn("member"))!.companyIds).toHaveLength(1);
   });
 });
