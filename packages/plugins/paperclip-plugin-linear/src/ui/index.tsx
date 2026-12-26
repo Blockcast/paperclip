@@ -503,6 +503,8 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
+      // A first import claims an unowned connection, even if it fails later.
+      await conn.refresh().catch(() => {});
       setImporting(false);
     }
   }
