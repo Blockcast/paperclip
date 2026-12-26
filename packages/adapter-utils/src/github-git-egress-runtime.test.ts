@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   BAKED_HOOKS_DIR,
@@ -1924,5 +1925,31 @@ describe.skipIf(!REAL_GIT)("force push against a real repository (PEN-4869)", ()
     ).toThrow(/blind force push/);
 
     expect(git(remote, "rev-parse", "refs/heads/main").trim()).toBe(landed);
+  }, 60_000);
+});
+
+describe("the git door's own errors carry no key-shaped value (BLO-67020)", () => {
+  // Assembled at runtime, so no key-shaped literal sits in the source.
+  const key = ["gh", `p_${"Ab1c".repeat(10)}`].join("");
+  const entry = fileURLToPath(new URL("./github-git-egress-runtime.ts", import.meta.url));
+
+  const door = (args: string[], input = "") => {
+    const env = { ...process.env };
+    delete env.PAPERCLIP_GITHUB_BROKER_SOCKET;
+    return spawnSync(process.execPath, ["--import", "tsx", entry, ...args], { env, input, encoding: "utf8" });
+  };
+
+  it("scrubs a refusal that quotes an argument", () => {
+    const { status, stderr } = door([DEFAULT_GIT_BINARY, "-c", `core.hooksPath=${key}`, "push"]);
+    expect(status).toBe(64);
+    expect(stderr).toContain("sets core.hooksPath itself");
+    expect(stderr).not.toContain(key);
+  }, 60_000);
+
+  it("scrubs a hook message that quotes the ref update", () => {
+    const { status, stderr } = door(["--pre-push-hook", "origin", "url"], `refs/heads/${key}\n`);
+    expect(status).toBe(1);
+    expect(stderr).toContain("could not parse");
+    expect(stderr).not.toContain(key);
   }, 60_000);
 });

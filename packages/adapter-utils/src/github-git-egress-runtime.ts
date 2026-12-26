@@ -168,6 +168,7 @@ import {
   type GitPublishVerb,
   type GitReader,
 } from "./github-git-egress-shim.js";
+import { scrubGitHubEgressText } from "./github-egress-scrub.js";
 
 /**
  * Where the Helm seed writes the pre-push hook.
@@ -941,7 +942,9 @@ export function runGitEgressRuntime(options: {
 function reportRuntimeError(error: unknown): void {
   const message = error instanceof Error ? error.message : "unexpected preparation failure";
   const exitCode = error instanceof GitEgressRuntimeError ? error.exitCode : 1;
-  console.error(message.startsWith("paperclip-github-egress") ? message : `paperclip-github-egress: ${message}`);
+  // Refusals quote arguments and alias expansions as typed, which can be secret-shaped.
+  const shown = scrubGitHubEgressText(message).text;
+  console.error(shown.startsWith("paperclip-github-egress") ? shown : `paperclip-github-egress: ${shown}`);
   process.exitCode = exitCode;
 }
 

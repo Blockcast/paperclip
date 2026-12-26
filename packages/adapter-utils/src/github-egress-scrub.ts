@@ -162,8 +162,9 @@ const snakeSafe = (prefix: string, tail: string) =>
   `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
 
 // The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
+// A short flag takes its value unseparated (`-F<key>`); the bound keeps the lookbehind linear.
 const VENDOR_KEY_RE = new RegExp(
-  "(?<![A-Za-z0-9])(?:" +
+  "(?:(?<![A-Za-z0-9])|(?<=(?<![A-Za-z0-9-])-[A-Za-z]{1,8}))(?:" +
     [
       snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
       snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT

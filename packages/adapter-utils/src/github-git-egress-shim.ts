@@ -1806,7 +1806,8 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
  * than a detection, and what to do about the read that failed.
  */
 export function formatScanFailure(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
+  // An unparsable ref update is quoted whole, and a ref name can be secret-shaped.
+  const detail = scrubGitHubEgressText(error instanceof Error ? error.message : String(error)).text;
   return [
     "paperclip-github-egress: refusing to publish — the credential scan could not be completed.",
     "",

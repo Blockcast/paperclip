@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -687,6 +687,34 @@ describe("the broker's own stderr records how every connection ended", () => {
     // The pre-PEN-5185 handler logged the message AND refused, so a refusal was
     // two Loki lines against one socket frame and no partition could balance.
     expect(logged.filter((l) => l.includes("refusing `gh auth`"))).toHaveLength(1);
+  });
+
+  // Assembled at runtime, so no key-shaped literal sits in the source.
+  const keyShaped = ["gh", `p_${"Ab1c".repeat(10)}`].join("");
+
+  it("keeps a key-shaped directory name out of the accept line", async () => {
+    writeFakeTool("git", "exit 0");
+    const socketPath = await start();
+    const cwd = path.join(workspaceRoot, keyShaped);
+    mkdirSync(cwd, { recursive: true });
+    const stdin = new PassThrough();
+    stdin.end();
+    // paperclip:allow-git-push: brokered push under test; the child is a fake tool, not git.
+    await runPublishBrokerClient({ socketPath, tool: "git", argv: ["push"], cwd, stdin, stdout: collect([]), stderr: collect([]) });
+    const accept = logged.find((l) => l.startsWith("paperclip-github-broker: git in "));
+    expect(accept).toBe(`paperclip-github-broker: git in ${path.join(workspaceRoot, redactionMarker("vendor-key"))}`);
+  });
+
+  it("redacts a key joined to a short flag in a refusal that quotes the argument", async () => {
+    writeFakeTool("gh", "exit 0");
+    const socketPath = await start();
+    symlinkSync("/etc/hostname", path.join(workspaceRoot, keyShaped));
+    const { code, stderr } = await call(socketPath, "gh", ["issue", "comment", "1", `-F${keyShaped}`]);
+    expect(code).toBe(64);
+    expect(stderr).toContain(`-F${redactionMarker("vendor-key")}`);
+    expect(stderr).not.toContain(keyShaped);
+    expect(outcomes()[0]).toContain(`-F${redactionMarker("vendor-key")}`);
+    expect(logged.join("\n")).not.toContain(keyShaped);
   });
 
   it("(b) logs a PROTOCOL refusal — reached from call sites that never touched the policy module", async () => {

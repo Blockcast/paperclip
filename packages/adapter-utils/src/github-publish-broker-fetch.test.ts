@@ -14,6 +14,7 @@ import { startBrokerFetchProxy } from "./github-publish-broker-fetch.js";
 const run = promisify(execFile);
 const dir = mkdtempSync(path.join(os.tmpdir(), "broker-fetch-"));
 const seen: { url: string; authorization?: string; cookie?: string }[] = [];
+const logged: string[] = [];
 let upstream: Server;
 let proxy: Server;
 let port: number;
@@ -65,7 +66,7 @@ beforeAll(async () => {
     port: 0,
     tokenFile: `${dir}/token`,
     origin: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
-    log: () => {},
+    log: (line) => logged.push(line),
   });
   port = (proxy.address() as AddressInfo).port;
   // What the Job manifest sets in the agent container.
@@ -97,6 +98,15 @@ const status = (url: string, method = "GET", headers: Record<string, string> = {
   });
 
 describe("broker fetch door (BLO-65807)", () => {
+  it("logs a requested repository name without a key-shaped value", async () => {
+    // Assembled at runtime, so no key-shaped literal sits in the source.
+    const key = ["gh", `p_${"Ab1c".repeat(10)}`].join("");
+    logged.length = 0;
+    await status(`/o/${key}/info/refs?service=git-upload-pack`);
+    expect(logged.join("\n")).toContain("/o/");
+    expect(logged.join("\n")).not.toContain(key);
+  });
+
   it("lets the agent's own git clone and fetch, adding the credential the agent does not hold", async () => {
     await git(["clone", "-q", "https://github.com/o/r", "co"]);
     await git(["fetch", "-q", "origin", "main"], `${dir}/co`);

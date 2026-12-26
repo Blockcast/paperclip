@@ -696,7 +696,7 @@ function startChild(
   //
   // Logging after the spawn returns makes both paths balance. Found by review
   // on #3409.
-  ctx.log(`paperclip-github-broker: ${request.tool} in ${prepared.workCwd}`);
+  ctx.log(`paperclip-github-broker: ${request.tool} in ${scrubGitHubEgressText(prepared.workCwd).text}`);
 
   // A tool may close its input with some still on the way; unhandled, that EPIPE ends the broker.
   child.stdin?.on("error", () => {});
