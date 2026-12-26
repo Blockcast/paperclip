@@ -151,6 +151,24 @@ describe("redactSensitive", () => {
       expect(json).not.toContain("header-secret");
     });
 
+    it("masks every credential an invite accept body can carry", () => {
+      const out = redactSensitive({
+        requestType: "agent",
+        agentDefaultsPayload: { devicePrivateKeyPem: "made-up-device-key", token: "made-up-token" },
+        responsesWebhookHeaders: { "x-openclaw-auth": "made-up-header" },
+        webhookAuthHeader: "made-up-webhook",
+        devicePrivateKeyPem: "made-up-top-level-key",
+      });
+
+      expect(out).toEqual({
+        requestType: "agent",
+        agentDefaultsPayload: { devicePrivateKeyPem: "[REDACTED]", token: "[REDACTED]" },
+        responsesWebhookHeaders: { "x-openclaw-auth": "[REDACTED]" },
+        webhookAuthHeader: "[REDACTED]",
+        devicePrivateKeyPem: "[REDACTED]",
+      });
+    });
+
     it("does not mask look-alike keys outside the container set", () => {
       // Guard against over-reach: these are not credential containers.
       const body = { environment: "production", configVersion: 3, envoy: "sidecar" };
