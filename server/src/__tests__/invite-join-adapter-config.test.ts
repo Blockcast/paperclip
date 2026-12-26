@@ -166,27 +166,18 @@ describe("agent join adapter settings", () => {
 
 describe("re-accept of a pending openclaw_gateway join", () => {
   const claimSecret = "pcp_claim_right-secret-000000";
-
   const token = "new-token-1234567890";
-  it.each([
-    ["X-OpenClaw-Token", token, {}],
-    ["x-openclaw-auth", token, { "x-openclaw-token": token }],
-    ["Authorization", `Bearer ${token}`, { "x-openclaw-token": token }],
-  ])("stores a new credential sent as %s", async (name, value, derived) => {
+  const old = "old-token-1234567890";
+  const proxy = "proxy-token-1234567890";
+
+  async function reaccept(savedHeaders: Record<string, string>, sentHeaders: Record<string, string>) {
     const joinRequest = {
       id: "join-1",
       requestType: "agent",
       adapterType: "openclaw_gateway",
       status: "pending_approval",
       agentName: "Joiner",
-      agentDefaultsPayload: {
-        url: "wss://gateway.test/",
-        headers: {
-          "x-openclaw-token": "old-token-1234567890",
-          authorization: "Bearer old-token-1234567890",
-          "x-custom": "kept",
-        },
-      },
+      agentDefaultsPayload: { url: "wss://gateway.test/", headers: savedHeaders },
       claimSecretHash: createHash("sha256").update(claimSecret).digest("hex"),
     };
     const { app, written } = createApp(
@@ -200,14 +191,40 @@ describe("re-accept of a pending openclaw_gateway join", () => {
         requestType: "agent",
         adapterType: "openclaw_gateway",
         claimSecret,
-        agentDefaultsPayload: { headers: { [name]: value } },
+        agentDefaultsPayload: { headers: sentHeaders },
       });
 
     expect(res.status).toBe(202);
-    expect(written[0]!.agentDefaultsPayload.headers).toEqual({
+    return written[0]!.agentDefaultsPayload.headers;
+  }
+
+  const samePair = { "x-openclaw-token": old, authorization: `Bearer ${old}`, "x-custom": "kept" };
+  it.each([
+    ["X-OpenClaw-Token", token, {}],
+    ["x-openclaw-auth", token, { "x-openclaw-token": token }],
+    ["Authorization", `Bearer ${token}`, { "x-openclaw-token": token }],
+  ])("stores a new credential sent as %s", async (name, value, derived) => {
+    expect(await reaccept(samePair, { [name]: value })).toEqual({
       ...derived,
       [name]: value,
       "x-custom": "kept",
     });
+  });
+
+  it("does not take a Basic authorization for a new gateway token", async () => {
+    expect(await reaccept(samePair, { Authorization: "Basic dXNlcjpwYXNz" })).toEqual({
+      "x-openclaw-token": old,
+      Authorization: "Basic dXNlcjpwYXNz",
+      "x-custom": "kept",
+    });
+  });
+
+  const proxied = { "x-openclaw-token": old, authorization: `Bearer ${proxy}` };
+  it.each([
+    ["Authorization", `Bearer ${token}`, { "x-openclaw-token": old }],
+    ["x-openclaw-token", token, { authorization: `Bearer ${proxy}` }],
+    ["x-openclaw-auth", token, { authorization: `Bearer ${proxy}`, "x-openclaw-token": token }],
+  ])("replaces only its own credential behind a proxy when %s is sent", async (name, value, others) => {
+    expect(await reaccept(proxied, { [name]: value })).toEqual({ ...others, [name]: value });
   });
 });
