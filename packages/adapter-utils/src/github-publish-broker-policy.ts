@@ -515,6 +515,8 @@ const PATH_MAX = 4096;
 // Caps one argument, and the request as a whole. Fits four forms (`field=@value`) with PATH_MAX `#`
 // prefixes each; a `-<letters>` token has a form per letter, so with many `#` it can exceed this and is refused.
 const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
+// A candidate costs a lookup per path component, again through every link, so the cap above does not bound them.
+const MAX_PATH_LOOKUPS = 32 * MAX_PATH_CANDIDATES;
 
 /**
  * Every spelling of a filesystem path a single argv token could be.
@@ -613,6 +615,7 @@ function followPath(file: string, readlink: FilePathConfinement["readlink"], tok
     try {
       target = readlink(next);
     } catch (error) {
+      if (error instanceof PublishBrokerRefusal) throw error;
       const { code } = error as NodeJS.ErrnoException;
       if (code === "EINVAL") {
         current = next; // It exists and is not a link.
@@ -699,6 +702,14 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
     }
   });
   let total = 0;
+  let lookups = 0;
+  const readlink = (file: string) => {
+    lookups += 1;
+    if (lookups > MAX_PATH_LOOKUPS) {
+      throw new PublishBrokerRefusal("refusing a request whose paths take too many filesystem lookups to check");
+    }
+    return confinement.readlink(file);
+  };
   for (const token of argv) {
     const candidates = filePathCandidates(token);
     // Per request too: many arguments under the cap still add up to minutes of `realpath`.
@@ -711,7 +722,7 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
       const absolute = path.isAbsolute(candidate) ? candidate : `${confinement.cwd}/${candidate}`;
       // As written, and with `..` collapsed first: a tool may open either.
       for (const spelling of new Set([absolute, path.resolve(absolute)])) {
-        const followed = followPath(spelling, confinement.readlink, token);
+        const followed = followPath(spelling, readlink, token);
         if (followed === null) continue;
         let resolved: string;
         try {
