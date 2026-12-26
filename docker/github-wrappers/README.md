@@ -134,9 +134,9 @@ While the gate is on, `enableDocker` and `dockerImage` are pinned too — the
 DinD sidecar is privileged root in the same pod, which defeats the uid split
 without touching the credential at all.
 
-⚠ That is four keys, not the whole boundary. The merged run config is still
-overlaid from issue scope for every other key; PEN-3183 §7.5 names one route
-(`workspaceVolumeClaim`) that is still open, and records that an operator who
+⚠ That is not the whole boundary. `workspaceVolumeClaim` is pinned too, with the
+gate on or off (BLO-67549), but issue scope still overlays the keys that are not
+pinned, and PEN-3183 §7.5 records that an operator who
 enables docker *at agent scope* on a brokered agent keeps a privileged
 container beside the broker by decision. Do not read "agent scope only" as a
 property of the rendered broker. These scripts are unchanged in

@@ -27,6 +27,10 @@ used to carry is WITHDRAWN: #3112 was CLOSED without merging at `2026-10-30T10:2
 It must NOT be reopened and merged — see §11.2 for the measurement and for what reopening would
 cost.**
 
+**Amended (BLO-67549):** `BROKERED_POD_COMPOSITION_CONFIG_KEYS` now holds two keys, because
+`workspaceVolumeClaim` is pinned with the gate on or off. Every three-key reading in this document
+predates that; two keys is not a regression.
+
 **Revision 2 — 2026-10-29, same day.** Three §3 preconditions moved while this PR was open and one
 new one appeared, so the first revision's §3 is already wrong in the permissive direction: it reads
 as though more is outstanding than is. #3097 and #3089 **merged**; Security chose §3.2's remedy and
@@ -248,6 +252,8 @@ ancestor of `master` is reading the wrong field.
    > ⛔ **SUPERSEDED — see §11.2.** "exists on no other branch" ceased to be true when #3133 landed
    > the pin on `master`. #3112 is **closed and must not be reopened**; `master` reads all three
    > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` today.
+   >
+   > **Amended (BLO-67549):** it now reads two; `workspaceVolumeClaim` is pinned with the gate on or off.
 3. **#3098 does not interact with the other two.** It touches only the decision document, has no
    code in it, and its red check is infrastructure. It gates stage 1 by disposition, not by
    mechanism — it needs a job re-run and an owner's attention, not sequencing.
@@ -474,6 +480,8 @@ inside #3112 and is not separately trackable.
 > [#3133](https://github.com/Blockcast/paperclip/pull/3133) on 2026-10-30T04:26:24Z, and #3112 is
 > closed. It is separately trackable again, and §11.6's check 1 reads **three**
 > `BROKERED_POD_COMPOSITION_CONFIG_KEYS` on `master` precisely because of it.
+>
+> **Amended (BLO-67549):** check 1 now reads **two**; see the note above.
 
 **What (a) and (b) together do to §6:** both join the set of "the agent cannot run, and that is a
 control working correctly". §6's rollback evidence item 3 lists them, because the set presents
@@ -1126,6 +1134,9 @@ BROKERED_POD_COMPOSITION_CONFIG_KEYS  (server/src/services/heartbeat.ts:2911)
   on master      → { enableDocker, dockerImage, workspaceVolumeClaim }   ← THREE
   on #3112 head  → { enableDocker, dockerImage, workspaceVolumeClaim }   ← THREE
 ```
+
+**Amended (BLO-67549):** `master` now reads two keys on purpose: `workspaceVolumeClaim` moved to
+the unconditional set, so the signature described below no longer means a dropped pin.
 
 **Two keys on `master` was the predicted signature of the pin having been dropped. There are three,
 so that signature is gone** — the pin is on `master` whatever happens to #3112.
