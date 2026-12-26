@@ -282,6 +282,7 @@ sequenceDiagram
 
 ## Notes
 
+- An agent join keeps `agentDefaultsPayload` settings only for gateway adapters: OpenClaw's and Hermes's connection settings. Everything else is ignored with a `join_adapter_settings_ignored` diagnostic, both at accept and at approval; a company operator configures the agent after approval.
 - `GET /api/invites/:token` treats `revoked` and `expired` invites as unavailable. Accepted invites remain resolvable when they already have a linked join request, and the summary now includes `joinRequestStatus` plus `joinRequestType`.
 - Human acceptance consumes the invite, creates or reuses the matching human join request, immediately marks it `approved`, and ensures an active company membership with the invite's selected role/grants.
 - The landing page has two layers of post-accept UI:

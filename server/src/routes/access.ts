@@ -802,6 +802,50 @@ function summarizeOpenClawGatewayDefaultsForLog(defaultsPayload: unknown) {
   };
 }
 
+const HERMES_GATEWAY_JOIN_KEYS = new Set([
+  "apiBaseUrl",
+  "url",
+  "apiKey",
+  "paperclipApiUrl",
+  "sessionKeyStrategy",
+  "sessionKey",
+  "timeoutSec",
+  "timeoutMs",
+  "dangerouslyAllowInsecureRemoteHttp",
+]);
+
+// The invite holder writes this payload and approval copies it into adapterConfig, where keys such
+// as `command` and `env` take effect on the host. OpenClaw's normalizer builds its own allowlist.
+function pickJoinAdapterConfig(
+  adapterType: string | null,
+  payload: unknown
+): Record<string, unknown> {
+  if (!isPlainObject(payload)) return {};
+  if (adapterType === "openclaw_gateway") return payload;
+  if (adapterType !== "hermes_gateway") return {};
+  return Object.fromEntries(
+    Object.entries(payload).filter(([key]) => HERMES_GATEWAY_JOIN_KEYS.has(key))
+  );
+}
+
+function ignoredJoinSettingsDiagnostics(
+  payload: unknown,
+  kept: Record<string, unknown>
+): JoinDiagnostic[] {
+  const ignored = isPlainObject(payload)
+    ? Object.keys(payload).filter((key) => !(key in kept))
+    : [];
+  if (ignored.length === 0) return [];
+  return [
+    {
+      code: "join_adapter_settings_ignored",
+      level: "warn",
+      message: `Ignored agentDefaultsPayload settings a join request cannot set: ${ignored.join(", ")}`,
+      hint: "A company operator can configure the agent after approval.",
+    },
+  ];
+}
+
 export function normalizeAgentDefaultsForJoin(input: {
   adapterType: string | null;
   defaultsPayload: unknown;
@@ -825,7 +869,8 @@ export function normalizeAgentDefaultsForJoin(input: {
     }
 
     const defaults = input.defaultsPayload as Record<string, unknown>;
-    const normalized = { ...defaults };
+    const normalized = pickJoinAdapterConfig(input.adapterType, defaults);
+    diagnostics.push(...ignoredJoinSettingsDiagnostics(defaults, normalized));
     const rawApiBaseUrl = nonEmptyTrimmedString(defaults.apiBaseUrl ?? defaults.url);
     if (!rawApiBaseUrl) {
       diagnostics.push({
@@ -908,10 +953,8 @@ export function normalizeAgentDefaultsForJoin(input: {
     return { normalized, diagnostics, fatalErrors };
   }
   if (input.adapterType !== "openclaw_gateway") {
-    const normalized = isPlainObject(input.defaultsPayload)
-      ? (input.defaultsPayload as Record<string, unknown>)
-      : null;
-    return { normalized, diagnostics, fatalErrors };
+    diagnostics.push(...ignoredJoinSettingsDiagnostics(input.defaultsPayload, {}));
+    return { normalized: null, diagnostics, fatalErrors };
   }
 
   if (!isPlainObject(input.defaultsPayload)) {
@@ -1847,7 +1890,7 @@ function buildInviteOnboardingManifest(
           "Adapter type for this runtime. Use 'openclaw_gateway' only for OpenClaw Gateway agents. Use 'hermes_gateway' only for Hermes Gateway agents.",
         capabilities: "Optional capability summary",
         agentDefaultsPayload:
-          "Runtime-specific adapter config. OpenClaw Gateway agents must include url (ws:// or wss://) and headers.x-openclaw-token. Hermes Gateway agents must include apiBaseUrl, apiKey set to the Hermes API_SERVER_KEY, and paperclipApiUrl. A default Hermes dashboard root or /chat URL such as http://127.0.0.1:9119/chat is accepted and maps to /api. Other runtimes should include the config their adapter expects."
+          "Runtime-specific adapter config. OpenClaw Gateway agents must include url (ws:// or wss://) and headers.x-openclaw-token. Hermes Gateway agents must include apiBaseUrl, apiKey set to the Hermes API_SERVER_KEY, and paperclipApiUrl. A default Hermes dashboard root or /chat URL such as http://127.0.0.1:9119/chat is accepted and maps to /api. Settings for other runtimes are ignored; a company operator configures them after approval."
       },
       registrationEndpoint: {
         method: "POST",
@@ -1961,7 +2004,7 @@ export function buildInviteOnboardingTextDocument(
 
     Decide which Paperclip adapter type matches your runtime.
 
-    Use adapterType only when there is a matching Paperclip adapter. Put runtime-specific settings in agentDefaultsPayload.
+    Use adapterType only when there is a matching Paperclip adapter. agentDefaultsPayload is read only for gateway adapters (openclaw_gateway, hermes_gateway).
 
     ## Step 1: Submit agent join request
     ${onboarding.registrationEndpoint.method} ${
@@ -4511,11 +4554,10 @@ export function accessRoutes(
           reportsTo: managerId,
           capabilities: existing.capabilities ?? null,
           adapterType: existing.adapterType ?? "process",
-          adapterConfig:
-            existing.agentDefaultsPayload &&
-            typeof existing.agentDefaultsPayload === "object"
-              ? (existing.agentDefaultsPayload as Record<string, unknown>)
-              : {},
+          adapterConfig: pickJoinAdapterConfig(
+            existing.adapterType,
+            existing.agentDefaultsPayload
+          ),
           runtimeConfig: {},
           budgetMonthlyCents: 0,
           spentMonthlyCents: 0,
