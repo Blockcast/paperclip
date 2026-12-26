@@ -180,6 +180,8 @@ describe("scrubGitHubEgressText", () => {
       uri("postgres", `user:ab/${SYNTHETIC_OPAQUE_VALUE}@host/db`),
       uri("redis", `:ab/${SYNTHETIC_OPAQUE_VALUE}@host`),
       uri("https", `${SYNTHETIC_OPAQUE_VALUE}@host/repo`),
+      uri("https", `${SYNTHETIC_OPAQUE_VALUE}%40x.io@host/repo`),
+      uri("https", `ops%40${SYNTHETIC_OPAQUE_VALUE}.io@host/repo`),
     ])("redacts the whole of %#", (input) => {
       expect(scrubGitHubEgressText(input)).toEqual({ text: marker, redacted: true, classes: ["credentialed-uri"] });
     });
@@ -197,6 +199,16 @@ describe("scrubGitHubEgressText", () => {
         expect(assigned.text).toBe(`url="${marker}",api_key="${redactionMarker("high-entropy-assignment")}"`);
       }
     });
+
+    it.each([`:x@host`, `:pw@host`, `u:a/b@host`, `${SYNTHETIC_OPAQUE_VALUE}@host`])(
+      "takes a quoted query value opening with + along: %#",
+      (tail) => {
+        for (const rest of ["", "&x=1"]) {
+          const input = uri("https", `${tail}?token="+${SYNTHETIC_OPAQUE_VALUE}${rest}"`);
+          expect(scrubGitHubEgressText(input).text).toBe(marker);
+        }
+      },
+    );
 
     it.each(["$", "!"])("takes a quoted query value opening with %s", (first) => {
       const input = uri("https", `user:pw@host?token="${first}${SYNTHETIC_OPAQUE_VALUE}"`);
@@ -252,6 +264,9 @@ describe("scrubGitHubEgressText", () => {
       uri("http", "localhost:${PORT}/@vite/client"),
       uri("http", "localhost:{port}/users/@me"),
       uri("http", "localhost:PORT/@vite/client"),
+      uri("http", "localhost:*/@vite/client"),
+      uri("http", "localhost:XXXX/@vite/client"),
+      uri("http", "localhost:%PORT%/@vite/client"),
       uri("http", "localhost:3000&next=/a@b"),
       uri("http", "127.0.0.1:%d/a@b"),
       uri("http", "[::1]/a@b"),

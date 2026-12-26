@@ -143,8 +143,8 @@ export function hasSplitPrivateKey(text: string): boolean {
 // A password holding `/` is bounded, and is not read from a port (`host:8080/a@b`, `host:3000)`),
 // a placeholder (`host:${PORT}/@vite`), an IPv6 literal or across quoted text.
 // With an empty user, a quote then `,;:}])` closes the text around the URI (`"redis://:9090",`).
-// shortcut: such a password passes if it opens with `/`, `?`, `#`, `,`, `;`, `&`, `$`, `{`, `<`, `port/`
-// (also `port?`, `port#`) or `%s`/`%d`/`%v`; opens with digits then one of `/?#,;&`, or 2-5 digits
+// shortcut: such a password passes if it opens with `/`, `?`, `#`, `,`, `;`, `&`, `$`, `{`, `<`, `%s`/`%d`/`%v`,
+// or `port`, `*`, `%NAME%` or 2-5 `x` then one of `/?#`; opens with digits then one of `/?#,;&`, or 2-5 digits
 // then `)`, `]`, `}`, `**`, `${` or `|`; holds whitespace, `@`, a quote, a backtick or an angle bracket;
 // or runs past 256 characters. With an empty user, one holding a quote then `,;:}])` passes.
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
@@ -153,14 +153,15 @@ const URI_SCHEME = String.raw`(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9
 
 // What follows the `@`. A marker an earlier pass wrote is taken whole. A quoted value after a final `=`,
 // whose name the match swallows, goes too; a quote followed by a separator or `+` closes the text around
-// the URI. shortcut: a quoted value that opens with a separator, `+` or a closing bracket passes.
+// the URI, unless the `+` opens a value. shortcut: a quoted value that opens with a separator or a closing
+// bracket passes, as does one opening with `+` that is under 16 characters or runs into `(` or `[`.
 // The class is greedy and loops only at a marker: `(?:marker|class)+` overflows the stack on a long run.
 const TAIL_CHAR = String.raw`[^\s<>"')\]]`;
 const QUOTED_CHAR = String.raw`[^\s"'<>]`;
 const markersThen = (char: string) => String.raw`(?:(?<=\[paperclip-egress-scrub) redacted: [a-z-]+\]${char}*)*`;
 const URI_TAIL =
   `${TAIL_CHAR}+${markersThen(TAIL_CHAR)}` +
-  String.raw`(?:(?<==)["'](?=[^\s"'<>+${"`"},;:&|)\]}])` +
+  String.raw`(?:(?<==)["'](?=[^\s"'<>+${"`"},;:&|)\]}]|\+[A-Za-z0-9+/=_.\-]{15,}(?![A-Za-z0-9+/=_.\-(\[]))` +
   `${QUOTED_CHAR}*${markersThen(QUOTED_CHAR)}["']?)?`;
 
 // Both URI patterns match up to the `@`, and URI_TAIL_RE reads the rest, so a URI that starts inside
@@ -169,13 +170,14 @@ const CREDENTIALED_URI_RE = new RegExp(
   URI_SCHEME +
     String.raw`(?!:[^\s/@"']*["'][,;:}\])])` +
     String.raw`[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)` +
-    String.raw`(?!\d*[/?#,;&]|\d{2,5}(?:[)\]}]|\*\*|\$\{|\|)|port[/?#]|[$\{<]|%[sdv])[^\s@"'${"`"}<>]{0,256})@`,
+    String.raw`(?!\d*[/?#,;&]|\d{2,5}(?:[)\]}]|\*\*|\$\{|\|)|(?:port|x{2,5}|\*|%[a-z_]+%)[/?#]|[$\{<]|%[sdv])[^\s@"'${"`"}<>]{0,256})@`,
   "gi",
 );
 
-// scheme://token@host. With no colon, only userinfo that looks random counts, and not an email login.
+// scheme://token@host. With no colon, only userinfo that looks random counts; in an email login
+// (`name%40company.com`), only the part before `%40` is judged. The domain labels are bounded.
 const BARE_USERINFO_URI_RE = new RegExp(URI_SCHEME + String.raw`([A-Za-z0-9_.~%+=\-]{24,})@`, "gi");
-const EMAIL_LOGIN_RE = /%40[a-z0-9.\-]+\.[a-z]{2,}$/i;
+const EMAIL_LOGIN_RE = /^(.+)%40(?:[a-z0-9\-]{1,23}\.){1,4}[a-z]{2,24}$/i;
 const URI_TAIL_RE = new RegExp(URI_TAIL, "iy");
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
@@ -2596,7 +2598,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // `token@<host>` still carries the token.
   redactUris(
     BARE_USERINFO_URI_RE,
-    (head) => !EMAIL_LOGIN_RE.test(head[2]!) && isOpaqueSecretValue(head[2]!),
+    (head) => isOpaqueSecretValue(EMAIL_LOGIN_RE.exec(head[2]!)?.[1] ?? head[2]!),
     false,
   );
 
