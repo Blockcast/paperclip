@@ -996,6 +996,13 @@ describe("scrubGitHubCliInvocation", () => {
       expect(JSON.stringify(result.refusals)).not.toContain(token);
     });
 
+    it("reads a run of percent escapes as UTF-8", () => {
+      const url = ["https://admin", "synth\u00e0pass@example.com/"].join(":");
+      const result = scrubGitHubCliInvocation(["api", `graphql?query=${encodeURIComponent(url)}`], makeIo());
+
+      expect(result.refusals.map((refusal) => refusal.classes)).toEqual([["credentialed-uri"]]);
+    });
+
     it("reads `+` as a space in an endpoint query", () => {
       const query = new URLSearchParams({ query: SYNTHETIC_PEM });
       const result = scrubGitHubCliInvocation(["api", `graphql?${query}`], makeIo());
