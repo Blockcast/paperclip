@@ -122,6 +122,9 @@ function summarizeKeys(field: string, value: Record<string, unknown>): Record<st
 export function summarizeOmittedRequestBody(body: unknown): Record<string, unknown> {
   const summary: Record<string, unknown> = { reqBody: "[OMITTED: untrusted webhook payload]" };
 
+  // An unparsed body is a Buffer: its indices are not keys, and its size is its length.
+  if (ArrayBuffer.isView(body)) return { ...summary, reqBodyBytes: body.byteLength };
+
   let bytes: number | undefined;
   try {
     const serialized = typeof body === "string" ? body : JSON.stringify(body);
@@ -167,6 +170,8 @@ export type LoggedResponse = {
 };
 
 function hasEntries(value: unknown): value is Record<string, unknown> {
+  // Object.keys on a Buffer builds one string per byte, on the event loop.
+  if (ArrayBuffer.isView(value)) return value.byteLength > 0;
   return Boolean(value) && typeof value === "object" && Object.keys(value as object).length > 0;
 }
 
