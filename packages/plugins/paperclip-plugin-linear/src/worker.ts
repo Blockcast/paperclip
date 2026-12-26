@@ -4930,7 +4930,7 @@ async function auditLinearBindings(
     let reverse: sync.IssueLink | null = null;
     let reverseCheckAvailable = true;
     try {
-      reverse = await sync.getLinkByLinear(ctx, link.linearIssueId);
+      reverse = await sync.getLinkByLinear(ctx, link.linearIssueId, { keyOnly: true });
     } catch (err) {
       reverseCheckAvailable = false;
       ctx.logger.warn("audit-linear-bindings issue reverse mapping check failed", { linearIssueId: link.linearIssueId, error: String(err) });
@@ -5069,7 +5069,7 @@ async function auditLinearBindings(
     let reverse: sync.ProjectLink | null = null;
     let reverseCheckAvailable = true;
     try {
-      reverse = await sync.getProjectLinkByLinear(ctx, link.linearProjectId);
+      reverse = await sync.getProjectLinkByLinear(ctx, link.linearProjectId, { keyOnly: true });
     } catch (err) {
       reverseCheckAvailable = false;
       ctx.logger.warn("audit-linear-bindings project reverse mapping check failed", { linearProjectId: link.linearProjectId, error: String(err) });
