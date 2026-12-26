@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -21,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createPublishBrokerServer, type PublishBrokerServer } from "./github-publish-broker.js";
 import { runPublishBrokerClient } from "./github-publish-broker-client.js";
+import { encodeFrame, ServerFrameKind } from "./github-publish-broker-protocol.js";
 
 const SECRET = "only-the-broker-can-read-this";
 const ENV = {
@@ -541,5 +543,88 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
     const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
     expect(result.code).toBe(64);
     expect(result.output).toContain("object store is outside");
+  });
+
+  it.each(["loose object", "pack"])("refuses a linked %s", async (kind) => {
+    const objects = path.join(checkout, ".git", "objects");
+    let file: string;
+    if (kind === "pack") {
+      git(checkout, "repack", "-q", "-a", "-d");
+      file = path.join(objects, "pack", readdirSync(path.join(objects, "pack")).find((name) => name.endsWith(".pack"))!);
+    } else {
+      const oid = tip(checkout);
+      file = path.join(objects, oid.slice(0, 2), oid.slice(2));
+    }
+    const outside = path.join(workdir, "outside-file");
+    renameSync(file, outside);
+    symlinkSync(outside, file);
+    const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("holds linked files");
+  });
+
+  const gitFile = (...parts: string[]) => path.join(checkout, ".git", ...parts);
+  const inSub = (link: (dotGit: string) => void) => {
+    mkdirSync(path.join(checkout, "sub"));
+    link(path.join(checkout, "sub", ".git"));
+    return path.join(checkout, "sub");
+  };
+  it.each<[string, (outside: string) => string | void]>([
+    ["an include path", (outside) => void git(checkout, "config", "include.path", outside)],
+    ["`commondir`", (outside) => writeFileSync(gitFile("commondir"), `${outside}\n`)],
+    ["a linked ref", (outside) => symlinkSync(outside, gitFile("refs", "heads", "linked"))],
+    ["an alternate", (outside) => writeFileSync(gitFile("objects", "info", "alternates"), `${outside}\n`)],
+    ["a `gitdir:` pointer", (outside) => inSub((dotGit) => writeFileSync(dotGit, `gitdir: ${outside}\n`))],
+    ["a linked `.git`", (outside) => inSub((dotGit) => symlinkSync(outside, dotGit))],
+  ])("cannot tell whether %s outside the workspace exists", async (_name, plant) => {
+    const outside = path.join(workdir, "outside-path");
+    const cwd = plant(outside) || checkout;
+    const push = () => brokered(["push", bare("remote.git"), "main"], { cwd, allowFile: true });
+    const missing = await push();
+    mkdirSync(outside);
+    const asDirectory = await push();
+    rmSync(outside, { recursive: true });
+    writeFileSync(outside, "");
+    expect(missing.code).toBe(64);
+    expect(missing.output).toContain("is outside the shared workspace");
+    expect(asDirectory).toEqual(missing);
+    expect(await push()).toEqual(missing);
+  });
+
+  it("ignores an included file that is missing inside the workspace", async () => {
+    git(checkout, "config", "include.path", "../absent");
+    expect(await brokered(["push", bare("remote.git"), "main"], { allowFile: true })).toMatchObject({ code: 0 });
+  });
+
+  // git allows a no-break space in a ref name, at the end too.
+  it.each(["loose", "packed"])("pushes a %s branch with a no-break space in its name", async (kind) => {
+    const branch = "topic\u00a0x\u00a0";
+    git(checkout, "checkout", "-q", "-b", branch);
+    git(checkout, "symbolic-ref", "refs/heads/alias", `refs/heads/${branch}`);
+    if (kind === "packed") git(checkout, "pack-refs", "--all");
+    const remote = bare("remote.git");
+    expect(await brokered(["push", remote, branch], { allowFile: true })).toMatchObject({ code: 0 });
+    expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(tip(checkout));
+    expect(await brokered(["push", remote, "alias:refs/heads/copy"], { allowFile: true })).toMatchObject({ code: 0 });
+  });
+
+  it("keeps the exit code when input arrives after it", async () => {
+    const socketPath = path.join(workdir, "exit.sock");
+    const exit = encodeFrame(ServerFrameKind.EXIT, Buffer.from(JSON.stringify({ code: 7 })));
+    const fake = net.createServer((socket) => socket.end(exit));
+    await new Promise<void>((resolve) => fake.listen(socketPath, resolve));
+    const stdin = new PassThrough();
+    const connect = (target: string) => {
+      const socket = net.connect(target);
+      socket.on("end", () => queueMicrotask(() => stdin.emit("data", Buffer.from("late"))));
+      return socket;
+    };
+    try {
+      await expect(
+        runPublishBrokerClient({ socketPath, tool: "gh", argv: [], cwd: checkout, stdin, connect }),
+      ).resolves.toBe(7);
+    } finally {
+      fake.close();
+    }
   });
 });
