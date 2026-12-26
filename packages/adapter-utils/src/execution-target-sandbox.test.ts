@@ -157,7 +157,7 @@ describe("sandbox adapter execution targets", () => {
     const code = await new Promise<number | null>((resolve, reject) => {
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
-        // What arrived tells a slow bridge apart from a sandbox process that never exited.
+        // Shows how far the proxy got; it cannot tell a late exit from a child that never exited.
         reject(new Error(`Timed out waiting for process session proxy. ${JSON.stringify({ stdout, stderr })}`));
       }, timeoutMs);
       child.on("error", (error) => {
