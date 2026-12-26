@@ -5812,6 +5812,39 @@ describe("realizeExecutionWorkspace", () => {
       const degraded = operations.find((op) => op.metadata?.action === "submodule_inspection_degraded");
       expect(degraded?.metadata?.cause).toBe("marker_unreadable");
       expect(degraded?.result.system).toBe(`${warnings[0]}\n`);
+      // The status probe ran; the row must not claim it was the skipped command.
+      expect(degraded?.command).toBeNull();
+      expect(degraded?.metadata?.timeoutMs).toBeUndefined();
+    }, 120_000);
+
+    it("says the repair check was skipped when the probe stalls and the marker cannot be read", async () => {
+      const { repoRoot } = await createTempRepoWithSubmodule({ removeCheckout: false });
+      await fs.mkdir(path.join(repoRoot, ".git/paperclip-submodule-repair"));
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-stall-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in "submodule status --recursive") exec sleep 30 ;; esac`,
+          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      vi.stubEnv("PAPERCLIP_SERVER_GIT", shimPath);
+      setSubmoduleInspectSettingsForTests({ timeoutMs: 2_000, attempts: 1, retryDelayMs: 1 });
+      const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+      try {
+        const { warnings } = await realizeSubmodules(repoRoot, recorder);
+
+        expect(warnings).toEqual([expect.stringContaining("could not check for an unfinished submodule repair")]);
+        const degraded = operations.find((op) => op.metadata?.action === "submodule_inspection_degraded");
+        expect(degraded?.metadata?.reason).toContain("could not check for an unfinished submodule repair");
+      } finally {
+        setSubmoduleInspectSettingsForTests(null);
+        vi.unstubAllEnvs();
+      }
     }, 120_000);
 
     // With `update = merge`, a HEAD that already contains the pin makes `submodule update` do nothing,

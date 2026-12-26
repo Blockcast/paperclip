@@ -4317,7 +4317,7 @@ async function recordSubmoduleInspectionDegradation(
   try {
     await recorder.recordOperation({
       phase: "worktree_prepare",
-      command: formatCommandForDisplay("git", ["submodule", "status", "--recursive"]),
+      command: input.cause === "marker_unreadable" ? null : formatCommandForDisplay("git", ["submodule", "status", "--recursive"]),
       cwd: input.cwd,
       metadata: {
         cwd: input.cwd,
@@ -4325,7 +4325,7 @@ async function recordSubmoduleInspectionDegradation(
         stage: input.stage,
         cause: input.cause,
         attempts: input.attempts,
-        timeoutMs: settings.timeoutMs,
+        timeoutMs: input.cause === "marker_unreadable" ? undefined : settings.timeoutMs,
         reason: input.reason,
       },
       run: async () => ({
@@ -4519,11 +4519,16 @@ async function ensureGitSubmodulesReady(input: {
     // warning rather than throwing: stranding an in-progress issue because a
     // read-only probe on a network filesystem was slow is strictly worse than
     // letting the run proceed. See BLO-18784.
-    const unfinished = await readSubmoduleRepairMarker(input.cwd, env).then((read) => read.unfinished, () => []);
-    const reason = unfinished.length
-      ? `${inspection.reason}; an earlier submodule repair of ${unfinished.join(", ")} never finished, ` +
-        "so files may be missing there"
-      : inspection.reason;
+    const markerNote = await readSubmoduleRepairMarker(input.cwd, env).then(
+      ({ unfinished }) =>
+        unfinished.length
+          ? `; an earlier submodule repair of ${unfinished.join(", ")} never finished, so files may be missing there`
+          : "",
+      (error) =>
+        "; could not check for an unfinished submodule repair, so files may be missing: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+    const reason = `${inspection.reason}${markerNote}`;
     const warning = describeSubmoduleInspectionDegradation(input.cwd, { ...inspection, reason });
     await recordSubmoduleInspectionDegradation(input.recorder, {
       cwd: input.cwd,
