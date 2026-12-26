@@ -4167,6 +4167,48 @@ describe("realizeExecutionWorkspace", () => {
       .resolves.toMatchObject({ valid: false, reasonCode: "branch_mismatch", expectedBranchName: stored });
   }, 20_000);
 
+  it("does not read a failed ref lookup for a stored heads/<name> record as an absent branch", async () => {
+    const expectedBranch = "PAP-463-lookup-failed-recorded";
+    const { repoRoot, worktreePath } = await createCleanDivergedSiblingRepo({
+      expectedBranch,
+      actualBranch: "PAP-463-lookup-failed-sibling",
+    });
+    await runGit(worktreePath, ["checkout", expectedBranch]);
+    // Dirty with quarantine repair on: the state in which a swallowed failure created `heads/<name>`.
+    await fs.writeFile(path.join(worktreePath, "dirty.txt"), "dirty\n", "utf8");
+    const stored = `heads/${expectedBranch}`;
+    const realGit = resolveServerGitInvocation([]).command;
+    const shimPath = path.join(await makeTempDir("paperclip-ref-lookup-shim-"), "git");
+    await fs.writeFile(
+      shimPath,
+      [
+        "#!/bin/sh",
+        `case "$*" in *for-each-ref*) echo "fatal: ref lookup failed" >&2; exit 128 ;; esac`,
+        `exec ${JSON.stringify(realGit)} "$@"`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await fs.chmod(shimPath, 0o755);
+    process.env.PAPERCLIP_SERVER_GIT = shimPath;
+
+    await expect(ensureGitWorktreeBranchCoherent({
+      db: null,
+      repoRoot,
+      worktreePath,
+      expectedBranchName: stored,
+      sourceIssue: null,
+      executionWorkspaceId: null,
+      heartbeatRunId: null,
+      enableWorkspaceDirtyQuarantineRepair: true,
+    })).rejects.toThrow("fatal: ref lookup failed");
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: stored }))
+      .rejects.toThrow("fatal: ref lookup failed");
+    await expect(inspectManagedGitWorktreeBranch({ worktreePath, expectedBranchName: stored, rethrowListStall: false }))
+      .resolves.toMatchObject({ valid: false, reasonCode: "branch_lookup_failed", expectedBranchName: stored });
+    await expect(readGit(repoRoot, ["branch", "--list", stored])).resolves.toBe("");
+  }, 20_000);
+
   it("keeps a clean diverged worktree ineligible while a git bisect is in progress", async () => {
     const expectedBranch = "PAP-463-bisect-recorded";
     const actualBranch = "PAP-463-bisect-sibling";
