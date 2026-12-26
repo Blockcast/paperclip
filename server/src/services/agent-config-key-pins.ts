@@ -365,6 +365,25 @@ export function changedAgentActorUnwritableConfigKeys(
   );
 }
 
+const recordOf = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** Pinned keys that a `runtimeConfig.modelProfiles.*.adapterConfig` in `next` adds or changes. */
+export function changedPinnedModelProfileKeys(
+  agentConfig: Record<string, unknown>,
+  storedRuntimeConfig: unknown,
+  nextRuntimeConfig: unknown,
+): string[] {
+  const pinned = agentScopeOnlyConfigKeysFor(agentConfig);
+  const stored = recordOf(recordOf(storedRuntimeConfig).modelProfiles);
+  return Object.entries(recordOf(recordOf(nextRuntimeConfig).modelProfiles)).flatMap(([name, profile]) => {
+    const before = recordOf(recordOf(stored[name]).adapterConfig);
+    return Object.entries(recordOf(recordOf(profile).adapterConfig))
+      .filter(([key, value]) => pinned.has(key) && !isDeepStrictEqual(value, before[key]))
+      .map(([key]) => `runtimeConfig.modelProfiles.${name}.adapterConfig.${key}`);
+  });
+}
+
 /**
  * Keys an overlay supplied that the merge will NOT honour. Exported so the
  * dispatch path can log the attempt: the guard below is silent by design, and

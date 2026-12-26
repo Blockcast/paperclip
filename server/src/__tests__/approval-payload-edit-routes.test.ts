@@ -493,6 +493,13 @@ describe("PATCH /approvals/:id", () => {
       expect(res.status).toBe(403);
       expect(res.body.error).toContain("runtimeConfig.modelProfiles.cheap.adapterConfig.instructionsFilePath");
     }
+    for (const res of await send({
+      ...storedPayload,
+      runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { serviceAccountName: "other" } } } },
+    })) {
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("runtimeConfig.modelProfiles.cheap.adapterConfig.serviceAccountName");
+    }
     for (const res of await send({ ...storedPayload, adapterType: ["claude_k8s"] }, "agent-9")) {
       expect(res.status).toBe(422);
     }

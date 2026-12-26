@@ -83,7 +83,7 @@ import {
   readPortableCatalogProvenance,
 } from "./catalog-provenance.js";
 import { readBuiltInAgentMarker } from "./built-in-agent-metadata.js";
-import { agentActorUnwritableConfigKeys } from "./agent-config-key-pins.js";
+import { agentActorUnwritableConfigKeys, changedPinnedModelProfileKeys } from "./agent-config-key-pins.js";
 import { refuseHostExecutionChange } from "./agent-host-execution.js";
 import { collectProjectWorkspaceCommandPaths } from "../routes/workspace-command-authz.js";
 import { normalizePortablePath } from "./portable-path.js";
@@ -4625,7 +4625,10 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         if (agentPlans.some((plan) => plan.slug === manifestAgent.slug && plan.action === "skip")) continue;
         const adapterConfig = overrides?.[manifestAgent.slug]?.adapterConfig
           ?? (manifestAgent.adapterConfig as Record<string, unknown>);
-        const pinned = pinnedImportKeys(adapterConfig);
+        const pinned = [
+          ...pinnedImportKeys(adapterConfig),
+          ...changedPinnedModelProfileKeys(adapterConfig, null, manifestAgent.runtimeConfig),
+        ];
         if (pinned.length > 0) errors.push(`Agent ${manifestAgent.slug}: ${pinnedImportMessage(pinned)}`);
         const adapterType = overrides?.[manifestAgent.slug]?.adapterType ?? manifestAgent.adapterType;
         const refusal = refuseHostExecutionChange("Agents", null, {

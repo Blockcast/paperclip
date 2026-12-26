@@ -3283,6 +3283,24 @@ describe("company portability", () => {
     const options = { mode: "agent_safe" as const, sourceCompanyId: "company-1" };
 
     await expect(portability.importBundle(request, null, { ...options, agentActor: true })).rejects.toThrow(/Agent claudecoder: .*kubeconfig/);
+
+    const profiles = {
+      ...request,
+      adapterOverrides: { claudecoder: { adapterType: "claude_k8s", adapterConfig: {} } },
+      source: {
+        ...request.source,
+        files: {
+          ...exported.files,
+          ".paperclip.yaml": String(exported.files[".paperclip.yaml"]).replace(
+            "  claudecoder:\n",
+            "  claudecoder:\n    runtime:\n      modelProfiles:\n        cheap:\n          adapterConfig:\n            serviceAccountName: other\n",
+          ),
+        },
+      },
+    };
+    await expect(portability.importBundle(profiles, null, { ...options, agentActor: true })).rejects.toThrow(
+      /runtimeConfig\.modelProfiles\.cheap\.adapterConfig\.serviceAccountName/,
+    );
     expect(companySvc.create).not.toHaveBeenCalled();
     expect(agentSvc.create).not.toHaveBeenCalled();
 
