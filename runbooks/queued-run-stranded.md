@@ -1335,8 +1335,8 @@ if (run.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(run.errorCode)) {
 ```
 
 The set holds `k8s_concurrent_run_blocked`, `k8s_concurrency_guard_unreachable`,
-`k8s_agent_workspace_pvc_failed` and the five `k8s_*_secret_create_failed`
-codes (BLO-66094). On a restart reattach whose own Job is still live, has
+`k8s_agent_workspace_pvc_failed`, `k8s_pod_log_unlink_pending` and the five
+`k8s_*_secret_create_failed` codes (BLO-66094). On a restart reattach whose own Job is still live, has
 succeeded, or cannot be read, none of them finalizes the run; it stays `running`.
 A live Job is reattached again after a backoff (1 minute, then 2), and a
 succeeded one is finalized by the reaper.
