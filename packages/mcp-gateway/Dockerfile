@@ -22,6 +22,8 @@ RUN cd packages/mcp-gateway && pnpm install --frozen-lockfile=false --prod=false
 RUN cd packages/mcp-gateway && pnpm build
 
 FROM ${NODE_BASE}
+# The base lags Alpine's fixed packages (busybox CVE-2026-124747, BLO-61218).
+RUN apk upgrade --no-cache
 # The runtime only runs `node dist/server.js`; the base image's bundled
 # npm/corepack/yarn are dead weight that carry their own CVEs (BLO-51891:
 # npm <= 10.9.8 bundles a tar that CVE-2026-59873 hits). Drop them.
