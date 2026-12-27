@@ -1685,7 +1685,7 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
         "commit-attribution-audit.yml",
         // PEN-4988. Watches §7.2 trigger 2 of the PEN-3183 git-egress boundary
         // decision — an agent Job rendering a broad read-write data mount, which
-        // re-opens bypass 3 and ends that decision's residual acceptance early.
+        // ends that decision's residual acceptance early.
         // Watched rather than exempt for a reason specific to it: the §7.2
         // triggers had NO standing detector at all, which is the condition
         // PEN-4988 was filed to remove, and this detector reads a LOG — so

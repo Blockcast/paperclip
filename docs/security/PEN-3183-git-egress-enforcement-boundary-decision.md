@@ -73,19 +73,24 @@ former PVC wrapper directories either no longer exist or are mounted `ro`. The P
 held by a render guard — `deploy/helm/paperclip/tests/agent-egress-path.test.mjs` asserts that the
 root-owned image wrappers come first and that `git` resolves to the publish-guarding wrapper.
 
-### 2.1 Bypass 3 is closed by a *mount*, not by ownership — and that is conditional
+### 2.1 Bypass 3 is closed by ownership (on 2026-10-28 it was closed only by a mount)
 
-The hooks directory is still owned `node:node`. What makes it unwritable is
-`ROOT_TOOLCHAIN_SUBPATHS` in `vendor/paperclip-adapter-claude-k8s/src/server/job-manifest.ts`,
-which re-exposes it `readOnly: true` over an `emptyDir` root overlay — and only when
-`narrowWritableSurface` holds (isolation enabled **and** the data volume is a persistent claim; since
-PEN-4932 stage 4a it need not be the server's own).
-When that gate falls through, the pod gets the whole PVC read-write and **bypass 3 re-opens**.
+The runtime runs the pre-push hook baked into the image at `/usr/local/libexec/paperclip/hooks`
+(`BAKED_HOOKS_DIR`, PEN-4932). The directory and the hook are `root:root` 0755, so uid 1000 cannot
+rewrite the hook under any data mount scope.
 
-This is observable per Job rather than inferred: the manifest stamps
-`paperclip.io/data-mount-scope: scoped | broad:<reason>`. Sampled 2026-10-28 across the running
-agent Jobs including an `isolation-mode=shared` pod — the mode most likely to fall through — every
-one read `scoped`. Treat that annotation as the regression detector for this bypass (§7.2).
+That holds only on agent images that carry the PEN-4932 repoint. The Job runs
+`config.image || selfPod.image`, so an `adapterConfig.image` can pin an older image. Such an image
+looks for the PVC copy described below, at a path uid 1000 controls on either mount scope. A broad
+mount exposes that copy, and uid 1000 can rewrite it there. A narrowed `claude_k8s` Job does not
+mount the copy, but the path is then in the writable `root-overlay` `emptyDir`, where uid 1000 can
+supply its own hook. §7.2 trigger 2 does not fire for that case.
+
+When this record was written, the runtime ran the copy the Helm chart seeds on the PVC, which uid
+1000 owns. Only a `readOnly: true` mount made it unwritable, and only under `narrowWritableSurface`,
+so a Job stamped `paperclip.io/data-mount-scope: broad:<reason>` re-opened bypass 3. It no longer
+does on those images: their runtime does not run the PVC copy. §7.2 trigger 2 still watches for that annotation's
+`broad:*` value.
 
 ### 2.2 The row's framing was right; its inventory has aged
 
@@ -503,8 +508,10 @@ scheduled task. Disposition is the CTO's and is tracked on PEN-4989.
 ### 7.2 Review triggers — any one of these ends the acceptance early
 
 1. **A second disclosure event of the PEN-2526 class**, by any door.
-2. **Any agent Job rendering `paperclip.io/data-mount-scope: broad:*`** — that re-opens bypass 3
-   and returns the guard to peers-not-layers. This is a cheap alerting target and should be one.
+2. **Any agent Job rendering `paperclip.io/data-mount-scope: broad:*`** — this is a cheap alerting
+   target and should be one. When written, a broad mount re-opened bypass 3 and returned the guard
+   to peers-not-layers. On agent images with the PEN-4932 repoint it does not (§2.1). The trigger stands as written until the
+   decision's owner changes it.
 3. **Any change that widens read access to the token Secret**, or mounts it into a new container.
    Read "the token Secret" as *any* route by which uid 1000 obtains a github.com credential — which
    per §4 includes `/etc/gitconfig`'s system helper, not only the mount. A change broadening what
@@ -868,12 +875,13 @@ Four things a reader should not infer from that paragraph:
    each was wrong in the first implementation before review (#3080) caught it.
    They are recorded because the same mistake is easy to make again:
 
-   - **The broker is not rendered at all under a broad data mount.** It
-     executes the PEN-3156 pre-push hook with the credential in its
-     environment. That hook is read-only to uid 1000 only while
-     `narrowWritableSurface` holds; under the broad fallback the whole volume
-     is rw and the agent picks the code the credential holder runs. The Job
-     builder now **refuses to build** in that combination rather than
+   - **The broker is not rendered at all under a broad data mount.** It holds
+     the push credential and accepts any working directory under the data mount,
+     so it needs the scoped mount (isolation enabled and a data claim); on a
+     shared claim mounted broad, a request could use other agents' files. The
+     pre-push hook it runs is the image's `root:root` copy on repointed images
+     (§2.1), so on those the hook is not the reason. The Job builder now **refuses to build** in that
+     combination rather than
      rendering a boundary that does not hold. This makes §7.2 trigger 2
      structural for broker-enabled runs instead of purely an alerting target —
      though the trigger still stands for every run that has the broker off.
