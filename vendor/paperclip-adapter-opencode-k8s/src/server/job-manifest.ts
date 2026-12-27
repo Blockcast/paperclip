@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { buildImageWrapperPreflightShell, buildOpencodeRuntimeShell, buildPrePushHookPreflightShell, IMAGE_WRAPPER_BIN_DIR, resolveOpencodeVersion } from "./runtime-pin.js";
 import type * as k8s from "@kubernetes/client-node";
+import { STATIC_MODELS } from "./models.js";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import {
   asString,
@@ -964,6 +965,15 @@ function penstockSessionHeaders(agent: { id: string; name?: string | null }): Re
   return { "x-penstock-session": `agent:${label}` };
 }
 
+// BLO-68088: opencode fetches models.dev in the background and a Job pod has no cached copy, so a
+// model newer than the bundled list fails when the fetch is slow. Naming it removes that dependency.
+// Picker ids only: a named id that the provider answers with 404 is retried silently, without end.
+const NAMED_OPENAI_MODELS = new Set(
+  STATIC_MODELS.map((m) => m.id).filter((id) => id.startsWith("openai/gpt-6")),
+);
+// What models.dev lists for every gpt-6 model. A bare `{}` would leave context 0 (no compaction).
+const GPT_6_MODEL = { limit: { context: 1_050_000, input: 922_000, output: 128_000 }, reasoning: true };
+
 /**
  * Provider options for BOTH opencode config paths (opencode does not merge
  * config sources, so whichever file wins must carry the full set):
@@ -972,11 +982,14 @@ function penstockSessionHeaders(agent: { id: string; name?: string | null }): Re
  *    penstockSessionHeaders) — opencode passes `options` to the AI SDK's
  *    provider factory, which merges `headers` into every request.
  */
-function providerConfig(agent: { id: string; name?: string | null }): Record<string, unknown> {
+function providerConfig(agent: { id: string; name?: string | null }, model: string): Record<string, unknown> {
   const headers = penstockSessionHeaders(agent);
   return {
     anthropic: { options: { headers } },
-    openai: { options: { chunkTimeout: OPENAI_PROVIDER_CHUNK_TIMEOUT_MS, headers } },
+    openai: {
+      options: { chunkTimeout: OPENAI_PROVIDER_CHUNK_TIMEOUT_MS, headers },
+      ...(NAMED_OPENAI_MODELS.has(model) ? { models: { [model.slice("openai/".length)]: GPT_6_MODEL } } : {}),
+    },
     [PENSTOCK_KIMI_PROVIDER_ID]: penstockKimiProvider(headers),
   };
 }
@@ -1089,7 +1102,7 @@ function buildRuntimeConfigJson(
   const runtime: Record<string, unknown> = {
     ...(options.includeSchema ? { $schema: "https://opencode.ai/config.json" } : {}),
     disabled_providers: ["opencode"],
-    provider: providerConfig(agent),
+    provider: providerConfig(agent, asString(config.model, "").trim()),
     snapshot: false,
     ...(options.ponytailPluginPath ? { plugin: [options.ponytailPluginPath] } : {}),
     ...(options.mcp && Object.keys(options.mcp).length > 0 ? { mcp: options.mcp } : {}),
