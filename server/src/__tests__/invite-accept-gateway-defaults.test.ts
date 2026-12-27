@@ -101,6 +101,35 @@ describe("buildJoinDefaultsPayloadForAccept (openclaw_gateway)", () => {
   });
 });
 
+describe("openclaw_gateway join token derivation", () => {
+  const rejected = [
+    { authorization: "Basic dXNlcjpwYXNzd29yZA==" },
+    { "x-openclaw-auth": "Basic dXNlcjpwYXNzd29yZA==" },
+  ];
+
+  it.each(rejected)("never turns another auth scheme into the gateway token: %o", (headers) => {
+    const defaultsPayload = { url: "ws://127.0.0.1:18789", headers };
+    const accepted = buildJoinDefaultsPayloadForAccept({
+      adapterType: "openclaw_gateway",
+      defaultsPayload,
+    }) as { headers: Record<string, string> };
+    const normalized = normalizeAgentDefaultsForJoin({
+      adapterType: "openclaw_gateway",
+      defaultsPayload,
+      deploymentMode: "authenticated",
+      deploymentExposure: "private",
+      bindHost: "127.0.0.1",
+      allowedHostnames: [],
+    });
+
+    expect(accepted.headers).not.toHaveProperty("x-openclaw-token");
+    expect(normalized.normalized?.headers).not.toHaveProperty("x-openclaw-token");
+    expect(normalized.fatalErrors).toContain(
+      "agentDefaultsPayload.headers.x-openclaw-token (or x-openclaw-auth) is required",
+    );
+  });
+});
+
 describe("normalizeAgentDefaultsForJoin (openclaw_gateway)", () => {
   it("generates persistent device key when device auth is enabled", () => {
     const normalized = normalizeAgentDefaultsForJoin({

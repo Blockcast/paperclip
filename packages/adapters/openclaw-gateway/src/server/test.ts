@@ -60,6 +60,7 @@ function resolveAuthToken(config: Record<string, unknown>, headers: Record<strin
   const tokenHeader = headerMapGetIgnoreCase(headers, "x-openclaw-token");
   if (nonEmpty(tokenHeader)) return nonEmpty(tokenHeader);
 
+  // No OPENCLAW_TOKEN fallback: the probe would send the server's token to a caller-supplied URL.
   return tokenFromAuthHeaders(headers) ?? null;
 }
 

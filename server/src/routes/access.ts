@@ -17,6 +17,7 @@ import { Router } from "express";
 import type { Request } from "express";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { tokenFromAuthHeaders } from "@paperclipai/adapter-openclaw-gateway/server";
 import {
   assets,
   agentApiKeys,
@@ -587,20 +588,17 @@ function headerMapGetIgnoreCase(
 }
 
 function tokenFromAuthorizationHeader(rawHeader: string | null): string | null {
-  const trimmed = nonEmptyTrimmedString(rawHeader);
-  if (!trimmed) return null;
-  const bearerMatch = trimmed.match(/^bearer\s+(.+)$/i);
-  if (bearerMatch?.[1]) {
-    return nonEmptyTrimmedString(bearerMatch[1]);
-  }
-  // Another scheme ("Basic ...") is not a gateway token.
-  return /\s/.test(trimmed) ? null : trimmed;
+  return tokenFromAuthHeaders({ authorization: rawHeader ?? "" }) ?? null;
 }
 
 function isGatewayCredentialHeader([name, value]: [string, string]): boolean {
   const key = name.toLowerCase();
   if (key === "authorization") return tokenFromAuthorizationHeader(value) !== null;
   return key === "x-openclaw-token" || key === "x-openclaw-auth";
+}
+
+function gatewayTokenFromHeaders(headers: Record<string, string>): string | null {
+  return headerMapGetIgnoreCase(headers, "x-openclaw-token") ?? tokenFromAuthHeaders(headers) ?? null;
 }
 
 function parseBooleanLike(value: unknown): boolean | null {
@@ -665,12 +663,7 @@ export function buildJoinDefaultsPayloadForAccept(input: {
     delete merged.headers;
   }
 
-  const discoveredToken =
-    headerMapGetIgnoreCase(mergedHeaders, "x-openclaw-token") ??
-    headerMapGetIgnoreCase(mergedHeaders, "x-openclaw-auth") ??
-    tokenFromAuthorizationHeader(
-      headerMapGetIgnoreCase(mergedHeaders, "authorization")
-    );
+  const discoveredToken = gatewayTokenFromHeaders(mergedHeaders);
   if (
     discoveredToken &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-token")
@@ -781,13 +774,7 @@ function summarizeOpenClawGatewayDefaultsForLog(defaultsPayload: unknown) {
     ? (defaultsPayload as Record<string, unknown>)
     : null;
   const headers = defaults ? normalizeHeaderMap(defaults.headers) : undefined;
-  const gatewayTokenValue = headers
-    ? headerMapGetIgnoreCase(headers, "x-openclaw-token") ??
-      headerMapGetIgnoreCase(headers, "x-openclaw-auth") ??
-      tokenFromAuthorizationHeader(
-        headerMapGetIgnoreCase(headers, "authorization")
-      )
-    : null;
+  const gatewayTokenValue = headers ? gatewayTokenFromHeaders(headers) : null;
   return {
     present: Boolean(defaults),
     keys: defaults ? Object.keys(defaults).sort() : [],
@@ -1031,10 +1018,7 @@ export function normalizeAgentDefaultsForJoin(input: {
   }
 
   const headers = normalizeHeaderMap(defaults.headers) ?? {};
-  const gatewayToken =
-    headerMapGetIgnoreCase(headers, "x-openclaw-token") ??
-    headerMapGetIgnoreCase(headers, "x-openclaw-auth") ??
-    tokenFromAuthorizationHeader(headerMapGetIgnoreCase(headers, "authorization"));
+  const gatewayToken = gatewayTokenFromHeaders(headers);
   if (gatewayToken && !headerMapHasKeyIgnoreCase(headers, "x-openclaw-token")) {
     headers["x-openclaw-token"] = gatewayToken;
   }
