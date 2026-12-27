@@ -1797,6 +1797,14 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           linearIssueId: input.linearIssueId,
         });
       },
+      async unlinkLinearIssue({ issueId, companyId }) {
+        requireCapability(manifest, capabilitySet, "issues.update");
+        const link = linearIssueLinksByPaperclipIssueId.get(issueId);
+        if (!link || link.companyId !== companyId) return false;
+        linearIssueLinksByPaperclipIssueId.delete(issueId);
+        linearIssueLinksByLinearIssueId.delete(linkKey(companyId, link.linearIssueId));
+        return true;
+      },
       async create(input) {
         requireCapability(manifest, capabilitySet, "issues.create");
         const now = new Date();

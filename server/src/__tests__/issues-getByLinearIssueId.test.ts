@@ -281,6 +281,30 @@ describeEmbeddedPostgres("issueService.getByLinearIssueId (linear_issue_links lo
     expect((await svc.getByLinearIssueId(company.id, currentLinearIssueUuid))?.id).toBe(issue.id);
   });
 
+  it("unlinkLinearIssue frees both sides of the link, only within its company", async () => {
+    const company = await seedCompany();
+    const [issueA, issueB] = await db
+      .insert(issues)
+      .values([
+        { companyId: company.id, identifier: "BLO-80", issueNumber: 80, title: "first", originKind: "manual" },
+        { companyId: company.id, identifier: "BLO-81", issueNumber: 81, title: "second", originKind: "manual" },
+      ])
+      .returning();
+    const first = { linearIssueId: randomUUID(), linearIdentifier: "BLO-5480" };
+    const second = { linearIssueId: randomUUID(), linearIdentifier: "BLO-5481" };
+    await svc.linkLinearIssue(company.id, { issueId: issueA.id, ...first });
+
+    expect(await svc.unlinkLinearIssue(randomUUID(), issueA.id)).toBeNull();
+    expect((await svc.getByLinearIssueId(company.id, first.linearIssueId))?.id).toBe(issueA.id);
+    expect(await svc.unlinkLinearIssue(company.id, issueA.id)).toEqual(first);
+    expect(await svc.unlinkLinearIssue(company.id, issueA.id)).toBeNull();
+
+    await svc.linkLinearIssue(company.id, { issueId: issueB.id, ...first });
+    await svc.linkLinearIssue(company.id, { issueId: issueA.id, ...second });
+    expect((await svc.getByLinearIssueId(company.id, first.linearIssueId))?.id).toBe(issueB.id);
+    expect((await svc.getByLinearIssueId(company.id, second.linearIssueId))?.id).toBe(issueA.id);
+  });
+
   it("linkLinearIssue does not replace a Linear link owned by another Paperclip issue", async () => {
     const company = await seedCompany();
     const [issueA, issueB] = await db

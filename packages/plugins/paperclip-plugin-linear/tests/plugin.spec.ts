@@ -3272,6 +3272,58 @@ describe("paperclip-plugin-linear", () => {
         .toEqual({ ok: true, unlinked: true });
     });
 
+    it("drops the host link on unlink so either side can be linked again", async () => {
+      const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
+      for (const name of ["getLink", "getLinkByLinear", "createLink", "removeLink"] as const) {
+        syncModule[name].mockImplementation(actual[name]);
+      }
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      const a = await harness.ctx.issues.create({ companyId: "comp-1", title: "A" });
+      const b = await harness.ctx.issues.create({ companyId: "comp-1", title: "B" });
+      const { getIssueByIdentifier } = await import("../src/linear.js");
+      const first = await vi.mocked(getIssueByIdentifier)(undefined as never, "", "LUC-1");
+      const link = async (paperclipIssueId: string, replaceExisting?: boolean) =>
+        (await harness.executeTool(TOOL_NAMES.setBinding, {
+          paperclipIssueId, linearRef: "LUC-1", replaceExisting,
+        })).data;
+      const unlink = async (paperclipIssueId: string) =>
+        (await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId })).data;
+      const holder = async () => (await harness.ctx.issues.getByLinearIssueId({
+        linearIssueId: "lin-iss-1", companyId: "comp-1",
+      }))?.id ?? null;
+
+      // The freed Linear issue links to another Paperclip issue.
+      expect(await link(a.id)).toMatchObject({ ok: true });
+      expect(await unlink(a.id)).toEqual({ unlinked: true });
+      expect(await link(b.id)).toMatchObject({ ok: true });
+      expect(await holder()).toBe(b.id);
+
+      // The freed Paperclip issue links to another Linear issue.
+      await unlink(b.id);
+      vi.mocked(getIssueByIdentifier).mockResolvedValueOnce({ ...first!, id: "lin-iss-2", identifier: "LUC-2" });
+      expect(await link(b.id)).toMatchObject({ ok: true });
+
+      // replaceExisting moves a Linear issue off the issue holding it.
+      await unlink(b.id);
+      await link(b.id);
+      expect(await link(a.id, true)).toMatchObject({ ok: true });
+      expect(await holder()).toBe(a.id);
+
+      // A host row left by an earlier unlink (no plugin state) is removed too.
+      await actual.removeLink(harness.ctx, a.id);
+      expect(await unlink(a.id)).toEqual({ unlinked: true });
+      expect(await holder()).toBeNull();
+
+      // Another company's stored link is still cleared, without a host write.
+      const unlinkHost = vi.spyOn(harness.ctx.issues, "unlinkLinearIssue");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: `${STATE_KEYS.linkPrefix}theirs` }, {
+        paperclipIssueId: "theirs", paperclipCompanyId: "comp-2", linearIssueId: "lin-theirs",
+        linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection: "bidirectional",
+      });
+      expect(await unlink("theirs")).toEqual({ unlinked: true });
+      expect(unlinkHost).not.toHaveBeenCalled();
+    });
+
     it("finds, refuses, replaces and removes a link stored under the identifier", async () => {
       const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
       for (const name of ["getLink", "getLinkByLinear", "createLink", "removeLink"] as const) {
@@ -5775,6 +5827,44 @@ describe("paperclip-plugin-linear", () => {
       });
     });
 
+    it("treats an identifier-keyed link as linked in the title match and the backfill", async () => {
+      const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
+      syncModule.getLink.mockImplementation(actual.getLink);
+      harness.setConfig({ ...(await harness.ctx.config.get()), paperclipBaseUrl: "https://paperclip.test" });
+      const linearModule = await import("../src/linear.js");
+      vi.mocked(linearModule.listOpenIssues).mockResolvedValueOnce({
+        issues: [{
+          id: "lin-other", identifier: "LUC-2", title: "Same title", description: null,
+          state: { name: "Backlog", type: "backlog" }, priority: 3,
+          url: "https://linear.app/x/issue/LUC-2", assignee: null, labels: { nodes: [] }, project: null,
+          createdAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-09T00:00:00.000Z",
+        }],
+        hasNextPage: false,
+        endCursor: null,
+      });
+      const issue = {
+        id: "pc-old", companyId: "comp-1", identifier: "ABC-12", title: "Same title", status: "todo",
+        priority: "low", originKind: "manual", originId: null,
+      };
+      harness.seed({ issues: [issue as never] });
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: `${STATE_KEYS.linkPrefix}ABC-12` }, {
+        paperclipIssueId: "ABC-12", paperclipCompanyId: "comp-1", linearIssueId: "lin-old",
+        linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection: "bidirectional",
+      });
+
+      await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
+
+      expect(await harness.ctx.issues.get("pc-old", "comp-1")).toMatchObject(issue);
+
+      vi.spyOn(harness.ctx.issues, "list").mockResolvedValueOnce([issue] as never).mockResolvedValueOnce([]);
+      vi.mocked(linearModule.attachmentLinkURL).mockClear();
+
+      expect(await harness.performAction(ACTION_KEYS.backfillBackLinks, {}))
+        .toMatchObject({ issueBackfilled: 1 });
+      expect(vi.mocked(linearModule.attachmentLinkURL).mock.calls[0]![2]).toMatchObject({ issueId: "lin-old" });
+    });
+
     it("syncs persisted Linear links without crawling every open Linear issue", async () => {
       const { listIssuesByIds, listOpenIssues } = await import("../src/linear.js");
       const linkOne = {
@@ -6233,29 +6323,20 @@ describe("paperclip-plugin-linear", () => {
         .mockResolvedValueOnce([] as never);
 
       // Both issues have links in sync state.
-      syncModule.getLink
-        .mockResolvedValueOnce({
-          paperclipIssueId: "pcp-1",
+      syncModule.getLink.mockImplementation(async (_ctx: unknown, id: string) => {
+        const n = id === "pcp-1" ? 1 : id === "pcp-2" ? 2 : null;
+        return n && {
+          paperclipIssueId: id,
           paperclipCompanyId: "comp-1",
-          linearIssueId: "lin-1",
-          linearIdentifier: "LIN-1",
-          linearUrl: "https://linear.app/t/LIN-1",
+          linearIssueId: `lin-${n}`,
+          linearIdentifier: `LIN-${n}`,
+          linearUrl: `https://linear.app/t/LIN-${n}`,
           syncDirection: "bidirectional",
           lastSyncAt: new Date().toISOString(),
           lastLinearStateType: "started",
           lastCommentSyncAt: null,
-        })
-        .mockResolvedValueOnce({
-          paperclipIssueId: "pcp-2",
-          paperclipCompanyId: "comp-1",
-          linearIssueId: "lin-2",
-          linearIdentifier: "LIN-2",
-          linearUrl: "https://linear.app/t/LIN-2",
-          syncDirection: "bidirectional",
-          lastSyncAt: new Date().toISOString(),
-          lastLinearStateType: "started",
-          lastCommentSyncAt: null,
-        });
+        };
+      });
 
       const { attachmentLinkURL } = await import("../src/linear.js");
       (attachmentLinkURL as ReturnType<typeof vi.fn>).mockClear();

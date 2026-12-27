@@ -894,6 +894,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           return callHost("issues.linkLinearIssue", input);
         },
 
+        async unlinkLinearIssue(input) {
+          return callHost("issues.unlinkLinearIssue", input);
+        },
+
         async create(input) {
           return callHost("issues.create", {
             companyId: input.companyId,

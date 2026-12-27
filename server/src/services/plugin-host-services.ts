@@ -2171,6 +2171,20 @@ export function buildHostServices(
           replaceExisting: params.replaceExisting,
         });
       },
+      async unlinkLinearIssue(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const removed = await issues.unlinkLinearIssue(companyId, params.issueId);
+        if (!removed) return false;
+        await logPluginActivity({
+          companyId,
+          action: "issue.linear_unlinked",
+          entityType: "issue",
+          entityId: params.issueId,
+          details: removed,
+        });
+        return true;
+      },
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);

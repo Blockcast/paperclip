@@ -1823,6 +1823,11 @@ export interface PluginIssuesClient {
     linearIdentifier: string;
     replaceExisting?: boolean;
   }): Promise<void>;
+  /**
+   * Delete the issue's row in the host's `linear_issue_links` table.
+   * Returns false when it had none. Requires `issues.update`.
+   */
+  unlinkLinearIssue(input: { issueId: string; companyId: string }): Promise<boolean>;
   create(input: {
     companyId: string;
     projectId?: string;

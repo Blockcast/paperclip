@@ -273,6 +273,7 @@ export interface HostServices {
     get(params: WorkerToHostMethods["issues.get"][0]): Promise<WorkerToHostMethods["issues.get"][1]>;
     getByLinearIssueId(params: WorkerToHostMethods["issues.getByLinearIssueId"][0]): Promise<WorkerToHostMethods["issues.getByLinearIssueId"][1]>;
     linkLinearIssue(params: WorkerToHostMethods["issues.linkLinearIssue"][0]): Promise<WorkerToHostMethods["issues.linkLinearIssue"][1]>;
+    unlinkLinearIssue(params: WorkerToHostMethods["issues.unlinkLinearIssue"][0]): Promise<WorkerToHostMethods["issues.unlinkLinearIssue"][1]>;
     create(params: WorkerToHostMethods["issues.create"][0]): Promise<WorkerToHostMethods["issues.create"][1]>;
     update(params: WorkerToHostMethods["issues.update"][0]): Promise<WorkerToHostMethods["issues.update"][1]>;
     getRelations(params: WorkerToHostMethods["issues.relations.get"][0]): Promise<WorkerToHostMethods["issues.relations.get"][1]>;
@@ -528,6 +529,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "issues.get": "issues.read",
   "issues.getByLinearIssueId": "issues.read",
   "issues.linkLinearIssue": "issues.update",
+  "issues.unlinkLinearIssue": "issues.update",
   "issues.create": "issues.create",
   "issues.update": "issues.update",
   "issues.relations.get": "issue.relations.read",
@@ -1011,6 +1013,9 @@ export function createHostClientHandlers(
     }),
     "issues.linkLinearIssue": gated("issues.linkLinearIssue", async (params) => {
       return services.issues.linkLinearIssue(params);
+    }),
+    "issues.unlinkLinearIssue": gated("issues.unlinkLinearIssue", async (params) => {
+      return services.issues.unlinkLinearIssue(params);
     }),
     "issues.create": gated("issues.create", async (params) => {
       return services.issues.create(params);

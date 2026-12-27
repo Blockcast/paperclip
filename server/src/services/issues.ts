@@ -10382,6 +10382,14 @@ export function issueService(db: Db) {
       }
     },
 
+    unlinkLinearIssue: async (companyId: string, issueId: string) => {
+      const removed = await db
+        .delete(linearIssueLinks)
+        .where(and(eq(linearIssueLinks.companyId, companyId), eq(linearIssueLinks.paperclipIssueId, issueId)))
+        .returning({ linearIssueId: linearIssueLinks.linearIssueId, linearIdentifier: linearIssueLinks.linearIdentifier });
+      return removed[0] ?? null;
+    },
+
     getCurrentScheduledRetry: async (issueId: string) => {
       const issue = await db
         .select({ id: issues.id, companyId: issues.companyId })
