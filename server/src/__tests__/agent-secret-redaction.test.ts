@@ -87,6 +87,7 @@ const mockAgentService = vi.hoisted(() => ({
   listConfigRevisions: vi.fn(),
   getConfigRevision: vi.fn(),
   rollbackConfigRevision: vi.fn(),
+  activeAdapterOverride: vi.fn(),
   pause: vi.fn(),
   resume: vi.fn(),
   terminate: vi.fn(),
@@ -686,6 +687,19 @@ describe("agent secret redaction on mutating responses", () => {
       expectNoPlaintextSecrets(res.body);
     });
   }
+
+  it.each([
+    ["an apply with no record", { revision: { id: "r1" }, record: null }, 200],
+    ["an apply with a record", { revision: { id: "r1" }, record: {} }, 409],
+    ["no override", null, 409],
+  ])("POST /agents/:id/adapter-override/retire with %s answers %i", async (_name, active, status) => {
+    mockAgentService.activeAdapterOverride.mockResolvedValue(active);
+    mockAgentService.update.mockClear();
+    const res = await request(createApp(boardActor)).post(`/api/agents/${agentId}/adapter-override/retire`);
+
+    expect(res.status).toBe(status);
+    expect(mockAgentService.update).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
 
   it("POST /agents/:id/config-revisions/:revisionId/rollback redacts secrets", async () => {
     const app = createApp(boardActor);

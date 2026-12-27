@@ -42,7 +42,12 @@ import {
 } from "@paperclipai/shared";
 import { companyService } from "./companies.js";
 import { recordPluginMetric, recordPluginMetricObservation } from "./metrics.js";
-import { agentService } from "./agents.js";
+import {
+  ADAPTER_OVERRIDE_APPLY_SOURCE,
+  ADAPTER_OVERRIDE_CLEAR_SOURCE,
+  agentService,
+  type AdapterOverrideRecord,
+} from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { issueService } from "./issues.js";
@@ -150,11 +155,6 @@ function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: A
  */
 const ADAPTER_OVERRIDE_ALLOWED_KEYS = new Set(["url", "baseUrl", "headers", "env", "model"]);
 
-/** Revision `source` tag for an applied plugin adapter override. */
-const ADAPTER_OVERRIDE_APPLY_SOURCE = "plugin:adapter-override";
-/** Revision `source` tag for a cleared (rolled-back) plugin adapter override. */
-const ADAPTER_OVERRIDE_CLEAR_SOURCE = "plugin:adapter-override:clear";
-
 /** Split an override payload into allowlisted keys and rejected (disallowed) keys. */
 function partitionAdapterOverrideKeys(overrides: Record<string, unknown>): {
   allowed: Record<string, unknown>;
@@ -172,22 +172,9 @@ function partitionAdapterOverrideKeys(overrides: Record<string, unknown>): {
   return { allowed, rejected };
 }
 
-/** What an override set, by key. `previous` is redacted like any snapshot, and absent if the key was. */
-type AdapterOverrideRecord = Record<string, { applied: string; previous?: unknown }>;
-
 // Never leaves the database, which already holds the raw config, so no key is needed.
 const adapterValueFingerprint = (value: unknown) =>
   createHash("sha256").update(JSON.stringify([value])).digest("hex");
-
-/** The newest apply or clear of an override. A clear means there is nothing left to undo. */
-function latestAdapterOverrideRevision<T extends { source: string; beforeConfig: unknown }>(revisions: T[]) {
-  const latest = revisions.find(
-    (revision) => revision.source === ADAPTER_OVERRIDE_APPLY_SOURCE || revision.source === ADAPTER_OVERRIDE_CLEAR_SOURCE,
-  );
-  if (latest?.source !== ADAPTER_OVERRIDE_APPLY_SOURCE) return null;
-  const record = (latest.beforeConfig as { pluginOverride?: AdapterOverrideRecord } | null)?.pluginOverride;
-  return { revision: latest, record: record ?? null };
-}
 
 // ---------------------------------------------------------------------------
 // SSRF protection for plugin HTTP fetch
@@ -3170,7 +3157,7 @@ export function buildHostServices(
           typeof agent.adapterConfig === "object" && agent.adapterConfig !== null && !Array.isArray(agent.adapterConfig)
             ? (agent.adapterConfig as Record<string, unknown>)
             : {};
-        const active = latestAdapterOverrideRevision(await agents.listConfigRevisions(params.agentId));
+        const active = await agents.activeAdapterOverride(params.agentId);
 
         // null => clear: put back the keys the override set, and only those.
         if (params.overrides === null) {
@@ -3179,7 +3166,10 @@ export function buildHostServices(
           const refuse = (why: string) =>
             new Error(`Adapter override not cleared; nothing was changed. ${why}`);
           if (!active.record) {
-            throw refuse("There is no record of what it set. Ask a board user to remove it.");
+            throw refuse(
+              "There is no record of what it set. Ask a board user to remove it, "
+              + `then call POST /api/agents/${params.agentId}/adapter-override/retire.`,
+            );
           }
 
           const next = { ...baseConfig };
@@ -3208,19 +3198,22 @@ export function buildHostServices(
           if (editedKeys.length > 0) {
             throw refuse(`Edited after the override was applied: ${editedKeys.join(", ")}. Ask a board user.`);
           }
-          if (restoredKeys.length === 0) return agent as Agent;
-
           assertNoPluginHostExecutionChange(
             agent,
             { ...agent, adapterConfig: next },
             "Adapter override not cleared; nothing was changed. ",
           );
+          // Recorded even with nothing to put back, so a later board value is not taken for the override's.
           const restored = await agents.update(
             params.agentId,
-            { adapterConfig: next },
+            restoredKeys.length > 0 ? { adapterConfig: next } : {},
             {
               unchangedSince: agent,
-              recordRevision: { source: ADAPTER_OVERRIDE_CLEAR_SOURCE, rolledBackFromRevisionId: active.revision.id },
+              recordRevision: {
+                source: ADAPTER_OVERRIDE_CLEAR_SOURCE,
+                rolledBackFromRevisionId: active.revision.id,
+                force: true,
+              },
             },
           );
           await logPluginActivity({

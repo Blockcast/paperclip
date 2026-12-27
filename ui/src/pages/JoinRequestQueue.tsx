@@ -186,7 +186,6 @@ export function JoinRequestQueue() {
                   <div className="text-xs font-medium uppercase tracking-wide">Request details</div>
                   <div className="mt-2">Submitted {new Date(request.createdAt).toLocaleString()}</div>
                   <div>Source IP {request.requestIp}</div>
-                  {request.requestType === "agent" && request.capabilities ? <div>{request.capabilities}</div> : null}
                 </div>
               </div>
             </Card>

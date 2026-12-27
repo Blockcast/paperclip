@@ -1868,6 +1868,15 @@ registry.registerPath({
 
 registry.registerPath({
   method: "post",
+  path: "/api/agents/{id}/adapter-override/retire",
+  tags: ["agents"],
+  summary: "Retire an adapter override that has no record (board only)",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
   path: "/api/agents/{id}/resume",
   tags: ["agents"],
   summary: "Resume an agent",
