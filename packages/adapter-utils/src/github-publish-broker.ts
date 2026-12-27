@@ -141,6 +141,11 @@ export interface PublishBrokerServerOptions {
   /** Root the request `cwd` must resolve under; the shared workspace volume. */
   workspaceRoot: string;
   /**
+   * A second accepted root, for a run whose checkout is on the pod's own scratch volume. Must be a mount
+   * point: a directory the agent can replace with a link would move the confinement wherever it points.
+   */
+  scratchRoot?: string;
+  /**
    * Broker-private scratch. Overridden in tests ONLY — production takes
    * {@link BROKER_PRIVATE_DIR}, and there is deliberately no environment
    * variable for it: a misconfiguration that pointed this at the shared `/tmp`
@@ -208,6 +213,7 @@ interface PreparedInvocation {
 export function prepareBrokeredInvocation(options: {
   request: PublishBrokerRequest;
   workspaceRoot: string;
+  scratchRoot?: string;
   wrapperDir: string;
   env: NodeJS.ProcessEnv;
   realpath?: (p: string) => string;
@@ -219,20 +225,21 @@ export function prepareBrokeredInvocation(options: {
 }): PreparedInvocation {
   // `.native` follows a link before the `..` after it, as git does; the plain one tidies the text first.
   const realpath = options.realpath ?? realpathSync.native;
-  let cwd = resolveBrokerCwd(options.request.cwd, options.workspaceRoot, realpath);
+  const roots = [options.workspaceRoot, ...(options.scratchRoot ? [options.scratchRoot] : [])];
+  let cwd = resolveBrokerCwd(options.request.cwd, roots, realpath);
   const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
   // One `-C` at a time, from the real directory the last one reached.
   for (const directory of git?.directories ?? []) {
     if (!directory) continue;
     const next = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
-    cwd = resolveBrokerCwd(next, options.workspaceRoot, realpath);
+    cwd = resolveBrokerCwd(next, roots, realpath);
   }
   // Before admission and before injection, because this rule is about the
   // CALLER's argv: the broker's own `credential.helper` assignment names a
   // real path in the image, outside every allowed root, and is not input.
   // For git, only what follows the global options: the wrapper's own `-c` names a helper in the image.
   admitCallerFilePaths(git ? git.rest : options.request.argv, {
-    allowedRoots: options.allowedFileRoots ?? [options.workspaceRoot, SHARED_TMP_DIR],
+    allowedRoots: options.allowedFileRoots ?? [...roots, SHARED_TMP_DIR],
     cwd,
     realpath,
     readlink: (p) => readlinkSync(p, { encoding: "buffer" }),
@@ -270,7 +277,13 @@ export function prepareBrokeredInvocation(options: {
   if (git) {
     let repo: ReturnType<typeof createBrokerGitDir>;
     try {
-      repo = createBrokerGitDir({ cwd, workspaceRoot: options.workspaceRoot, privateDir, pushArgs: git.rest });
+      repo = createBrokerGitDir({
+        cwd,
+        workspaceRoot: options.workspaceRoot,
+        scratchRoot: options.scratchRoot,
+        privateDir,
+        pushArgs: git.rest,
+      });
     } catch (error) {
       removeHome();
       throw error;
@@ -456,7 +469,8 @@ export function createPublishBrokerServer(options: PublishBrokerServerOptions): 
 
   const privateDir = options.privateDir ?? BROKER_PRIVATE_DIR;
   const server = net.createServer((socket) => {
-    handleConnection({ socket, env, wrapperDir, spawnChild, workspaceRoot: options.workspaceRoot, privateDir, log });
+    const { workspaceRoot, scratchRoot } = options;
+    handleConnection({ socket, env, wrapperDir, spawnChild, workspaceRoot, scratchRoot, privateDir, log });
   });
 
   return new Promise<PublishBrokerServer>((resolve, reject) => {
@@ -503,6 +517,7 @@ function handleConnection(ctx: {
   env: NodeJS.ProcessEnv;
   wrapperDir: string;
   workspaceRoot: string;
+  scratchRoot?: string;
   privateDir: string;
   spawnChild: typeof spawn;
   log: (message: string) => void;
@@ -641,6 +656,7 @@ function startChild(
     env: NodeJS.ProcessEnv;
     wrapperDir: string;
     workspaceRoot: string;
+    scratchRoot?: string;
     privateDir: string;
     spawnChild: typeof spawn;
     log: (message: string) => void;
@@ -652,6 +668,7 @@ function startChild(
   const prepared = prepareBrokeredInvocation({
     request,
     workspaceRoot: ctx.workspaceRoot,
+    scratchRoot: ctx.scratchRoot,
     wrapperDir: ctx.wrapperDir,
     privateDir: ctx.privateDir,
     env: ctx.env,

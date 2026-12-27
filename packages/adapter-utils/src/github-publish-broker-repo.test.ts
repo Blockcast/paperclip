@@ -60,7 +60,10 @@ afterEach(async () => {
 });
 
 /** Run a brokered `git`. `allowFile` lets the success case publish to a local bare repository. */
-async function brokered(argv: string[], { cwd = checkout, allowFile = false, tool = "" } = {}) {
+async function brokered(
+  argv: string[],
+  { cwd = checkout, allowFile = false, tool = "", scratchRoot = undefined as string | undefined } = {},
+) {
   const wrapperDir = path.join(workdir, "bin");
   mkdirSync(wrapperDir, { recursive: true });
   const protocols = allowFile ? "GIT_ALLOW_PROTOCOL=https:file " : "";
@@ -72,6 +75,7 @@ async function brokered(argv: string[], { cwd = checkout, allowFile = false, too
   server ??= await createPublishBrokerServer({
     socketPath,
     workspaceRoot,
+    scratchRoot,
     wrapperDir,
     privateDir: path.join(workdir, "private"),
     env: { PATH: process.env.PATH, HOME: workdir },
@@ -567,5 +571,43 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
     const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
     expect(result.code).toBe(64);
     expect(result.output).toContain("object store is outside");
+  });
+});
+
+// BLO-68357: run isolation clones `--shared` onto the pod's scratch volume, so the checkout and the
+// objects it borrows are under different roots.
+describe("a run-isolated checkout on the scratch volume", () => {
+  function runCheckout() {
+    const scratchRoot = path.join(workdir, "scratch");
+    const clone = path.join(scratchRoot, "run", "workspace");
+    mkdirSync(path.dirname(clone), { recursive: true });
+    git(workdir, "clone", "-q", "--shared", checkout, clone);
+    git(clone, "commit", "-q", "--allow-empty", "-m", "run");
+    const remote = path.join(scratchRoot, "remote.git");
+    git(scratchRoot, "init", "-q", "--bare", remote);
+    return { scratchRoot, clone, remote };
+  }
+
+  it("publishes when the broker is given the scratch root", async () => {
+    const { scratchRoot, clone, remote } = runCheckout();
+    const result = await brokered(["push", remote, "main"], { cwd: clone, scratchRoot, allowFile: true });
+    expect(result).toMatchObject({ code: 0 });
+    expect(git(remote, "rev-parse", "main")).toBe(git(clone, "rev-parse", "HEAD"));
+  });
+
+  it("is refused without it", async () => {
+    const { clone, remote } = runCheckout();
+    const result = await brokered(["push", remote, "main"], { cwd: clone, allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("outside the shared workspace");
+  });
+
+  it("still refuses a checkout outside both roots", async () => {
+    const { scratchRoot, remote } = runCheckout();
+    const outside = path.join(workdir, "outside");
+    git(workdir, "clone", "-q", checkout, outside);
+    const result = await brokered(["push", remote, "main"], { cwd: outside, scratchRoot, allowFile: true });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("outside the shared workspace");
   });
 });

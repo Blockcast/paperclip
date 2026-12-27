@@ -306,6 +306,43 @@ describe("GitHub publish broker boundary (PEN-4933 / PEN-3183 D1)", () => {
     expect(mountPaths(agentContainer(spec))).toEqual(expect.arrayContaining([TOKEN_MOUNT]));
   });
 
+  describe("the roots the broker confines requests to (BLO-68357)", () => {
+    const brokerEnv = (spec: k8s.V1PodSpec, name: string) =>
+      brokerContainer(spec)?.env?.find((e) => e.name === name)?.value;
+
+    it("covers a run-isolated checkout on the runtime-cache volume", () => {
+      const root = "/runtime-cache/paperclip-runs/run-abc12345";
+      const { job } = buildJobManifest({
+        ctx: makeCtx({ enableGitHubPublishBroker: true }, {
+          isolationMode: "run",
+          isolationKey: "run:run-abc12345",
+          workspaceRoot: `${root}/workspace`,
+          homeRoot: `${root}/home`,
+          sessionRoot: `${root}/session`,
+          cacheRoot: `${root}/cache`,
+          tmpRoot: "/runtime-cache/t/abc",
+          storage: { workspace: "ephemeral", home: "ephemeral", session: "ephemeral", cache: "ephemeral" },
+        }),
+        selfPod: baseSelfPod,
+      });
+      const spec = job.spec!.template!.spec!;
+      expect(agentContainer(spec).env?.find((e) => e.name === "PAPERCLIP_WORKSPACE_CWD")?.value).toBe(
+        `${root}/workspace`,
+      );
+      expect(brokerEnv(spec, "PAPERCLIP_GITHUB_BROKER_SCRATCH_ROOT")).toBe("/runtime-cache");
+      expect(mountPaths(brokerContainer(spec))).toContain("/runtime-cache");
+    });
+
+    it("adds no second root otherwise, and leaves the data mount root to the broker's image", () => {
+      const spec = render(true);
+      expect(brokerEnv(spec, "PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT")).toBe("/paperclip");
+      expect(brokerEnv(spec, "PAPERCLIP_GITHUB_BROKER_SCRATCH_ROOT")).toBeUndefined();
+      // The agent has an overlay there; the broker has nothing mounted there at all.
+      expect(mountPaths(agentContainer(spec))).toContain("/paperclip");
+      expect(mountPaths(brokerContainer(spec))).not.toContain("/paperclip");
+    });
+  });
+
   // PEN-5017, found by Ally reviewing #3112. The server-side pin keeps an issue
   // override from flipping `enableGitHubPublishBroker` off — but `image` is read
   // off the SAME merged config, and the broker execs

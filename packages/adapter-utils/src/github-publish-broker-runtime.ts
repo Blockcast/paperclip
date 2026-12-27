@@ -22,6 +22,9 @@ export const DEFAULT_BROKER_SOCKET_PATH = "/var/run/paperclip-github-broker/brok
 /** Root the request `cwd` must resolve under. Set by the Job manifest. */
 export const BROKER_WORKSPACE_ROOT_ENV = "PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT";
 
+/** Optional second root. Set by the Job manifest only when the run's checkout is on the pod's scratch volume. */
+export const BROKER_SCRATCH_ROOT_ENV = "PAPERCLIP_GITHUB_BROKER_SCRATCH_ROOT";
+
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const socketPath = env[BROKER_SOCKET_ENV] || DEFAULT_BROKER_SOCKET_PATH;
   const workspaceRoot = env[BROKER_WORKSPACE_ROOT_ENV];
@@ -39,7 +42,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const fetchPort = env[BROKER_FETCH_PORT_ENV];
   if (fetchPort) await startBrokerFetchProxy({ port: Number(fetchPort), tokenFile: env.PAPERCLIP_GITHUB_TOKEN_FILE });
 
-  const server = await createPublishBrokerServer({ socketPath, workspaceRoot, env });
+  const scratchRoot = env[BROKER_SCRATCH_ROOT_ENV] || undefined;
+  const server = await createPublishBrokerServer({ socketPath, workspaceRoot, scratchRoot, env });
   process.stderr.write(
     `paperclip-github-broker: listening on ${server.socketPath}, publishing from under ${workspaceRoot}\n`,
   );
