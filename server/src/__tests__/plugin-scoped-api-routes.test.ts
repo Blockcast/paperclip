@@ -2,6 +2,7 @@ import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import { registerBodyParsers } from "../http/body-parsers.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -73,7 +74,7 @@ async function createApp(input: {
   mockRegistry.getByKey.mockResolvedValue(input.plugin ?? null);
 
   const app = express();
-  app.use(express.json());
+  registerBodyParsers(app);
   app.use((req, _res, next) => {
     req.actor = input.actor as typeof req.actor;
     next();
@@ -156,6 +157,31 @@ describe.sequential("plugin scoped API routes", () => {
       actor: expect.objectContaining({ actorType: "user", actorId: "user-1" }),
     }));
     expect(workerManager.call.mock.calls[0]?.[2].headers.authorization).toBeUndefined();
+  });
+
+  it("passes no body to the worker for a GET that carries a non-JSON one", async () => {
+    const apiRoutes = manifest([
+      {
+        routeKey: "summary.get",
+        method: "GET",
+        path: "/summary",
+        auth: "board",
+        capability: "api.routes.register",
+        companyResolution: { from: "query", key: "companyId" },
+      },
+    ]);
+    const { app, workerManager } = await createApp({
+      actor: { type: "board", userId: "user-1", source: "local_implicit", isInstanceAdmin: true },
+      plugin: { id: pluginId, pluginKey: apiRoutes.id, status: "ready", manifestJson: apiRoutes },
+    });
+
+    await request(app)
+      .get(`/api/plugins/${pluginId}/api/summary?companyId=${companyId}`)
+      .set("content-type", "text/plain")
+      .send("unparsed")
+      .expect(200);
+
+    expect(workerManager.call.mock.calls[0]?.[2].body).toBeNull();
   });
 
   it("only forwards allowlisted response headers from plugin routes", async () => {
