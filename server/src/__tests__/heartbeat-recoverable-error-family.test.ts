@@ -27,7 +27,10 @@
 // a fourth recoverable code without a matching family arm fails CI instead of
 // silently re-opening this gap.
 import { describe, expect, it } from "vitest";
-import { ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES } from "../services/recovery/zero-token-startup-failure.js";
+import {
+  isInfraClassErrorCodeRun,
+  ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES,
+} from "../services/recovery/zero-token-startup-failure.js";
 import {
   countsTowardAdapterFailedCircuitBreaker,
   JOB_FAILED_EQUIVALENT_ERROR_CODES,
@@ -275,6 +278,12 @@ describe("BLO-35668: skill_materialization_pending retries wherever adapter_fail
     expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("skill_materialization_pending")).toBe(
       ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("adapter_failed"),
     );
+  });
+
+  // Both consumers on purpose: the productivity review drops what this predicate accepts.
+  it("treats exit_137 as infra-class, like the job_failed it relabels (BLO-68255)", () => {
+    expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("exit_137")).toBe(true);
+    expect(isInfraClassErrorCodeRun({ errorCode: "exit_137" })).toBe(true);
   });
 
   it("routes k8s_job_identity_unacknowledged infra-class (BLO-65517)", () => {

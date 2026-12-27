@@ -196,6 +196,8 @@ export function isExternalWaitYieldRun(run: Pick<NeverExecutedRunInput, "errorCo
 // as BLO-32679's move of `isInfraFailureRun` below.
 export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   "job_failed",
+  // BLO-68255: a `job_failed` relabelled for a SIGKILL (exit 137) with no `OOMKilled` reason.
+  "exit_137",
   // BLO-33441: a `job_failed` that the pod's own diagnostics proved was the
   // Caveman readiness timeout. It was a member of this set until it got its own
   // code (`CAVEMAN_PROXY_NOT_READY_ERROR_CODE` in services/metrics.ts), and it is
