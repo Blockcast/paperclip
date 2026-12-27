@@ -21,7 +21,7 @@ import type {
   AdapterExecutionContext,
   AdapterExecutionResult,
 } from "@paperclipai/adapter-utils";
-import { coalescedContextSnapshotSql, heartbeatService } from "../services/heartbeat.js";
+import { coalescedContextSnapshotSql, heartbeatService, shouldScheduleAutomaticRunRetry } from "../services/heartbeat.js";
 import { logger } from "../middleware/logger.js";
 import { resetPluginEventOutboxDbForTests, setPluginEventOutboxDb } from "../services/activity-log.js";
 import {
@@ -426,6 +426,65 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       ([ctx]) => (ctx as AdapterExecutionContext).externalRuntime?.reservationId,
     );
     expect(new Set(reservationIds)).toEqual(new Set([reservation.id]));
+  }, 120_000);
+
+  it.each([
+    ["k8s_concurrent_run_blocked", "Concurrent run blocked: Job agent-claude-landed is still running for this agent"],
+    ["k8s_concurrency_guard_unreachable", "Concurrency guard unreachable: HTTP-Code: 503 Service Unavailable"],
+  ])("does not retry as a new run when the relaunch after a 504 Job create returns %s (BLO-68193)", async (errorCode, errorMessage) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Relaunch Refusal Co",
+      issuePrefix: "RRF",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: {},
+    });
+
+    const refused = { exitCode: null, signal: null, timedOut: false };
+    mockAdapterExecute
+      .mockResolvedValueOnce({
+        ...refused,
+        errorCode: "k8s_job_create_failed",
+        errorMessage: "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout",
+        resultJson: { retry_after_seconds: 1 },
+      })
+      .mockResolvedValue({ ...refused, errorCode, errorMessage });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const run = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0]!);
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+    expect(run).toMatchObject({ status: "failed", errorCode: "k8s_job_create_failed" });
+    // Judged as an issue run, the kind whose pre-Job refusals are otherwise retried.
+    expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(false);
   }, 120_000);
 
   it("does not finalize a run whose reservation is re-armed after the reaper's reservation snapshot", async () => {
