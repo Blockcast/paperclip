@@ -2275,6 +2275,14 @@ const K8S_PRE_JOB_REFUSAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "k8s_pod_log_unlink_pending",
 ]);
 
+// Pre-create failures (PVC setup, prompt staging) share this code; only the create call has this prefix.
+function isK8sJobCreateCallFailure(result: { errorCode?: string | null; errorMessage?: string | null }) {
+  return (
+    result.errorCode === "k8s_job_create_failed" &&
+    result.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true
+  );
+}
+
 export function shouldScheduleAutomaticRunRetry(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson" | "contextSnapshot">,
 ) {
@@ -42340,10 +42348,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 },
                 authToken: authToken ?? undefined,
               }).finally(() => retryRestoreFailureFlag?.()); // before the release, so a promoted run reads the flag
-              // Pre-create failures (e.g. the agent DB PVC) share this code; only the create call has this prefix.
-              jobCreateFailed ||=
-                adapterResult.errorCode === "k8s_job_create_failed" &&
-                adapterResult.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true;
+              jobCreateFailed ||= isK8sJobCreateCallFailure(adapterResult);
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||
@@ -42479,7 +42484,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
             // no Job, and a new run would delete that Job as stale. The upstream text is replaced
             // because it alone can tag the run for retry.
-            if (jobCreateFailed && adapterResult.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode)) {
+            // BLO-68311: PVC setup and prompt staging refuse under the create call's own code.
+            if (
+              jobCreateFailed &&
+              adapterResult.errorCode &&
+              (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
+                (adapterResult.errorCode === "k8s_job_create_failed" && !isK8sJobCreateCallFailure(adapterResult)))
+            ) {
               adapterResult = {
                 ...adapterResult,
                 errorCode: "k8s_job_create_failed",
