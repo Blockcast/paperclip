@@ -2131,9 +2131,9 @@ type ContinuationRetryClassification = {
   errorCode: string | null;
 };
 
-// The k8s adapters (and the heartbeat relaunch guard) say this in the message when a failed create
-// may have left a Job. A new run would delete that Job as stale and repeat its work. A create whose
-// Job is shown absent reports the upstream error instead.
+// claude_k8s and the heartbeat relaunch guard are to say this in the message when a failed create may
+// have left a Job; opencode_k8s does not write it yet (BLO-68127). A new run would delete that Job as
+// stale and repeat its work. A create whose Job is shown absent reports the upstream error instead.
 export function isK8sJobCreateThatMayHaveLanded(
   errorCode: string | null | undefined,
   errorMessage: string | null | undefined,
