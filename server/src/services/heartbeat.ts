@@ -23175,6 +23175,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       return { outcome: "not_applicable" as const, queuedRun: null };
     }
 
+    // A follow-up is a new run, which would delete that Job as stale.
+    if (isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)) {
+      await patchRunIssueCommentStatus(run.id, {
+        issueCommentStatus: "not_applicable",
+        issueCommentSatisfiedByCommentId: null,
+        issueCommentRetryQueuedAt: null,
+      });
+      await appendRunEvent(run, await nextRunEventSeq(run.id), {
+        eventType: "lifecycle",
+        stream: "system",
+        level: "warn",
+        message: "Run ended without an issue comment; no follow-up wake because its Job may still be working",
+      });
+      return { outcome: "not_applicable" as const, queuedRun: null };
+    }
+
     const queuedRun = await enqueueMissingIssueCommentRetry(run, agent, issueId);
     if (queuedRun) {
       await appendRunEvent(run, await nextRunEventSeq(run.id), {
@@ -44034,8 +44050,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // A pipeline-stage exit made this run obsolete, not failed. Release its
     // execution lock, but never turn that cancellation into generic automatic
     // issue recovery (which would recreate the work the stage exit retired).
+    // An immediate re-queue would delete a Job that may be working; the sweep escalates it instead.
     const suppressImmediateRecovery =
-      options.suppressImmediateRecovery || isPersistedPipelineStageExitRun(run);
+      options.suppressImmediateRecovery ||
+      isPersistedPipelineStageExitRun(run) ||
+      isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error);
     const runContext = parseObject(run.contextSnapshot);
     const contextIssueId = issueIdFromRunContext(runContext);
     const taskKey = deriveTaskKeyWithHeartbeatFallback(runContext, null);
@@ -44772,7 +44791,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           existingReviewParticipantExecutionPath || issueHasPersistedMonitor,
         );
         if (
-          options.suppressImmediateRecovery ||
+          suppressImmediateRecovery ||
           reviewRecoveryHasReplacementPath ||
           await isAutomaticRecoverySuppressedByPauseHold(db, issue.companyId, issue.id, treeControlSvc)
         ) {

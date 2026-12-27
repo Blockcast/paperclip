@@ -3398,4 +3398,86 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     // The sweep reads the persisted `error` column.
     if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
+
+  it.each([
+    ["may have landed", "in_progress", "this run may already have a Job (see the run log)", 1],
+    ["is shown absent", "in_progress", "Failed to create Kubernetes Job: HTTP-Code: 403 Message: Forbidden", 2],
+    ["may have landed", "in_review", "this run may already have a Job (see the run log)", 1],
+  ])("decides the follow-up runs for a failed issue run whose Job %s (%s)", async (_, status, errorMessage, runCount) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const issueId = randomUUID();
+    const stageId = randomUUID();
+    const inReview = status === "in_review";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Missing Comment Co",
+      issuePrefix: "MCC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Create a Job",
+      identifier: "MCC-1",
+      status,
+      assigneeAgentId: agentId,
+      executionState: inReview
+        ? {
+          status: "pending",
+          currentStageId: stageId,
+          currentStageIndex: 0,
+          currentStageType: "review",
+          currentParticipant: { type: "agent", agentId },
+          returnAssignee: null,
+          completedStageIds: [],
+          lastDecisionId: null,
+          lastDecisionOutcome: null,
+        }
+        : null,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: inReview
+        ? { issueId, wakeReason: "execution_review_requested", currentStageId: stageId }
+        : { issueId, wakeReason: "issue_assigned" },
+    });
+
+    mockAdapterExecute.mockResolvedValue({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "k8s_job_create_failed",
+      errorMessage,
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs).toHaveLength(runCount);
+    expect(runs.find((run) => run.id === runId)).toMatchObject({
+      status: "failed",
+      errorCode: "k8s_job_create_failed",
+      issueCommentStatus: runCount === 1 ? "not_applicable" : "retry_queued",
+    });
+  }, 120_000);
 });
