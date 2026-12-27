@@ -702,14 +702,18 @@ export function buildGitArgv(
   ];
 }
 
-// Covers signature checks, fsmonitor and submodule diffs only, not a partial clone's lazy fetch.
-const READ_CONFIG = ["log.showSignature=false", "core.fsmonitor=false", "diff.submodule=short"].flatMap(
-  (assignment) => ["-c", assignment],
-);
+// Covers these settings and replace refs, not a partial clone's lazy fetch.
+const READ_CONFIG = [
+  "log.showSignature=false",
+  "core.fsmonitor=false",
+  "diff.submodule=short",
+  "log.showRoot=true",
+].flatMap((assignment) => ["-c", assignment]);
 
 export function makeGitReader(gitPath: string, cwd?: string): GitReader {
   return (args: string[]) => {
-    const result = spawnSync(gitPath, [...READ_CONFIG, ...args], {
+    // Push sends the original objects, so never read their replacements.
+    const result = spawnSync(gitPath, ["--no-replace-objects", ...READ_CONFIG, ...args], {
       cwd,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,

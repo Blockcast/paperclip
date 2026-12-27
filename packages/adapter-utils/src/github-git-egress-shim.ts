@@ -1462,16 +1462,18 @@ export function addedLinesFromPatch(patch: string): string {
 export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] {
   const findings: GitPushFinding[] = [];
   const shortCommit = commit.slice(0, 12);
+  // The stored object, not `log`: `log` re-decodes a message by the commit's
+  // `encoding` header and the repository's output encoding.
+  const { message } = parseTagObject(readGit(runGit, ["cat-file", "commit", commit], commit));
   // Scrubbed HERE rather than at the point it is printed, so the invariant
   // belongs to the finding and not to one renderer. The subject of a one-line
   // commit is the material that fired the detector; carrying it raw in the
   // object would leak through any sink that later reads a finding, not just
   // through `formatRefusal`.
   const subject = scrubGitHubEgressText(
-    readGit(runGit, ["log", "-1", "--format=%s", commit], commit).trim(),
+    message.trim().split(/\n\s*\n/)[0]!.replace(/\n/g, " "),
   ).text;
 
-  const message = readGit(runGit, ["log", "-1", "--format=%B", commit], commit);
   if (message) {
     const scrubbed = scrubGitHubEgressText(message);
     if (scrubbed.redacted) {
@@ -1520,8 +1522,9 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // One exception, and it is fail-closed: git's combined diff IGNORES `--text`,
   // so on a merge a NUL-bearing or `-diff` file still prints `Binary files
   // differ` with no `+` lines — the hole `--text` exists to close. Any binary
-  // line in the combined output re-reads the whole commit with `-m`, which does
-  // honour `--text`. That restores the pre-BLO-46233 over-report for that merge.
+  // line in the combined output re-reads the whole commit per parent, which does
+  // honour `--text`. Not `-m`: `log.diffMerges` decides what that prints. That
+  // restores the pre-BLO-46233 over-report for that merge.
   // ponytail: whole-commit fallback; narrow it to the binary paths if merges
   // with binary resolutions start refusing on parent content in practice.
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
@@ -1540,7 +1543,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   if (/^Binary files /m.test(patch)) {
     patch = readGit(
       runGit,
-      ["show", "--format=", "--no-color", "-m", ...hunkArgs, "--text", "--no-textconv", commit],
+      ["show", "--format=", "--no-color", "--diff-merges=separate", ...hunkArgs, "--text", "--no-textconv", commit],
       commit,
     );
   }
