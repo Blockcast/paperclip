@@ -692,7 +692,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     expect(fs.existsSync(worktreePath)).toBe(false);
   }, 60_000);
 
-  it("fails closed when nested refs overrun the capture", async () => {
+  it("names both refs when nested refs would overrun one listing", async () => {
     const repo = createRepo();
     const worktreePath = path.join(repo, ".paperclip", "worktrees", "nested-refs");
     const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
@@ -724,7 +724,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
         issue: null,
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       }),
-    ).rejects.toThrow("byte capture");
+    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/b/pushed");
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);

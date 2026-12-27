@@ -6443,10 +6443,11 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
     // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
     const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
-    // A pattern also matches refs nested under it, and a cut capture silently drops the refs that sort first.
-    const remoteRefs = (await runGit(["for-each-ref", "--format=%(refname)", ...wanted], repoRoot, { rejectTruncatedStdout: true }))
-      .split("\n")
-      .filter((ref) => wanted.includes(ref));
+    // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
+    const firstMatches = await Promise.all(
+      wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot)),
+    );
+    const remoteRefs = wanted.filter((ref, i) => firstMatches[i] === ref);
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
