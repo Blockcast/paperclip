@@ -2420,7 +2420,7 @@ describeEmbeddedPostgres("productivity review service", () => {
     // shape): a manager reading a streak of 10 alongside this count can see
     // that 4 further runs in the window were taken by infrastructure.
     expect(reviews[0]?.description).toContain(
-      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set, BLO-36535): 4",
+      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set except `oom_killed`, BLO-36535): 4",
     );
     // Disjoint from the zero-token populations by construction — these runs
     // burned tokens, so neither of those counts moves.
@@ -2516,7 +2516,7 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(reviews[0]?.description).toContain("No-comment streak (terminal, turn-executing runs): 11");
     // 0, not 1: a run that spoke is not counted as taken by infrastructure.
     expect(reviews[0]?.description).toContain(
-      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set, BLO-36535): 0",
+      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set except `oom_killed`, BLO-36535): 0",
     );
   });
 
@@ -2548,7 +2548,7 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(reviews[0]?.description).toContain("Primary trigger: `no_comment_streak`");
     expect(reviews[0]?.description).toContain("No-comment streak (terminal, turn-executing runs): 10");
     expect(reviews[0]?.description).toContain(
-      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set, BLO-36535): 0",
+      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set except `oom_killed`, BLO-36535): 0",
     );
   });
 
@@ -2635,7 +2635,7 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(reviews[0]?.description).toContain("Primary trigger: `no_comment_streak`");
     expect(reviews[0]?.description).toContain("No-comment streak (terminal, turn-executing runs): 10");
     expect(reviews[0]?.description).toContain(
-      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set, BLO-36535): 0",
+      "Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — `errorCode` in the shared infra-class set except `oom_killed`, BLO-36535): 0",
     );
   });
 

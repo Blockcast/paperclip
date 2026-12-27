@@ -1720,7 +1720,12 @@ describe("execute: job creation", () => {
       .mockResolvedValueOnce(pod("Running"))
       .mockResolvedValueOnce(pod("Failed"))
       .mockRejectedValueOnce(new Error("apiserver 503"))
-      .mockResolvedValue(pod("Failed"));
+      .mockResolvedValue({
+        items: [{
+          ...pod("Failed").items[0],
+          status: { phase: "Failed", initContainerStatuses: [], containerStatuses: [{ name: "claude", state: { terminated: { exitCode: 137, reason: "OOMKilled" } } }] },
+        }],
+      });
     mockBatchReadJob.mockResolvedValue({
       metadata: { uid: "job-uid-1" },
       status: { conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }] },
@@ -1734,6 +1739,7 @@ describe("execute: job creation", () => {
     const result = await execute(makeCtx({ config: { workspaceVolumeClaim: "operator-claim" } } as Partial<AdapterExecutionContext>));
 
     expect(result.errorMessage).toContain("Claude exited");
+    expect(result.errorMessage).toContain("reason=OOMKilled");
   }, 20_000);
 
   it("returns k8s_job_create_failed when createNamespacedJob throws", async () => {
