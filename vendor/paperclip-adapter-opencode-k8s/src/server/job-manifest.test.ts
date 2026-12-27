@@ -3071,33 +3071,37 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
     });
   });
 
-  describe("opencode.json names the run's model (BLO-68088)", () => {
-    function openaiModels(model: string, config: Record<string, unknown> = {}) {
-      const result = buildJobManifest({ ctx: { ...mockCtx, config: { model, ...config } }, selfPod: mockSelfPod });
-      const cmd = result.job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
-      const inline = cmd.match(/echo '([^']+(?:'\\''[^']*)*)' > \S*opencode\/opencode\.json/)![1].replace(/'\\''/g, "'");
-      const mcp = result.mcpConfigSecret?.data["opencode.json"];
-      return [inline, ...(mcp ? [mcp] : [])].map((json) => JSON.parse(json).provider.openai.models);
-    }
+  describe("declares a model the catalog lacks (BLO-68088)", () => {
+    const fallbackShell = (model: string) => {
+      const { job } = buildJobManifest({ ctx: { ...mockCtx, config: { model } }, selfPod: mockSelfPod });
+      const cmd = job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
+      return cmd.match(/timeout -s KILL 30 opencode models .*?export OPENCODE_CONFIG_CONTENT='[^']*'; /)?.[0];
+    };
 
-    it("lists a picker gpt-6 model with a non-zero context limit on both config paths", () => {
-      const expected = {
-        "gpt-6.2-sol": expect.objectContaining({
-          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-          reasoning: true,
-          modalities: { input: ["text", "image", "pdf"], output: ["text"] },
-        }),
-      };
-      expect(openaiModels("openai/gpt-6.2-sol", { mcpServers: { paperclip: { command: "node" } } })).toEqual([
-        expected,
-        expected,
-      ]);
+    // Runs the generated snippet against a fake `opencode` that lists `catalog`.
+    const declared = (catalog: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "blo68088-"));
+      writeFileSync(join(dir, "opencode"), `#!/bin/sh\necho ${catalog}\n`, { mode: 0o755 });
+      const script = `${fallbackShell("openai/gpt-6.2-sol")}printf %s "\$OPENCODE_CONFIG_CONTENT"`;
+      const { stdout } = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+      rmSync(dir, { recursive: true, force: true });
+      return stdout;
+    };
+
+    it("declares it with a non-zero context limit only when the refreshed catalog lacks it", () => {
+      expect(declared("openai/gpt-6.2-sol")).toBe("");
+      expect(JSON.parse(declared("openai/gpt-6.2-sol-pro")).provider.openai.models["gpt-6.2-sol"].limit).toEqual({
+        context: 1_050_000,
+        input: 922_000,
+        output: 128_000,
+      });
     });
 
-    // A named id the provider answers with 404 is retried forever, so unknown ids stay unnamed.
-    it("does not name an id outside the picker, or a model of another provider", () => {
-      expect(openaiModels("openai/gpt-6.2-sl")).toEqual([undefined]);
-      expect(openaiModels("penstock-kimi/k3")).toEqual([undefined]);
+    // A declared id the provider answers with 404 retries for minutes, so unknown ids stay undeclared.
+    it("leaves a mistyped id, a bundled model, or another provider's model alone", () => {
+      expect(fallbackShell("openai/gpt-6.2-sl")).toBeUndefined();
+      expect(fallbackShell("openai/gpt-6-sol")).toBeUndefined();
+      expect(fallbackShell("penstock-kimi/k3")).toBeUndefined();
     });
   });
 });
