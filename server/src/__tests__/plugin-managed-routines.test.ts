@@ -259,4 +259,44 @@ describeEmbeddedPostgres("plugin-managed routines", () => {
       reason: "issue_assigned",
     }));
   });
+
+  async function dispatchOperationRun() {
+    const { companyId, services } = await seedCompanyAndPlugin();
+    await services.agents.managedReconcile({ companyId, agentKey: "wiki-maintainer" });
+    await services.projects.reconcileManaged({ companyId, projectKey: "operations" });
+    const routine = await services.routines.managedReconcile({ companyId, routineKey: "nightly-lint" });
+    const routinesSvc = routineService(db, { heartbeat: { wakeup: async () => ({ id: randomUUID() }) } });
+    const run = await routinesSvc.runRoutine(routine.routineId!, { source: "manual" }, { userId: "board-user" });
+    const readRun = () => db.select().from(routineRuns).where(eq(routineRuns.id, run.id)).then((rows) => rows[0]);
+    return { companyId, services, routinesSvc, run, readRun };
+  }
+
+  it.each([
+    ["done", "completed"],
+    ["cancelled", "failed"],
+  ])("finalizes an operation run when its issue moves to %s", async (issueStatus, runStatus) => {
+    const { routinesSvc, run, readRun } = await dispatchOperationRun();
+
+    await db.update(issues).set({ status: issueStatus }).where(eq(issues.id, run.linkedIssueId!));
+    await routinesSvc.syncRunStatusForIssue(run.linkedIssueId!);
+
+    expect(await readRun()).toMatchObject({ status: runStatus, completedAt: expect.any(Date) });
+  });
+
+  it("ignores a plugin issue whose originRunId names a run that does not link back", async () => {
+    const { companyId, services, routinesSvc, run, readRun } = await dispatchOperationRun();
+
+    for (const originRunId of [run.id, "not-a-uuid"]) {
+      const issue = await services.issues.create({
+        companyId,
+        title: "Unrelated operation",
+        surfaceVisibility: "plugin_operation",
+        originRunId,
+      });
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, issue.id));
+      await expect(routinesSvc.syncRunStatusForIssue(issue.id)).resolves.toBeNull();
+    }
+
+    expect(await readRun()).toMatchObject({ status: "issue_created" });
+  });
 });
