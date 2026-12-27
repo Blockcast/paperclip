@@ -9001,7 +9001,11 @@ export function issueRoutes(
     goalId: string | null;
   }) {
     const projectPromise = issue.projectId ? projectsSvc.getById(issue.projectId) : Promise.resolve(null);
-    const directGoalPromise = issue.goalId ? goalsSvc.getById(issue.goalId) : Promise.resolve(null);
+    const getCompanyGoal = async (id: string) => {
+      const goal = await goalsSvc.getById(id);
+      return goal?.companyId === issue.companyId ? goal : null;
+    };
+    const directGoalPromise = issue.goalId ? getCompanyGoal(issue.goalId) : Promise.resolve(null);
     const [project, directGoal] = await Promise.all([projectPromise, directGoalPromise]);
 
     if (directGoal) {
@@ -9010,7 +9014,7 @@ export function issueRoutes(
 
     const projectGoalId = project?.goalId ?? project?.goalIds[0] ?? null;
     if (projectGoalId) {
-      const projectGoal = await goalsSvc.getById(projectGoalId);
+      const projectGoal = await getCompanyGoal(projectGoalId);
       return { project, goal: projectGoal };
     }
 

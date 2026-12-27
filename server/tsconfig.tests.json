@@ -83,6 +83,7 @@
     "src/__tests__/issue-comment-mention-fallback-routes.test.ts",
     "src/__tests__/issue-comment-unkeyed-outbox-routes.test.ts",
     "src/__tests__/issue-field-revision-cas-postgres.test.ts",
+    "src/__tests__/issue-goal-references.test.ts",
     "src/__tests__/issue-list-analyze-probe-postgres.test.ts",
     "src/__tests__/issue-list-analyze-probe.test.ts",
     "src/__tests__/issue-list-description-truncation-flag.test.ts",
