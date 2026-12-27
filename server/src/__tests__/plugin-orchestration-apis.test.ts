@@ -11,6 +11,7 @@ import {
   agents,
   budgetPolicies,
   companies,
+  companyMemberships,
   costEvents,
   createDb,
   executionWorkspaces,
@@ -88,6 +89,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.delete(plugins);
     await db.delete(agents);
     await db.delete(pluginEventOutbox);
+    await db.delete(companyMemberships);
     await db.delete(companies);
   });
 
@@ -176,6 +178,53 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     }
     await services.goals.update({ companyId, goalId: goal.id, patch: { title: "renamed" } } as any);
     await services.issues.update({ companyId, issueId: issue.id, patch: { companyId, title: "renamed" } } as any);
+  });
+
+  it("refuses a plugin issue patch naming a column outside the allowlist, writing nothing", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    const issue = await services.issues.create({ companyId, title: "i" } as any);
+    const row = async () => (await db.select().from(issues).where(eq(issues.id, issue.id)))[0];
+    const before = await row();
+
+    await expect(services.issues.update({
+      companyId,
+      issueId: issue.id,
+      patch: { title: "renamed", hiddenAt: new Date(), createdByUserId: "someone" },
+    } as any)).rejects.toThrow(/cannot set these fields \(hiddenAt, createdByUserId\)/);
+    expect(await row()).toEqual(before);
+    expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.updated"))).toEqual([]);
+  });
+
+  it("accepts every issue field the Linear plugin sends", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip-plugin-linear", createEventBusStub());
+    const projectId = randomUUID();
+    await db.insert(projects).values({ id: projectId, companyId, name: "p" });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user" });
+    const issue = await services.issues.create({ companyId, title: "i" } as any);
+    const patch = {
+      title: "from linear",
+      description: "body",
+      status: "todo",
+      priority: "high",
+      assigneeUserId: "responsible-user",
+      originKind: "plugin:paperclip-plugin-linear",
+      originId: "linear-1",
+      projectId,
+      milestoneId: null,
+      labelIds: [],
+      estimate: 3,
+    };
+
+    await services.issues.update({
+      companyId,
+      issueId: issue.id,
+      patch: { ...patch, dueDate: "2026-12-31" },
+    } as any);
+    const [stored] = await db.select().from(issues).where(eq(issues.id, issue.id));
+    const { labelIds: _labelIds, ...columns } = patch;
+    expect(stored).toMatchObject(columns);
   });
 
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
