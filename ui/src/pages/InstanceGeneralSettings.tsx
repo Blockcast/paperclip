@@ -195,7 +195,7 @@ export function InstanceGeneralSettings() {
               extra usage and silently refuse to rotate when base accounts are also rate-limited.
               Leave blank to disable. Calls are debounced to once per 60s and time out after 60s. The
               result is taken when the command's shell exits, so run anything recovery depends on in
-              the foreground, or end the command with <code>wait</code>.
+              the foreground.
             </p>
             <p className="max-w-2xl text-sm text-muted-foreground">
               If the server exits while the command is running, the command gets{" "}

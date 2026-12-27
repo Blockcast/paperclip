@@ -69,6 +69,7 @@ type ExtensionDefinition = {
 const DEFAULT_BACKUP_WRITE_BUFFER_BYTES = 1024 * 1024;
 const BACKUP_DATA_CURSOR_ROWS = 100;
 const BACKUP_CLI_STDERR_BYTES = 64 * 1024;
+const BACKUP_CLI_STDERR_GRACE_MS = 5_000;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -306,7 +307,10 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
 
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
     child.once("error", reject);
-    // `close`, not `exit`: stderr can still be unread when the process exits.
+    // `close`, not `exit`, so stderr is fully read. The grace cuts off a leftover process that keeps it open.
+    child.once("exit", () => {
+      setTimeout(() => child.stderr?.destroy(), BACKUP_CLI_STDERR_GRACE_MS).unref();
+    });
     child.once("close", (code, signal) => resolve({ code, signal }));
   });
 
