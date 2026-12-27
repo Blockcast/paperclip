@@ -285,6 +285,43 @@ describe("CompanyInvites", () => {
     });
   });
 
+  it("refetches invite history when a revoke fails", async () => {
+    revokeInviteMock.mockRejectedValue(new Error("Invite already consumed"));
+    const root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <CompanyInvites />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flushReact();
+    await flushReact();
+    expect(listInvitesMock).toHaveBeenCalledTimes(1);
+
+    const revokeButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Revoke",
+    );
+    await act(async () => {
+      revokeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushReact();
+    await flushReact();
+
+    expect(revokeInviteMock).toHaveBeenCalledWith("invite-25");
+    expect(listInvitesMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it("ignores legacy cached invite arrays and refetches paginated history", async () => {
     const root = createRoot(container);
     const queryClient = new QueryClient({

@@ -3413,11 +3413,19 @@ export function buildHostServices(
         const revoked = await db
           .update(invites)
           .set({ revokedAt: new Date(), updatedAt: new Date() })
-          // An accept can land after the check above.
-          .where(and(eq(invites.id, invite.id), isNull(invites.acceptedAt)))
+          // An accept or another revoke can land after the checks above.
+          .where(and(eq(invites.id, invite.id), isNull(invites.acceptedAt), isNull(invites.revokedAt)))
           .returning()
           .then((rows) => rows[0]);
-        if (!revoked) throw new Error("Invite already consumed");
+        if (!revoked) {
+          const current = await db
+            .select()
+            .from(invites)
+            .where(eq(invites.id, invite.id))
+            .then((rows) => rows[0]);
+          if (!current?.revokedAt) throw new Error("Invite already consumed");
+          return redactInvite(current);
+        }
         await logPluginActivity({
           companyId,
           action: "invite.revoked_by_plugin",

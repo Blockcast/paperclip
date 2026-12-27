@@ -12,7 +12,7 @@ import { buildHostServices } from "../services/plugin-host-services.js";
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
-describeEmbeddedPostgres("revoking an invite that is consumed mid-revoke", () => {
+describeEmbeddedPostgres("revoking an invite that changes mid-revoke", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
@@ -25,8 +25,14 @@ describeEmbeddedPostgres("revoking an invite that is consumed mid-revoke", () =>
     await tempDb?.cleanup();
   });
 
-  /** Runs `revoke` against a locked invite, and accepts the invite once the revoke queues on the lock. */
-  async function revokeDuringAccept<T>(revoke: (companyId: string, inviteId: string) => Promise<T>) {
+  /**
+   * Starts `revokes` calls of `revoke` against a locked invite. Once all queue on the lock, releases
+   * it, accepting the invite first when `accept` is set.
+   */
+  async function revokeWhileLocked<T>(
+    revoke: (companyId: string, inviteId: string) => Promise<T>,
+    { revokes, accept }: { revokes: number; accept: boolean },
+  ) {
     const companyId = randomUUID();
     await db.insert(companies).values({
       id: companyId,
@@ -47,7 +53,7 @@ describeEmbeddedPostgres("revoking an invite that is consumed mid-revoke", () =>
     let pending!: Promise<PromiseSettledResult<T>[]>;
     await db.transaction(async (tx) => {
       await tx.select().from(invites).where(eq(invites.id, invite!.id)).for("update");
-      pending = Promise.allSettled([revoke(companyId, invite!.id)]);
+      pending = Promise.allSettled(Array.from({ length: revokes }, () => revoke(companyId, invite!.id)));
       await expect
         .poll(
           async () => {
@@ -58,53 +64,87 @@ describeEmbeddedPostgres("revoking an invite that is consumed mid-revoke", () =>
           },
           { timeout: 10_000 },
         )
-        .toBe(1);
-      await tx.update(invites).set({ acceptedAt: new Date() }).where(eq(invites.id, invite!.id));
+        .toBe(revokes);
+      if (accept) await tx.update(invites).set({ acceptedAt: new Date() }).where(eq(invites.id, invite!.id));
     });
 
-    const [result] = await pending;
+    const results = await pending;
     const [after] = await db.select().from(invites).where(eq(invites.id, invite!.id));
     const logged = await db.select().from(activityLog).where(eq(activityLog.companyId, companyId));
-    return { result: result!, after: after!, logged };
+    return { results, after: after!, logged };
+  }
+
+  function revokeByRoute(_companyId: string, inviteId: string) {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "authenticated",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+    return request(app).post(`/api/invites/${inviteId}/revoke`).then((res) => res.status);
+  }
+
+  function pluginServices() {
+    const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}, clear: () => {} }) };
+    return buildHostServices(db, "plugin-record-id", "paperclip.test", eventBus as never);
   }
 
   it("returns a conflict from the route", async () => {
-    const { result, after, logged } = await revokeDuringAccept((_companyId, inviteId) => {
-      const app = express();
-      app.use(express.json());
-      app.use((req, _res, next) => {
-        (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
-        next();
-      });
-      app.use(
-        "/api",
-        accessRoutes(db, {
-          deploymentMode: "authenticated",
-          deploymentExposure: "private",
-          bindHost: "127.0.0.1",
-          allowedHostnames: [],
-        }),
-      );
-      app.use(errorHandler);
-      return request(app).post(`/api/invites/${inviteId}/revoke`).then((res) => res.status);
-    });
+    const { results, after, logged } = await revokeWhileLocked(revokeByRoute, { revokes: 1, accept: true });
 
-    expect(result).toEqual({ status: "fulfilled", value: 409 });
+    expect(results).toEqual([{ status: "fulfilled", value: 409 }]);
     expect(after.revokedAt).toBeNull();
     expect(logged).toEqual([]);
   });
 
   it("returns an error to a plugin", async () => {
-    const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}, clear: () => {} }) };
-    const services = buildHostServices(db, "plugin-record-id", "paperclip.test", eventBus as never);
+    const services = pluginServices();
 
-    const { result, after, logged } = await revokeDuringAccept((companyId, inviteId) =>
-      services.access.revokeInvite({ companyId, inviteId }),
+    const { results, after, logged } = await revokeWhileLocked(
+      (companyId, inviteId) => services.access.revokeInvite({ companyId, inviteId }),
+      { revokes: 1, accept: true },
     );
     services.dispose();
 
-    expect(result).toMatchObject({ status: "rejected", reason: { message: "Invite already consumed" } });
+    expect(results).toMatchObject([{ status: "rejected", reason: { message: "Invite already consumed" } }]);
     expect(after.revokedAt).toBeNull();
     expect(logged).toEqual([]);
+  });
+
+  it("logs one revoke for two concurrent route calls", async () => {
+    const { results, after, logged } = await revokeWhileLocked(revokeByRoute, { revokes: 2, accept: false });
+
+    expect(results).toEqual([
+      { status: "fulfilled", value: 200 },
+      { status: "fulfilled", value: 200 },
+    ]);
+    expect(after.revokedAt).not.toBeNull();
+    expect(logged.map((entry) => entry.action)).toEqual(["invite.revoked"]);
+  });
+
+  it("logs one revoke for two concurrent plugin calls", async () => {
+    const services = pluginServices();
+
+    const { results, after, logged } = await revokeWhileLocked(
+      (companyId, inviteId) => services.access.revokeInvite({ companyId, inviteId }),
+      { revokes: 2, accept: false },
+    );
+    services.dispose();
+
+    // Both callers see the one `revokedAt` that was written.
+    for (const result of results) {
+      expect(result).toMatchObject({ status: "fulfilled", value: { revokedAt: after.revokedAt } });
+    }
+    expect(logged.map((entry) => entry.action)).toEqual(["invite.revoked_by_plugin"]);
   });
 });
