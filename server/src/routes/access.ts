@@ -4300,7 +4300,7 @@ export function accessRoutes(
             .then((rows) => rows[0]);
 
       if (!created) {
-        throw conflict("Join request not found");
+        throw conflict("Join request changed while re-accepting; retry");
       }
 
       if (

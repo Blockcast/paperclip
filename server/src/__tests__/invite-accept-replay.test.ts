@@ -368,6 +368,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
       });
 
     expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Join request changed while re-accepting; retry");
     const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join!.id));
     expect(after!.agentDefaultsPayload).toEqual(saved);
     expect(agentServiceMock.update).not.toHaveBeenCalled();
