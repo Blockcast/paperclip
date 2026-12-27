@@ -1343,7 +1343,9 @@ export function executionWorkspaceService(db: Db) {
         const recorded = candidate.branchName;
         const { resolveRecordedBranchName } = await import("./workspace-runtime.js");
         const matchesBranch = Boolean(input.liveBranchName && recorded)
-          && await resolveRecordedBranchName(input.worktreePath, recorded!).catch(() => recorded) === input.liveBranchName;
+          && await resolveRecordedBranchName(input.worktreePath, recorded!)
+            // Fails closed: an unreadable repo still lets a `heads/<live>` claimant contend.
+            .catch(() => recorded!.replace(/^heads\//, "")) === input.liveBranchName;
         if (!matchesPath && !matchesBranch) continue;
 
         const linkedIssueConditions = [eq(issues.executionWorkspaceId, candidate.id)];

@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../middleware/logger.js";
-import { cleanupExecutionWorkspaceArtifacts, ensurePersistedExecutionWorkspaceAvailable } from "../services/workspace-runtime.ts";
+import {
+  cleanupExecutionWorkspaceArtifacts,
+  ensurePersistedExecutionWorkspaceAvailable,
+  resolveRecordedBranchName,
+} from "../services/workspace-runtime.ts";
 import {
   authorizeOwnedGitWorktreeCleanup,
   classifyWorktreeOwnership,
@@ -652,10 +656,43 @@ describe("records saved as heads/<name> (BLO-67305)", () => {
     expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/gone");
   }, 60_000);
 
-  it("removes the worktree locked under the legacy name and deletes branch <name>", async () => {
+  it("restores a heads/<name> branch that survives only on a remote, with its pushed commits", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "pushed");
+    git(["remote", "add", "origin", repo], repo);
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["update-ref", "refs/remotes/origin/heads/pushed", pushed], repo);
+    // With a local `pushed`, git reads `heads/pushed` as that branch, so the record is stripped.
+    git(["branch", "pushed", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/pushed")).resolves.toBe("pushed");
+    git(["branch", "-q", "-D", "pushed"], repo);
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/pushed",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/heads/pushed");
+    expect(git(["rev-parse", "HEAD"], worktreePath)).toBe(pushed);
+  }, 60_000);
+
+  it.each(["attached", "detached"])("removes the %s worktree locked under the legacy name and deletes branch <name>", async (head) => {
     const repo = createRepo();
     const worktreePath = path.join(path.dirname(repo), "legacy");
     git(["worktree", "add", "-q", "-b", "legacy", worktreePath, "main"], repo);
+    if (head === "detached") git(["checkout", "-q", "--detach"], worktreePath);
     git(["worktree", "lock", "--reason", "paperclip-owned branch=heads/legacy workspace=- run=-", worktreePath], repo);
 
     await cleanupExecutionWorkspaceArtifacts({

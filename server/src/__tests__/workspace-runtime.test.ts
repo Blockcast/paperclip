@@ -10560,15 +10560,19 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       .update(executionWorkspaces)
       .set({ branchName: `heads/${actualBranch}`, cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
       .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
-    const find = () => executionWorkspaceService(db).findGitWorktreeContention({
+    const find = (at = worktreePath) => executionWorkspaceService(db).findGitWorktreeContention({
       companyId: ids.companyId,
-      worktreePath,
+      worktreePath: at,
       liveBranchName: actualBranch,
       excludingExecutionWorkspaceId: ids.sourceWorkspaceId,
       excludingSourceIssueId: ids.sourceIssueId,
     });
 
     await expect(find()).resolves.toMatchObject({ claimedByWorkspaceId: ids.claimant!.workspaceId });
+    // The ref lookup fails where there is no repo.
+    await expect(find(path.join(repoRoot, "missing"))).resolves.toMatchObject({
+      claimedByWorkspaceId: ids.claimant!.workspaceId,
+    });
     await runGit(repoRoot, ["branch", `heads/${actualBranch}`, actualBranch]);
     await expect(find()).resolves.toBeNull();
   }, 30_000);

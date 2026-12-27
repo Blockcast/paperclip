@@ -1505,12 +1505,22 @@ async function readHeadBranch(cwd: string, onError: (error: unknown) => null = (
 }
 
 // Records saved before BLO-67259 can hold the `heads/<name>` that `--short` printed; a real `heads/x` branch is kept.
-export async function resolveRecordedBranchName(repoRoot: string, recorded: string): Promise<string> {
+export async function resolveRecordedBranchName(repoRoot: string, recorded: string, timeoutMs?: number): Promise<string> {
   if (!recorded.startsWith("heads/")) return recorded;
+  const stripped = recorded.slice("heads/".length);
   const recordedRef = `refs/heads/${recorded}`;
+  const strippedRef = `refs/heads/${stripped}`;
   // A failed lookup throws: read as "no refs" it would rename a real `heads/x` branch.
-  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef], repoRoot);
-  return listed.split("\n").includes(recordedRef) ? recorded : recorded.slice("heads/".length);
+  const refs = (await runGit(
+    ["for-each-ref", "--format=%(refname)", recordedRef, strippedRef, `refs/remotes/*/${recorded}`],
+    repoRoot,
+    { timeoutMs },
+  )).split("\n");
+  // A real `heads/x` may survive only on a remote; keeping the name lets a restore check out its pushed history.
+  // Not when local `x` exists: git would then read `heads/x` as `x` and attach the worktree detached.
+  const isReal = refs.includes(recordedRef)
+    || (!refs.includes(strippedRef) && refs.some((ref) => ref.startsWith("refs/remotes/")));
+  return isReal ? recorded : stripped;
 }
 
 function formatShortSha(value: string | null | undefined) {
@@ -7098,9 +7108,10 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
     )
     : null;
   // A failed lookup keeps the record as stored; `branch -d` on a name that does not exist only warns.
-  if (repoRoot && input.workspace.branchName) {
-    const recorded = input.workspace.branchName;
-    const branchName = await resolveRecordedBranchName(repoRoot, recorded).catch(() => recorded);
+  const storedBranchName = input.workspace.branchName;
+  if (repoRoot && storedBranchName) {
+    const branchName = await resolveRecordedBranchName(repoRoot, storedBranchName, WORKTREE_RECLAIM_GIT_TIMEOUT_MS)
+      .catch(() => storedBranchName);
     input = { ...input, workspace: { ...input.workspace, branchName } };
   }
   const cleanupEnv = buildExecutionWorkspaceCleanupEnv({
@@ -7175,6 +7186,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           worktreePath: workspacePath,
           token: {
             branchName: asString(input.workspace.branchName, "").trim(),
+            storedBranchName,
             executionWorkspaceId: input.workspace.id,
             runId: null,
           },
