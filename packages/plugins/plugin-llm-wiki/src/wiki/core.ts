@@ -608,7 +608,7 @@ function redactDistillationSensitiveText(input: string): string {
 
 function protectDistillationSourceBody(input: {
   issue: Issue;
-  sourceKind: "comment" | "document";
+  sourceKind: "title" | "description" | "comment" | "document";
   sourceId: string;
   body: string;
 }): DistillationSourceProtectionResult {
@@ -640,6 +640,32 @@ function protectDistillationSourceBody(input: {
       redactionStatus: "suppressed_sensitive_content",
       redactionReasons: reasons,
     },
+  };
+}
+
+// Title and description also reach source refs, warnings, generated pages and page paths.
+function protectDistillationIssue(issue: Issue) {
+  const placeholder = `[Suppressed title ${issue.id}]`;
+  const title = protectDistillationSourceBody({
+    issue: { ...issue, title: placeholder },
+    sourceKind: "title",
+    sourceId: issue.id,
+    body: issue.title,
+  });
+  const titled = title.warning ? { ...issue, title: placeholder } : issue;
+  const description = protectDistillationSourceBody({
+    issue: titled,
+    sourceKind: "description",
+    sourceId: issue.id,
+    body: issue.description ?? "",
+  });
+  const reasons = [...new Set([...(title.refPatch.redactionReasons ?? []), ...(description.refPatch.redactionReasons ?? [])])];
+  return {
+    issue: description.warning ? { ...titled, description: description.body } : titled,
+    warnings: [title.warning, description.warning].filter((warning): warning is string => Boolean(warning)),
+    refPatch: reasons.length
+      ? { redactionStatus: "suppressed_sensitive_content" as const, redactionReasons: reasons }
+      : {},
   };
 }
 
@@ -2646,7 +2672,9 @@ export async function assemblePaperclipSourceBundle(ctx: PluginContext, input: P
   ].filter((line): line is string => line !== null);
   const remaining = { value: maxCharacters - lines.join("\n").length };
 
-  for (const issue of issues) {
+  for (const sourceIssue of issues) {
+    const { issue, warnings: issueWarnings, refPatch } = protectDistillationIssue(sourceIssue);
+    warnings.push(...issueWarnings);
     const issueBody = [
       `- Issue ID: ${issue.id}`,
       issue.identifier ? `- Identifier: ${issue.identifier}` : null,
@@ -2670,6 +2698,7 @@ export async function assemblePaperclipSourceBundle(ctx: PluginContext, input: P
         projectId: issue.projectId ?? null,
         title: issue.title,
         updatedAt: isoString(issue.updatedAt) ?? undefined,
+        ...refPatch,
       },
       remaining,
       perSourceLimit,
@@ -3347,9 +3376,10 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
   assertPaperclipSourceScopePayload(input);
   const space = await requirePaperclipIngestionPolicy(ctx, { companyId: input.companyId, wikiId, spaceSlug: input.spaceSlug }, "execute", { requireEnabledProfile: true });
   const scope = paperclipCursorScopeMetadata(input);
-  const issues = await listPaperclipBundleIssues(ctx, input);
+  const issues = (await listPaperclipBundleIssues(ctx, input)).map((issue) => protectDistillationIssue(issue).issue);
   const project = scope.projectId ? await ctx.projects.get(scope.projectId, input.companyId) : null;
-  const rootIssue = scope.rootIssueId ? await ctx.issues.get(scope.rootIssueId, input.companyId) : null;
+  const rawRootIssue = scope.rootIssueId ? await ctx.issues.get(scope.rootIssueId, input.companyId) : null;
+  const rootIssue = rawRootIssue && protectDistillationIssue(rawRootIssue).issue;
   const slug = projectPageSlug({ project, rootIssue });
   const projectDir = `wiki/projects/${slug}`;
   const standupPath = assertPagePath(`${projectDir}/standup.md`);
