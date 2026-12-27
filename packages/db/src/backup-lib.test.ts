@@ -93,7 +93,9 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
     await withFakeBinary("PAPERCLIP_PSQL_PATH", "cat >/dev/null", async (dir) => {
       const backupFile = path.join(dir, "missing.sql.gz");
 
-      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow("ENOENT");
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "Failed to restore missing.sql.gz with psql: ENOENT",
+      );
     });
   });
 
@@ -600,6 +602,37 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
           }),
         ).rejects.toThrow("output stayed open");
         expect(fs.readdirSync(backupDir).filter((name) => name.endsWith(".gz"))).toEqual([]);
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps pg_dump output still unread when the event loop stalls past the grace",
+    async () => {
+      const connectionString = await createTempDatabase();
+      const script = 'echo partial\n(sleep 1; echo tail) &\ntouch "$0.exiting"';
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
+        const poll = setInterval(() => {
+          if (!fs.existsSync(path.join(dir, "fake.exiting"))) return;
+          clearInterval(poll);
+          // Blocking from the check phase makes due timers run before the pipe is polled.
+          setTimeout(
+            () => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_000)),
+            300,
+          );
+        }, 20);
+        try {
+          const { backupFile } = await runDatabaseBackup({
+            connectionString,
+            backupDir: dir,
+            retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+            backupEngine: "pg_dump",
+          });
+          expect(gunzipSync(fs.readFileSync(backupFile)).toString()).toBe("partial\ntail\n");
+        } finally {
+          clearInterval(poll);
+        }
       });
     },
     60_000,
