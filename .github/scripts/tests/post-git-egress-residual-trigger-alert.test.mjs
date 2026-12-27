@@ -6,7 +6,13 @@
 // for bypass 3 re-opening" — a condition nobody has observed.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+
+import { renderReport } from "../../../scripts/check-git-egress-residual-triggers.mjs";
 
 import { ALERT_TTL_MS, buildAlert, parseReasons } from "../post-git-egress-residual-trigger-alert.mjs";
 
@@ -70,4 +76,43 @@ test("the alert expires, so a resolved trigger stops paging on its own", () => {
   assert.equal(new Date(alert.endsAt) - new Date(alert.startsAt), ALERT_TTL_MS);
   // TTL must exceed the hourly cadence or the alert gaps between runs.
   assert.ok(ALERT_TTL_MS > 60 * 60 * 1000);
+});
+
+/** Runs the workflow's own check step against a stand-in detector (null = none to load). */
+function runCheckStep(detector) {
+  const workflow = readFileSync(new URL("../../workflows/git-egress-residual-trigger-check.yml", import.meta.url), "utf8");
+  const script = workflow.match(/id: check\n[\s\S]*?run: \|\n([\s\S]*?)\n\n/)[1];
+  const dir = mkdtempSync(join(tmpdir(), "egress-check-"));
+  try {
+    mkdirSync(join(dir, "scripts"));
+    if (detector !== null) writeFileSync(join(dir, "scripts/check-git-egress-residual-triggers.mjs"), detector);
+    const output = join(dir, "output");
+    execFileSync("bash", ["-e", "-c", script], {
+      cwd: dir,
+      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output },
+      stdio: "ignore",
+    });
+    const exitCode = /^exit_code=(.*)$/m.exec(readFileSync(output, "utf8"))[1];
+    return { exitCode, detail: readFileSync(join(dir, "residual-trigger.txt"), "utf8") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a detector that throws or fails to load is unreadable, never fired", () => {
+  for (const detector of ['throw new Error("boom");', 'await Promise.reject(new Error("boom"));', 'import "./missing.mjs";', "const =", null]) {
+    const alert = buildAlert({ ...base, ...runCheckStep(detector) });
+    assert.equal(alert.labels.alertname, "GitEgressResidualTriggerCheckUnreadable", String(detector));
+  }
+});
+
+test("a printed fired verdict still pages as fired through the workflow step", () => {
+  const report = renderReport({
+    occurrences: [{ ts: "1", reason: "no_claim", jobName: "job", runId: "run" }],
+    windowMinutes: 90,
+    lokiUrl: "x",
+  });
+  const detector = `console.log(${JSON.stringify(report)}); process.exit(1);`;
+  const alert = buildAlert({ ...base, ...runCheckStep(detector) });
+  assert.equal(alert.labels.alertname, "GitEgressResidualTriggerFired");
 });
