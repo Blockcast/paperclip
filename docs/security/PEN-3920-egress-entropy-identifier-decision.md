@@ -1653,3 +1653,21 @@ case pins is the shape, not the row. Once this lands and the bundle redeploys, t
 *may* go back to the legacy id, which is marginally more faithful. It is optional, and it
 should not be done on the strength of this document alone — section 8's rule applies: the
 door still refuses until the shipped bundle carries the change.
+
+## 15. BLO-67654 (D13) — a Terraform resource address on the `-target` flag
+
+Refused: `-target = module.orc8r-app.null_resource.orc8r_seed_secrets`, already on
+`Blockcast/magma` `main` in `docs/readmes/orc8r/deploy_install.md:199`, and the sibling
+line a follow-up has to add. The value is public configuration, and the line is a command a
+reader types, so it cannot be derived at runtime.
+
+Anchored, per section 4, on the literal flag `-target` AND the address shape
+(`isTerraformTargetBinding`): optional `module.<name>` steps, then
+`<provider_type>.<name>`, lowercase, every `._-` word admissible under the lexical segment
+grammar, at most 96 characters. `target`, `--target` and `x-target` are unchanged.
+
+Residual. The shape requires a dot and an underscored type, so hex, base64 and base64url
+tokens, which carry no dot, are excluded by construction and were not sampled. What it does
+admit is deliberately dotted lowercase words up to the cap, typed after the Terraform flag.
+That is deliberate authorship, which section 4 places out of scope.
+

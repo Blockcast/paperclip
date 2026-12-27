@@ -3548,3 +3548,34 @@ describe("BLO-65153: private keys that share END dashes", () => {
     }
   });
 });
+
+describe("BLO-67654: Terraform resource addresses on the target flag", () => {
+  // Interpolated so this file itself passes the door that is deployed today.
+  const line = (flag: string, address: string) => `$ terraform apply ${flag}=${address}`;
+  const SEEDS = "module.orc8r-app.null_resource.orc8r_seed_secrets";
+
+  it.each([
+    SEEDS,
+    "module.orc8r-app.kubernetes_namespace.orc8r",
+    "aws_s3_bucket_public_access_block.artifacts_v2",
+  ])("publishes %s", (address) => {
+    for (const text of [line("-target", address), `-target=${address}`, line("-target", `'${address}'`)]) {
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    }
+  });
+
+  it.each([" target", "--target", "my-target", "x-target", "-target_key"])("still refuses the address after %s", (flag) => {
+    expect(scrubGitHubEgressText(line(flag, SEEDS)).classes).toEqual(["high-entropy-assignment"]);
+  });
+
+  it.each([
+    ["no dot", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0x"],
+    ["no underscored type", "module.orc8r-app.kubernetes.orc8r-gw-v4-qzjxfh"],
+    ["opaque name", "module.orc8r-app.null_resource.x7k2q9m4w8z1r5t3"],
+    ["long word", "module.orc8r-app.null_resource.qzjvkxwpfmbtrhdngs"],
+    ["uppercase", "module.orc8r-app.null_resource.Orc8rSeedSecrets9"],
+    ["over length", `module.orc8r-app.module.vpc_eks_v2.module.rds_pg14_backups.module.iam_irsa_fbwq.null_resource.seed_jkxz9`],
+  ])("still refuses a value with %s", (_label, value) => {
+    expect(scrubGitHubEgressText(line("-target", value)).classes).toEqual(["high-entropy-assignment"]);
+  });
+});
