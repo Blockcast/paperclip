@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { eq, ne } from "drizzle-orm";
+import { eq, ne, sql } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1280,6 +1280,81 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(adapterInput.context.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
   }, 120_000);
 
+  it("does not defer an acceptance to a claim that completes while the deferral is being saved", async () => {
+    const companyId = randomUUID();
+    const claimIssueId = randomUUID();
+    const deferredIssueId = randomUUID();
+    const agentId = randomUUID();
+
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const planningIssue = {
+      companyId,
+      status: "in_progress",
+      workMode: "planning",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+    };
+    await db.insert(issues).values([
+      { ...planningIssue, id: claimIssueId, title: "Earlier accepted plan", identifier: "PAP-9601" },
+      { ...planningIssue, id: deferredIssueId, title: "Later accepted plan", identifier: "PAP-9602" },
+    ]);
+    await seedAcceptedPlanClaim({ companyId, issueId: claimIssueId, ownerAgentId: agentId });
+    // Completes the claim in the same statement that saves the deferral.
+    await db.execute(sql`
+      create function complete_claim_on_deferral() returns trigger language plpgsql as $$
+      begin
+        update issue_plan_decompositions set status = 'completed' where company_id = new.company_id;
+        return new;
+      end $$`);
+    await db.execute(sql`
+      create trigger complete_claim_on_deferral after update on heartbeat_runs for each row
+      when (new.context_snapshot -> 'acceptedPlanWakeRouting' is not null)
+      execute function complete_claim_on_deferral()`);
+    try {
+      const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+      const acceptance = {
+        issueId: deferredIssueId,
+        interactionId: randomUUID(),
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+      };
+      const run = await heartbeat.wakeup(agentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_commented",
+        payload: { ...acceptance, mutation: "interaction" },
+        contextSnapshot: { ...acceptance, taskId: deferredIssueId, wakeReason: "issue_commented" },
+      });
+      await vi.waitFor(async () => {
+        expect((await heartbeat.getRun(run!.id))?.status).toBe("succeeded");
+      }, { timeout: 60_000 });
+      const context = adapterExecute.mock.calls[0]![0].context;
+      expect(context.acceptedPlanWakeRouting).toBeUndefined();
+      expect(context.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
+    } finally {
+      await db.execute(sql`drop function complete_claim_on_deferral cascade`);
+    }
+  }, 120_000);
+
   it("keeps a deferred plan acceptance on retry and re-wakes it when the other claim completes", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();
@@ -1402,6 +1477,11 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(retry.paperclipTaskMarkdown).toContain("in-flight plan decomposition claim on \"PAP-9501\"");
     expect(retry.paperclipTaskMarkdown).not.toContain("Create child issues from the approved plan only");
 
+    // A run can start before the claim it defers to, so the claim is dated after these runs.
+    await db
+      .update(issuePlanDecompositions)
+      .set({ createdAt: new Date() })
+      .where(eq(issuePlanDecompositions.sourceIssueId, claimIssueId));
     expect((await decompose()).status).toBe(200);
     await vi.waitFor(() => {
       const woken = runContexts().find((context) => !context.acceptedPlanWakeRouting);

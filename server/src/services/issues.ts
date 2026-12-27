@@ -11514,7 +11514,8 @@ export function issueService(db: Db) {
         .from(heartbeatRuns)
         .where(and(
           eq(heartbeatRuns.companyId, claim.companyId),
-          gte(heartbeatRuns.startedAt, claim.createdAt),
+          // A run can start shortly before the claim it then defers to; the margin also covers clock skew.
+          gte(heartbeatRuns.startedAt, new Date(claim.createdAt.getTime() - 60 * 60 * 1000)),
           sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'otherActiveClaimIssueId' = ${claim.sourceIssueId}`,
         ));
       const interactionIds = [...new Set(deferredRuns.map((run) => run.interactionId))]

@@ -39368,27 +39368,36 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         clearInteractionContinuationWakeContext(context);
       }
     }
-    const acceptedPlanWakeRoutingDecision = issueContext
-      ? await resolveAcceptedPlanWakeRoutingDecision({
-          db,
-          companyId: agent.companyId,
-          agentId: agent.id,
-          issueId,
-          acceptedPlanContinuationWake,
-        })
-      : null;
-    if (acceptedPlanWakeRoutingDecision) {
+    const resolveAcceptedPlanRouting = async () =>
+      issueContext
+        ? resolveAcceptedPlanWakeRoutingDecision({
+            db,
+            companyId: agent.companyId,
+            agentId: agent.id,
+            issueId,
+            acceptedPlanContinuationWake,
+          })
+        : null;
+    let acceptedPlanWakeRoutingDecision = await resolveAcceptedPlanRouting();
+    // The acceptance keys stay: a retry built from this context must recompute the deferral.
+    // Save, then re-read the claim: its completion looks up saved runs, so one that already ran is seen here.
+    while (acceptedPlanWakeRoutingDecision) {
       context.forceFreshSession = true;
-      // The acceptance keys stay: a retry built from this context must recompute the deferral.
       context.acceptedPlanWakeRouting = {
         reason: "other_issue_claim_in_flight",
         otherActiveClaimIssueId: acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId,
         otherActiveClaimIdentifier: acceptedPlanWakeRoutingDecision.otherActiveClaimIdentifier,
         otherActiveClaimTitle: acceptedPlanWakeRoutingDecision.otherActiveClaimTitle,
       };
-    } else {
-      delete context.acceptedPlanWakeRouting;
+      await db
+        .update(heartbeatRuns)
+        .set({ contextSnapshot: context, updatedAt: new Date() })
+        .where(eq(heartbeatRuns.id, run.id));
+      const current = await resolveAcceptedPlanRouting();
+      if (current?.otherActiveClaimIssueId === acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId) break;
+      acceptedPlanWakeRoutingDecision = current;
     }
+    if (!acceptedPlanWakeRoutingDecision) delete context.acceptedPlanWakeRouting;
     const routineEnvContext = await getRoutineEnvForExecutionIssue(agent.companyId, issueContext);
     const responsibleUserId = await resolveResponsibleUserIdForRun({
       run,
