@@ -1426,6 +1426,38 @@ describe("execute — per-run Secret lifecycle", () => {
     expect((await execute(makeCtx())).errorCode).toBe("k8s_job_create_failed");
   });
 
+  const fail = (code: number) => () => Promise.reject(Object.assign(new Error(`HTTP ${code}`), { code }));
+  const ok = () => Promise.resolve({ metadata: {} });
+  const leftover = "leftover" as const;
+  const [retried, notRetried] = ["k8s_env_secret_create_failed", "k8s_job_create_failed"];
+
+  // Only a 409 hints at an earlier attempt; after one, the retry needs a 404 from the Job read.
+  it.each([
+    ["409, Job read 500", notRetried, [409], leftover, fail(500)],
+    ["409, Job read 503", notRetried, [409], leftover, fail(503)],
+    ["409, Secret read 500, Job read 500", notRetried, [409], fail(500), fail(500)],
+    ["409, Secret read 500, Job gone", retried, [409], fail(500), fail(404)],
+    ["409, Secret gone, Job exists", notRetried, [409], fail(404), ok],
+    ["409, Secret gone, Job gone, recreate 500", retried, [409, 500], fail(404), fail(404)],
+    ["409, delete 500 after the Job read said gone", retried, [409], leftover, fail(404)],
+    ["500 with the Job unreadable", retried, [500], leftover, fail(500)],
+  ])("env Secret create %s reports %s", async (why, errorCode, createCodes, readSecret, readJob) => {
+    const labels = mockManifestWithRunLabels();
+    const coreApi = makeCoreApi();
+    for (const code of createCodes) coreApi.createNamespacedSecret.mockImplementationOnce(fail(code));
+    coreApi.readNamespacedSecret.mockImplementation(
+      readSecret === leftover ? () => Promise.resolve({ metadata: { labels, resourceVersion: "7" } }) : readSecret,
+    );
+    if (why.includes("delete 500")) coreApi.deleteNamespacedSecret.mockImplementation(fail(500));
+    const batchApi = makeBatchApi();
+    batchApi.readNamespacedJob.mockImplementation(readJob);
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+
+    expect((await execute(makeCtx())).errorCode).toBe(errorCode);
+    expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
+  });
+
   it("gives up on a hung Job read after a failed create, keeping the Secrets", async () => {
     vi.useFakeTimers();
     try {
