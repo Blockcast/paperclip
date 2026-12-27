@@ -612,6 +612,17 @@ async function findIssueLinks(
   return links.filter((link): link is sync.IssueLink => Boolean(link));
 }
 
+/** Events name the issue by UUID; an older link can sit under the identifier they carry. */
+async function findEventLink(
+  ctx: PluginContext,
+  issueId: string,
+  payload: Record<string, unknown> | undefined,
+): Promise<sync.IssueLink | null> {
+  const link = await sync.getLink(ctx, issueId);
+  if (link || typeof payload?.identifier !== "string") return link;
+  return sync.getLink(ctx, payload.identifier);
+}
+
 async function removeLinkByIssueRef(ctx: PluginContext, issueRef: string, companyId: string): Promise<boolean> {
   let removed = false;
   for (const key of issueLinkKeys(issueRef, await ctx.issues.get(issueRef, companyId))) {
@@ -2564,7 +2575,7 @@ const plugin = definePlugin({
           const existingByPaperclip = issueLinks.find((l) => l.linearIssueId !== linearIssue!.id) ?? issueLinks[0] ?? null;
           const existingByLinear = await sync.getLinkByLinear(ctx, linearIssue.id);
           const paperclipConflict = existingByPaperclip && existingByPaperclip.linearIssueId !== linearIssue.id;
-          const linearConflict = existingByLinear && existingByLinear.paperclipIssueId !== issue.id;
+          const linearConflict = existingByLinear && !issueLinks.some((l) => l.paperclipIssueId === existingByLinear.paperclipIssueId);
           if ((paperclipConflict || linearConflict) && !replaceExisting) {
             return {
               content: "Error: conflicting issue binding exists",
@@ -2592,6 +2603,10 @@ const plugin = definePlugin({
             syncDirection: effectiveSyncDirection,
             replaceExisting,
           });
+          // An older identifier-keyed entry would make periodic sync run this link twice.
+          for (const link of issueLinks) {
+            if (link.paperclipIssueId !== issue.id) await sync.removeLink(ctx, link.paperclipIssueId);
+          }
 
           try {
             await writePaperclipBackLink(
@@ -2887,7 +2902,7 @@ const plugin = definePlugin({
       // Skip if this update came from the Linear webhook (prevents feedback loop)
       if (payload?.source === "linear") return;
 
-      const link = await sync.getLink(ctx, issueId);
+      const link = await findEventLink(ctx, issueId, payload);
       if (!link) return;
       if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.updated")) return;
 
@@ -3318,7 +3333,7 @@ const plugin = definePlugin({
       const authorName = (payload?.authorName as string) || "Paperclip user";
       if (!issueId || !body) return;
 
-      const link = await sync.getLink(ctx, issueId);
+      const link = await findEventLink(ctx, issueId, payload);
       if (!link) return;
       if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "issue.comment.created")) return;
 
