@@ -3621,8 +3621,13 @@ export function pluginRoutes(
     // JSON.stringify(req.body) would re-serialize and break HMAC verification.
     const stashedRaw = (req as unknown as { rawBody?: Buffer }).rawBody;
     const rawBody = stashedRaw ? stashedRaw.toString("utf-8") : "";
-    const parsedBody = req.body as unknown;
-    const payload = (req.body as Record<string, unknown> | undefined) ?? {};
+    // An unparsed body is a Buffer, which both the jsonb insert and the worker RPC would
+    // serialize byte by byte. The worker still gets the body, decoded as UTF-8, in `rawBody`.
+    const unparsed = Buffer.isBuffer(req.body);
+    const parsedBody = unparsed ? undefined : req.body as unknown;
+    const payload: Record<string, unknown> = unparsed
+      ? { unparsedBytes: (req.body as Buffer).length }
+      : (req.body as Record<string, unknown> | undefined) ?? {};
 
     // Step 6: Record the delivery in the database
     const startedAt = new Date();

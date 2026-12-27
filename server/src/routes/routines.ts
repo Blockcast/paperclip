@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router, type Request } from "express";
 import type { Db } from "@paperclipai/db";
 import {
@@ -709,6 +710,16 @@ export function routineRoutes(
   });
 
   router.post("/routine-triggers/public/:publicId/fire", async (req, res) => {
+    // An unparsed body is a Buffer, with one key per byte. Keep its size, plus a digest so
+    // different bodies still get different dispatch fingerprints and do not coalesce.
+    const payload = Buffer.isBuffer(req.body)
+      ? {
+        __paperclipUnparsedBody: {
+          bytes: req.body.length,
+          sha256: createHash("sha256").update(req.body).digest("hex"),
+        },
+      }
+      : typeof req.body === "object" && req.body !== null ? req.body as Record<string, unknown> : null;
     const result = await svc.firePublicTrigger(req.params.publicId as string, {
       authorizationHeader: req.header("authorization"),
       signatureHeader: req.header("x-paperclip-signature"),
@@ -716,7 +727,7 @@ export function routineRoutes(
       timestampHeader: req.header("x-paperclip-timestamp"),
       idempotencyKey: req.header("idempotency-key"),
       rawBody: (req as { rawBody?: Buffer }).rawBody ?? null,
-      payload: typeof req.body === "object" && req.body !== null ? req.body as Record<string, unknown> : null,
+      payload,
     });
     res.status(202).json(result);
   });

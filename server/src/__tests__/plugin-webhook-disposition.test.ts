@@ -23,6 +23,7 @@
 import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { registerBodyParsers } from "../http/body-parsers.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -84,10 +85,13 @@ const ALERTMANAGER_V4_PAYLOAD = {
 };
 
 /** Minimal chainable stub for the two statements the success path runs. */
-function stubDb() {
+function stubDb(inserted: unknown[]) {
   return {
     insert: () => ({
-      values: () => ({ returning: async () => [{ id: DELIVERY_ID }] }),
+      values: (row: unknown) => {
+        inserted.push(row);
+        return { returning: async () => [{ id: DELIVERY_ID }] };
+      },
     }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
   };
@@ -113,10 +117,11 @@ async function createApp() {
 
   const workerManager = { call: vi.fn(), isRunning: vi.fn(() => true) };
 
+  const inserted: unknown[] = [];
   const app = express();
-  app.use(express.json({ verify: (req, _res, buf) => { (req as { rawBody?: Buffer }).rawBody = buf; } }));
+  registerBodyParsers(app);
   app.use("/api", pluginRoutes(
-    stubDb() as never,
+    stubDb(inserted) as never,
     { installPlugin: vi.fn() } as never,
     undefined,
     { workerManager } as never,
@@ -125,7 +130,7 @@ async function createApp() {
   ));
   app.use(errorHandler);
 
-  return { app, workerManager };
+  return { app, workerManager, inserted };
 }
 
 function post(app: express.Express, body: unknown) {
@@ -135,6 +140,22 @@ function post(app: express.Express, body: unknown) {
 describe("webhook ingestion: delivery disposition in the response body", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("stores only the size of a body no parser reads, and still gives the worker its text", async () => {
+    const { app, workerManager, inserted } = await createApp();
+    const body = "opaque-marker";
+
+    const res = await request(app)
+      .post(`/api/plugins/${PLUGIN_ID}/webhooks/${ENDPOINT_KEY}`)
+      .set("content-type", "text/plain")
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(inserted).toEqual([expect.objectContaining({ payload: { unparsedBytes: body.length } })]);
+    const input = workerManager.call.mock.calls[0]![2];
+    expect(input.rawBody).toBe(body);
+    expect(input.parsedBody).toBeUndefined();
   });
 
   it("echoes the ingested count so a sender can confirm its page landed", async () => {
