@@ -38266,6 +38266,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // never attempted (PEN-5316 review follow-up).
       let candidatesConsidered = 0;
       let passStoppedEarly: "slots_filled" | "slot_pool_full" | "dispatch_stopped" | null = null;
+      // BLO-68109: queued runs still holding a slot, read once if the pool refuses.
+      let queuedSlotHolders: Set<string> | null = null;
       // PEN-5316 (review follow-up): the dispatch loop screens candidates
       // BEFORE `claimQueuedRun` ever sees them, and those skips reported
       // nothing. That silence was not neutral — the reading rule treated an
@@ -38506,13 +38508,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               scheduledEmergencyContinuationAfterRefusal = true;
               break;
             }
-            // BLO-68109: the slot pool is per agent, so no later candidate can claim either.
-            // Unreleased reservations of finished runs fill it while `availableSlots` reads > 0.
+            // BLO-68109: the slot pool is per agent, so once it is full only a run already
+            // holding a slot (a branch-conflict requeue keeps its own) can still claim.
             if (claimRefusals.slice(refusalsBeforeClaim).some(
               (refusal) => refusal.arm === "external_lifecycle_slots_exhausted",
             )) {
-              passStoppedEarly = "slot_pool_full";
-              break;
+              queuedSlotHolders ??= new Set(await db
+                .select({ runId: externalRuntimeReservations.runId })
+                .from(externalRuntimeReservations)
+                .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, externalRuntimeReservations.runId))
+                .where(and(
+                  eq(externalRuntimeReservations.agentId, agentId),
+                  isNull(externalRuntimeReservations.releasedAt),
+                  eq(heartbeatRuns.status, "queued"),
+                ))
+                .then((rows) => rows.map((row) => row.runId)));
+              if (!prioritizedRuns.slice(candidatesConsidered).some((run) => queuedSlotHolders!.has(run.id))) {
+                passStoppedEarly = "slot_pool_full";
+                break;
+              }
             }
             continue;
           }
