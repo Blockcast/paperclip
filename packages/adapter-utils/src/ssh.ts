@@ -2399,13 +2399,16 @@ async function claimStartLock(lockPath: string): Promise<void> {
   const reclaimPath = `${lockPath}.reclaim`;
   if (!(await linkOwnPid(reclaimPath))) throw busy(reclaimPath);
   try {
-    const owner = await fs.readlink(lockPath).catch((error: NodeJS.ErrnoException) => {
+    const readOwner = () => fs.readlink(lockPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
+    const owner = await readOwner();
     if (owner !== null) {
       if (isLockOwnerAlive(Number(owner))) throw busy(lockPath);
-      await fs.rm(lockPath, { force: true });
+      // The owner may have released since the read and another start taken the lock.
+      // Read again now that it is dead and can no longer change it.
+      if (await readOwner() === owner) await fs.rm(lockPath, { force: true });
     }
     if (!(await linkOwnPid(lockPath))) throw busy(lockPath);
   } finally {
