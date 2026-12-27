@@ -483,6 +483,36 @@ describe("sandbox adapter execution targets", () => {
     await expect(sessions()).resolves.toHaveLength(0);
   }, 30_000);
 
+  it("stop() removes the session when the wrapper is reaped during its last liveness check", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-reap-"));
+    cleanupDirs.push(rootDir);
+    const local = createLocalSandboxRunner();
+    // The exit check asks three times: two see a zombie, and the wrapper is
+    // reaped during the third. The first also waits for the real wrapper to end.
+    const reapDuringThirdCheck = [
+      "grep() {",
+      "  n=$((${n:-0} + 1))",
+      "  [ \"$n\" = 1 ] && while [ -e \"$3\" ] && ! command grep -qs \"$2\" \"$3\"; do sleep 0.05; done",
+      "  [ \"$n\" -lt 3 ] && return 0",
+      "  reaped=1; return 2",
+      "}",
+      "kill() { [ \"$reaped\" != 1 ]; }",
+    ].join("\n");
+    const { start, sessions } = await startEofBridge({
+      rootDir,
+      runner: {
+        execute: (request) => local.execute({
+          ...request,
+          args: request.args?.map((arg) => arg.includes("kill -0") ? `${reapDuringThirdCheck}\n${arg}` : arg),
+        }),
+      },
+    });
+
+    await (await start())!.stop();
+
+    await expect(sessions()).resolves.toHaveLength(0);
+  }, 30_000);
+
   it("keeps the session directory and its stdinEnd when the exit check fails", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-nokill-"));
     cleanupDirs.push(rootDir);
