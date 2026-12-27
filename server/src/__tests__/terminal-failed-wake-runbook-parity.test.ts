@@ -116,6 +116,12 @@ describe("BLO-35668: terminal-failed wake error codes match their runbook rows",
     );
   });
 
+  it("emits the BLO-68317 `job_failed` relabels as their own label, not `other`", () => {
+    for (const code of ["oom_killed", "exit_137"]) {
+      expect(normalizeTerminalFailedWakeErrorCode(code)).toBe(code);
+    }
+  });
+
   it("labels every k8s run errorCode the vendored adapters emit", () => {
     const emitted = ["claude", "opencode"].flatMap((adapter) => {
       const source = readFileSync(
