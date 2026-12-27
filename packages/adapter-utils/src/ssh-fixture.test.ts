@@ -143,6 +143,21 @@ describe("ssh env-lab fixture", () => {
     await expect(readdir(path.dirname(dir))).resolves.not.toContain(`${path.basename(dir)}.lock`);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
+  it.skipIf(process.platform === "win32")("leaves a lock that replaced its own during the start", async () => {
+    const dir = await fakeSshDir('test -e "$(dirname "$0")/ready" || { : > "$(dirname "$0")/probed"; exit 1; }');
+    onTestFinished(() => rm(`${dir}.lock`, { force: true }));
+
+    const first = startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
+    await vi.waitFor(() => readFile(path.join(dir, "probed")), { timeout: 8_000 });
+    // A person removes the lock and another process's start takes it.
+    await rm(`${dir}.lock`);
+    await symlink("999999999", `${dir}.lock`);
+    await writeFile(path.join(dir, "ready"), "");
+    await first;
+
+    expect(await readlink(`${dir}.lock`)).toBe("999999999");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
   it.skipIf(process.platform === "win32")("returns a running fixture to concurrent starts", async () => {
     const dir = await fakeSshDir("exit 0");
     const statePath = path.join(dir, "state.json");
