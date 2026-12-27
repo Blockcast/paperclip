@@ -2747,13 +2747,19 @@ export async function startServer(): Promise<StartedServer> {
                 .reconcileProductivityReviews()
                 .then((reviewed) => {
                   // BLO-30303 AC4: unconditional — see the startup pass above.
-                  logger.info({ ...reviewed }, "periodic productivity reconciliation funnel");
+                  logger.info(
+                    { ...reviewed, durationMs: Date.now() - productivitySweepStartedAt },
+                    "periodic productivity reconciliation funnel",
+                  );
                   if (reviewed.created > 0 || reviewed.updated > 0 || reviewed.failed > 0) {
                     logger.warn({ ...reviewed }, "periodic productivity reconciliation created or updated review work");
                   }
                 })
                 .catch((err) => {
-                  logger.error({ err }, "periodic productivity reconciliation failed");
+                  logger.error(
+                    { err, durationMs: Date.now() - productivitySweepStartedAt },
+                    "periodic productivity reconciliation failed",
+                  );
                 })
                 .finally(() => {
                   productivitySweepInFlight = false;
