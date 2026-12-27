@@ -186,8 +186,8 @@ type ExternalRuntimeClaim = {
  *   claimable-age gauge keeps aging a row the claim path will never take.
  * - `run_not_queued` — the row left `queued` under this pass. A lost race for
  *   work that WAS claimable, same meaning as the non-external CAS loss.
- * - `slots_exhausted` — every slot in the pool was already taken. The global
- *   external pool, not the per-seat ceiling, is the binding constraint.
+ * - `slots_exhausted` — every slot in the agent's pool was already taken, by
+ *   reservations not yet released.
  */
 export type ExternalRuntimeClaimRefusal = "task_held" | "run_not_queued" | "slots_exhausted";
 

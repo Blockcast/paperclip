@@ -2610,6 +2610,69 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(await readOrphanedRuntimeResourceRefreshSuccess()).toBe(1);
   }, 120_000);
 
+  it("stops offering candidates once the agent's slot pool refuses one (BLO-68109)", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const finishedRunId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Full Slot Pool Co",
+      issuePrefix: "FSP",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    const run = { companyId, agentId, invocationSource: "assignment", triggerDetail: "system", contextSnapshot: {} };
+    await db.insert(heartbeatRuns).values([
+      { ...run, id: finishedRunId, status: "succeeded" },
+      { ...run, id: randomUUID(), status: "queued" },
+      { ...run, id: randomUUID(), status: "queued" },
+      { ...run, id: randomUUID(), status: "queued" },
+    ]);
+    // The finished run still holds the only slot, so availableSlots reads 1 while the pool is full.
+    await db.insert(externalRuntimeReservations).values({
+      companyId,
+      agentId,
+      runId: finishedRunId,
+      slotId: 0,
+      state: "reserved",
+      isolationMode: "pending",
+      isolationKey: `pending:${finishedRunId}`,
+      isolationBoundAt: new Date(),
+      // Its Job is still finishing, so neither finalize nor the reaper may release the slot yet.
+      expectedJobName: "agent-claude-still-finishing",
+    });
+    mockReadAgentJobRunStatusByName.mockImplementation(async (name: string) => ({
+      phase: "active" as const,
+      reason: "Running",
+      message: `Kubernetes Job ${name} is active`,
+      name,
+    }));
+
+    const refusals = async () => (await renderMetrics()).body
+      .split("\n")
+      .filter((row) => row.startsWith("paperclip_queued_run_claim_refused_total{")
+        && row.includes('arm="external_lifecycle_slots_exhausted"'))
+      .reduce((sum, row) => sum + Number(row.trim().split(/\s+/).at(-1)), 0);
+
+    const before = await refusals();
+    await heartbeat.resumeQueuedRuns();
+
+    expect(await refusals() - before).toBe(1);
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
+  }, 120_000);
+
   // BLO-21256: audit of whether ExternalRuntimeIsolationConflictError -- the
   // sole trigger for deferRunForK8sIsolationConflict() (heartbeat.ts's outer
   // catch reacts only to that type) -- can be raised for a run after its own
