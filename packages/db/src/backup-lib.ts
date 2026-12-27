@@ -72,6 +72,8 @@ const BACKUP_DATA_CURSOR_ROWS = 100;
 const BACKUP_CLI_STDERR_BYTES = 64 * 1024;
 const BACKUP_CLI_PIPE_GRACE_MS = 5_000;
 const BACKUP_CLI_IDLE_TICKS = 5;
+// shortcut: a wrapper whose pg_dump is still writing 60 ticks after it exits fails the dump; raise if one must.
+const BACKUP_CLI_DRAIN_MAX_TICKS = 60;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -323,7 +325,10 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
       // Counts silent ticks, not elapsed time: a blocked event loop costs one tick, so pending output is still read.
       // shortcut: a write stalled for the whole grace also fails the dump; lengthen it if that happens.
       let silentTicks = 0;
+      let totalTicks = 0;
       const idle = setInterval(() => {
+        // A leftover process that keeps writing never goes silent, so the total is capped too.
+        if (++totalTicks === BACKUP_CLI_DRAIN_MAX_TICKS) child.stdout?.destroy();
         // The last step waits for the pipe to be polled: a stall may have left output unread.
         if (++silentTicks === BACKUP_CLI_IDLE_TICKS) {
           setImmediate(() => {
@@ -414,14 +419,16 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
   const input = openBackupStream(opts.backupFile);
 
   const exited = waitForChildExit(child, psqlBin);
-  await Promise.all([
+  exited.catch(() => {}); // Awaited below; this stops an early failure counting as unhandled.
+  await pipeline(input, child.stdin).catch(async (error: NodeJS.ErrnoException) => {
     // A broken stdin pipe can mean psql quit first; its own failure is then the one to report.
-    pipeline(input, child.stdin).catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE") await exited;
-      throw error;
-    }),
-    exited,
-  ]);
+    if (error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE") await exited;
+    // Otherwise the backup could not be read: stop psql before the caller replays it.
+    child.kill("SIGKILL");
+    await exited.catch(() => {});
+    throw error;
+  });
+  await exited;
 }
 
 async function hasStatementBreakpoints(backupFile: string): Promise<boolean> {

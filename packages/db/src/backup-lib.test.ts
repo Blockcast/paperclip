@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gunzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import postgres from "postgres";
 import { createBufferedTextFileWriter, runDatabaseBackup, runDatabaseRestore } from "./backup-lib.js";
 import { ensurePostgresDatabase } from "./client.js";
@@ -96,6 +97,20 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
       await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
         "Failed to restore missing.sql.gz with psql: ENOENT",
       );
+    });
+  });
+
+  it("stops psql before rejecting when the backup fails to read partway", async () => {
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", 'echo $$ > "$0.pid"\ncat >/dev/null\nexec sleep 30', async (dir) => {
+      const backupFile = path.join(dir, "truncated.sql.gz");
+      // Far larger than a pipe buffer, so psql is running and reading before the truncation is hit.
+      fs.writeFileSync(backupFile, gzipSync(randomBytes(4 * 1024 * 1024)).subarray(0, -16));
+
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "with psql: unexpected end of file",
+      );
+      const pid = Number(fs.readFileSync(path.join(dir, "fake.pid"), "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow("ESRCH");
     });
   });
 
@@ -634,6 +649,40 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
           }),
         ).rejects.toThrow("output stayed open");
         expect(fs.readdirSync(backupDir).filter((name) => name.endsWith(".gz"))).toEqual([]);
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "fails a pg_dump whose leftover process never stops writing",
+    async () => {
+      const connectionString = await createTempDatabase();
+      // Bounded, so a regression cannot leave it running.
+      const script = "(i=0; while [ $i -lt 3000 ] && echo x; do i=$((i+1)); sleep 0.01; done) 2>/dev/null &";
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (backupDir) => {
+        // Only the tick interval is faked, so the 60 ticks do not take real seconds.
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+          let outcome: string | undefined;
+          const done = runDatabaseBackup({
+            connectionString,
+            backupDir,
+            retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+            backupEngine: "pg_dump",
+          }).then(
+            () => (outcome = "resolved"),
+            (error: Error) => (outcome = error.message),
+          );
+          for (let i = 0; i < 200 && outcome === undefined; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            await vi.advanceTimersByTimeAsync(1_000);
+          }
+          expect(outcome).toContain("output stayed open");
+          await done;
+        } finally {
+          vi.useRealTimers();
+        }
       });
     },
     60_000,
