@@ -2412,7 +2412,9 @@ async function claimStartLock(lockPath: string): Promise<void> {
     }
     if (!(await linkOwnPid(lockPath))) throw busy(lockPath);
   } finally {
-    await fs.rm(reclaimPath, { force: true });
+    // If a person removed our link, another process's start may hold it now.
+    const holder = await fs.readlink(reclaimPath).catch(() => null);
+    if (holder === String(process.pid)) await fs.rm(reclaimPath, { force: true });
   }
 }
 
