@@ -8893,6 +8893,12 @@ describeEmbeddedPostgres("productivity review service", () => {
         stateKey: "oauth-token",
         valueJson: "linear-oauth-token",
       },
+      {
+        pluginId: plugin.id,
+        scopeKind: "instance",
+        stateKey: "company-id",
+        valueJson: seeded.companyId,
+      },
     ]);
     const reviewId = await insertProductivityReview({ seeded, createdAt: reservedAt });
     const fetchSpy = vi.spyOn(globalThis, "fetch");
