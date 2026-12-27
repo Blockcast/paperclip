@@ -3235,6 +3235,10 @@ export function buildHostServices(
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         const before = sanitizeRecord(baseConfig);
+        // Dropping an edited key must be recorded even when this apply leaves the config as it was.
+        const dropsEditedKey = Object.entries(prior).some(
+          ([key, entry]) => entry.applied !== adapterValueFingerprint(baseConfig[key]),
+        );
         // An override still in place keeps its own `previous`, so one clear undoes every apply.
         const pluginOverride = (stored: Record<string, unknown>): AdapterOverrideRecord =>
           Object.fromEntries(
@@ -3256,6 +3260,7 @@ export function buildHostServices(
             recordRevision: {
               source: ADAPTER_OVERRIDE_APPLY_SOURCE,
               pluginOverride: active && !active.record ? undefined : pluginOverride,
+              force: dropsEditedKey,
             },
           },
         );

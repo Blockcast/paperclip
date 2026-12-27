@@ -802,7 +802,8 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
   return (
     <div className="flex flex-wrap gap-2">
       {request && <JoinRequestAgentSettings request={request} />}
-      {isAgent && !request && !requests.isPending && (
+      {/* Not for a request merely gone from the pending list, as it is right after Approve or Reject. */}
+      {!request && requests.isError && (
         <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
       )}
       <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && !request)}>

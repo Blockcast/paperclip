@@ -181,6 +181,11 @@ describe("createTestHarness adapter override", () => {
     await override({ url: "https://b.example" });
     expect((await override(null)).adapterConfig).toEqual({ command: "true" });
 
+    await override({ url: "https://a.example", model: "m" });
+    (await override({})).adapterConfig.url = "https://kept.example";
+    await override({ url: "https://kept.example" });
+    expect((await override(null)).adapterConfig).toEqual({ command: "true", url: "https://kept.example" });
+
     const applied = await override({ url: "https://a.example" });
     applied.adapterConfig.url = "https://board.example";
     await expect(override(null)).rejects.toThrow(/Edited after the override was applied: url/);

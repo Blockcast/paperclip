@@ -1808,6 +1808,16 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(await config()).toEqual(later);
     });
 
+    it("forgets an edited key when a later apply changes nothing", async () => {
+      const { setConfig, config, override } = await overrideHarness();
+      await override({ url: "https://a.example", model: "m" });
+      await setConfig({ ...(await config()), url: "https://b.example" });
+      await override({ url: "https://b.example" });
+
+      await override(null);
+      expect(await config()).toEqual({ command: "true", url: "https://b.example" });
+    });
+
     it("does not overwrite a key edited after the apply", async () => {
       const { setConfig, config, override } = await overrideHarness();
       await override({ url: "https://a.example", model: "m" });

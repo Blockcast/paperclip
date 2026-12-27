@@ -182,6 +182,22 @@ describe("AttentionQueueRow", () => {
     list.mockRestore();
   });
 
+  it.each([
+    ["the list fails", () => Promise.reject(new Error("offline")), true],
+    ["the request has left the pending list", () => Promise.resolve([]), false],
+  ])("when %s, says the settings could not be loaded: %#", async (_name, result, shown) => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockImplementation(result);
+    const el = render(
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(el.textContent?.includes("Could not load the requested settings.")).toBe(shown);
+    list.mockRestore();
+  });
+
   it("does not inline a review — it deep-links instead", () => {
     const el = render(
       <AttentionQueueRow
