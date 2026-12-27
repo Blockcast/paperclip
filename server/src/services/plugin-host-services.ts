@@ -56,6 +56,7 @@ import { financeService } from "./finance.js";
 import { issueApprovalService } from "./issue-approvals.js";
 import { subscribeCompanyLiveEvents } from "./live-events.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { pluginRegistryService } from "./plugin-registry.js";
 import { pluginStateStore } from "./plugin-state-store.js";
@@ -99,7 +100,7 @@ import { accessService } from "./access.js";
 import { principalGrantColumns } from "./access-columns.js";
 import { authorizationService, type AuthorizationActor } from "./authorization.js";
 import { resolveApprovalWithSideEffects } from "./approval-resolution.js";
-import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../redaction.js";
+import { containsRedactedMarker, sanitizeRecord } from "../redaction.js";
 import { redactInviteRecord } from "../routes/invite-response.js";
 import {
   collectIssueHostCommandPaths,
@@ -171,12 +172,21 @@ function partitionAdapterOverrideKeys(overrides: Record<string, unknown>): {
   return { allowed, rejected };
 }
 
-/** True if a (snapshotted) value tree contains the redaction sentinel. */
-function adapterSnapshotContainsRedaction(value: unknown): boolean {
-  if (value === REDACTED_EVENT_VALUE) return true;
-  if (Array.isArray(value)) return value.some(adapterSnapshotContainsRedaction);
-  if (typeof value !== "object" || value === null) return false;
-  return Object.values(value as Record<string, unknown>).some(adapterSnapshotContainsRedaction);
+/** What an override set, by key. `previous` is redacted like any snapshot, and absent if the key was. */
+type AdapterOverrideRecord = Record<string, { applied: string; previous?: unknown }>;
+
+// Never leaves the database, which already holds the raw config, so no key is needed.
+const adapterValueFingerprint = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify([value])).digest("hex");
+
+/** The newest apply or clear of an override. A clear means there is nothing left to undo. */
+function latestAdapterOverrideRevision<T extends { source: string; beforeConfig: unknown }>(revisions: T[]) {
+  const latest = revisions.find(
+    (revision) => revision.source === ADAPTER_OVERRIDE_APPLY_SOURCE || revision.source === ADAPTER_OVERRIDE_CLEAR_SOURCE,
+  );
+  if (latest?.source !== ADAPTER_OVERRIDE_APPLY_SOURCE) return null;
+  const record = (latest.beforeConfig as { pluginOverride?: AdapterOverrideRecord } | null)?.pluginOverride;
+  return { revision: latest, record: record ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -3156,51 +3166,69 @@ export function buildHostServices(
           throw new Error("Cannot override the adapter of a plugin-managed agent");
         }
 
-        // null => clear: undo the most recent applied override by restoring the
-        // adapter state captured in that revision's pre-change snapshot.
+        const baseConfig =
+          typeof agent.adapterConfig === "object" && agent.adapterConfig !== null && !Array.isArray(agent.adapterConfig)
+            ? (agent.adapterConfig as Record<string, unknown>)
+            : {};
+        const active = latestAdapterOverrideRevision(await agents.listConfigRevisions(params.agentId));
+
+        // null => clear: put back the keys the override set, and only those.
         if (params.overrides === null) {
-          const revisions = await agents.listConfigRevisions(params.agentId);
-          const lastApply = revisions.find((revision) => revision.source === ADAPTER_OVERRIDE_APPLY_SOURCE);
-          if (!lastApply) {
-            return agent as Agent; // nothing to clear — idempotent no-op
+          if (!active) return agent as Agent; // never applied, or already cleared
+          // `adapterType` is never restored: an apply does not set it.
+          const refuse = (why: string) =>
+            new Error(`Adapter override not cleared; nothing was changed. ${why}`);
+          if (!active.record) {
+            throw refuse("There is no record of what it set. Ask a board user to remove it.");
           }
-          const before = lastApply.beforeConfig as Record<string, unknown> | null;
-          const beforeAdapterType = before?.adapterType;
-          const beforeAdapterConfig = { ...(before?.adapterConfig as Record<string, unknown> | undefined) };
-          if (
-            adapterSnapshotContainsRedaction(beforeAdapterType) ||
-            adapterSnapshotContainsRedaction(beforeAdapterConfig)
-          ) {
+
+          const next = { ...baseConfig };
+          const restoredKeys: string[] = [];
+          const editedKeys: string[] = [];
+          for (const [key, entry] of Object.entries(active.record)) {
+            const had = "previous" in entry;
+            const masked = had && containsRedactedMarker(entry.previous);
+            let previous = entry.previous;
+            // The apply stored `env` in this form. An older row can hold bare strings.
+            if (key === "env" && had && !masked && previous !== undefined) {
+              previous = await secretService(db).normalizeEnvBindingsForPersistence(companyId, previous);
+            }
+            // Already back, for example by a board user.
+            if (had ? isDeepStrictEqual(baseConfig[key], previous) : !(key in baseConfig)) continue;
+            if (adapterValueFingerprint(baseConfig[key]) !== entry.applied) {
+              editedKeys.push(key);
+              continue;
+            }
             // Fail closed rather than write redaction sentinels back into live config.
-            throw new Error("Cannot clear adapter override: pre-override snapshot contains redacted values");
+            if (masked) throw refuse("The value from before the override contains redacted values.");
+            if (had) next[key] = previous;
+            else delete next[key];
+            restoredKeys.push(key);
           }
-          // The apply stored `env` in this form. An older row can hold bare strings.
-          if (beforeAdapterConfig.env !== undefined) {
-            beforeAdapterConfig.env = await secretService(db).normalizeEnvBindingsForPersistence(companyId, beforeAdapterConfig.env);
+          if (editedKeys.length > 0) {
+            throw refuse(`Edited after the override was applied: ${editedKeys.join(", ")}. Ask a board user.`);
           }
+          if (restoredKeys.length === 0) return agent as Agent;
+
           assertNoPluginHostExecutionChange(
             agent,
-            {
-              ...agent,
-              ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
-              adapterConfig: beforeAdapterConfig,
-            },
+            { ...agent, adapterConfig: next },
             "Adapter override not cleared; nothing was changed. ",
           );
           const restored = await agents.update(
             params.agentId,
+            { adapterConfig: next },
             {
-              ...(typeof beforeAdapterType === "string" ? { adapterType: beforeAdapterType } : {}),
-              adapterConfig: beforeAdapterConfig,
+              unchangedSince: agent,
+              recordRevision: { source: ADAPTER_OVERRIDE_CLEAR_SOURCE, rolledBackFromRevisionId: active.revision.id },
             },
-            { recordRevision: { source: ADAPTER_OVERRIDE_CLEAR_SOURCE, rolledBackFromRevisionId: lastApply.id } },
           );
           await logPluginActivity({
             companyId,
             action: "agent.adapter_override.clear",
             entityType: "agent",
             entityId: params.agentId,
-            details: { rolledBackFromRevisionId: lastApply.id },
+            details: { rolledBackFromRevisionId: active.revision.id, keys: restoredKeys },
           });
           return (restored ?? agent) as Agent;
         }
@@ -3211,15 +3239,32 @@ export function buildHostServices(
         if (rejected.length > 0) {
           throw new Error(`Adapter override contains disallowed keys: ${rejected.join(", ")}`);
         }
-        const baseConfig =
-          typeof agent.adapterConfig === "object" && agent.adapterConfig !== null && !Array.isArray(agent.adapterConfig)
-            ? (agent.adapterConfig as Record<string, unknown>)
-            : {};
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
+        const prior = active?.record ?? {};
+        const before = sanitizeRecord(baseConfig);
+        // An override still in place keeps its own `previous`, so one clear undoes every apply.
+        const pluginOverride = (stored: Record<string, unknown>): AdapterOverrideRecord =>
+          Object.fromEntries(
+            [...new Set([...Object.keys(prior), ...Object.keys(allowed)])].flatMap((key) => {
+              const kept = prior[key]?.applied === adapterValueFingerprint(baseConfig[key]) ? prior[key] : null;
+              if (!(key in allowed)) return kept ? [[key, kept]] : [];
+              // Setting a key to what it already holds leaves nothing to undo.
+              if (!kept && adapterValueFingerprint(stored[key]) === adapterValueFingerprint(baseConfig[key])) return [];
+              const from = kept ?? (key in before ? { previous: before[key] } : {});
+              return [[key, { ...from, applied: adapterValueFingerprint(stored[key]) }]];
+            }),
+          );
         const updated = await agents.update(
           params.agentId,
           { adapterConfig: { ...baseConfig, ...allowed } },
-          { recordRevision: { source: ADAPTER_OVERRIDE_APPLY_SOURCE } },
+          {
+            unchangedSince: agent,
+            // An apply with no record under this one stays unknown, so a clear keeps refusing.
+            recordRevision: {
+              source: ADAPTER_OVERRIDE_APPLY_SOURCE,
+              pluginOverride: active && !active.record ? undefined : pluginOverride,
+            },
+          },
         );
         await logPluginActivity({
           companyId,

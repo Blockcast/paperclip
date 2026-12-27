@@ -128,6 +128,7 @@ import {
   InboxGroupHeader,
   InboxIssueMetaLeading,
   InboxIssueTrailingColumns,
+  JoinRequestInboxRow,
   formatJoinRequestInboxLabel,
 } from "./Inbox";
 
@@ -854,6 +855,32 @@ describe("formatJoinRequestInboxLabel", () => {
         }),
       ),
     ).toBe("snapshot@example.com");
+  });
+});
+
+describe("JoinRequestInboxRow", () => {
+  it("shows what approving an agent joiner would create", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <JoinRequestInboxRow
+          joinRequest={createJoinRequest({
+            requestType: "agent",
+            adapterType: "claude_local",
+            agentDefaultsPayload: { promptTemplate: "requester prompt" },
+          })}
+          onApprove={() => {}}
+          onReject={() => {}}
+          isPending={false}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Adapter: claude_local");
+    expect(container.textContent).toContain("Can run programs on the Paperclip server");
+    expect(container.textContent).toContain("requester prompt");
+    act(() => root.unmount());
   });
 });
 

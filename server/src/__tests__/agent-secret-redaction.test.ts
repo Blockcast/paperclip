@@ -802,6 +802,19 @@ describe("agent secret redaction on mutating responses", () => {
     expectNoPlaintextSecrets(res.body);
   });
 
+  it("GET /agents/:id/config-revisions/:revisionId leaves out the plugin override record", async () => {
+    mockAgentService.getConfigRevision.mockResolvedValue({
+      ...revisionRow(),
+      beforeConfig: { ...snapshotWithUnnamedConfigField(), pluginOverride: { url: { applied: "abc" } } },
+    });
+
+    const res = await request(createApp(boardActor)).get(`/api/agents/${agentId}/config-revisions/${revisionId}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.beforeConfig).not.toHaveProperty("pluginOverride");
+    expect(res.body.beforeConfig.name).toBe("Builder");
+  });
+
   // PEN-5321. `redactRevisionSnapshot` used to assign `adapterConfig`,
   // `runtimeConfig` and `metadata` unconditionally, so a PARTIAL snapshot came
   // back advertising columns the writer never looked at. `{}` is a legal stored

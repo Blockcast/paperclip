@@ -11,6 +11,7 @@ import { ToastViewport } from "./ToastViewport";
 import { ToastProvider } from "../context/ToastContext";
 import { AttentionQueueRow } from "./AttentionQueueRow";
 
+import { accessApi, type CompanyJoinRequest } from "../api/access";
 vi.mock("@/lib/router", () => ({
   Link: ({ children, to, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string }) => (
     <a href={to} {...props}>{children}</a>
@@ -107,6 +108,27 @@ function buildItem(overrides: Partial<AttentionItem> = {}): AttentionItem {
 
 const noop = () => {};
 
+const agentJoinItem = () =>
+  buildItem({
+    sourceKind: "join_request",
+    subject: {
+      kind: "join_request",
+      id: "join-1",
+      companyId: "c1",
+      title: "Joiner",
+      identifier: null,
+      status: "pending_approval",
+      href: "/PAP/settings/access",
+      metadata: { requestType: "agent" },
+    },
+    decisionVerbs: [
+      { id: "approve", label: "Approve", description: "" },
+      { id: "reject", label: "Reject", description: "" },
+    ],
+  });
+
+const buttons = (el: HTMLElement) => [...el.querySelectorAll("button")].map((button) => button.textContent?.trim());
+
 describe("AttentionQueueRow", () => {
   it("renders an inline approval resolver when expanded", () => {
     const el = render(
@@ -123,6 +145,41 @@ describe("AttentionQueueRow", () => {
     expect(el.textContent).toContain("Reject");
     // Inline rows show an expand chevron, not an "Open" deep-link.
     expect(el.textContent).not.toContain("Open");
+  });
+
+  it("offers no one-click approve for an agent join request", () => {
+    const el = render(
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded={false} onToggleExpand={noop} onDismiss={noop} />,
+    );
+    expect(buttons(el)).toContain("Reject");
+    expect(buttons(el)).not.toContain("Approve");
+  });
+
+  it("shows the requested settings above an agent join approval, and waits for them", async () => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockResolvedValue([
+      {
+        id: "join-1",
+        requestType: "agent",
+        adapterType: "openclaw_gateway",
+        runsOnServer: false,
+        agentDefaultsPayload: { promptTemplate: "requester prompt" },
+      } as unknown as CompanyJoinRequest,
+    ]);
+    const el = render(
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
+    );
+    const approve = () =>
+      [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve")!;
+    expect(approve().disabled).toBe(true);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(el.textContent).toContain("Does not run on the Paperclip server");
+    expect(el.textContent).toContain("requester prompt");
+    expect(approve().disabled).toBe(false);
+    list.mockRestore();
   });
 
   it("does not inline a review — it deep-links instead", () => {
