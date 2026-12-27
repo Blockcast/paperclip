@@ -1426,7 +1426,8 @@ describe("execute — per-run Secret lifecycle", () => {
     expect((await execute(makeCtx())).errorCode).toBe("k8s_job_create_failed");
   });
 
-  const fail = (code: number) => () => Promise.reject(Object.assign(new Error(`HTTP ${code}`), { code }));
+  // Text the server would retry on, whatever the error code.
+  const fail = (code: number) => () => Promise.reject(Object.assign(new Error(`HTTP ${code}: Service Unavailable, gateway timeout`), { code }));
   const ok = () => Promise.resolve({ metadata: {} });
   const leftover = "leftover" as const;
   const [retried, notRetried] = ["k8s_env_secret_create_failed", "k8s_job_create_failed"];
@@ -1454,7 +1455,9 @@ describe("execute — per-run Secret lifecycle", () => {
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
 
-    expect((await execute(makeCtx())).errorCode).toBe(errorCode);
+    const result = await execute(makeCtx());
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.errorMessage?.includes("gateway timeout")).toBe(errorCode === retried);
     expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
   });
 
