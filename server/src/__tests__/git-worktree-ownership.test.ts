@@ -726,7 +726,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     const repo = createRepo();
     const worktreePath = path.join(repo, ".paperclip", "worktrees", "two-remotes");
     const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
-    for (const remote of ["a", "b"]) {
+    for (const remote of ["a", "fork/b"]) {
       git(["remote", "add", remote, repo], repo);
       git(["update-ref", `refs/remotes/${remote}/pushed`, pushed], repo);
     }
@@ -748,7 +748,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
         issue: null,
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       }),
-    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/b/pushed");
+    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/fork/b/pushed");
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
