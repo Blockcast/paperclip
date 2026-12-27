@@ -286,14 +286,20 @@ function formatSqlValue(
   return formatSqlLiteral(String(val));
 }
 
-function appendCapturedStderr(previous: string, chunk: Buffer | string): string {
-  const next = previous + (Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk);
+function appendCapturedStderr(previous: string, chunk: string): string {
+  const next = previous + chunk;
   if (Buffer.byteLength(next, "utf8") <= BACKUP_CLI_STDERR_BYTES) return next;
-  return Buffer.from(next, "utf8").subarray(-BACKUP_CLI_STDERR_BYTES).toString("utf8");
+  const bytes = Buffer.from(next, "utf8");
+  let start = bytes.length - BACKUP_CLI_STDERR_BYTES;
+  // Do not start inside a multibyte character: skip its continuation bytes.
+  while ((bytes[start]! & 0xc0) === 0x80) start += 1;
+  return bytes.subarray(start).toString("utf8");
 }
 
 async function waitForChildExit(child: ReturnType<typeof spawn>, label: string): Promise<void> {
   let stderr = "";
+  // Decodes across chunk boundaries, so a split multibyte character stays whole.
+  child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk) => {
     stderr = appendCapturedStderr(stderr, chunk);
   });

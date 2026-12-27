@@ -83,8 +83,9 @@ function runCommand(
     });
 
     let drainTimer: NodeJS.Timeout | undefined;
+    let exitTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
-      timedOut = true;
+      timedOut = child.exitCode === null && child.signalCode === null;
       if (typeof child.pid === "number") {
         try {
           process.kill(-child.pid, "SIGKILL");
@@ -97,6 +98,8 @@ function runCommand(
       drainTimer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
+        // A shell that SIGKILL cannot end (uninterruptible I/O) never emits `exit` or `close`.
+        finish(child.exitCode);
       }, DRAIN_GRACE_MS);
     }, timeoutMs);
 
@@ -129,12 +132,12 @@ function runCommand(
       });
     });
 
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      clearTimeout(drainTimer);
+    const finish = (code: number | null) => {
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
+      // Our SIGKILL leaves no exit code. With one, the shell beat the timer before a stalled event loop saw it.
+      if (code !== null) timedOut = false;
       resolve({
         ok: !timedOut && code === 0,
         exitCode: code,
@@ -143,6 +146,17 @@ function runCommand(
         durationMs: Date.now() - startedAt,
         timedOut,
       });
+    };
+    // A helper holding the pipes delays `close`, so settle soon after the shell exits.
+    // The kill timer stays armed, so the helper is still reaped at the timeout.
+    child.once("exit", (code) => {
+      exitTimer = setTimeout(() => finish(code), DRAIN_GRACE_MS);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      clearTimeout(exitTimer);
+      finish(code);
     });
   });
 }

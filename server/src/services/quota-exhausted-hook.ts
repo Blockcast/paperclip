@@ -115,6 +115,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
     child.once("close", forgetHook);
 
     let drainTimer: NodeJS.Timeout | undefined;
+    let exitTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
       timedOut = killRunningHook("SIGKILL");
@@ -161,9 +162,12 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
     const onClose = (code: number | null) => {
       clearTimeout(timer);
       clearTimeout(drainTimer);
+      clearTimeout(exitTimer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
+      // Our SIGKILL leaves no exit code. With one, the shell beat the timer before a stalled event loop saw it.
+      if (code !== null) timedOut = false;
       resolve({
         ok: !timedOut && code === 0,
         exitCode: code,
@@ -173,6 +177,11 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
         timedOut,
       });
     };
+    // A helper holding the pipes delays `close`, so settle soon after the shell exits.
+    child.once("exit", (code) => {
+      forgetHook();
+      exitTimer = setTimeout(() => onClose(code), DRAIN_GRACE_MS);
+    });
     child.on("close", onClose);
   });
 }

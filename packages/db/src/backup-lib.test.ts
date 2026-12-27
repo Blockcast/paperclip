@@ -484,6 +484,44 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     120_000,
   );
 
+  it.skipIf(process.platform === "win32").each([
+    // 66000 bytes of "€": the 64KiB tail cap lands inside one.
+    ["cut to its tail", "i=0; while [ $i -lt 22 ]; do printf '€%.0s' $(seq 1000) >&2; i=$((i+1)); done"],
+    ["split across chunks", "printf '\\342' >&2; sleep 0.2; printf '\\202\\254' >&2"],
+  ])(
+    "keeps multibyte characters whole in pg_dump stderr %s",
+    async (_name, emit) => {
+      const connectionString = await createTempDatabase();
+      const backupDir = createTempDir("paperclip-db-stderr-");
+      const fakePgDump = path.join(backupDir, "pg_dump");
+      // The final sleep lets the parent read all of stderr before the exit.
+      await fs.promises.writeFile(fakePgDump, `#!/bin/sh\n${emit}\nsleep 0.3\nexit 1\n`, { mode: 0o755 });
+      const originalPgDumpPath = process.env.PAPERCLIP_PG_DUMP_PATH;
+      process.env.PAPERCLIP_PG_DUMP_PATH = fakePgDump;
+
+      try {
+        const error = await runDatabaseBackup({
+          connectionString,
+          backupDir,
+          retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+          backupEngine: "pg_dump",
+        }).then(
+          () => null,
+          (err: Error) => err,
+        );
+
+        expect(error?.message.split("exit code 1: ")[1]).toMatch(/^€+$/);
+      } finally {
+        if (originalPgDumpPath === undefined) {
+          delete process.env.PAPERCLIP_PG_DUMP_PATH;
+        } else {
+          process.env.PAPERCLIP_PG_DUMP_PATH = originalPgDumpPath;
+        }
+      }
+    },
+    60_000,
+  );
+
   it(
     "restores legacy public-only backups without migration history",
     async () => {

@@ -208,6 +208,68 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     expect(result).toMatchObject({ timedOut: true, stdout: "before\n" });
   });
 
+  it.each([
+    ["quota", 60_000, () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
+    ["lifecycle", 30_000, () => runLifecycleHook({ ...input, kind: "preRun" })],
+  ])("does not time out a %s hook that exited while the event loop was stalled", async (_name, timeout, runHook) => {
+    shrinkHookTimeout(200, timeout);
+    configureHooks("echo done");
+
+    const run = runHook();
+    await new Promise((resolve) => setImmediate(resolve));
+    // The shell exits during the stall, and the timer runs before Node sees the exit.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    const { result } = await run;
+
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0, stdout: "done\n" });
+  });
+
+  it.each([
+    ["quota", 60_000, () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
+    ["lifecycle", 30_000, () => runLifecycleHook({ ...input, kind: "preRun" })],
+  ])("settles a %s hook when its shell exits, though a helper holds the pipes", async (_name, timeout, runHook) => {
+    const exitListeners = process.listeners("exit");
+    shrinkHookTimeout(3000, timeout);
+    configureHooks("sleep 4 & echo $!");
+
+    const { result } = await runHook();
+
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
+    expect(result?.durationMs).toBeLessThan(2000);
+    expect(process.listeners("exit")).toEqual(exitListeners);
+    reap(result?.stdout);
+  });
+
+  // 200ms fires during the drain grace; 1000ms fires after the hook has settled.
+  it.each([200, 1000])("reaps a lifecycle hook helper at a %dms timeout without failing the hook", async (to) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "lifecycle-hook-"));
+    const marker = path.join(dir, "helper-survived");
+    shrinkHookTimeout(to, 30_000);
+    configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+
+    const { result } = await runLifecycleHook({ ...input, kind: "preRun" });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
+    expect(existsSync(marker)).toBe(false);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("settles a lifecycle hook whose shell the kill cannot end", async () => {
+    // As in uninterruptible I/O: the signal is accepted and the shell lives on.
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals) =>
+      pid < 0 ? true : realKill(pid, signal)) as typeof process.kill);
+    shrinkHookTimeout(200, 30_000);
+    configureHooks("echo $$; exec sleep 4");
+
+    const { result } = await runLifecycleHook({ ...input, kind: "preRun" });
+    reap(result?.stdout);
+
+    expect(result).toMatchObject({ ok: false, timedOut: true, exitCode: null });
+    expect(result?.durationMs).toBeLessThan(2000);
+  });
+
   it("kills a hung lifecycle hook when there is no process group to signal", async () => {
     // As on Windows: the group kill throws, and `child.kill` reaches only the shell.
     const realKill = process.kill.bind(process);
