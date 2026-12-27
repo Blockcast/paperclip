@@ -7,6 +7,7 @@ import {
   buildHttpLogProps,
   createHttpLogger,
   HTTP_LOG_REDACT_PATHS,
+  originAndPathForLog,
   shouldOmitRequestBodyFromLog,
   shouldSilenceHttpSuccessLog,
   upgradePathForLog,
@@ -512,4 +513,69 @@ describe("httpLogger request header redaction", () => {
       expect(lines.join("")).toContain('"x-openclaw-token":"[Redacted]"');
     });
   }
+});
+
+describe("httpLogger header allowlist", () => {
+  // No pino `redact` here: the allowlist must hold on its own.
+  for (const statusCode of [200, 401]) {
+    it(`masks unlisted request and response headers on a ${statusCode}`, async () => {
+      const lines: string[] = [];
+      const sink = new Writable({
+        write(chunk, _encoding, callback) {
+          lines.push(chunk.toString());
+          callback();
+        },
+      });
+      const app = express();
+      app.use(createHttpLogger(pino(sink)));
+      let seenCookie: string | undefined;
+      app.post("/api/auth/sign-in/email", (req, res) => {
+        seenCookie = req.headers.cookie;
+        res.cookie("session", "made-up-set-cookie");
+        res.setHeader("location", "/cb?code=made-up-location");
+        res.status(statusCode).json({});
+      });
+      const credentialHeaders = [
+        "authorization",
+        "x-paperclip-cloud-tenant-token",
+        "x-paperclip-internal-bootstrap",
+        "x-paperclip-tool-gateway-token",
+        "x-paperclip-dev-server-status-token",
+        "x-unheard-of-webhook-secret",
+        "referer",
+      ];
+
+      const response = await request(app)
+        .post("/api/auth/sign-in/email")
+        .set("cookie", "session=made-up-cookie")
+        .set(Object.fromEntries(credentialHeaders.map((name) => [name, `made-up-${name}`])))
+        .set("x-paperclip-run-id", "run-1")
+        .expect(statusCode);
+
+      await vi.waitFor(() => expect(lines.join("")).toContain('"res":'));
+      expect(lines.join("")).not.toContain("made-up");
+      const entry = JSON.parse(lines.join("").trim());
+      expect(entry.req.headers.cookie).toBe("[Redacted]");
+      expect(entry.req.headers["x-paperclip-run-id"]).toBe("run-1");
+      expect(entry.res.headers["set-cookie"]).toBe("[Redacted]");
+      expect(entry.res.headers["content-type"]).toContain("application/json");
+      // Masking is for the log only: the handler and the client see real values.
+      expect(seenCookie).toBe("session=made-up-cookie");
+      expect(response.headers["set-cookie"]?.[0]).toContain("made-up-set-cookie");
+    });
+  }
+});
+
+describe("originAndPathForLog", () => {
+  it("drops userinfo, query and fragment", () => {
+    const url = new URL("wss://gw.example:8443/ws?token=t#frag");
+    url.username = "user";
+    url.password = "pw";
+    expect(originAndPathForLog(url.href)).toBe("wss://gw.example:8443/ws");
+  });
+
+  it("never echoes a value it cannot parse, and keeps absent as absent", () => {
+    expect(originAndPathForLog("user:pw@nowhere token=t")).not.toContain("token");
+    expect(originAndPathForLog(null)).toBeNull();
+  });
 });

@@ -9,6 +9,50 @@ export const HTTP_LOG_REDACT_PATHS = [
   'req.headers["x-openclaw-auth"]',
 ];
 
+// Allowlist, for the reason given on `upgradePathForLog`: auth code, proxies and
+// webhook senders all name their own credential headers.
+const LOGGED_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "cache-control",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "etag",
+  "host",
+  "origin",
+  "user-agent",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-github-delivery",
+  "x-github-event",
+  "x-paperclip-run-id",
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-request-id",
+]);
+
+// Returns a copy: the serialized `headers` is the live `req.headers` object.
+function maskHeaders(headers: object | undefined) {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).map(([name, value]) => [name, LOGGED_HEADERS.has(name) ? value : "[Redacted]"]),
+  );
+}
+
+// Userinfo and query values of a caller-supplied URL can be credentials.
+export function originAndPathForLog(value: string | null): string | null {
+  if (!value) return value;
+  try {
+    const url = new URL(value);
+    // Without a host (`user:pw@x` parses as scheme `user:`) the path can hold the secret.
+    if (url.host) return `${url.protocol}//${url.host}${url.pathname}`;
+  } catch {
+    // Fall through: an unparseable value is never echoed.
+  }
+  return "[unparseable URL]";
+}
+
 const SILENCED_SUCCESS_METHODS = new Set(["GET", "HEAD"]);
 
 const SILENCED_SUCCESS_API_PATHS = [
@@ -323,12 +367,17 @@ export function createHttpLogger(logger: pino.Logger) {
       // so `req` is already the serialized shape: `url` is req.originalUrl —
       // query string included — and `query` the parsed form. Both reach the
       // file target, which does not `ignore` req the way stdout does.
-      req(req: { url?: string; query?: unknown }) {
+      req(req: { url?: string; query?: unknown; headers?: object }) {
+        req.headers = maskHeaders(req.headers);
         if (req.url && shouldOmitRequestBodyFromLog(req.url)) {
           req.url = normalizePath(req.url);
           req.query = OMITTED_QUERY;
         }
         return req;
+      },
+      res(res: { headers?: object }) {
+        res.headers = maskHeaders(res.headers);
+        return res;
       },
     },
     customLogLevel(req, res, err) {

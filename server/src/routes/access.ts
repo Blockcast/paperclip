@@ -63,6 +63,7 @@ import {
   createInviteRateLimiter,
   type InviteRateLimiter,
 } from "../services/invite-rate-limit.js";
+import { originAndPathForLog } from "../middleware/http-log-policy.js";
 import { logger } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
 import { collectReachableInterfaceHosts } from "../runtime-api.js";
@@ -769,10 +770,10 @@ function summarizeOpenClawGatewayDefaultsForLog(defaultsPayload: unknown) {
   return {
     present: Boolean(defaults),
     keys: defaults ? Object.keys(defaults).sort() : [],
-    url: defaults ? nonEmptyTrimmedString(defaults.url) : null,
-    paperclipApiUrl: defaults
-      ? nonEmptyTrimmedString(defaults.paperclipApiUrl)
-      : null,
+    url: originAndPathForLog(defaults ? nonEmptyTrimmedString(defaults.url) : null),
+    paperclipApiUrl: originAndPathForLog(
+      defaults ? nonEmptyTrimmedString(defaults.paperclipApiUrl) : null
+    ),
     headerKeys: headers ? Object.keys(headers).sort() : [],
     sessionKeyStrategy: defaults
       ? nonEmptyTrimmedString(defaults.sessionKeyStrategy)
@@ -4284,9 +4285,7 @@ export function accessRoutes(
             persistedDefaults,
             diagnostics: joinDefaults.diagnostics.map((diag) => ({
               code: diag.code,
-              level: diag.level,
-              message: diag.message,
-              hint: diag.hint ?? null
+              level: diag.level
             }))
           },
           "invite accept persisted OpenClaw gateway join request"
