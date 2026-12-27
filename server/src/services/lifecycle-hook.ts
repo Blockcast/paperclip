@@ -89,6 +89,13 @@ function runCommand(
       if (typeof child.pid === "number") {
         try {
           process.kill(-child.pid, "SIGKILL");
+          // The shell had already exited, so the hook's result will not show that its work was cut off.
+          if (!timedOut) {
+            logger.warn(
+              { kind: env.PAPERCLIP_HOOK_KIND, agentId: env.PAPERCLIP_AGENT_ID, runId: env.PAPERCLIP_RUN_ID, timeoutMs },
+              "lifecycle hook background work killed at the timeout",
+            );
+          }
         } catch {
           // No process group (Windows) or it already exited.
           child.kill("SIGKILL");
@@ -150,7 +157,8 @@ function runCommand(
     // A helper holding the pipes delays `close`, so settle soon after the shell exits.
     // The kill timer stays armed, so the helper is still reaped at the timeout.
     child.once("exit", (code) => {
-      exitTimer = setTimeout(() => finish(code), DRAIN_GRACE_MS);
+      // setImmediate: after a long block, pending pipe reads run before the finish.
+      exitTimer = setTimeout(() => setImmediate(finish, code), DRAIN_GRACE_MS);
     });
     child.on("close", (code) => {
       clearTimeout(timer);

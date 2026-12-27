@@ -15,6 +15,7 @@ vi.mock("../services/instance-settings.js", () => ({
 
 const { logActivity } = await import("../services/activity-log.js");
 const { instanceSettingsService } = await import("../services/instance-settings.js");
+const { logger } = await import("../middleware/logger.js");
 const { runLifecycleHook } = await import("../services/lifecycle-hook.js");
 const { runQuotaExhaustedHook, __resetQuotaExhaustedHookStateForTesting } = await import(
   "../services/quota-exhausted-hook.js"
@@ -224,6 +225,40 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0, stdout: "done\n" });
   });
 
+  it("leaves a helper running when the quota hook shell exited while the event loop was stalled", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "quota-hook-"));
+    const marker = path.join(dir, "helper-survived");
+    shrinkHookTimeout(200);
+    configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+
+    const run = runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+    await new Promise((resolve) => setImmediate(resolve));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    const { result } = await run;
+
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 4000 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["quota", () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
+    ["lifecycle", () => runLifecycleHook({ ...input, kind: "preRun" })],
+  ])("reads %s hook output still pending when the drain grace ends", async (_name, runHook) => {
+    const realSetTimeout = globalThis.setTimeout;
+    // Block across the helper's write as the 500ms drain timer fires, so the pipe is not yet read.
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number) =>
+      realSetTimeout(() => {
+        if (ms === 500) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+        fn();
+      }, ms)) as unknown as typeof setTimeout);
+    configureHooks("{ sleep 1; echo late; } &");
+
+    const { result } = await runHook();
+
+    expect(result).toMatchObject({ ok: true, stdout: "late\n" });
+  });
+
   it.each([
     ["quota", 60_000, () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
     ["lifecycle", 30_000, () => runLifecycleHook({ ...input, kind: "preRun" })],
@@ -246,12 +281,17 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     const marker = path.join(dir, "helper-survived");
     shrinkHookTimeout(to, 30_000);
     configureHooks(`{ sleep 2; : > '${marker}'; } &`);
+    const warn = vi.spyOn(logger, "warn");
 
     const { result } = await runLifecycleHook({ ...input, kind: "preRun" });
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
     expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0 });
     expect(existsSync(marker)).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "preRun", runId: "r1" }),
+      "lifecycle hook background work killed at the timeout",
+    );
     await rm(dir, { recursive: true, force: true });
   });
 
