@@ -38,6 +38,7 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
+import { readGitWorktreeBranchDrift } from "../services/workspace-runtime.ts";
 import { waitForRunToFinish } from "./helpers/wait-for-run-to-finish.js";
 
 const execFileAsync = promisify(execFile);
@@ -126,6 +127,25 @@ async function waitForRuntimeStateLastRun(db: Db, agentId: string, runId: string
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+describe("readGitWorktreeBranchDrift", () => {
+  it("reports a moved or detached HEAD, never one it cannot read", async () => {
+    const repo = await createGitRepo();
+    try {
+      await runGit(repo, ["checkout", "-b", "recorded"]);
+      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBeNull();
+      await runGit(repo, ["checkout", "-b", "other"]);
+      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBe("other");
+      await runGit(repo, ["checkout", "--detach"]);
+      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBe("HEAD");
+      // An unborn branch makes the HEAD read fail while the tree itself still reads.
+      await runGit(repo, ["checkout", "--orphan", "unborn"]);
+      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBeNull();
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+});
 
 async function deleteHeartbeatRowsAfterActivityLogDrains(db: Db) {
   let lastError: unknown = null;
@@ -315,9 +335,10 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
   }, 120_000);
 
   it.each([
-    { moved: true, title: "gives a run-filed follow-up its own worktree once the inherited one moved branch" },
-    { moved: false, title: "keeps a run-filed follow-up on the inherited worktree while it is on its branch" },
-  ])("$title", async ({ moved }) => {
+    { mover: "another-task", title: "gives a run-filed follow-up its own worktree once the inherited one moved branch" },
+    { mover: "nobody", title: "keeps a run-filed follow-up on the inherited worktree while it is on its branch" },
+    { mover: "itself", title: "keeps a follow-up on the inherited worktree whose branch its own run moved" },
+  ])("$title", async ({ mover }) => {
     const repoRoot = await createGitRepo();
     tempRoots.push(repoRoot);
     const { companyId, projectId, agentId, issueId } = await seedRunTarget(db, repoRoot);
@@ -348,7 +369,7 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     expect(followUp.executionWorkspaceId).toBe(source.executionWorkspaceId);
     expect(followUp.executionWorkspacePreference).toBe("inherit");
 
-    if (moved) {
+    if (mover === "another-task") {
       // Diverge, and keep another run live in the worktree: restoring is refused.
       await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded branch work"]);
       await runGit(source.cwd, ["checkout", "-b", "another-task", "HEAD~1"]);
@@ -373,13 +394,21 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
       const run = await wakeIssue(heartbeat, agentId, followUp.id);
       expect((await waitForRunToFinish(heartbeat, run!.id, 30_000))?.status).toBe("succeeded");
     } else {
+      if (mover === "itself") {
+        adapterExecute.mockImplementationOnce(async (input) => {
+          await runGit(source.cwd, ["checkout", "-b", "follow-up-work"]);
+          await runGit(source.cwd, ["commit", "--allow-empty", "-m", "follow-up work"]);
+          return record(input);
+        });
+        await runIssue(followUp.id);
+      }
       await runIssue(followUp.id);
     }
 
     const row = await db.select().from(issues).where(eq(issues.id, followUp.id)).then((rows) => rows[0]!);
-    const used = seen[1]!;
+    const used = seen.at(-1)!;
     expect(row.executionWorkspaceId).toBe(used.executionWorkspaceId);
-    if (moved) {
+    if (mover === "another-task") {
       expect(used.cwd).not.toBe(source.cwd);
       expect(row.executionWorkspacePreference).toBe("reuse_existing");
       const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });

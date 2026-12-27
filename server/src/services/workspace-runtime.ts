@@ -1515,15 +1515,21 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
 }
 
-// A missing directory or one with a lost `.git` link reads false: restore owns those repairs.
-export async function isGitWorktreeOffRecordedBranch(
+// The HEAD a worktree moved to ("HEAD" when detached), else null. An unreadable tree is null: restore owns its repair.
+export async function readGitWorktreeBranchDrift(
   worktreePath: string | null | undefined,
   recordedBranch: string | null | undefined,
-): Promise<boolean> {
-  if (!worktreePath || !recordedBranch) return false;
-  const topLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath).catch(() => null);
-  if (!topLevel || path.resolve(topLevel) !== await resolvePathForWorktreeComparison(worktreePath)) return false;
-  return await readHeadBranch(worktreePath) !== await resolveRecordedBranchName(worktreePath, recordedBranch);
+): Promise<string | null> {
+  if (!worktreePath || !recordedBranch) return null;
+  try {
+    const topLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath);
+    if (path.resolve(topLevel) !== await resolvePathForWorktreeComparison(worktreePath)) return null;
+    // Unlike readHeadBranch, a failed read throws here instead of looking detached.
+    const head = (await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], worktreePath)).replace(/^refs\/heads\//, "");
+    return head === await resolveRecordedBranchName(worktreePath, recordedBranch) ? null : head;
+  } catch {
+    return null;
+  }
 }
 
 function formatShortSha(value: string | null | undefined) {
