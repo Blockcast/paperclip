@@ -60,13 +60,14 @@ export async function createRunSecret(
     // Read errors propagate: the server's same-run retry matches on a timeout's text, not on a 409.
     const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(unless404(undefined)))?.metadata;
     if (found) {
-      const leftover =
-        !found.ownerReferences?.length &&
-        ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
-          (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
-        ) &&
-        !(await jobExists(batchApi, name.replace(RUN_SECRET_SUFFIX, ""), namespace));
-      if (!leftover) throw err;
+      const sameRun = ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
+        (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
+      );
+      if (!sameRun) throw err;
+      // This run has a Job, which may have done the work: flagged so the caller does not invite a retry.
+      if (found.ownerReferences?.length || (await jobExists(batchApi, name.replace(RUN_SECRET_SUFFIX, ""), namespace))) {
+        throw Object.assign(err as object, { runHasJob: true });
+      }
       await coreApi
         .deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion: found.resourceVersion } } })
         .catch(unless404(undefined));

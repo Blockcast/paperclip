@@ -168,11 +168,12 @@ export function isK8s404(err: unknown): boolean {
   return false;
 }
 
-// A Secret the API rejects as invalid (e.g. a bad `config.labels` key) fails the same way every
-// time, so it keeps the generic code, which recovery does not route back to the same assignee.
+// The server auto-retries the per-Secret codes as "no Job was created", so two cases keep the
+// generic code: this run already has a Job, or the API rejects the Secret as invalid (e.g. a bad
+// `config.labels` key), which fails the same way every time.
 function secretCreateErrorCode(err: unknown, code: string): string {
-  const status = (err as { code?: unknown } | null)?.code;
-  return status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
+  const { code: status, runHasJob } = (err ?? {}) as { code?: unknown; runHasJob?: boolean };
+  return runHasJob || status === 400 || status === 413 || status === 422 ? "k8s_job_create_failed" : code;
 }
 
 // Map a bare model id (no `provider/` prefix) to a provider by name prefix.
@@ -1950,7 +1951,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
-    if (await jobIsGone(batchApi, jobName, namespace)) await cleanupPreparedSecrets();
+    // Bounded: this holds the creation mutex, and the API server may be the thing that is failing.
+    const gone = await withK8sConcurrencyGuardTimeout(jobIsGone(batchApi, jobName, namespace)).catch(() => false);
+    if (gone) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {
       exitCode: null,
