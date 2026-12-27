@@ -31931,11 +31931,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
       resumed += 1;
       reattachingExternalRuns.add(run.id);
-      void executeRun(run.id)
+      const execution = executeRun(run.id, { name: reservation.jobName, uid: reservation.jobUid })
         .catch((error) => {
           logger.error({ error, runId: run.id }, "failed to reattach external-runtime execution");
         })
-        .finally(() => reattachingExternalRuns.delete(run.id));
+        .finally(() => {
+          reattachingExternalRuns.delete(run.id);
+          inFlightExecutions.delete(execution);
+        });
+      inFlightExecutions.add(execution);
     }
     return resumed;
   }
@@ -38923,7 +38927,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     return deferredRun;
   }
 
-  async function executeRun(runId: string) {
+  // `reattachFrom` comes from the reattach pass, so an error before the reservation is read knows the Job.
+  async function executeRun(runId: string, reattachFrom: { name: string; uid: string } | null = null) {
     if ((await getSchedulingSuppression()).suppressed) return;
 
     let run = await getRun(runId);
@@ -38952,11 +38957,42 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // below). The run/reservation/lease are intentionally left untouched, so
     // the finally block below must not treat this exit as a completion.
     let abandonedForLiveOwnJob = false;
-    // Set on a reattach: that Job may be live, so a claim refusal must not re-queue or fail the run.
-    let reattachingJob: { name: string; uid: string } | null = null;
+    // Set on a reattach: that Job may be live, so a setup error must not re-queue or fail the run.
+    let reattachingJob = reattachFrom;
     let runScratch: HeartbeatRunScratch | null = null;
     // Set only while the restore-failed flag write has failed.
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
+    let adapterReturned = false;
+    const revokeRunGatewayTokens = async () => {
+      try {
+        await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
+      } catch (revokeErr) {
+        logger.warn(
+          { err: revokeErr, runId: run.id, companyId: run.companyId },
+          "failed to revoke heartbeat-run MCP gateway tokens",
+        );
+      }
+    };
+    // True when a failed reattach is dealt with: the run is left running for a later one.
+    const leaveReattachRunning = async (error: unknown, stampedAt: Date | null) => {
+      if (!reattachingJob) return false;
+      const claimRefused = error instanceof BranchClaimConflictError;
+      const status = (await getRun(run.id).catch(() => null))?.status;
+      // A run cancelled meanwhile is over. A claim refusal must still not reach the deferral.
+      if (status && TERMINAL_RUN_STATUSES.has(status)) return claimRefused;
+      const job = await readAgentJobRunStatusByName(reattachingJob.name).catch(() => null);
+      const ownJob = job && job.phase !== "missing" && job.uid === reattachingJob.uid ? job : null;
+      // A claim refusal never settles the run; the reaper records a Job that is gone.
+      if (!claimRefused && job && ownJob?.phase !== "active" && ownJob?.phase !== "succeeded") return false;
+      abandonedForLiveOwnJob = true;
+      backOffReattach(run.id);
+      logger.warn(
+        { err: error, runId: run.id, jobRead: job?.phase ?? "unreadable" },
+        "setup failed while reattaching; leaving the run running for a later reattach",
+      );
+      await takeReattachProgress(run, ownJob?.podLogPath, stampedAt);
+      return true;
+    };
 
     try {
     const agent = await getAgent(run.agentId);
@@ -41869,20 +41905,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               jobUid: externalRuntimeReservation.jobUid,
             }
           : null;
-      const revokeRunGatewayTokens = async () => {
-        try {
-          await revokeHeartbeatRunGatewayTokens({
-            db,
-            companyId: agent.companyId,
-            runId: run.id,
-          });
-        } catch (revokeErr) {
-          logger.warn(
-            { err: revokeErr, runId: run.id, companyId: agent.companyId },
-            "failed to revoke heartbeat-run MCP gateway tokens",
-          );
-        }
-      };
       let workspaceRestoreError: string | null = null;
       try {
         const adapterContext = { ...context };
@@ -42288,8 +42310,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (branchClaimRenewalTimer) {
           clearInterval(branchClaimRenewalTimer);
         }
+        adapterReturned = adapterResult !== undefined;
         // A live Job from the original launch still authenticates with this run's tokens.
-        if (!reattachRefusal()) await revokeRunGatewayTokens();
+        if (!reattachRefusal() && !(reattachingJob && !adapterReturned)) await revokeRunGatewayTokens();
       }
       // BLO-16537: the k8s adapter reports `k8s_concurrent_run_blocked` when it
       // finds a Job already alive for this run's identity instead of
@@ -43300,6 +43323,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         },
       );
     } catch (err) {
+      if (reattachingJob && !adapterReturned) {
+        if (await leaveReattachRunning(err, lastOutputFlushAt)) return;
+        await revokeRunGatewayTokens();
+      }
       const message = redactCurrentUserText(
         // BLO-19085: a drizzle write failure's `message` is the "Failed query"
         // wrapper with every bind param inlined — the agent's whole stdout
@@ -43469,20 +43496,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       });
     }
     } catch (outerErr) {
-          if (outerErr instanceof BranchClaimConflictError && reattachingJob) {
-            const status = (await getRun(run.id).catch(() => null))?.status;
-            // A run cancelled meanwhile is over: the finally cleans it up.
-            if (status && TERMINAL_RUN_STATUSES.has(status)) return;
-            abandonedForLiveOwnJob = true;
-            backOffReattach(run.id);
-            logger.warn(
-              { err: outerErr, runId },
-              "claim refused while reattaching; leaving the run running for a later reattach",
-            );
-            const job = await readAgentJobRunStatusByName(reattachingJob.name).catch(() => null);
-            if (job && job.phase !== "missing" && job.uid === reattachingJob.uid) await takeReattachProgress(run, job.podLogPath, run.lastOutputAt);
-            return;
-          }
+          if (await leaveReattachRunning(outerErr, run.lastOutputAt)) return;
           if (outerErr instanceof BranchClaimConflictError) {
             try {
               const deferredRun = await deferRunForBranchClaimConflict(run, outerErr);
