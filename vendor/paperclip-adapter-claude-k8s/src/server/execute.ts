@@ -2368,6 +2368,19 @@ export function isReapablePodLogPath(podLogPath: string): boolean {
     && !podLogPath.split("/").includes("..");
 }
 
+/** Unsettled unlinks per pod-log path. Node cannot cancel one, and a same-run relaunch reuses the path. */
+const pendingPodLogUnlinks = new Map<string, Promise<unknown>>();
+
+async function unlinkPodLog(podLogPath: string): Promise<void> {
+  const unlinking = fs.unlink(podLogPath);
+  const settled = Promise.allSettled([pendingPodLogUnlinks.get(podLogPath), unlinking]);
+  pendingPodLogUnlinks.set(podLogPath, settled);
+  void settled.then(() => {
+    if (pendingPodLogUnlinks.get(podLogPath) === settled) pendingPodLogUnlinks.delete(podLogPath);
+  });
+  await unlinking;
+}
+
 /**
  * Reap the on-disk pod log for a finished run.  Best-effort: a missing file is
  * the normal case (the pod may never have written one), so ENOENT is silent.
@@ -2396,7 +2409,7 @@ async function reapPodLogFile(
     return;
   }
   try {
-    await fs.unlink(podLogPath);
+    await unlinkPodLog(podLogPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       if (reportMissing) {
@@ -3854,6 +3867,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     promptBundleSecret = built.promptBundleSecret;
     podLogPath = built.podLogPath;
     podLogStreamed = built.podLogStreamedToContainerStdout;
+    // An abandoned unlink that lands late would remove this attempt's log.
+    const pendingUnlink = pendingPodLogUnlinks.get(podLogPath);
+    if (pendingUnlink) {
+      try {
+        await withK8sConcurrencyGuardTimeout(pendingUnlink);
+      } catch {
+        const errorMessage = `Pod log ${podLogPath} of an earlier attempt is still being removed`;
+        await logQuietly(onLog, "stderr", `[paperclip] ${errorMessage}\n`);
+        return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_job_create_failed" };
+      }
+    }
     // Create the `subPath` targets before the Job exists (BLO-32734). Without
     // fsGroup, the kubelet creates a missing subPath dir as root:root 0755,
     // which is EACCES for the pod's uid 1000 — so a first run for a new company
