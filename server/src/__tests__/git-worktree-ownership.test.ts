@@ -653,3 +653,37 @@ describe("worktree ownership tokens", () => {
     });
   });
 });
+
+describe("restoring a branch that exists only on two remotes (BLO-68106)", () => {
+  it("fails naming both refs instead of recreating the branch from base", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "two-remotes");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    for (const remote of ["a", "b"]) {
+      git(["remote", "add", remote, repo], repo);
+      git(["update-ref", `refs/remotes/${remote}/pushed`, pushed], repo);
+    }
+
+    await expect(
+      ensurePersistedExecutionWorkspaceAvailable({
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd: worktreePath,
+          providerRef: worktreePath,
+          projectId: "p",
+          projectWorkspaceId: "w",
+          repoUrl: null,
+          baseRef: "main",
+          branchName: "pushed",
+        },
+        issue: null,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      }),
+    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/b/pushed");
+
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
+    expect(fs.existsSync(worktreePath)).toBe(false);
+  }, 60_000);
+});
