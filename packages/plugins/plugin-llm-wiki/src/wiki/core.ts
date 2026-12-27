@@ -3379,7 +3379,8 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
   const issues = (await listPaperclipBundleIssues(ctx, input)).map((issue) => protectDistillationIssue(issue).issue);
   const project = scope.projectId ? await ctx.projects.get(scope.projectId, input.companyId) : null;
   const rawRootIssue = scope.rootIssueId ? await ctx.issues.get(scope.rootIssueId, input.companyId) : null;
-  const rootIssue = rawRootIssue && protectDistillationIssue(rawRootIssue).issue;
+  const protectedRoot = rawRootIssue && protectDistillationIssue(rawRootIssue);
+  const rootIssue = protectedRoot?.issue ?? null;
   const slug = projectPageSlug({ project, rootIssue });
   const projectDir = `wiki/projects/${slug}`;
   const standupPath = assertPagePath(`${projectDir}/standup.md`);
@@ -3438,7 +3439,8 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
     };
   }
 
-  const warnings = [...bundle.warnings];
+  // A backfill window can leave the root issue out of the bundle, but pages still use its fields.
+  const warnings = [...new Set([...bundle.warnings, ...(protectedRoot?.warnings ?? [])])];
   const confidence: "high" | "medium" | "low" = bundle.clipped ? "medium" : "high";
   const reviewRequired = bundle.clipped || warnings.length > 0;
   const title = project?.name ?? rootIssue?.title ?? "Paperclip Project";

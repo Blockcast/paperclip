@@ -2201,6 +2201,14 @@ Duplicate headings receive stable suffixes.
       expect(JSON.stringify(surface)).not.toContain(material);
       expect(JSON.stringify(surface)).not.toContain(tokenBody);
     }
+
+    const windowed = await harness.performAction<{
+      warnings: string[];
+      patches: Array<{ operationType: string; humanReviewRequired: boolean }>;
+    }>("distill-paperclip-project-page", { ...scope, backfillStartAt: "2026-05-04T10:30:00Z" });
+
+    expect(windowed.warnings.filter((warning) => warning.includes("Suppressed description content"))).toHaveLength(1);
+    expect(windowed.patches.find((patch) => patch.operationType === "project_page_distill")?.humanReviewRequired).toBe(true);
   });
 
   it("creates source snapshots and only advances cursors after successful distillation outcomes", async () => {
