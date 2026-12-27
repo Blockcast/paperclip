@@ -9,7 +9,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import {
   ClaudeSkillSourceUnavailableError,
@@ -423,6 +423,8 @@ const ISOLATION_MODE_LABEL = "paperclip.io/isolation-mode";
 const ISOLATION_KEY_LABEL = "paperclip.io/isolation-key";
 /** Pod-log path stamped on the Job at creation (BLO-39114). Read verbatim — never recomputed. */
 const POD_LOG_PATH_ANNOTATION = "paperclip.io/pod-log-path";
+/** Fresh per `createNamespacedJob` call: every attempt of a run shares the Job name and run-id label. */
+const CREATE_ATTEMPT_ANNOTATION = "paperclip.io/create-attempt";
 const TASK_KEY_LABEL = "paperclip.io/task-key";
 const TASK_ID_LABEL = "paperclip.io/task-id";
 const SESSION_ID_LABEL = "paperclip.io/session-id";
@@ -437,14 +439,17 @@ const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "cancelled", "time
  */
 const maybeSweepOrphanedSecrets = createSweepGate();
 
-async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): Promise<T> {
+async function withK8sConcurrencyGuardTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs = K8S_CONCURRENCY_GUARD_TIMEOUT_MS,
+): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
       reject(new Error(
-        `Kubernetes Job concurrency guard timed out after ${K8S_CONCURRENCY_GUARD_TIMEOUT_MS / 1000}s`,
+        `Kubernetes Job concurrency guard timed out after ${timeoutMs / 1000}s`,
       ));
-    }, K8S_CONCURRENCY_GUARD_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([operation, deadline]);
@@ -1044,6 +1049,13 @@ function secretCreateErrorCode(err: unknown, code: string): string {
 function isRejectedAsInvalid(err: unknown): boolean {
   const { code: status } = (err ?? {}) as { code?: unknown };
   return status === 400 || status === 413 || status === 422;
+}
+
+// A dropped connection (errno string `code`) or a timeout: the create can still commit after this,
+// so a 404 read does not show the Job absent.
+function mayStillBeCreating(err: unknown, msg: string): boolean {
+  const { code: status } = (err ?? {}) as { code?: unknown };
+  return typeof status === "string" || status === 504 || /time(d )?out|deadline/i.test(msg);
 }
 
 // The server also retries on provider-fault text in `errorMessage`, whatever the code, so the
@@ -2579,11 +2591,12 @@ async function deleteJobPodsAndWait(
  * Delete Job and its pods, then reap the run's pod log.  Best-effort —
  * failures are logged but not thrown.
  *
- * Returns true only when every pod for the Job is confirmed gone, which is the
- * caller's licence to delete the run's mounted Secrets.  The one exception is
- * `waitForPods: false`, which skips the wait and returns true unconditionally;
- * only the concurrency guard's foreign-Job reap passes it, and it ignores the
- * result.
+ * Returns true only when every pod for the Job is confirmed gone and the Job
+ * delete succeeded (or 404'd), which is the caller's licence to delete the run's
+ * mounted Secrets: a surviving Job can still create a pod that mounts them.
+ * The one exception is `waitForPods: false`, which skips the wait and returns
+ * true unconditionally; only the concurrency guard's foreign-Job reap passes
+ * it, and it ignores the result.
  *
  * BLO-35486: ordering here is load-bearing.  This used to delete the Job with
  * `propagationPolicy: Background` — which returns before the GC has removed the
@@ -2643,13 +2656,13 @@ export async function cleanupJob(
     await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
     return false;
   }
-  await deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog);
-  return true;
+  return deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog);
 }
 
 /**
  * Delete the Job itself, cascading to any pods, then reap the run's pod log.
- * Best-effort — failures are logged but not thrown.
+ * Best-effort — failures are logged but not thrown.  Returns true when the Job
+ * is gone: deleted, or already absent (404).
  *
  * The two steps are deliberately independent (BLO-32734).  The Job delete
  * routinely fails with a 404: by the time cleanup runs the Job has often
@@ -2668,7 +2681,8 @@ async function deleteJobOnly(
   kubeconfigPath?: string,
   podLogPath?: string,
   reportMissingPodLog = false,
-): Promise<void> {
+): Promise<boolean> {
+  let gone = true;
   try {
     const batchApi = getBatchApi(kubeconfigPath);
     await batchApi.deleteNamespacedJob({
@@ -2677,12 +2691,14 @@ async function deleteJobOnly(
       body: { propagationPolicy: "Background" },
     });
   } catch (err) {
+    gone = isK8s404(err);
     const msg = err instanceof Error ? err.message : String(err);
     await logQuietly(onLog, "stderr", `[paperclip] Warning: failed to cleanup job ${jobName}: ${msg}\n`);
   }
   // Unconditional: the pod log's lifetime is not a function of whether the
   // Kubernetes Job could be deleted.  They are unrelated resources.
   await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
+  return gone;
 }
 
 /**
@@ -4066,6 +4082,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     // paths that follow: an object we adopted rather than created must never be
     // torn down by them, because it is carrying live work.
     let adoptedExistingJob = false;
+    const createAttempt = randomUUID();
+    job.metadata = {
+      ...job.metadata,
+      annotations: { ...job.metadata?.annotations, [CREATE_ATTEMPT_ANNOTATION]: createAttempt },
+    };
     try {
       const created = await batchApi.createNamespacedJob({ namespace, body: job });
       createdJobUid = created.metadata?.uid;
@@ -4108,14 +4129,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               batchApi.readNamespacedJob({ name: jobName, namespace }),
             );
           } catch (readErr) {
-            absent = release = isK8s404(readErr);
+            absent = release = isK8s404(readErr) && !mayStillBeCreating(err, msg);
             state = `could not be read (${readErr instanceof Error ? readErr.message : String(readErr)})`;
           }
           // Nothing will supervise a Job this create landed, so tear it down. Not on a 409 (it may
           // be another invocation's live Job) or a reattach (the server preserves that Job).
-          const runLabel = sanitizeLabelValue(runId);
-          if (!isK8s409(err) && !reattachedJobUid && runLabel && found?.metadata?.labels?.[RUN_ID_LABEL] === runLabel) {
-            release = await cleanupJob(namespace, jobName, onLog, kubeconfigPath, podLogPath);
+          if (!isK8s409(err) && !reattachedJobUid && found?.metadata?.annotations?.[CREATE_ATTEMPT_ANNOTATION] === createAttempt) {
+            // Bounded for the same mutex; longer than the pod wait inside. A timeout keeps the Secrets.
+            // shortcut: the race does not abort the calls; pass an AbortSignal if a late teardown ever bites.
+            release = await withK8sConcurrencyGuardTimeout(
+              cleanupJob(namespace, jobName, onLog, kubeconfigPath, podLogPath),
+              POD_TEARDOWN_TIMEOUT_MS + K8S_CONCURRENCY_GUARD_TIMEOUT_MS,
+            ).catch(() => false);
             state = release ? "had landed and was torn down" : "had landed and could not be torn down";
           }
           if (!absent) {
