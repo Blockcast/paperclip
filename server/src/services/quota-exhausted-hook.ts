@@ -116,18 +116,22 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     let drainTimer: NodeJS.Timeout | undefined;
     let exitTimer: NodeJS.Timeout | undefined;
+    let killCheck: NodeJS.Immediate | undefined;
     const timer = setTimeout(() => {
-      // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
-      timedOut = killRunningHook("SIGKILL");
-      // Let `close` drain the output. The grace covers pipe holders the kill cannot reach (`setsid`).
-      drainTimer = setTimeout(() => {
-        onClose(child.exitCode);
-        forgetHook();
-        // A helper left running on purpose keeps its pipes so it can go on writing.
-        if (!timedOut) return;
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      }, DRAIN_GRACE_MS);
+      // One poll phase first, so a shell that exited while the event loop was stalled is seen and its group left alone.
+      killCheck = setImmediate(() => {
+        // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
+        timedOut = killRunningHook("SIGKILL");
+        // Let `close` drain the output. The grace covers pipe holders the kill cannot reach (`setsid`).
+        drainTimer = setTimeout(() => {
+          onClose(child.exitCode);
+          forgetHook();
+          // A helper left running on purpose keeps its pipes so it can go on writing.
+          if (!timedOut) return;
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }, DRAIN_GRACE_MS);
+      });
     }, HOOK_TIMEOUT_MS);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
@@ -161,13 +165,12 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
 
     const onClose = (code: number | null) => {
       clearTimeout(timer);
+      clearImmediate(killCheck);
       clearTimeout(drainTimer);
       clearTimeout(exitTimer);
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
-      // Our SIGKILL leaves no exit code. With one, the shell beat the timer before a stalled event loop saw it.
-      if (code !== null) timedOut = false;
       resolve({
         ok: !timedOut && code === 0,
         exitCode: code,
@@ -180,7 +183,8 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
     // A helper holding the pipes delays `close`, so settle soon after the shell exits.
     child.once("exit", (code) => {
       forgetHook();
-      exitTimer = setTimeout(() => onClose(code), DRAIN_GRACE_MS);
+      // setImmediate: after a long block, pending pipe reads run before the finish.
+      exitTimer = setTimeout(() => setImmediate(onClose, code), DRAIN_GRACE_MS);
     });
     child.on("close", onClose);
   });

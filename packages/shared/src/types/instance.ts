@@ -54,15 +54,18 @@ export interface InstanceGeneralSettings {
    * up, it needs its own SIGTERM handler (such as a shell `trap ... TERM`); also start
    * it with `exec >>/path/to/hook.log 2>&1;` (the activity record then shows no
    * output), and limit its own runtime. Where the server is the container's main
-   * process, it ends with the container.
+   * process, it ends with the container. The result is taken when the shell exits:
+   * run what recovery depends on in the foreground, or end the command with `wait`.
    */
   quotaExhaustedCmd: string | null;
   /**
    * Shell command fired before every agent run, after the run has been queued
    * but before the adapter spawns the agent process. Typical use:
    * `ccrotate snap --force; ccrotate next --yes` to refresh and rotate creds.
-   * Synchronous — the run waits for this to exit (timeout 30s) before
-   * proceeding. Set to null to disable.
+   * Synchronous — the run waits for the shell to exit (timeout 30s) before
+   * proceeding, not for work it leaves in the background: run what the run
+   * depends on in the foreground, or end the command with `wait`. Background
+   * work still holding stdout/stderr at the timeout is killed. Set to null to disable.
    */
   preRunCmd: string | null;
   /**

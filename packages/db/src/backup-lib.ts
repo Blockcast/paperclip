@@ -306,7 +306,8 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
 
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+    // `close`, not `exit`: stderr can still be unread when the process exits.
+    child.once("close", (code, signal) => resolve({ code, signal }));
   });
 
   if (result.signal) {
