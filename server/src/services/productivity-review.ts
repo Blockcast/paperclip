@@ -4990,8 +4990,10 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // direction. That ordering (comment first, killed later) is the modal shape
     // on this fleet, because the run-comment protocol has agents post before
     // continuing to work. A run that spoke is not an exclusion; it is evidence.
+    // BLO-68235: `oom_killed` routes infra-class but still counts here, since the
+    // agent's own commands can be what exhausts the container.
     const isInfraKilledSilentRun = (run: (typeof commentCapableRuns)[number]) =>
-      isInfraClassErrorCodeRun(run) && !commentRunIds.has(run.id);
+      isInfraClassErrorCodeRun(run) && run.errorCode !== "oom_killed" && !commentRunIds.has(run.id);
     const infraClassKilledRunCount = commentCapableRuns.filter(isInfraKilledSilentRun).length;
     // PEN-6528: a yield is reachable here, and only here, because it is the one
     // excluded population that DID execute — `isInfraFailureRun` now

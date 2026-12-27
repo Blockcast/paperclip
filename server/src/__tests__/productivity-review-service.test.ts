@@ -2356,6 +2356,29 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(await listProductivityReviews(seeded.companyId)).toHaveLength(0);
   });
 
+  it("still counts silent oom_killed runs, though they route infra-class (BLO-68235)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertRuns({
+      companyId: seeded.companyId,
+      agentId: seeded.coderId,
+      issueId: seeded.issueId,
+      count: 10,
+      now,
+      status: "failed",
+      livenessState: "failed",
+      usageJson: { inputTokens: 9_000, outputTokens: 700 },
+      errorCode: "oom_killed",
+    });
+
+    const service = productivityReviewService(db);
+    const result = await service.reconcileProductivityReviews({ now, companyId: seeded.companyId });
+
+    expect(result.created).toBe(1);
+    const reviews = await listProductivityReviews(seeded.companyId);
+    expect(reviews[0]?.description).toContain("Primary trigger: `no_comment_streak`");
+  });
+
   // BLO-36535: the walk semantics, stated as a test rather than left to be
   // rediscovered. Infra-killed runs are excluded from `noCommentEligibleRuns`,
   // NOT treated as streak-breakers — so genuine silence on either side of an

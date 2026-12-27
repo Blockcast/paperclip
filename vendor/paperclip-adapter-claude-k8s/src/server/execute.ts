@@ -2239,13 +2239,21 @@ async function getPodLookupWithRetry(
   namespace: string,
   jobName: string,
   jobUid: string,
-  kubeconfigPath?: string,
+  kubeconfigPath: string | undefined,
+  onLog: AdapterExecutionContext["onLog"],
   attempts = 4,
   delayMs = 500,
 ): Promise<PodLookupResult> {
   let last: PodLookupResult = { state: null, phase: null, podMissing: true };
   for (let i = 0; i < attempts; i++) {
-    last = await lookupPodState(namespace, jobName, jobUid, kubeconfigPath);
+    try {
+      last = await lookupPodState(namespace, jobName, jobUid, kubeconfigPath);
+    } catch (err) {
+      // A failed re-read must not discard the run's captured output; a failed first read still throws.
+      if (i === 0) throw err;
+      await onLog("stderr", `[paperclip] pod re-query failed (${err instanceof Error ? err.message : String(err)})\n`).catch(() => {});
+      return last;
+    }
     if (last.state) return last;
     if (last.podMissing) return last;
     // Pod exists but no terminated state.  If it is in a terminal phase the
@@ -4492,7 +4500,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     }
 
     // Read before the `finally` deletes the pod: a later lookup only ever finds it gone.
-    podLookup = await getPodLookupWithRetry(namespace, jobName, jobUid, kubeconfigPath);
+    podLookup = await getPodLookupWithRetry(namespace, jobName, jobUid, kubeconfigPath, onLog);
     podTerminatedState = podLookup.state;
     exitCode = podTerminatedState?.exitCode ?? null;
     if ((exitCode ?? 0) !== 0 && podName) {

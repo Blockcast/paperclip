@@ -1708,6 +1708,34 @@ describe("execute: job creation", () => {
     expect(result.errorMessage).not.toContain("pod is gone");
   }, 20_000);
 
+  it("keeps the run's output when a follow-up pod read fails", async () => {
+    const pod = (phase: string) => ({
+      items: [{
+        metadata: { name: "pod-lag", ownerReferences: [jobOwnerRef("job-uid-1")] },
+        status: { phase, initContainerStatuses: [], containerStatuses: [{ name: "claude", state: { running: {} } }] },
+      }],
+    });
+    // waitForPod, then the first post-exit read, then the failing re-read.
+    mockCoreListPods
+      .mockResolvedValueOnce(pod("Running"))
+      .mockResolvedValueOnce(pod("Failed"))
+      .mockRejectedValueOnce(new Error("apiserver 503"))
+      .mockResolvedValue(pod("Failed"));
+    mockBatchReadJob.mockResolvedValue({
+      metadata: { uid: "job-uid-1" },
+      status: { conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }] },
+    });
+
+    mockLogFn.mockImplementation(async (_ns: string, _pod: string, _container: string, sink: NodeJS.WritableStream) => {
+      sink.end();
+      return new AbortController();
+    });
+
+    const result = await execute(makeCtx({ config: { workspaceVolumeClaim: "operator-claim" } } as Partial<AdapterExecutionContext>));
+
+    expect(result.errorMessage).toContain("Claude exited");
+  }, 20_000);
+
   it("returns k8s_job_create_failed when createNamespacedJob throws", async () => {
     mockBatchCreateJob.mockRejectedValue(new Error("quota exceeded"));
     const result = await execute(makeCtx());
