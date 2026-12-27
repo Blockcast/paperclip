@@ -624,6 +624,60 @@ describeEmbeddedPostgres("access service", () => {
     await expect(access.canUser(company.id, viewer.principalId, "environments:manage")).resolves.toBe(false);
   });
 
+  it.each(["service", "route"] as const)(
+    "removes the old role's default grants on demotion through the %s",
+    async (path) => {
+      const { company } = await createCompanyWithOwner(db);
+      const access = accessService(db);
+      const userId = `admin-${randomUUID()}`;
+      const member = await access.ensureMembership(company.id, "user", userId, "admin", "active");
+      await access.setPrincipalGrants(
+        company.id,
+        "user",
+        userId,
+        [
+          ...grantsForHumanRole("admin").filter((grant) => grant.permissionKey !== "environments:manage"),
+          { permissionKey: "environments:manage", scope: { environmentId: "env-1" } },
+          { permissionKey: "users:manage_permissions", scope: null },
+        ],
+        null,
+      );
+
+      if (path === "service") {
+        await access.updateMember(company.id, member!.id, { membershipRole: "operator" });
+      } else {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+          (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+          next();
+        });
+        app.use(
+          "/api",
+          accessRoutes(db, {
+            deploymentMode: "local_trusted",
+            deploymentExposure: "private",
+            bindHost: "127.0.0.1",
+            allowedHostnames: [],
+          }),
+        );
+        app.use(errorHandler);
+        const res = await request(app)
+          .patch(`/api/companies/${company.id}/members/${member!.id}`)
+          .send({ membershipRole: "operator" });
+        expect(res.status).toBe(200);
+      }
+
+      // Kept: operator default, the scoped grant, and a grant no admin default covers.
+      const grants = await access.listPrincipalGrants(company.id, "user", userId);
+      expect(grants.map((grant) => grant.permissionKey).sort()).toEqual([
+        "environments:manage",
+        "tasks:assign",
+        "users:manage_permissions",
+      ]);
+    },
+  );
+
   it("backfills pre-upgrade human memberships with missing role grants without replacing custom grants", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const scopedEnvironmentGrant = { environmentId: "env-1" };

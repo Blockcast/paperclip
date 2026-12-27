@@ -39,6 +39,7 @@ import {
   pluginOperationIssueOriginKind,
   resolveCreateIssueStatusDefault,
   updateProjectSchema,
+  updateCompanyMemberSchema,
 } from "@paperclipai/shared";
 import { companyService } from "./companies.js";
 import { recordPluginMetric, recordPluginMetricObservation } from "./metrics.js";
@@ -3348,7 +3349,9 @@ export function buildHostServices(
       async updateMember(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        const updated = await access.updateMember(companyId, params.memberId, params.patch);
+        // Same patch bar as the HTTP route: an unknown role string must not reach grant seeding.
+        const patch = updateCompanyMemberSchema.parse(params.patch);
+        const updated = await access.updateMember(companyId, params.memberId, patch);
         if (!updated) throw new Error("Member not found");
         await logPluginActivity({
           companyId,
