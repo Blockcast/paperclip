@@ -7,6 +7,7 @@ import {
   buildHttpLogProps,
   createHttpLogger,
   HTTP_LOG_REDACT_PATHS,
+  maskInviteTokens,
   originAndPathForLog,
   shouldOmitRequestBodyFromLog,
   shouldSilenceHttpSuccessLog,
@@ -578,4 +579,49 @@ describe("originAndPathForLog", () => {
     expect(originAndPathForLog("user:pw@nowhere token=t")).not.toContain("token");
     expect(originAndPathForLog(null)).toBeNull();
   });
+});
+
+describe("httpLogger invite tokens", () => {
+  const tokens = ["pcp_invite_made-up_token", "pcp_bootstrap_made-up-token"];
+
+  for (const statusCode of [200, 404, 500]) {
+    it(`keeps the invite token out of the ${statusCode} line`, async () => {
+      const lines: string[] = [];
+      const sink = new Writable({
+        write(chunk, _encoding, callback) {
+          lines.push(chunk.toString());
+          callback();
+        },
+      });
+      const app = express();
+      app.use(createHttpLogger(pino({ hooks: { streamWrite: maskInviteTokens } }, sink)));
+      const api = express.Router();
+      api.get("/invites/:token/onboarding", (req, res) => {
+        if (statusCode === 500) {
+          // What errorHandler attaches for a crash, with the token in the message.
+          (res as any).__errorContext = {
+            error: { message: `lookup failed for ${req.params.token}` },
+            reqParams: req.params,
+            reqQuery: req.query,
+          };
+        }
+        res.status(statusCode).json({});
+      });
+      app.use("/api", api);
+
+      for (const token of tokens) {
+        lines.length = 0;
+        await request(app)
+          .get(`/api/invites/${token}/onboarding?next=%2Finvite%2F${token}`)
+          .set("referer", `https://paperclip.example/invite/${token}`)
+          .expect(statusCode);
+
+        await vi.waitFor(() => expect(lines.join("")).toContain('"res":'));
+        const output = lines.join("");
+        expect(output).not.toContain(token);
+        // The kind of token and the route stay readable.
+        expect(output).toContain(`/invites/${token.slice(0, token.indexOf("_", 4) + 1)}[REDACTED]/onboarding`);
+      }
+    });
+  }
 });
