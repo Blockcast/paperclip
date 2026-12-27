@@ -606,6 +606,8 @@ export function accessService(db: Db) {
             membershipRole,
           });
         }
+        // Restoring a suspended or pending member keeps the grants as they were narrowed.
+        if (existingMembership && existingMembership.status !== "archived") continue;
         await ensureHumanRoleDefaultGrants(tx as unknown as Db, {
           companyId,
           principalId: userId,

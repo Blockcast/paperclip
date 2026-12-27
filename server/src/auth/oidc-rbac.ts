@@ -94,8 +94,9 @@ export async function reconcileGroupClaimUser(
   const adminGroupId = normalizeGroup(config.adminGroupId);
   let addedMembership = false;
   let pendingAdminElevation = false;
-  const seedGrants = (membershipRole: string | null) =>
-    ensureHumanRoleDefaultGrants(db, {
+  // Runs in the membership write's transaction: a failed seed rolls it back, so the next sign-in retries.
+  const seedGrants = (tx: unknown, membershipRole: string | null) =>
+    ensureHumanRoleDefaultGrants(tx as Db, {
       companyId: config.blockcastCompanyId,
       principalId: userId,
       membershipRole,
@@ -117,28 +118,32 @@ export async function reconcileGroupClaimUser(
       .limit(1);
 
     if (existing.length === 0) {
-      await db.insert(companyMemberships).values({
-        companyId: config.blockcastCompanyId,
-        principalType: "user",
-        principalId: userId,
-        status: "active",
-        membershipRole: "operator",
+      await db.transaction(async (tx) => {
+        await tx.insert(companyMemberships).values({
+          companyId: config.blockcastCompanyId,
+          principalType: "user",
+          principalId: userId,
+          status: "active",
+          membershipRole: "operator",
+        });
+        await seedGrants(tx, "operator");
       });
       addedMembership = true;
-      await seedGrants("operator");
     } else if (existing[0]!.status === "archived") {
       // Operator was archived earlier and is now back in the group; re-
       // activate. Membership role left as-is to preserve any manual
       // upgrade (e.g. promoted to owner via the admin UI).
-      const reactivated = await db
-        .update(companyMemberships)
-        .set({ status: "active", updatedAt: new Date() })
-        // Only revives an archived row, never a suspended or pending one; checked in the write so it cannot race.
-        .where(and(eq(companyMemberships.id, existing[0]!.id), eq(companyMemberships.status, "archived")))
-        .returning({ membershipRole: companyMemberships.membershipRole });
-      addedMembership = reactivated.length > 0;
-      // Archiving deleted the grants.
-      if (addedMembership) await seedGrants(reactivated[0]!.membershipRole);
+      addedMembership = await db.transaction(async (tx) => {
+        const reactivated = await tx
+          .update(companyMemberships)
+          .set({ status: "active", updatedAt: new Date() })
+          // Only revives an archived row, never a suspended or pending one; checked in the write so it cannot race.
+          .where(and(eq(companyMemberships.id, existing[0]!.id), eq(companyMemberships.status, "archived")))
+          .returning({ membershipRole: companyMemberships.membershipRole });
+        // Archiving deleted the grants.
+        if (reactivated.length > 0) await seedGrants(tx, reactivated[0]!.membershipRole);
+        return reactivated.length > 0;
+      });
     }
   }
 
