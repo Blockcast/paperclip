@@ -159,12 +159,13 @@ async function linkByLinear<T extends { paperclipCompanyId: string }>(
 
   // shortcut: scans every stored link of this kind while another company holds the key;
   // make the reverse keys company-scoped if that gets slow.
-  for (let offset = 0; ; offset += 100) {
+  // Pages overlap, so a link deleted between two reads cannot shift a row past the scan.
+  for (let offset = 0; ; offset += 400) {
     const { entries } = await ctx.state.list({
       scopeKind: "instance",
       namespace: "default",
       stateKeyPrefix: forwardPrefix,
-      limit: 100,
+      limit: 500,
       offset,
     });
     for (const { value } of entries) {
@@ -173,7 +174,7 @@ async function linkByLinear<T extends { paperclipCompanyId: string }>(
         return { ...value };
       }
     }
-    if (entries.length < 100) return null;
+    if (entries.length < 500) return null;
   }
 }
 
@@ -294,6 +295,9 @@ export async function removeLink(
 ): Promise<boolean> {
   const link = await readLink(ctx, paperclipIssueId);
   if (!link) return false;
+
+  // Another company's link may hold the key the owner's link needs: hand it back first.
+  if (!(await ownersLink(ctx, link))) await getLinkByLinear(ctx, link.linearIssueId);
 
   await ctx.state.delete({
     scopeKind: "instance",

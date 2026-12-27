@@ -986,6 +986,37 @@ describe("paperclip-plugin-linear", () => {
       expect(harness.getState(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`))).toBe("mine-a");
     });
 
+    it("finds the owner's link when a row is deleted between two pages of the scan", async () => {
+      const { actual, theirs } = await storeTheirLink();
+      await harness.ctx.state.delete(instance(`${STATE_KEYS.linkPrefix}${theirs.id}`));
+      const filler = (n: number) => `filler-${String(n).padStart(3, "0")}`;
+      for (let n = 0; n < 500; n++) {
+        await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}${filler(n)}`), linkFor(filler(n), "comp-2"));
+      }
+      // The owner's row is the first one past the first page.
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}${filler(500)}`), linkFor(filler(500), "comp-1"));
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}zz-other`), linkFor("zz-other", "comp-2"));
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`), "zz-other");
+      const list = harness.ctx.state.list;
+      vi.spyOn(harness.ctx.state, "list").mockImplementationOnce(async (input) => {
+        const page = await list(input);
+        await harness.ctx.state.delete(instance(`${STATE_KEYS.linkPrefix}${filler(0)}`));
+        return page;
+      });
+
+      expect(await actual.getLinkByLinear(harness.ctx, "lin-iss-1")).toMatchObject({ paperclipIssueId: filler(500) });
+    });
+
+    it("hands the key to the owner's link when unlinking theirs while theirs holds it", async () => {
+      const { theirs } = await storeTheirLink();
+      await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}mine`), linkFor("mine", "comp-1"));
+
+      const result = await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId: theirs.id });
+
+      expect(result.data).toMatchObject({ unlinked: true });
+      expect(harness.getState(instance(`${STATE_KEYS.linearPrefix}lin-iss-1`))).toBe("mine");
+    });
+
     it("unlinks theirs without dropping the owner's reverse lookup", async () => {
       const { actual, theirs } = await storeTheirLink();
       await harness.ctx.state.set(instance(`${STATE_KEYS.linkPrefix}mine`), linkFor("mine", "comp-1"));
