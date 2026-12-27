@@ -1030,6 +1030,89 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(adapterInput.context.paperclipTaskMarkdown).not.toContain("Create child issues from the approved plan only");
   }, 120_000);
 
+  it.each([
+    { rejectedAfterMs: 1_000, directive: "Make the plan only." },
+    { rejectedAfterMs: -1_000, directive: "Create child issues from the approved plan only" },
+  ])("lets the newest plan decision rule a queued acceptance (rejection at $rejectedAfterMs ms)", async ({ rejectedAfterMs, directive }) => {
+    const companyId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Rejected follow-up plan",
+      status: "in_progress",
+      workMode: "planning",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+      identifier: "PAP-9601",
+    });
+    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "rejected",
+      continuationPolicy: "wake_assignee_on_accept",
+      payload: {
+        version: 1,
+        prompt: "Approve the revised plan?",
+        target: { type: "issue_document", issueId, key: "plan", revisionId: randomUUID() },
+      },
+      result: { version: 1, outcome: "rejected" },
+      resolvedAt: new Date(Date.now() + rejectedAfterMs),
+    });
+    adapterExecute.mockImplementationOnce(async () => {
+      await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
+      return { exitCode: 0, signal: null, timedOut: false, summary: "ok", resultJson: { summary: "ok" }, provider: "test", model: "test-model" };
+    });
+
+    const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+    const run = await heartbeat.wakeup(agentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_commented",
+      contextSnapshot: {
+        issueId,
+        taskId: issueId,
+        wakeReason: "issue_commented",
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+        workspaceRefreshReason: "accepted_plan_confirmation",
+      },
+    });
+
+    await vi.waitFor(async () => {
+      const latest = await heartbeat.getRun(run!.id);
+      expect(latest?.status, JSON.stringify({ error: latest?.error, code: latest?.errorCode })).toBe("succeeded");
+    }, { timeout: 60_000 });
+    const adapterInput = adapterExecute.mock.calls[0]?.[0] as { context: Record<string, unknown> };
+    expect(adapterInput.context.paperclipTaskMarkdown).toContain(directive);
+    expect(adapterInput.context.paperclipWake).toMatchObject({
+      acceptedPlanContinuation: rejectedAfterMs < 0,
+    });
+  }, 120_000);
+
   it("preserves accepted-plan continuation resume state when the wake issue owns the in-flight claim", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();
