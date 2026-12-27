@@ -151,6 +151,7 @@ const syncModule = vi.hoisted(() => ({
   removeLink: vi.fn().mockResolvedValue(true),
   getProjectLink: vi.fn().mockResolvedValue(null),
   getProjectLinkByLinear: vi.fn().mockResolvedValue(null),
+  isProjectLinked: vi.fn().mockResolvedValue(false),
   syncToLinear: vi.fn().mockResolvedValue(undefined),
   syncFromLinear: vi.fn().mockResolvedValue(undefined),
   syncProjectToLinear: vi.fn().mockResolvedValue(undefined),
@@ -223,6 +224,7 @@ describe("paperclip-plugin-linear", () => {
     syncModule.removeLink.mockResolvedValue(true);
     syncModule.getProjectLink.mockResolvedValue(null);
     syncModule.getProjectLinkByLinear.mockResolvedValue(null);
+    syncModule.isProjectLinked.mockResolvedValue(false);
     syncModule.syncToLinear.mockResolvedValue(undefined);
     syncModule.syncFromLinear.mockResolvedValue(undefined);
     syncModule.syncProjectToLinear.mockResolvedValue(undefined);
@@ -3849,28 +3851,20 @@ describe("paperclip-plugin-linear", () => {
         );
       });
 
-      it("a re-run import leaves another company's project link alone", async () => {
+      it("an import gives the owner its own project when only another company has linked it", async () => {
         await connect();
         setDirection("bidirectional");
-        const { listProjects, listOpenIssues } = await import("../src/linear.js");
+        const { listProjects } = await import("../src/linear.js");
         vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Theirs", state: "planned" } as never]);
-        vi.mocked(listOpenIssues).mockResolvedValueOnce({
-          issues: [Object.assign(openIssue("lin-theirs", "Their issue"), { project: { id: "lin-proj-1", name: "Theirs" } })],
-          hasNextPage: false,
-          endCursor: null,
-        });
-        syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2" });
-        const get = vi.spyOn(harness.ctx.projects, "get");
+        syncModule.isProjectLinked.mockResolvedValue(true);
+        const createProject = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).create = createProject;
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
-        const create = vi.spyOn(harness.ctx.issues, "create");
 
         await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
-        expect(get).not.toHaveBeenCalledWith("proj-theirs", expect.anything());
+        expect(createProject).toHaveBeenCalledWith(expect.objectContaining({ companyId: "comp-1" }));
         expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
-        expect(create).toHaveBeenCalledOnce();
-        expect(create.mock.calls[0]![0]).not.toHaveProperty("projectId");
       });
 
       it.each([
@@ -3887,8 +3881,7 @@ describe("paperclip-plugin-linear", () => {
           hasNextPage: false,
           endCursor: null,
         });
-        syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2" });
+        syncModule.isProjectLinked.mockResolvedValue(true);
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const update = vi.spyOn(harness.ctx.issues, "update");
 

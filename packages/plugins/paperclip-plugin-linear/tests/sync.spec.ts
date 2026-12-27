@@ -13,6 +13,7 @@ import {
   getLinkByLinear,
   getProjectLink,
   getProjectLinkByLinear,
+  isProjectLinked,
   updateGoalLink,
   syncFromLinear,
   syncToLinear,
@@ -328,6 +329,22 @@ describe("link lookup", () => {
       paperclipProjectId: "pc-proj-1",
       linearProjectId: "lin-proj-current",
     });
+  });
+
+  it("says another company has linked a Linear project without returning its link", async () => {
+    const harness = createTestHarness({ manifest });
+    await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, "comp-1");
+    await createProjectLink(harness.ctx, {
+      paperclipProjectId: "pc-proj-2",
+      paperclipCompanyId: "comp-2",
+      linearProjectId: "lin-proj-1",
+      linearProjectName: "Theirs",
+      linearState: "planned",
+    });
+
+    await expect(getProjectLinkByLinear(harness.ctx, "lin-proj-1")).resolves.toBeNull();
+    await expect(isProjectLinked(harness.ctx, "lin-proj-1")).resolves.toBe(true);
+    await expect(isProjectLinked(harness.ctx, "lin-proj-unlinked")).resolves.toBe(false);
   });
 
   it("ignores stale Linear goal reverse keys that point at a different forward link", async () => {

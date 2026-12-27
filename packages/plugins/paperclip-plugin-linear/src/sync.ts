@@ -826,6 +826,17 @@ export async function getProjectLinkByLinear(
   );
 }
 
+/**
+ * Yes/no only, so no link leaves here: does the reverse key still resolve? Asked after
+ * `getProjectLinkByLinear` found nothing, a yes means another company's link holds it.
+ */
+export async function isProjectLinked(ctx: PluginContext, linearProjectId: string): Promise<boolean> {
+  const id = await ctx.state.get({ scopeKind: "instance", stateKey: linearProjectStateKey(linearProjectId) });
+  if (!id) return false;
+  const held = await ctx.state.get({ scopeKind: "instance", stateKey: projectLinkStateKey(String(id)) });
+  return isProjectLink(held) && held.linearProjectId === linearProjectId;
+}
+
 export async function createProjectLink(
   ctx: PluginContext,
   params: {
