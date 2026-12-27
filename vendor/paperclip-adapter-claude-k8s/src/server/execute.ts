@@ -357,7 +357,6 @@ function rememberPromptBundleSizing(key: string, sizing: PromptBundleSizing): vo
 import {
   ADAPTER_TYPE_LABEL,
   ADAPTER_TYPE as ADAPTER_TYPE_VALUE,
-  confirmJobAbsent,
   createSweepGate,
   DEFAULT_SWEEP_AGE_FLOOR_SEC,
   DEFAULT_SWEEP_INTERVAL_SEC,
@@ -1037,8 +1036,14 @@ export function isK8s409(err: unknown): boolean {
 // the generic code, which recovery does not route back to the same assignee. A rejected adoption
 // write is about the leftover object, which a successor run does not share.
 function secretCreateErrorCode(err: unknown, code: string): string {
-  const { code: status, adoptWrite } = (err ?? {}) as { code?: unknown; adoptWrite?: boolean };
-  return !adoptWrite && (status === 400 || status === 413 || status === 422) ? "k8s_job_create_failed" : code;
+  const { adoptWrite } = (err ?? {}) as { adoptWrite?: boolean };
+  return !adoptWrite && isRejectedAsInvalid(err) ? "k8s_job_create_failed" : code;
+}
+
+// Statuses with which the API refuses an object outright, so nothing was stored.
+function isRejectedAsInvalid(err: unknown): boolean {
+  const { code: status } = (err ?? {}) as { code?: unknown };
+  return status === 400 || status === 413 || status === 422;
 }
 
 // The server also retries on provider-fault text in `errorMessage`, whatever the code, so the
@@ -4103,20 +4108,43 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
         await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
-        // The create may have landed despite the error, and that Job needs its Secrets; the
-        // ownerless sweep collects them if it did not. Bounded: this holds the creation mutex.
-        const gone = await withK8sConcurrencyGuardTimeout(
-          confirmJobAbsent({ batchApi, namespace, name: jobName }),
-        ).catch(() => false);
+        // Unless rejected as invalid, the create may have landed despite the error. `release`
+        // means no Job is left to need the Secrets; the ownerless sweep collects kept ones.
+        let absent = isRejectedAsInvalid(err);
+        let release = absent;
+        if (!absent) {
+          let found: k8s.V1Job | undefined;
+          let state = "exists";
+          try {
+            // Bounded: this holds the creation mutex.
+            found = await withK8sConcurrencyGuardTimeout(
+              batchApi.readNamespacedJob({ name: jobName, namespace }),
+            );
+          } catch (readErr) {
+            absent = release = isK8s404(readErr);
+            state = `could not be read (${readErr instanceof Error ? readErr.message : String(readErr)})`;
+          }
+          // Nothing will supervise a Job this create landed, so tear it down. Not on a 409 (it may
+          // be another invocation's live Job) or a reattach (the server preserves that Job).
+          const runLabel = sanitizeLabelValue(runId);
+          if (!isK8s409(err) && !reattachedJobUid && runLabel && found?.metadata?.labels?.[RUN_ID_LABEL] === runLabel) {
+            release = await cleanupJob(namespace, jobName, onLog, kubeconfigPath, podLogPath);
+            state = release ? "had landed and was torn down" : "had landed and could not be torn down";
+          }
+          if (!absent) {
+            const secrets = release ? "deleting" : "keeping";
+            await logQuietly(onLog, "stderr", `[paperclip] Job ${jobName} ${state}; ${secrets} the run Secrets\n`);
+          }
+        }
         // A reattach keeps them either way, owned by the launched Job's UID.
-        if (gone || reattachedJobUid) {
+        if (release || reattachedJobUid) {
           await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret, promptBundleSecret);
         }
         return {
           exitCode: null,
           signal: null,
           timedOut: false,
-          errorMessage: `Failed to create Kubernetes Job: ${gone ? msg : mayHaveJobErrorMessage(msg)}`,
+          errorMessage: `Failed to create Kubernetes Job: ${absent ? msg : mayHaveJobErrorMessage(msg)}`,
           errorCode: "k8s_job_create_failed",
         };
       }
