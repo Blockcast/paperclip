@@ -8937,11 +8937,29 @@ describeEmbeddedPostgres("productivity review service", () => {
 
     // BLO-33477: a failed finalize now backs the reservation off for a full
     // stale interval so it cannot hold a slot in the window. The row is
-    // re-admitted once it is stale again, so this second reconcile advances the
+    // re-admitted once it is stale again, so each later reconcile advances the
     // clock past PRODUCTIVITY_REVIEW_RESERVATION_STALE_MS rather than replaying
     // the same instant.
-    const recovered = await productivityReviewService(db).reconcileProductivityReviews({
+
+    // BLO-68058: a retry that fails on Linear config, before the lookup, must
+    // keep the row too.
+    await db.delete(pluginState).where(eq(pluginState.stateKey, "oauth-token"));
+    const misconfigured = await productivityReviewService(db).reconcileProductivityReviews({
       now: new Date(now.getTime() + 5 * 60_000 + 1_000),
+      companyId: seeded.companyId,
+      thresholds: { monitorLapseServiceGraceMs: 60_000 },
+    });
+    expect(misconfigured.failed).toBe(1);
+    expect(await db.select({ id: issues.id }).from(issues).where(eq(issues.id, reviewId))).toHaveLength(1);
+    await db.insert(pluginState).values({
+      pluginId: plugin.id,
+      scopeKind: "instance",
+      stateKey: "oauth-token",
+      valueJson: "linear-oauth-token",
+    });
+
+    const recovered = await productivityReviewService(db).reconcileProductivityReviews({
+      now: new Date(now.getTime() + 10 * 60_000 + 2_000),
       companyId: seeded.companyId,
       thresholds: { monitorLapseServiceGraceMs: 60_000 },
     });
@@ -8953,6 +8971,28 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(review).toMatchObject({ id: reviewId, identifier: "LIN-7777", issueNumber: 7777 });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     fetchSpy.mockRestore();
+  });
+
+  it("discards a reservation whose first finalize fails on Linear configuration", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({
+      status: "in_progress",
+      startedAt: new Date(now.getTime() - 7 * 60 * 60 * 1000),
+    });
+    await db
+      .update(companies)
+      .set({ identifierProvider: "linear" })
+      .where(eq(companies.id, seeded.companyId));
+    let reservationId = "";
+
+    await productivityReviewService(db, {
+      async afterFinalMonitorReviewReservation(_evidence, review) {
+        reservationId = review.id;
+      },
+    }).reconcileProductivityReviews({ now, companyId: seeded.companyId });
+
+    expect(reservationId).not.toBe("");
+    expect(await db.select({ id: issues.id }).from(issues).where(eq(issues.id, reservationId))).toHaveLength(0);
   });
 
   it("recovers a stale reserved review only once when reconcilers race", async () => {

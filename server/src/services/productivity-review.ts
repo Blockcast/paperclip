@@ -2899,6 +2899,8 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     title: string;
     description: string;
     generatedAt: Date;
+    // Set only by the attempt that inserted the row: a retry cannot tell whether an earlier one created a Linear issue.
+    discardOnFailure?: boolean;
   }): Promise<{ review: IssueRow; finalized: boolean }> {
     let createdLinearIssueId: string | null = null;
     let preserveReservation = false;
@@ -2966,7 +2968,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         return { review: updated, finalized: true };
       });
     } catch (error) {
-      if (error instanceof LinearIssueCreateUnconfirmedError || preserveReservation) {
+      if (!input.discardOnFailure || error instanceof LinearIssueCreateUnconfirmedError || preserveReservation) {
         throw error;
       }
       if (createdLinearIssueId) {
@@ -6628,6 +6630,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
           title: reviewTitle,
           description: reviewDescription,
           generatedAt: evidence.generatedAt,
+          discardOnFailure: true,
         }).then((finalized) => finalized.review) as Awaited<ReturnType<typeof issuesSvc.create>>;
       } else {
         review = await issuesSvc.create(evidence.sourceIssue.companyId, {
