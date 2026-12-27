@@ -5346,10 +5346,10 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   if (enableGitHubPublishBroker && brokerSecretMounts.length > 0 && !narrowWritableSurface) {
     throw new Error(
       `claude_k8s: refusing to build Job manifest — enableGitHubPublishBroker is set, but the data volume ` +
-        `would be mounted broad read-write (reason: ${broadDataMountReason}). The broker runs the pre-push ` +
-        `hook with the push credential in its environment, and under a broad mount that hook lives in a ` +
-        `directory the agent can write, so the credential boundary would not hold. Fix the data mount ` +
-        `scope (see BLO-32734) or leave the broker disabled; do not ship it broad.`,
+        `would be mounted broad read-write (reason: ${broadDataMountReason}). The broker holds the push ` +
+        `credential and accepts any working directory under the data mount, so under a broad mount a ` +
+        `request could use every agent's files, not just this run's. Fix the data mount scope (see ` +
+        `BLO-32734) or leave the broker disabled; do not ship it broad.`,
     );
   }
   // Fail closed on an env-delivered credential, for the same reason and in the
