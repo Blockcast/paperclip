@@ -17,6 +17,7 @@ import {
 } from "./activity-log.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
 import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
+import { normalizeHumanRole } from "./company-member-roles.js";
 import { buildIssueMonitorEligibilityClear } from "./issue-execution-policy.js";
 import { membershipColumns, principalGrantColumns } from "./access-columns.js";
 
@@ -511,7 +512,8 @@ export function accessService(db: Db) {
         .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
         .for("update");
       const existingByCompany = new Map(existing.map((row) => [row.companyId, row]));
-      const toArchive = existing.filter((row) => !target.has(row.companyId) && row.status !== "archived");
+      // Only active access can be deselected; suspended and pending rows are left to member management.
+      const toArchive = existing.filter((row) => !target.has(row.companyId) && row.status === "active");
       if (toArchive.length > 0 && options.actorUserId && options.actorUserId === userId) {
         throw conflict("You cannot remove yourself");
       }
@@ -913,6 +915,7 @@ export function accessService(db: Db) {
       membershipRole?: string | null;
       status?: "pending" | "active" | "suspended";
     },
+    grantedByUserId: string | null = null,
   ) {
     return db.transaction(async (tx) => {
       await tx.execute(sql`
@@ -929,6 +932,7 @@ export function accessService(db: Db) {
         .select(membershipColumns)
         .from(companyMemberships)
         .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
+        .for("update")
         .then((rows) => rows[0] ?? null);
       if (!existing) return null;
 
@@ -959,7 +963,7 @@ export function accessService(db: Db) {
         }
       }
 
-      return tx
+      const updated = await tx
         .update(companyMemberships)
         .set({
           membershipRole: nextMembershipRole,
@@ -969,6 +973,27 @@ export function accessService(db: Db) {
         .where(eq(companyMemberships.id, existing.id))
         .returning(membershipColumns)
         .then((rows) => rows[0] ?? existing);
+
+      // Archiving deletes grants and a new role has its own defaults, so seed on either.
+      // Roles are compared normalized because the member list reports a stored `member` as `operator`.
+      const assignedNewRole =
+        nextMembershipRole !== null &&
+        (existing.membershipRole === null ||
+          normalizeHumanRole(nextMembershipRole) !== normalizeHumanRole(existing.membershipRole));
+      if (
+        existing.principalType === "user" &&
+        nextStatus !== "archived" &&
+        (existing.status === "archived" || assignedNewRole)
+      ) {
+        await ensureHumanRoleDefaultGrants(tx as unknown as Db, {
+          companyId,
+          principalId: existing.principalId,
+          membershipRole: nextMembershipRole,
+          grantedByUserId,
+        });
+      }
+
+      return updated;
     });
   }
 

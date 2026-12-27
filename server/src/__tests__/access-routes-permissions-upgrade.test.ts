@@ -157,9 +157,8 @@ describeEmbeddedPostgres("access routes permissions upgrade compatibility", () =
           eq(principalPermissionGrants.principalId, member.principalId),
         ),
       );
-    expect(grants).toHaveLength(1);
-    expect(grants[0]).toMatchObject({
-      permissionKey: "tasks:assign_scope",
+    expect(grants.map((grant) => grant.permissionKey).sort()).toEqual(["tasks:assign", "tasks:assign_scope"]);
+    expect(grants.find((grant) => grant.permissionKey === "tasks:assign_scope")).toMatchObject({
       scope: customScope,
       grantedByUserId: owner.principalId,
     });
