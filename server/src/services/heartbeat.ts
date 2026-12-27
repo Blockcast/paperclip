@@ -2269,6 +2269,7 @@ const K8S_PRE_JOB_REFUSAL_ERROR_CODES: ReadonlySet<string> = new Set([
   "k8s_mcp_config_secret_create_failed",
   "k8s_shared_docs_secret_create_failed",
   "k8s_prompt_bundle_secret_create_failed",
+  "k8s_pod_log_unlink_pending",
 ]);
 
 export function shouldScheduleAutomaticRunRetry(

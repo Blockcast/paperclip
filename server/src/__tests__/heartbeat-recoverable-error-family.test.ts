@@ -296,6 +296,7 @@ describe("BLO-35668: skill_materialization_pending retries wherever adapter_fail
     "k8s_mcp_config_secret_create_failed",
     "k8s_shared_docs_secret_create_failed",
     "k8s_prompt_bundle_secret_create_failed",
+    "k8s_pod_log_unlink_pending",
   ])("routes %s infra-class (BLO-65793)", (code) => {
     expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has(code)).toBe(true);
   });

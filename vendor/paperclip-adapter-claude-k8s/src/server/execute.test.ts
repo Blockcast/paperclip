@@ -1916,7 +1916,10 @@ describe("execute: job creation", () => {
       expect(await run()).toBeDefined();
 
       mockBatchCreateJob.mockClear();
-      expect((await run())?.errorMessage).toContain("is still being removed");
+      expect(await run()).toMatchObject({
+        errorCode: "k8s_pod_log_unlink_pending",
+        errorMessage: expect.stringContaining("is still being removed"),
+      });
       expect(mockBatchCreateJob).not.toHaveBeenCalled();
 
       settle();
