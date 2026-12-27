@@ -158,9 +158,18 @@ export function isK8s404(err: unknown): boolean {
 
 // The server also retries on provider-fault text in `errorMessage`, whatever the code, so the
 // upstream error stays in the run log when this run may have a Job.
+const MAY_HAVE_JOB = "this run may already have a Job (see the run log)";
+
 function secretCreateErrorMessage(err: unknown, what: string, msg: string): string {
   const { runHasJob } = (err ?? {}) as { runHasJob?: boolean };
-  return `Failed to create ${what} Secret: ${runHasJob ? "this run may already have a Job (see the run log)" : msg}`;
+  return `Failed to create ${what} Secret: ${runHasJob ? MAY_HAVE_JOB : msg}`;
+}
+
+// A timed-out Job create is still marked: the server relaunches it under the same run id, so the
+// same Job name. Mirrors the server's `looksLikeRetryableDeadlineExceeded`.
+function mayHaveJobErrorMessage(msg: string): string {
+  const timedOut = /(?:deadline[_\s-]*exceeded|upstream request timeout|gateway timeout|504\b)/i.test(msg);
+  return timedOut ? `${MAY_HAVE_JOB} (gateway timeout)` : MAY_HAVE_JOB;
 }
 
 // The server auto-retries the per-Secret codes as "no Job was created", so two cases keep the
@@ -1956,7 +1965,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       exitCode: null,
       signal: null,
       timedOut: false,
-      errorMessage: `Failed to create Kubernetes Job: ${msg}`,
+      errorMessage: `Failed to create Kubernetes Job: ${gone ? msg : mayHaveJobErrorMessage(msg)}`,
       errorCode: "k8s_job_create_failed",
     };
   }
