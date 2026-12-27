@@ -337,5 +337,22 @@ describeEmbeddedPostgres("invite / join-request adapter defaults — route exits
     expectNoCredentials(res);
     expect(res.text).not.toContain("sentinel-claim-secret-hash-must-not-egress");
     expect(res.body[0].agentName).toBe("joining-agent");
+    expect(res.body[0].runsOnServer).toBe(false);
+  });
+
+  it("GET /companies/:companyId/join-requests says a request with no adapter type runs on the server", async () => {
+    await db.insert(joinRequests).values({
+      id: randomUUID(),
+      inviteId,
+      companyId,
+      requestType: "agent",
+      status: "pending_approval",
+      requestIp: "127.0.0.1",
+      agentName: "joining-agent",
+    });
+
+    const res = await request(createApp()).get(`/api/companies/${companyId}/join-requests`);
+
+    expect(res.body[0].runsOnServer).toBe(true);
   });
 });

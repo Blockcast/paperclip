@@ -1,5 +1,5 @@
 import { memo, useState, type KeyboardEvent } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClock,
   ChevronDown,
@@ -29,6 +29,7 @@ import {
 } from "../lib/attention";
 import { isTrainable } from "../lib/decisionTraining";
 import { cn, relativeTime } from "../lib/utils";
+import { JoinRequestAgentSettings } from "./JoinRequestAgentSettings";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import {
@@ -402,7 +403,11 @@ function compactDecisionAction(item: AttentionItem, verbId: string): CompactDeci
   if (item.sourceKind === "approval" && (verbId === "approve" || verbId === "reject" || verbId === "request_revision")) {
     return verbId;
   }
-  if (item.sourceKind === "join_request" && (verbId === "approve" || verbId === "reject")) {
+  // An agent joiner is approved from the expanded row, where its requested settings show.
+  if (
+    item.sourceKind === "join_request"
+    && (verbId === "reject" || (verbId === "approve" && item.subject.metadata?.requestType !== "agent"))
+  ) {
     return verbId;
   }
   if (
@@ -785,10 +790,22 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
     onSuccess: invalidate,
   });
   const pending = approve.isPending || reject.isPending;
+  const isAgent = item.subject.metadata?.requestType === "agent";
+  // The list endpoint requires the permission to approve, so the settings are not in the feed.
+  const requests = useQuery({
+    queryKey: queryKeys.access.joinRequests(companyId),
+    queryFn: () => accessApi.listJoinRequests(companyId),
+    enabled: isAgent,
+  });
+  const request = requests.data?.find((candidate) => candidate.id === item.subject.id);
 
   return (
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" onClick={() => approve.mutate()} disabled={pending}>
+      {request && <JoinRequestAgentSettings request={request} />}
+      {isAgent && !request && !requests.isPending && (
+        <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
+      )}
+      <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && !request)}>
         {approve.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         Approve
       </Button>

@@ -26,6 +26,7 @@ import {
   projectWorkspaces,
   projects,
 } from "@paperclipai/db";
+import { agentService } from "../services/agents.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -1728,8 +1729,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       await override({ model: "m" });
       // A board user moves the agent off the server. Clearing must not bring it back.
       await db.update(agents).set({ adapterType: "claude_k8s" }).where(eq(agents.id, agentId));
-      await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapter type "process"/);
-      expect((await db.select().from(agents).where(eq(agents.id, agentId)))[0]!.adapterType).toBe("claude_k8s");
+      expect((await override(null)).adapterType).toBe("claude_k8s");
       await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } });
     });
 
@@ -1746,9 +1746,11 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       const stored = { command: "true", env: { A: { type: "plain", value: "1" } } };
       expect((await override(null)).adapterConfig).toEqual(stored);
 
-      // An `env` override from before plugins were refused one here is the board's to remove.
-      const overridden = { ...stored, env: { A: { type: "plain", value: "2" } }, model: "m" };
-      await setConfig(overridden);
+      // Undoing an `env` override on an agent that now runs on the server is the board's to do.
+      const setType = (adapterType: string) => db.update(agents).set({ adapterType }).where(eq(agents.id, agentId));
+      await setType("claude_k8s");
+      const overridden = (await override({ env: { A: "2" } })).adapterConfig;
+      await setType("process");
       await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapterConfig\.env/);
       expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
     });
@@ -1761,6 +1763,96 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
 
       expect(result.adapterConfig).toEqual({ command: "true" });
       expect(await revisionsFor(agentId)).toHaveLength(0);
+    });
+
+    // Built at runtime so that no credential-shaped literal is committed.
+    const withUserinfo = (host: string) => `https://${["user", "pass"].join(":")}@${host}`;
+
+    async function overrideHarness(adapterConfig: Record<string, unknown> = { command: "true" }) {
+      const { companyId, agentId } = await seedPodAgent();
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+      const setConfig = (config: Record<string, unknown>) =>
+        db.update(agents).set({ adapterConfig: config }).where(eq(agents.id, agentId));
+      const config = async () =>
+        (await db.select().from(agents).where(eq(agents.id, agentId)))[0]!.adapterConfig as Record<string, unknown>;
+      const override = (overrides: Record<string, unknown> | null) =>
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides });
+      await setConfig(adapterConfig);
+      return { agentId, setConfig, config, override };
+    }
+
+    it("undoes every apply at once, keeps later edits to other keys, and clears only once", async () => {
+      const { setConfig, config, override } = await overrideHarness({ command: "true", url: "https://old.example" });
+      await override({ url: "https://a.example" });
+      await override({ url: "https://b.example", model: "m" });
+      await setConfig({ ...(await config()), image: "board-image" });
+
+      await override(null);
+      expect(await config()).toEqual({ command: "true", url: "https://old.example", image: "board-image" });
+
+      const later = { command: "true", url: "https://b.example", model: "m" };
+      await setConfig(later);
+      await override(null);
+      expect(await config()).toEqual(later);
+    });
+
+    it("does not overwrite a key edited after the apply", async () => {
+      const { setConfig, config, override } = await overrideHarness();
+      await override({ url: "https://a.example", model: "m" });
+      const edited = { ...(await config()), url: "https://board.example" };
+      await setConfig(edited);
+
+      await expect(override(null)).rejects.toThrow(/nothing was changed\. Edited after the override was applied: url\./);
+      expect(await config()).toEqual(edited);
+    });
+
+    it("is not blocked by a redacted value in a key the override never set", async () => {
+      const base = { command: "true", apiKey: "board-key" };
+      const { config, override } = await overrideHarness(base);
+      await override({ model: "m" });
+      await override(null);
+      expect(await config()).toEqual(base);
+    });
+
+    it("refuses a write built from a config that changed before the row lock", async () => {
+      const { agentId, setConfig, config } = await overrideHarness();
+      const stale = (await agentService(db).getById(agentId))!;
+      await setConfig({ command: "true", image: "board-image" });
+
+      await expect(
+        agentService(db).update(agentId, { adapterConfig: { url: "https://a.example" } }, { unchangedSince: stale }),
+      ).rejects.toThrow(/changed while this write was prepared/);
+      expect(await config()).toEqual({ command: "true", image: "board-image" });
+    });
+
+    it("leaves a key the apply did not change out of the clear", async () => {
+      const base = { url: withUserinfo("old.example") };
+      const { config, override } = await overrideHarness(base);
+      await override({ url: base.url, model: "m" });
+      await override(null);
+      expect(await config()).toEqual(base);
+    });
+
+    it("keeps refusing to clear when an earlier apply has no record", async () => {
+      const { agentId, config, override } = await overrideHarness();
+      await override({ url: "https://a.example" });
+      await db.update(agentConfigRevisions).set({ beforeConfig: {} }).where(eq(agentConfigRevisions.agentId, agentId));
+      await override({ url: "https://b.example" });
+
+      await expect(override(null)).rejects.toThrow(/no record of what it set/);
+      expect(await config()).toEqual({ command: "true", url: "https://b.example" });
+    });
+
+    it("does not write a mask inside a URL back, on clear or on revision rollback", async () => {
+      const { agentId, config, override } = await overrideHarness({ url: withUserinfo("old.example") });
+      await override({ url: "https://a.example" });
+      await expect(override(null)).rejects.toThrow(/contains redacted values/);
+      expect(await config()).toEqual({ url: "https://a.example" });
+
+      await override({ url: withUserinfo("new.example") });
+      const revisions = await revisionsFor(agentId);
+      const masked = revisions.find((revision) => JSON.stringify(revision.afterConfig).includes("new.example"))!;
+      await expect(agentService(db).rollbackConfigRevision(agentId, masked.id, {})).rejects.toThrow(/redacted/);
     });
 
     it("refuses to override an agent in a different company", async () => {

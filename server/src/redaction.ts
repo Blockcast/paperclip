@@ -814,6 +814,14 @@ export function redactEventPayload(payload: Record<string, unknown> | null): Rec
   return sanitizeRecord(payload);
 }
 
+/** True if the mask is anywhere in the value, also inside a longer string such as a URL. */
+export function containsRedactedMarker(value: unknown): boolean {
+  if (typeof value === "string") return value.includes(REDACTED_EVENT_VALUE);
+  if (Array.isArray(value)) return value.some(containsRedactedMarker);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.values(value).some(containsRedactedMarker);
+}
+
 /**
  * Stricter sibling of {@link redactEventPayload} for anything that embeds an
  * agent configuration: `adapterConfig`, `runtimeConfig`, a config-revision

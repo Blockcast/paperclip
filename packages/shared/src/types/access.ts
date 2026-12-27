@@ -143,6 +143,8 @@ export interface JoinRequestInviteSummary {
 }
 
 export interface JoinRequestRecord extends JoinRequest {
+  /** For an agent request: whether the type it would be created with can run programs on the server. */
+  runsOnServer?: boolean | null;
   requesterUser: AccessUserProfile | null;
   approvedByUser: AccessUserProfile | null;
   rejectedByUser: AccessUserProfile | null;

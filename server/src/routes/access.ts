@@ -86,7 +86,7 @@ import {
 } from "../lib/join-request-dedupe.js";
 import { assertAuthenticated, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { changedAgentActorUnwritableConfigKeys } from "../services/agent-config-key-pins.js";
-import { refuseHostExecutionChange } from "../services/agent-host-execution.js";
+import { mayRunOnServer, refuseHostExecutionChange } from "../services/agent-host-execution.js";
 import { redactInviteRecord, redactJoinRequestRecord } from "./invite-response.js";
 import {
   claimBoardOwnership,
@@ -1590,6 +1590,8 @@ async function loadJoinRequestRecords(db: Db, companyId: string) {
     const invite = inviteMap.get(row.inviteId) ?? null;
     return {
       ...toJoinRequestResponse(row),
+      // Approval falls back to `process` when the joiner named no type.
+      runsOnServer: row.requestType === "agent" ? mayRunOnServer(row.adapterType ?? "process") : null,
       requesterUser: row.requestingUserId
         ? userMap.get(row.requestingUserId) ?? null
         : null,

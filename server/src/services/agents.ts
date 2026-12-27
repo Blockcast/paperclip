@@ -44,7 +44,7 @@ import { consumptionCentsSum } from "./consumption-metric.js";
 import { describeAgentStartLockDispatchHealth } from "./agent-start-lock.js";
 import { syncAgentAdapterEnvBindings } from "./agent-secret-bindings.js";
 import { normalizeAgentPermissions } from "./agent-permissions.js";
-import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../redaction.js";
+import { containsRedactedMarker, sanitizeRecord } from "../redaction.js";
 // Leaf module (imports only `../redaction.js`), so this does not close an
 // import cycle the way reaching into `routes/agents.ts` would — that module
 // imports this one. See PEN-3757 at `activatePendingApproval`.
@@ -88,6 +88,8 @@ interface RevisionMetadata {
   createdByUserId?: string | null;
   source?: string;
   rolledBackFromRevisionId?: string | null;
+  /** Stored as `beforeConfig.pluginOverride`, built from the config as written. */
+  pluginOverride?: (stored: Record<string, unknown>) => Record<string, unknown>;
 }
 
 interface UpdateAgentOptions {
@@ -96,6 +98,8 @@ interface UpdateAgentOptions {
   allowPendingApprovalConfigUpdate?: boolean;
   /** Refuse, under the row lock, a write that would lift a pause. */
   keepPaused?: boolean;
+  /** Refuse, under the row lock, if the config is no longer the one the caller built its write from. */
+  unchangedSince?: { adapterType: string; adapterConfig: unknown };
 }
 
 // Any pause field counts: `pauseReason: "budget"` alone lets the next wake clear the pause.
@@ -160,13 +164,6 @@ function buildConfigSnapshot(
     budgetMonthlyCents: row.budgetMonthlyCents,
     metadata,
   };
-}
-
-function containsRedactedMarker(value: unknown): boolean {
-  if (value === REDACTED_EVENT_VALUE) return true;
-  if (Array.isArray(value)) return value.some((item) => containsRedactedMarker(item));
-  if (typeof value !== "object" || value === null) return false;
-  return Object.values(value as Record<string, unknown>).some((entry) => containsRedactedMarker(entry));
 }
 
 function hasConfigPatchFields(data: Partial<typeof agents.$inferInsert>) {
@@ -768,6 +765,14 @@ export function agentService(db: Db) {
         .then((rows) => rows[0] ?? null);
       if (!locked) return null;
 
+      const since = options?.unchangedSince;
+      if (
+        since
+        && !(since.adapterType === locked.adapterType && jsonEqual(since.adapterConfig, locked.adapterConfig))
+      ) {
+        throw conflict("The agent's configuration changed while this write was prepared. Try again.");
+      }
+
       // The caller's own check read the row unlocked; a board pause may have landed since.
       if (options?.keepPaused && locked.status === "paused" && liftsAgentPause(data)) {
         throw forbidden("Only a board actor can resume a paused agent.");
@@ -861,7 +866,18 @@ export function agentService(db: Db) {
 
       if (shouldRecordRevision && beforeConfig) {
         const afterConfig = buildConfigSnapshot(normalizedUpdated);
-        const changedKeys = diffConfigSnapshot(beforeConfig, afterConfig);
+        const changedKeys: string[] = diffConfigSnapshot(beforeConfig, afterConfig);
+        const pluginOverride = options?.recordRevision?.pluginOverride?.(
+          normalizedUpdated.adapterConfig as Record<string, unknown>,
+        );
+        // Two secrets can redact alike, and the override record must still be written then.
+        if (
+          pluginOverride
+          && !changedKeys.includes("adapterConfig")
+          && !jsonEqual(locked.adapterConfig, normalizedUpdated.adapterConfig)
+        ) {
+          changedKeys.push("adapterConfig");
+        }
         if (changedKeys.length > 0) {
           await tx.insert(agentConfigRevisions).values({
             companyId: normalizedUpdated.companyId,
@@ -871,7 +887,7 @@ export function agentService(db: Db) {
             source: options?.recordRevision?.source ?? "patch",
             rolledBackFromRevisionId: options?.recordRevision?.rolledBackFromRevisionId ?? null,
             changedKeys,
-            beforeConfig: beforeConfig as unknown as Record<string, unknown>,
+            beforeConfig: { ...beforeConfig, ...(pluginOverride ? { pluginOverride } : {}) },
             afterConfig: afterConfig as unknown as Record<string, unknown>,
           });
         }

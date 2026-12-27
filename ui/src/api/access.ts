@@ -183,6 +183,8 @@ export type CompanyInviteListResponse = {
 };
 
 export type CompanyJoinRequest = JoinRequest & {
+  /** For an agent request: whether the type it would be created with can run programs on the server. */
+  runsOnServer?: boolean | null;
   requesterUser: { id: string; email: string | null; name: string | null; image: string | null } | null;
   approvedByUser: { id: string; email: string | null; name: string | null; image: string | null } | null;
   rejectedByUser: { id: string; email: string | null; name: string | null; image: string | null } | null;

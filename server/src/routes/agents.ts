@@ -2981,6 +2981,7 @@ export function agentRoutes(
     // reintroduce `undefined` for any key a future redactor drops.
     const stored = (key: string) => Object.prototype.hasOwnProperty.call(contained, key);
     const projected: Record<string, unknown> = { ...contained };
+    delete projected.pluginOverride; // bookkeeping for the plugin host's clear
     if (stored("adapterConfig")) {
       projected.adapterConfig = isPlainObject(contained.adapterConfig) ? contained.adapterConfig : {};
     }

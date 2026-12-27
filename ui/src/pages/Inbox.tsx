@@ -118,6 +118,7 @@ import {
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { PageTabBar } from "../components/PageTabBar";
+import { JoinRequestAgentSettings } from "../components/JoinRequestAgentSettings";
 import type { Approval, HeartbeatRun, Issue, JoinRequest } from "@paperclipai/shared";
 import {
   ACTIONABLE_APPROVAL_STATUSES,
@@ -567,7 +568,7 @@ function ApprovalInboxRow({
   );
 }
 
-function JoinRequestInboxRow({
+export function JoinRequestInboxRow({
   joinRequest,
   onApprove,
   onReject,
@@ -669,6 +670,7 @@ function JoinRequestInboxRow({
           </Button>
         </div>
       </div>
+      <JoinRequestAgentSettings request={joinRequest} />
       <div className="mt-3 flex gap-2 sm:hidden">
         <Button
           size="sm"
