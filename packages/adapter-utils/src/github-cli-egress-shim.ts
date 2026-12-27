@@ -294,6 +294,9 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
+// A repository file can sit under such a directory name. A path with dot segments stays a variable write.
+const CONTENTS_ENDPOINT =
+  /^(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/[^/]+\/[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
@@ -837,7 +840,7 @@ export function scrubGitHubCliInvocation(
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const storesValue =
     /^(secret|variable) set$/.test(commandName) ||
-    (commandName === "api" && positionals.some((path) => VARIABLE_ENDPOINT.test(path)));
+    (commandName === "api" && positionals.some((path) => VARIABLE_ENDPOINT.test(path) && !CONTENTS_ENDPOINT.test(path)));
   const record: RecordRewrite = (rewrite, bodyKeys = []) => {
     for (const cls of rewrite.classes) fired.add(cls);
     // A field is named by `field`; an `--input` body passes its keys, as some classes have no location.
