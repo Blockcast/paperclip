@@ -2971,6 +2971,155 @@ describe("BLO-40764 — re-fire retrofits a configured owner onto an agent-null 
     expect(requestWakeup).toHaveBeenCalledTimes(wakes);
   });
 
+  const parkedRow = (over: Record<string, unknown>) => ({
+    id: "issue-existing",
+    status: "todo",
+    priority: "medium",
+    parkedUntil: "2999-01-01T00:00:00Z",
+    assigneeAgentId: "agent-deliberate",
+    assigneeUserId: null,
+    ...over,
+  });
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const refireParked = async (
+    state: Partial<AlertStateRecord>,
+    row: Record<string, unknown>,
+    arrange: (mocks: MockClients) => void = () => {},
+    envelope = baseEnvelope(),
+  ) => {
+    const { ctx, mocks } = mkCtx();
+    const requestWakeup = vi.fn(async () => ({ queued: true }));
+    Object.assign(mocks.issues, { requestWakeup });
+    mocks.state.get.mockResolvedValueOnce({ ...refireState, ...state });
+    mocks.issues.get.mockResolvedValue(parkedRow(row));
+    arrange(mocks);
+    await handleWebhook(ctx, baseConfig({ ownerMap: {} }), true, baseInput({ parsedBody: envelope }));
+    return { mocks, requestWakeup };
+  };
+  const joinParked = async (arrange: (mocks: MockClients) => void) => {
+    const { ctx, mocks } = mkCtx();
+    const requestWakeup = vi.fn(async () => ({ queued: true }));
+    Object.assign(mocks.issues, { requestWakeup });
+    mocks.issues.list.mockImplementation(aggregateWinner(parkedRow({ id: "issue-winner" })));
+    arrange(mocks);
+    const delivery = handleWebhook(
+      ctx,
+      baseConfig({ ownerMap: {} }),
+      true,
+      baseInput({ parsedBody: baseEnvelope({ alerts: [baseAlert({ fingerprint: "critical-member" })] }) }),
+    );
+    return { mocks, requestWakeup, delivery };
+  };
+  const resolvedHoursAgo = () => ({ resolvedAt: minutesAgo(300), pluginClosedAt: minutesAgo(300) });
+
+  it("fences the priority raise and comment, and still wakes when the comment fails", async () => {
+    const { mocks, requestWakeup, delivery } = await joinParked((m) => {
+      m.issues.createComment.mockRejectedValue(new Error("comment refused"));
+    });
+    await delivery;
+
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+    const fencing = expect.objectContaining({ match: expect.objectContaining({ phase: "firing" }) });
+    expect(mocks.issues.update).toHaveBeenCalledWith(
+      "issue-winner", { priority: "critical" }, "company-1", undefined, { fencing },
+    );
+    expect(mocks.issues.createComment).toHaveBeenCalledWith(
+      "issue-winner", expect.stringContaining("park still holds"), "company-1", { fencing },
+    );
+  });
+
+  it("CONTROL — a delivery displaced during the park writes sends no wake", async () => {
+    const { requestWakeup, delivery } = await joinParked((m) => {
+      m.issues.createComment.mockImplementation(async () => {
+        m.db.query.mockResolvedValue([]);
+        throw new Error("fencing generation lost");
+      });
+    });
+    await expect(delivery).rejects.toThrow("could not be processed");
+
+    expect(requestWakeup).not.toHaveBeenCalled();
+  });
+
+  it("wakes a join before a state write that throws", async () => {
+    const { requestWakeup, delivery } = await joinParked((m) => {
+      m.state.set.mockRejectedValue(new Error("state store down"));
+    });
+    await expect(delivery).rejects.toThrow();
+
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes a re-fire whose description refresh throws", async () => {
+    const { requestWakeup } = await refireParked({ resolvedAt: minutesAgo(1) }, {}, (m) => {
+      m.issues.update.mockRejectedValueOnce(new Error("refresh down"));
+    });
+
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes the agent the retrofit assigns, not the empty row before it", async () => {
+    const { mocks, requestWakeup } = await refireParked(
+      { resolvedAt: minutesAgo(1) },
+      { assigneeAgentId: null },
+      () => {},
+      baseEnvelope({ alerts: [OWNER_ANNOTATION_ALERT("agent:agent-multicast")] }),
+    );
+
+    const assignedAt = mocks.issues.update.mock.calls.findIndex(
+      (call) => (call[1] as { assigneeAgentId?: string }).assigneeAgentId,
+    );
+    expect(assignedAt).toBeGreaterThanOrEqual(0);
+    expect(requestWakeup.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      mocks.issues.update.mock.invocationCallOrder[assignedAt]!,
+    );
+  });
+
+  it("CONTROL — stays quiet when the row closed a minute ago, however long ago this instance resolved", async () => {
+    const { requestWakeup } = await refireParked(resolvedHoursAgo(), {
+      status: "cancelled",
+      priority: "critical",
+      cancelledAt: minutesAgo(1),
+    });
+
+    expect(requestWakeup).not.toHaveBeenCalled();
+  });
+
+  it("CONTROL — stays quiet on a hand-closed row whose alert never resolved", async () => {
+    const { mocks, requestWakeup } = await refireParked(
+      { pluginClosedAt: null, operatorSuppressedAt: minutesAgo(3 * 24 * 60) },
+      { status: "cancelled", priority: "critical", cancelledAt: minutesAgo(3 * 24 * 60) },
+    );
+
+    expect(mocks.issues.update).toHaveBeenCalledWith(
+      "issue-existing", expect.objectContaining({ status: "todo" }), "company-1", undefined, expect.anything(),
+    );
+    expect(requestWakeup).not.toHaveBeenCalled();
+  });
+
+  it("wakes when an earlier re-open failed and this delivery lands it", async () => {
+    const { requestWakeup } = await refireParked(
+      { pluginClosedAt: minutesAgo(300) },
+      { status: "cancelled", priority: "critical", cancelledAt: minutesAgo(300) },
+    );
+
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("CONTROL — a rebind to another parked row is not a return", async () => {
+    const { mocks, requestWakeup } = await refireParked(
+      resolvedHoursAgo(),
+      { status: "cancelled", priority: "critical", cancelledAt: minutesAgo(300) },
+      (m) => {
+        m.issues.list.mockImplementation(aggregateWinner(parkedRow({ id: "issue-winner", priority: "critical" })));
+      },
+    );
+
+    expect(mocks.issues.update).toHaveBeenCalledWith(
+      "issue-winner", expect.anything(), "company-1", undefined, expect.anything(),
+    );
+    expect(requestWakeup).not.toHaveBeenCalled();
+  });
+
   it("CONTROL — a new fingerprint joining an already-owned aggregate row leaves its owner alone", async () => {
     const { ctx, mocks } = mkCtx();
     mocks.issues.list.mockImplementation(aggregateWinner({

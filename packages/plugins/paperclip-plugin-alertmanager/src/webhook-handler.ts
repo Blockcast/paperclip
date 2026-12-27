@@ -2596,6 +2596,8 @@ async function wakeParkedRow(
   row: IssueReference,
   alert: AlertmanagerAlert,
   returned: boolean,
+  aggregateKey: string,
+  firingToken: string,
 ): Promise<void> {
   if (!hasLivePark(row, new Date())) return;
   const { priority } = resolveAlertPriority(alert, config.severityToPriority);
@@ -2605,9 +2607,25 @@ async function wakeParkedRow(
   const what = rose
     ? `A \`${alert.labels.severity ?? "unknown"}\` instance of \`${alertname}\` (\`${alert.fingerprint}\`) is firing on this parked issue; priority raised from \`${row.priority}\` to \`${priority}\`.`
     : `\`${alertname}\` (\`${alert.fingerprint}\`) is firing again after this parked issue had closed.`;
-  try {
-    if (rose) await ctx.issues.update(row.id, { priority }, companyId);
-    await ctx.issues.createComment(row.id, `${what} The park still holds the escalation ladder.`, companyId);
+  const fencing = firingFence(companyId, aggregateKey, firingToken);
+  // Each step fails alone: a refused priority write or comment must not cost
+  // the owner the wake.
+  const attempt = async (step: string, run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch (err) {
+      ctx.logger.warn(`paperclip-plugin-alertmanager: ${step} for parked issue ${row.id} failed: ${String(err)}`);
+    }
+  };
+  if (rose) {
+    await attempt("priority raise", () => ctx.issues.update(row.id, { priority }, companyId, undefined, { fencing }));
+  }
+  await attempt("comment", () =>
+    ctx.issues.createComment(row.id, `${what} The park still holds the escalation ladder.`, companyId, { fencing }),
+  );
+  // A displaced delivery fails here, and its successor sends the wake.
+  await assertFiringGeneration(ctx, companyId, aggregateKey, firingToken);
+  await attempt("wake", async () => {
     const wake = await ctx.issues.requestWakeup(row.id, companyId, {
       reason: "alert_broke_park",
       contextSource: "alertmanager-webhook",
@@ -2617,9 +2635,7 @@ async function wakeParkedRow(
     if (wake?.queued === false) {
       ctx.logger.warn(`paperclip-plugin-alertmanager: wake for parked issue ${row.id} was not queued`);
     }
-  } catch (err) {
-    ctx.logger.warn(`paperclip-plugin-alertmanager: wake for parked issue ${row.id} failed: ${String(err)}`);
-  }
+  });
 }
 
 export async function handleFiring(
@@ -2882,8 +2898,9 @@ export async function handleFiring(
       // landed, and the next re-fire would reason from a fiction.
       let decision: RefireDecision = { kind: "issue_missing" };
       let decisionApplied = false;
-      // The row the alert moved to, when a re-open rebinds it.
-      let rebound: IssueReference | null = null;
+      // Set once the row is known to be live; woken after the owner retrofit,
+      // whether or not the rest of the re-sync succeeds.
+      let parked: { row: IssueReference; returned: boolean } | null = null;
       try {
         const issue = await ctx.issues.get(
           existing.paperclipIssueId,
@@ -2909,6 +2926,24 @@ export async function handleFiring(
         // a write, and a predecessor displaced before this point performs none
         // of them. The reads are unguarded on purpose — they mutate nothing.
         await assertFiringGeneration(ctx, companyId, aggregateKey, firingToken);
+
+        // BLO-68340: only for an instance that went away and came back; one that
+        // never resolved is state the owner already parked over. A row closed
+        // for less than one escalation interval is a flap. The age is the row's
+        // own close, not this instance's resolve: a sibling may close it later.
+        // A null `resolvedAt` with `plugin_resolved` is a re-open that failed on
+        // an earlier delivery.
+        let returned = false;
+        if (issue && decision.kind === "reopen") {
+          const closedAt =
+            (issue.status === "done" ? issue.completedAt : issue.cancelledAt) ?? existing.resolvedAt;
+          returned = existing.resolvedAt
+            ? Date.now() - new Date(closedAt!).getTime() > (escalationDeadlineMs(alert, config) ?? Infinity)
+            : decision.reason === "plugin_resolved";
+        }
+        if (!terminal && issue && decision.kind === "refresh" && existing.resolvedAt) {
+          parked = { row: issue as IssueReference, returned };
+        }
 
         if (terminal && issue) {
           // Never agent-actionable, regardless of the row's prior status —
@@ -2965,6 +3000,8 @@ export async function handleFiring(
                 undefined,
                 { fencing: firingFence(companyId, aggregateKey, firingToken) },
               );
+              // A rebound-to row never closed, so only a severity rise counts.
+              parked = { row: target, returned: false };
               await ctx.metrics.write("alertmanager.aggregate.rebound", 1, {
                 alertname,
                 severity,
@@ -2998,6 +3035,7 @@ export async function handleFiring(
                 undefined,
                 { fencing: firingFence(companyId, aggregateKey, firingToken) },
               );
+              parked = { row: issue as IssueReference, returned };
               return null;
             } catch (err) {
               // A competing firing can win the aggregate between the lookup
@@ -3017,7 +3055,6 @@ export async function handleFiring(
 
           const reboundTo = await rebindOrReopen();
           if (reboundTo) tracked = rebindAlertState(existing, reboundTo);
-          rebound = reboundTo;
 
           if (decision.reason === "plugin_resolved") {
             if (!reboundTo) {
@@ -3094,21 +3131,6 @@ export async function handleFiring(
             severity,
           });
         }
-        // Only for an instance that went away and came back: one that never
-        // resolved is state the owner already parked over. A row closed for less
-        // than one escalation interval is a flap, not a new episode.
-        const row = rebound ?? issue;
-        if (
-          !terminal &&
-          row &&
-          (decision.kind === "reopen" || (decision.kind === "refresh" && existing.resolvedAt))
-        ) {
-          const returned =
-            decision.kind === "reopen" &&
-            (!existing.resolvedAt ||
-              Date.now() - Date.parse(existing.resolvedAt) > (escalationDeadlineMs(alert, config) ?? Infinity));
-          await wakeParkedRow(ctx, config, companyId, row as IssueReference, alert, returned);
-        }
         decisionApplied = true;
       } catch (err) {
         // Losing the generation is not a re-sync failure to be tolerated: this
@@ -3169,6 +3191,10 @@ export async function handleFiring(
             `Failed to retrofit owner onto issue ${tracked.paperclipIssueId} on re-fire: ${String(err)}`,
           );
         }
+      }
+
+      if (parked) {
+        await wakeParkedRow(ctx, config, companyId, parked.row, alert, parked.returned, aggregateKey, firingToken);
       }
 
       // BLO-42259: a flap that resolved inside the cover close hold must put
@@ -3549,11 +3575,12 @@ export async function handleFiring(
     // filed — only the override is dropped. The `label` dimension separates the
     // two on the shared metric: this one is non-lossy, that one drops the alert.
     //
-    // `priority` is only written when this delivery creates the issue; an
-    // already-open aggregate issue (retained here or found after losing the
-    // creation claim below) keeps its own, so the log must not claim otherwise.
+    // `priority` is written when this delivery creates the issue. An already-open
+    // aggregate issue (retained here or found after losing the creation claim
+    // below) keeps its own unless `wakeParkedRow` raises a parked one, so the
+    // log must not claim otherwise.
     ctx.logger.warn(
-      `paperclip-plugin-alertmanager: ignoring paperclip_priority "${ignoredValue}" on ${alertname} (${alert.fingerprint}); must be one of ${ISSUE_PRIORITIES.join(", ")} — the severity map applies instead (priority=${priority} if this files a new issue; an already-open aggregate issue keeps its own priority)`,
+      `paperclip-plugin-alertmanager: ignoring paperclip_priority "${ignoredValue}" on ${alertname} (${alert.fingerprint}); must be one of ${ISSUE_PRIORITIES.join(", ")} — the severity map applies instead (priority=${priority} if this files a new issue; an already-open aggregate issue keeps its own priority unless it is parked and this instance outranks it)`,
     );
     try {
       await ctx.metrics.write("alertmanager.alert.malformed", 1, {
@@ -3729,6 +3756,11 @@ export async function handleFiring(
     firingToken,
     alert,
   );
+  // BLO-68340: before anything else can throw; a retry reads this member as
+  // already joined and would not announce it.
+  if (!created && !terminal) {
+    await wakeParkedRow(ctx, config, companyId, issue, alert, false, aggregateKey, firingToken);
+  }
   // BLO-42850: a fingerprint joining an existing aggregate used to update
   // nothing on the retained row — owner retrofit aside, the body was left
   // naming only whoever wrote it last, so the new member stayed invisible until
@@ -3761,8 +3793,6 @@ export async function handleFiring(
   });
   // BLO-33168: a freshly created issue applied its decision by construction.
   firingApplied = true;
-
-  if (!created && !terminal) await wakeParkedRow(ctx, config, companyId, issue, alert, false);
 
   await ctx.events.emit(
     "alertmanager.alert.firing",
