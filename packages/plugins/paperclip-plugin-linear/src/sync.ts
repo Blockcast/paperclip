@@ -242,10 +242,9 @@ export async function removeLink(
     stateKey: linkStateKey(paperclipIssueId),
   });
 
-  await ctx.state.delete({
-    scopeKind: "instance",
-    stateKey: linearStateKey(link.linearIssueId),
-  });
+  // Another issue may hold this Linear issue by now; its reverse key must survive.
+  const reverseKey = { scopeKind: "instance" as const, stateKey: linearStateKey(link.linearIssueId) };
+  if (String(await ctx.state.get(reverseKey)) === paperclipIssueId) await ctx.state.delete(reverseKey);
 
   return true;
 }

@@ -3286,12 +3286,12 @@ describe("paperclip-plugin-linear", () => {
         const found = await get(ref === "ABC-12" ? issue.id : ref, companyId);
         return found && { ...found, identifier: "ABC-12" };
       });
-      const seed = async () => {
+      const seed = async (linearIssueId = "lin-old") => {
         await set(`${STATE_KEYS.linkPrefix}ABC-12`, {
-          paperclipIssueId: "ABC-12", paperclipCompanyId: "comp-1", linearIssueId: "lin-old",
+          paperclipIssueId: "ABC-12", paperclipCompanyId: "comp-1", linearIssueId,
           linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection: "bidirectional",
         });
-        await set(`${STATE_KEYS.linearPrefix}lin-old`, "ABC-12");
+        await set(`${STATE_KEYS.linearPrefix}${linearIssueId}`, "ABC-12");
       };
       const stored = async () => Promise.all(["ABC-12", issue.id].map(async (key) =>
         (await actual.getLink(harness.ctx, key))?.linearIdentifier ?? null));
@@ -3314,6 +3314,29 @@ describe("paperclip-plugin-linear", () => {
       expect((await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId: issue.id })).data)
         .toEqual({ unlinked: true });
       expect(await stored()).toEqual([null, null]);
+
+      // Events name the issue by UUID; the old link is found by the identifier they carry.
+      await seed();
+      const event = { entityId: issue.id, companyId: "comp-1" };
+      await harness.emit("issue.updated", { identifier: "ABC-12", status: "done" }, event);
+      await harness.emit("issue.comment.created", { identifier: "ABC-12", body: "Hello" }, event);
+      for (const spy of [syncModule.syncToLinear, syncModule.bridgeCommentToLinear]) {
+        expect(spy.mock.calls.map(([, link]) => link.paperclipIssueId)).toEqual(["ABC-12"]);
+      }
+
+      // Re-binding the Linear issue the old link points at is not a conflict, and drops the old entry.
+      await seed("lin-iss-1");
+      expect((await harness.executeTool(TOOL_NAMES.setBinding, by)).data).toMatchObject({ ok: true });
+      expect(await stored()).toEqual([null, "LUC-1"]);
+      expect((await actual.getLinkByLinear(harness.ctx, "lin-iss-1"))?.paperclipIssueId).toBe(issue.id);
+
+      // Another issue holds that Linear issue now: unlinking this one keeps its reverse key.
+      await set(`${STATE_KEYS.linkPrefix}other`, {
+        ...(await actual.getLink(harness.ctx, issue.id)), paperclipIssueId: "other",
+      });
+      await set(`${STATE_KEYS.linearPrefix}lin-iss-1`, "other");
+      await harness.executeTool(TOOL_NAMES.unlink, { paperclipIssueId: issue.id });
+      expect((await actual.getLinkByLinear(harness.ctx, "lin-iss-1"))?.paperclipIssueId).toBe("other");
     });
 
     it("rejects invalid reference format", async () => {
