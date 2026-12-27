@@ -6024,6 +6024,8 @@ export async function realizeExecutionWorkspace(input: {
   }
 
   await input.claimWorktree?.(worktreePath);
+  // Claimed first, so a second run on this branch cannot reconcile, prune or re-add the path under this one.
+  await input.claimBranch?.(branchName);
   const existingWorktree = await directoryExists(worktreePath);
   if (existingWorktree) {
     const reusable = await validateReusableWorktree(worktreePath);
@@ -6034,9 +6036,6 @@ export async function realizeExecutionWorkspace(input: {
     const reason = validation && !validation.valid ? ` (${validation.reason})` : "";
     throw new Error(`Configured worktree path "${worktreePath}" already exists and is not a reusable git worktree${reason}.`);
   }
-
-  // Claimed first, so a second run on this branch cannot re-add the path while the prune below removes it.
-  await input.claimBranch?.(branchName);
 
   // A locked registration whose directory is gone fails both the branch lookup and `worktree add` below.
   const stalePrune = await pruneOwnStaleGitWorktree({

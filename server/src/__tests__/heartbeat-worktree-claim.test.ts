@@ -246,63 +246,111 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     }
   });
 
+  /** An issue that gets its own git worktree. */
+  async function seedIsolatedIssue() {
+    const [companyId, agentId, issueId, projectId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const repoRoot = await mkdtemp(path.join(os.tmpdir(), "paperclip-claim-repo-"));
+    tempRoots.push(repoRoot);
+    const git = (...args: string[]) => promisify(execFile)("git", args, { cwd: repoRoot });
+    await git("init");
+    await writeFile(path.join(repoRoot, "README.md"), "claim\n", "utf8");
+    await git("add", "README.md");
+    await git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-m", "initial");
+
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Claims", status: "active" });
+    const [projectWorkspace] = await db
+      .insert(projectWorkspaces)
+      .values({ companyId, projectId, name: "Primary", cwd: repoRoot, isPrimary: true })
+      .returning();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      projectId,
+      projectWorkspaceId: projectWorkspace!.id,
+      title: "Takes its worktree up again",
+      status: "in_progress",
+      workMode: "standard",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      identifier: "PAP-65855",
+      executionWorkspaceSettings: { mode: "isolated_workspace" },
+    });
+    const wake = () =>
+      heartbeat.wakeup(agentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_commented",
+        payload: { issueId },
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented", skipIssueComment: true },
+      });
+    return { companyId, agentId, issueId, git, wake };
+  }
+
+  async function seedBranchHolder(companyId: string, issueId: string, branchKey: string) {
+    const [agentId, runId] = [randomUUID(), randomUUID()];
+    await db.insert(agents).values({ id: agentId, companyId, name: "Holder", role: "engineer" });
+    await db.insert(heartbeatRuns)
+      .values({ id: runId, companyId, agentId, status: "running", invocationSource: "automation" });
+    await acquireBranchRunClaim(db, { companyId, branchKey, executionWorkspaceId: null, issueId, runId, agentId });
+    return runId;
+  }
+
+  it("claims a new worktree's branch before it removes a stale registration (BLO-67159)", async () => {
+    const { companyId, issueId, git, wake } = await seedIsolatedIssue();
+    const first = await wake();
+    await vi.waitFor(async () => {
+      expect(await heartbeat.getRun(first!.id)).toMatchObject({ status: "succeeded" });
+      expect(await db.select().from(worktreeClaims)).toEqual([]);
+    }, { timeout: 30_000 });
+    const [row] = await db.select().from(executionWorkspaces);
+    await db.update(executionWorkspaces).set({ status: "archived" });
+    await db.update(issues).set({ executionWorkspaceId: null, executionWorkspacePreference: null });
+    // The first run's ownership lock stays on the registration.
+    await rm(row!.providerRef!, { recursive: true });
+    const holderRunId = await seedBranchHolder(
+      companyId,
+      issueId,
+      computeBranchClaimKey({ repoUrl: row!.repoUrl, branchName: row!.branchName! }),
+    );
+    adapterExecute.mockClear();
+
+    const run = await wake();
+    await expectDeferred(run!.id);
+    expect((await git("worktree", "list", "--porcelain")).stdout).toContain("locked paperclip-owned");
+    // Neither removed nor added again: a claim taken only after realization would have recreated it.
+    await expect(fs.stat(row!.providerRef!)).rejects.toThrow("ENOENT");
+
+    await releaseBranchRunClaim(db, { runId: holderRunId, reason: "test" });
+    await retryDeferred(run!.id);
+    await vi.waitFor(() => expect(adapterExecute).toHaveBeenCalled(), { timeout: 30_000 });
+    const [created] = (await db.select().from(executionWorkspaces)).filter((w) => w.id !== row!.id);
+    const [claim] = await db.select().from(branchRunClaims).where(eq(branchRunClaims.heartbeatRunId, run!.id));
+    expect(claim!.executionWorkspaceId).toBe(created!.id);
+  }, 120_000);
+
   it.each(["on its workspace row", "on a new workspace row"] as const)(
     "waits for the collector before it takes a worktree up again %s",
     async (how) => {
-      const [companyId, agentId, issueId, projectId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-      const repoRoot = await mkdtemp(path.join(os.tmpdir(), "paperclip-claim-repo-"));
-      tempRoots.push(repoRoot);
-      const git = (...args: string[]) => promisify(execFile)("git", args, { cwd: repoRoot });
-      await git("init");
-      await writeFile(path.join(repoRoot, "README.md"), "claim\n", "utf8");
-      await git("add", "README.md");
-      await git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-m", "initial");
-
-      await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
-      await db.insert(companies).values({
-        id: companyId,
-        name: "Acme",
-        issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
-        status: "active",
-        defaultResponsibleUserId: "responsible-user",
-      });
-      await db.insert(projects).values({ id: projectId, companyId, name: "Claims", status: "active" });
-      const [projectWorkspace] = await db
-        .insert(projectWorkspaces)
-        .values({ companyId, projectId, name: "Primary", cwd: repoRoot, isPrimary: true })
-        .returning();
-      await db.insert(agents).values({
-        id: agentId,
-        companyId,
-        name: "CodexCoder",
-        role: "engineer",
-        status: "idle",
-        adapterType: "codex_local",
-        adapterConfig: {},
-        runtimeConfig: {},
-        permissions: {},
-      });
-      await db.insert(issues).values({
-        id: issueId,
-        companyId,
-        projectId,
-        projectWorkspaceId: projectWorkspace!.id,
-        title: "Takes its worktree up again",
-        status: "in_progress",
-        workMode: "standard",
-        priority: "medium",
-        assigneeAgentId: agentId,
-        identifier: "PAP-65855",
-        executionWorkspaceSettings: { mode: "isolated_workspace" },
-      });
-      const wake = () =>
-        heartbeat.wakeup(agentId, {
-          source: "automation",
-          triggerDetail: "system",
-          reason: "issue_commented",
-          payload: { issueId },
-          contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_commented", skipIssueComment: true },
-        });
+      const { companyId, agentId, issueId, wake } = await seedIsolatedIssue();
 
       const first = await wake();
       await vi.waitFor(async () => {
@@ -346,18 +394,11 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
       await releaseWorktreeClaim(db, claimId!);
 
       // Another run holds the branch. The worktree claims hold, so earlier failed reads no longer count.
-      const [holderAgentId, holderRunId] = [randomUUID(), randomUUID()];
-      await db.insert(agents).values({ id: holderAgentId, companyId, name: "Holder", role: "engineer" });
-      await db.insert(heartbeatRuns)
-        .values({ id: holderRunId, companyId, agentId: holderAgentId, status: "running", invocationSource: "automation" });
-      await acquireBranchRunClaim(db, {
+      const holderRunId = await seedBranchHolder(
         companyId,
-        branchKey: computeBranchClaimKey({ repoUrl: row!.repoUrl, branchName: row!.branchName! }),
-        executionWorkspaceId: null,
         issueId,
-        runId: holderRunId,
-        agentId: holderAgentId,
-      });
+        computeBranchClaimKey({ repoUrl: row!.repoUrl, branchName: row!.branchName! }),
+      );
       const context = (await heartbeat.getRun(run!.id))!.contextSnapshot as Record<string, unknown>;
       await db.update(heartbeatRuns)
         .set({ contextSnapshot: { ...context, paperclipWorktreeUnreadableAttempt: 7 } })
