@@ -7,8 +7,8 @@
  * for most guards: the condition it reports ENDS a security acceptance early, and
  * until this row nothing watched for it at all.
  *
- * Exit 1 (fired) and exit 2 (could not run) get DIFFERENT alertnames. "Bypass 3
- * has re-opened" and "nothing is currently watching for bypass 3 re-opening" have
+ * Exit 1 (fired) and exit 2 (could not run) get DIFFERENT alertnames. "A broad
+ * mount was rendered" and "nothing is currently watching for one" have
  * different remedies, and folding the second into the first would report a
  * condition nobody has observed.
  */
@@ -30,8 +30,8 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
     ? [
         'An agent Job rendered a BROAD read-write data mount (paperclip.io/data-mount-scope:',
         'broad:*). That is §7.2 trigger 2 of docs/security/',
-        'PEN-3183-git-egress-enforcement-boundary-decision.md: it re-opens bypass 3 — the agent',
-        'can write the git hooks directory again, so the egress guard returns to peers-not-layers.',
+        'PEN-3183-git-egress-enforcement-boundary-decision.md. It does not let the agent rewrite',
+        'the pre-push hook: the runtime runs the root-owned copy baked into the image (§2.1).',
         '',
         `Gate leg(s) that fell through: ${reasons ?? '(see the run log)'}`,
         '',
@@ -40,8 +40,8 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '',
         'What to do:',
         '  1. Read the run summary for the reason leg, Job name and run id.',
-        '  2. All three legs are operator-fixable config — isolation_disabled, no_claim and',
-        '     foreign_claim are distinguished at job-manifest.ts (search broadDataMountReason).',
+        '  2. Both legs are operator-fixable config — isolation_disabled and no_claim are',
+        '     distinguished at job-manifest.ts (search broadDataMountReason).',
         '  3. Raise it to the CTO and record it on PEN-3183 / PEN-4988. §7.2 is the authority.',
         '',
         'NOTE the broker interaction: with enableGitHubPublishBroker set, a broad mount makes',

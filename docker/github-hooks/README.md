@@ -43,19 +43,11 @@ change to open.
   repository defines silently stop running. Adding `pre-commit` here would change that
   blast radius.
 
-## Rollout, and why the runtime does not point here yet
+## The runtime runs this copy
 
-This directory is stage 3b-**i**: the file ships in the image and nothing reads it. The
-runtime still resolves `DEFAULT_HOOKS_DIR` on the PVC, so behaviour is unchanged and an
-agent on an older image is unaffected.
-
-Repointing is deliberately a later, separate step, because the failure mode is
-asymmetric. `runGitEgressRuntime` refuses a publish when it finds no executable
-`pre-push` where it looks — so a repoint that lands before the images carry the file
-does not publish unscanned, it **refuses every push in the fleet**. That is the safe
-direction, and it is still a fleet-wide outage. The order is therefore: ship the file,
-measure that agent pods run an image containing it, then repoint with a PVC fallback,
-then drop the seed and the `subPath`.
+`hooksDirectory()` in `github-git-egress-runtime.ts` returns `BAKED_HOOKS_DIR`, the image path, not
+the `DEFAULT_HOOKS_DIR` copy the chart seeds on the PVC. So the hook uid 1000 cannot rewrite is the
+one that runs, and it ships in the same image as the code it execs.
 
 ⛔ **The presence check is what makes that safe. Do not remove it.** Git itself treats a
 `core.hooksPath` holding no `pre-push` as success and publishes unscanned — silently.

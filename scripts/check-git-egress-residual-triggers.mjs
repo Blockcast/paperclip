@@ -10,10 +10,10 @@
 // WHAT IT WATCHES
 // ---------------
 // §7.2 trigger 2 is "any agent Job rendering `paperclip.io/data-mount-scope:
-// broad:*`", which re-opens bypass 3 and returns the guard to peers-not-layers.
-// §2.1 of the decision doc calls that annotation "the regression detector for
-// this bypass" and says it "is a cheap alerting target and should be one". This
-// is that alerting target. Until PEN-4988 nothing watched ANY §7.2 trigger, and
+// broad:*`". It no longer re-opens bypass 3 (§2.1: the runtime runs the image's
+// root-owned hook), but the trigger stands as written. §7.2 calls it "a cheap
+// alerting target" that "should be one". This is that alerting target. Until
+// PEN-4988 nothing watched ANY §7.2 trigger, and
 // the residual acceptance runs to 2027-01-31 unless one fires — so a trigger
 // that fired unnoticed was indistinguishable from one that never fired.
 //
