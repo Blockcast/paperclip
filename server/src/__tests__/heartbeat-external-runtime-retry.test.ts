@@ -528,6 +528,87 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(retried);
   }, 120_000);
 
+  it.each([
+    { name: "leaves it running when the replacement Job is live", reattach: false, launches: true, jobRead: "active", status: "running" },
+    { name: "fails it when the replacement Job is gone", reattach: false, launches: true, jobRead: "missing", status: "failed" },
+    { name: "fails a reattach that never launched a replacement", reattach: true, launches: false, jobRead: "succeeded", status: "failed" },
+  ])("after a replacement execute() throws, $name", async ({ reattach, launches, jobRead, status }) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const jobName = "agent-claude-replacement-throws";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "External Runtime Replacement Throws Co",
+      issuePrefix: "ERT",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: {},
+    });
+    if (reattach) {
+      const claim = await claimRunWithExternalRuntimeSlot(db, runId, new Date(), 0);
+      await markExternalRuntimeReservationLaunching(db, runId);
+      await recordExpectedExternalRuntimeJobName(db, { runId, jobName });
+      await recordExternalRuntimeJobIdentity(db, {
+        runId,
+        reservationId: claim!.reservation.id,
+        slotId: claim!.reservation.slotId,
+        jobName,
+        jobUid: "job-uid-1",
+      });
+    }
+    mockReadAgentJobRunStatusByName.mockResolvedValue(
+      { phase: jobRead, name: jobName, uid: launches ? "job-uid-2" : "job-uid-1" } as never,
+    );
+    mockAdapterExecute.mockImplementation(async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+      const attempt = mockAdapterExecute.mock.calls.length;
+      if (attempt === 2 && !launches) throw new Error("replacement blew up");
+      await ctx.onMeta?.({ adapterType: "claude_k8s", command: `kubectl job/${jobName}` });
+      await ctx.onExternalRuntimeLaunched?.({ jobName, jobUid: `job-uid-${attempt}` });
+      if (attempt === 2) throw new Error("replacement blew up");
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        errorMessage: null,
+        summary: "provider throttled before progress",
+        resultJson: { api_error_status: 429, retry_after_seconds: 1 },
+        usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 },
+        provider: "test",
+        model: "test-model",
+      };
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+    const [run] = await db
+      .select({ status: heartbeatRuns.status })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId));
+    expect(run?.status).toBe(status);
+  }, 120_000);
+
   it("does not finalize a run whose reservation is re-armed after the reaper's reservation snapshot", async () => {
     // The first test above re-arms BEFORE reapOrphanedRuns starts, so the
     // pass-start reservation snapshot already carries the cleared identity.
