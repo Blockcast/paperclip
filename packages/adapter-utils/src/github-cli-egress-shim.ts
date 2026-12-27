@@ -392,7 +392,7 @@ export function parseGitHubCliArgv(argv: readonly string[]): GitHubCliArgv {
     }
     if (!name) {
       const knownSwitch = arg.startsWith("--")
-        ? longSwitches.includes(arg)
+        ? arg === "--help" || longSwitches.includes(arg) // gh inherits `--help` everywhere, as a bool
         : [...arg.slice(1)].every((letter) => switches.includes(letter));
       afterUnknownFlag = !knownSwitch && arg.length > 1 && arg.startsWith("-") && !arg.includes("=");
       continue;
