@@ -206,6 +206,32 @@ describe("the broker performs the publish and never emits the credential", () =>
     prepared.cleanup();
   });
 
+  it("bounds the directory walks a request's -C options cause", () => {
+    let walks = 0;
+    const prepare = (chdirs: number) => () =>
+      prepareBrokeredInvocation({
+        request: {
+          v: PUBLISH_BROKER_PROTOCOL_VERSIONS.git,
+          tool: "git",
+          argv: [...Array<string[]>(chdirs).fill(["-C", "."]).flat(), "push"],
+          cwd: workspaceRoot,
+        },
+        workspaceRoot,
+        wrapperDir,
+        env: {},
+        realpath: (p) => {
+          walks += 1;
+          return path.resolve(p);
+        },
+        privateDir: path.join(workdir, "private"),
+      });
+    expect(prepare(100_000)).toThrow(/too many `-C` options/);
+    // The request's own `cwd` and the root.
+    expect(walks).toBe(2);
+    expect(prepare(17)).toThrow(/too many `-C` options/);
+    prepare(16)().cleanup();
+  });
+
   it.each(["git", "gh"] as const)("gives each %s run its own empty HOME and removes it", (tool) => {
     const privateDir = path.join(workdir, "private");
     const prepare = () =>

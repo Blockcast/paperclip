@@ -71,6 +71,8 @@ import {
  */
 export const IMAGE_WRAPPER_DIR = EGRESS_GUARD_BIN_DIR;
 
+const MAX_GIT_CHDIRS = 16;
+
 /**
  * The shared `/tmp`, mounted in BOTH containers.
  *
@@ -221,9 +223,13 @@ export function prepareBrokeredInvocation(options: {
   const realpath = options.realpath ?? realpathSync.native;
   let cwd = resolveBrokerCwd(options.request.cwd, options.workspaceRoot, realpath);
   const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
+  const directories = git?.directories.filter(Boolean) ?? [];
+  // Each costs a libc `realpath` walk, which no lookup budget sees and which takes most of a second from a deep `cwd`.
+  if (directories.length > MAX_GIT_CHDIRS) {
+    throw new PublishBrokerRefusal("refusing a request with too many `-C` options");
+  }
   // One `-C` at a time, from the real directory the last one reached.
-  for (const directory of git?.directories ?? []) {
-    if (!directory) continue;
+  for (const directory of directories) {
     const next = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
     cwd = resolveBrokerCwd(next, options.workspaceRoot, realpath);
   }
