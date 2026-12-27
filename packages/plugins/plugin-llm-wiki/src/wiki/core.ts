@@ -584,9 +584,16 @@ const DISTILLATION_CONNECTION_STRING_RE =
 const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/gi;
 // A block cut before its END line. Requires key material under the header, so prose naming a header does not match.
-// The lookbehinds start a separator only at the head of a space run; without them a long run is quadratic.
-const DISTILLATION_PRIVATE_KEY_CUT_TEST_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*)*(?<![\s>])(?=[\s>]|\\+[rn])[\s>]*(?:\\+[rn][\s>]*)*[A-Za-z0-9+/]{16,}/i;
+// Each match takes its field lines whole and always succeeds, so later headers do not rescan them (BLO-66856).
+const DISTILLATION_PRIVATE_KEY_CUT_RE =
+  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*(?<![ \t>]))*(?:[\s>]|\\+[rn])*[A-Za-z0-9+/]*)/gi;
+const DISTILLATION_KEY_MATERIAL_RE = /(?:[\s>]|\\[rn])[A-Za-z0-9+/]{16}/i;
+
+export function hasCutDistillationKey(input: string): boolean {
+  return Array.from(input.matchAll(DISTILLATION_PRIVATE_KEY_CUT_RE)).some(([, under]) =>
+    DISTILLATION_KEY_MATERIAL_RE.test(under!),
+  );
+}
 
 function redactDistillationKeyBlocks(input: string): string {
   return input.replace(DISTILLATION_PRIVATE_KEY_BLOCK_RE, (match, unterminated?: string) =>
@@ -622,7 +629,7 @@ function protectDistillationSourceBody(input: {
 }): DistillationSourceProtectionResult {
   const redactedBody = redactDistillationSensitiveText(input.body);
   const reasons = [
-    redactDistillationKeyBlocks(input.body) !== input.body || DISTILLATION_PRIVATE_KEY_CUT_TEST_RE.test(input.body)
+    redactDistillationKeyBlocks(input.body) !== input.body || hasCutDistillationKey(input.body)
       ? "private_key_block"
       : null,
     redactedBody !== input.body ? "secret_like_token" : null,
