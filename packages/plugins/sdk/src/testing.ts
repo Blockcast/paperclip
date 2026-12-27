@@ -2589,6 +2589,9 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         },
         async update(memberId, patch, companyId) {
           requireCapability(manifest, capabilitySet, "access.members.write");
+          if (patch.membershipRole !== undefined) {
+            requireCapability(manifest, capabilitySet, "authorization.grants.write");
+          }
           const cid = requireCompanyId(companyId);
           const member = accessMembers.get(memberId);
           if (!member || member.companyId !== cid) {

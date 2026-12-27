@@ -1,4 +1,4 @@
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, companyMemberships, principalPermissionGrants } from "@paperclipai/db";
 import type { PermissionKey, PrincipalType } from "@paperclipai/shared";
@@ -71,6 +71,39 @@ export async function ensureHumanRoleDefaultGrants(
     grants: grantsForHumanRole(role),
     grantedByUserId: input.grantedByUserId,
   });
+}
+
+/**
+ * Removes the defaults that only the previous role gave. Grant rows do not record
+ * whether they were defaults, so a hand-given unscoped grant of the same key goes
+ * too (an admin can grant it again). Defaults are unscoped, so scoped grants stay.
+ */
+export async function removeLostHumanRoleDefaultGrants(
+  db: Pick<Db, "delete">,
+  input: {
+    companyId: string;
+    principalId: string;
+    previousRole: string | null;
+    nextRole: string | null;
+  },
+): Promise<void> {
+  const keysFor = (role: string | null) =>
+    grantsForHumanRole(normalizeHumanRole(role)).map((grant) => grant.permissionKey);
+  const kept = new Set(keysFor(input.nextRole));
+  const lost = keysFor(input.previousRole).filter((key) => !kept.has(key));
+  if (lost.length === 0) return;
+
+  await db
+    .delete(principalPermissionGrants)
+    .where(
+      and(
+        eq(principalPermissionGrants.companyId, input.companyId),
+        eq(principalPermissionGrants.principalType, "user"),
+        eq(principalPermissionGrants.principalId, input.principalId),
+        inArray(principalPermissionGrants.permissionKey, lost),
+        isNull(principalPermissionGrants.scope),
+      ),
+    );
 }
 
 export async function backfillPrincipalAccessCompatibility(

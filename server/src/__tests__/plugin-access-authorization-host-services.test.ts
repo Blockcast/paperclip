@@ -104,6 +104,23 @@ describeEmbeddedPostgres("plugin access and authorization host services", () => 
     services.dispose();
   });
 
+  it("rejects a member role outside the human roles", async () => {
+    const company = await createCompany(db, "PAR");
+    const member = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: randomUUID(), status: "active", membershipRole: "viewer" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const services = buildHostServices(db, pluginId, "permissions-extension", createEventBusStub()) as HostServicesWithRuntimeExtras;
+
+    await expect(
+      services.access.updateMember({ companyId: company.id, memberId: member.id, patch: { membershipRole: "superuser" as "admin" } }),
+    ).rejects.toThrow();
+
+    expect(await db.select().from(principalPermissionGrants)).toEqual([]);
+    services.dispose();
+  });
+
   it("redacts invite token hashes and sensitive defaults from plugin invite reads", async () => {
     const company = await createCompany(db, "PAZ");
     const services = buildHostServices(db, pluginId, "permissions-extension", createEventBusStub()) as HostServicesWithRuntimeExtras;

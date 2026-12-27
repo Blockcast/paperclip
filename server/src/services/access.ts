@@ -16,7 +16,10 @@ import {
   type LogActivityInput,
 } from "./activity-log.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
-import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
+import {
+  ensureHumanRoleDefaultGrants,
+  removeLostHumanRoleDefaultGrants,
+} from "./principal-access-compatibility.js";
 import { normalizeHumanRole } from "./company-member-roles.js";
 import { buildIssueMonitorEligibilityClear } from "./issue-execution-policy.js";
 import { membershipColumns, principalGrantColumns } from "./access-columns.js";
@@ -961,6 +964,15 @@ export function accessService(db: Db) {
         if (activeOwnerCount <= 1) {
           throw conflict("Cannot remove the last active owner");
         }
+      }
+
+      if (existing.principalType === "user") {
+        await removeLostHumanRoleDefaultGrants(tx, {
+          companyId,
+          principalId: existing.principalId,
+          previousRole: existing.membershipRole,
+          nextRole: nextMembershipRole,
+        });
       }
 
       const updated = await tx
