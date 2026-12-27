@@ -576,7 +576,7 @@ describe("sandbox adapter execution targets", () => {
     await expect(sessions()).resolves.toHaveLength(0);
     // Each cleanup exec is bounded on its own, not by the 4h run timeout.
     expect(cleanupTimeouts.length).toBeGreaterThan(0);
-    expect(cleanupTimeouts.filter((value) => value !== 15_000)).toEqual([]);
+    expect(cleanupTimeouts.filter((value) => value !== 60_000)).toEqual([]);
   }, 30_000);
 
   it("kills the wrapper when the launch cannot record its pid", async () => {
@@ -599,7 +599,13 @@ describe("sandbox adapter execution targets", () => {
     });
     // Matches the wrapper (script path) and the agent (its argument).
     const running = () =>
-      execFileAsync("pgrep", ["-f", rootDir]).then(({ stdout }) => stdout.trim().split("\n").map(Number), () => []);
+      execFileAsync("pgrep", ["-f", rootDir]).then(
+        ({ stdout }) => stdout.trim().split("\n").map(Number),
+        (error: { code?: unknown }) => {
+          if (error.code === 1) return []; // pgrep: no match
+          throw error;
+        },
+      );
 
     try {
       await expect(start()).rejects.toThrow("Failed to start");
@@ -638,6 +644,40 @@ describe("sandbox adapter execution targets", () => {
 
       await expectProcessGone(pidPath);
     } finally {
+      await bridge!.stop();
+    }
+  }, 30_000);
+
+  it("says why it killed the agent when one event is lost", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-eventlost-"));
+    cleanupDirs.push(rootDir);
+    const local = createLocalSandboxRunner();
+    const { start } = await startEofBridge({
+      rootDir,
+      agentLines: ["process.stdout.write('x');", "setInterval(() => {}, 1000);"],
+      runner: {
+        execute: async (request) => {
+          const script = request.args?.find((arg) => arg.includes("nohup node"));
+          const eventsDir = script?.match(/'([^']+\/events)'/)?.[1];
+          // A directory in the first event's temp file path fails that write only.
+          if (eventsDir) await mkdir(path.join(eventsDir, "000000000001.json.tmp"), { recursive: true });
+          return local.execute(request);
+        },
+      },
+    });
+
+    const bridge = await start();
+    const proxy = spawn(bridge!.agentCommand, [], { stdio: ["pipe", "ignore", "pipe"] });
+    try {
+      let stderr = "";
+      proxy.stderr!.on("data", (chunk) => { stderr += String(chunk); });
+      // The proxy stays up while its stdin is open.
+      proxy.stdin!.end();
+      const code = await new Promise((resolve) => proxy.once("close", resolve));
+      expect(stderr).toContain("Event write failed, agent killed");
+      expect(code).toBe(1);
+    } finally {
+      proxy.kill("SIGKILL");
       await bridge!.stop();
     }
   }, 30_000);
