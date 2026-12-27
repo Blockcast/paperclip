@@ -1477,12 +1477,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const runIsolation = readRunIsolationDescriptor(ctx, config);
   const selfPod = await getSelfPodInfo(kubeconfigPath);
   const guardNamespace = asString(config.namespace, "") || selfPod.namespace;
-  await maybeSweepOrphanedRunSecrets({
-    namespace: guardNamespace,
-    coreApi: getCoreApi(kubeconfigPath),
-    batchApi: getBatchApi(kubeconfigPath),
-    onLog,
-  });
+  try {
+    await maybeSweepOrphanedRunSecrets({
+      namespace: guardNamespace,
+      coreApi: getCoreApi(kubeconfigPath),
+      batchApi: getBatchApi(kubeconfigPath),
+      onLog,
+    });
+  } catch {
+    // Only a client that cannot be built throws here; the concurrency guard below reports it.
+  }
 
   // Serialize guard-check + job-create per shared-state slot to prevent TOCTOU
   // races. Shared/malformed isolation keeps the legacy per-agent mutex; isolated
@@ -1802,6 +1806,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const preparedSecretNames = new Set<string>();
   // Deletes only what this execution created. A failed create may name another execution's Secret,
   // or may still have landed: it is left alone, and the orphan sweep collects it if no Job owns it.
+  // shortcut: until then a re-execution of the same run id gets AlreadyExists; adopt the Secret as
+  // claude_k8s's createOrAdoptRunSecret does if that shows up.
   const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
       Array.from(preparedSecretNames, (name) =>

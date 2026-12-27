@@ -48,16 +48,16 @@ export async function sweepOrphanedRunSecrets({ namespace, coreApi, batchApi, on
   }
 }
 
-let lastSweptAt = 0;
+const lastSweptAt = new Map<string, number>();
 
 /**
- * At most one sweep per interval in this process. Never throws, and never holds the run past the
+ * At most one sweep per namespace per interval in this process. Never throws, and never holds the run past the
  * timeout (a hung API call is abandoned, not cancelled).
  * shortcut: runs only when an opencode_k8s run starts; give it a timer if orphans outlive quiet periods.
  */
 export async function maybeSweepOrphanedRunSecrets(opts: SweepOptions): Promise<void> {
-  if (Date.now() - lastSweptAt < SWEEP_INTERVAL_MS) return;
-  lastSweptAt = Date.now();
+  if (Date.now() - (lastSweptAt.get(opts.namespace) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweptAt.set(opts.namespace, Date.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

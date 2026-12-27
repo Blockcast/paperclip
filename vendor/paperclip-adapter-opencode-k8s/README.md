@@ -105,10 +105,10 @@ rules:
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "create", "delete"]
 
-  # Create/delete per-run prompt, environment, and MCP Secrets; patch owner references
+  # Create/delete per-run prompt, environment, and MCP Secrets; patch owner references; sweep orphans
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create", "delete", "get", "patch"]
+    verbs: ["create", "delete", "get", "list", "patch"]
 
   # RBAC self-test during adapter validation
   - apiGroups: ["authorization.k8s.io"]
