@@ -4285,7 +4285,16 @@ export function accessRoutes(
               agentDefaultsPayload: await persistJoinDefaults(db),
               updatedAt: new Date()
             })
-            .where(eq(joinRequests.id, replayJoinRequestId as string))
+            // The permission check read these; a row that changed since must not be written.
+            .where(
+              and(
+                eq(joinRequests.id, replayJoinRequestId as string),
+                eq(joinRequests.status, existingJoinRequestForInvite!.status),
+                existingJoinRequestForInvite!.createdAgentId
+                  ? eq(joinRequests.createdAgentId, existingJoinRequestForInvite!.createdAgentId)
+                  : isNull(joinRequests.createdAgentId)
+              )
+            )
             .returning()
             .then((rows) => rows[0]);
 

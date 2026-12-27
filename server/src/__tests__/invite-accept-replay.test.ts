@@ -1,7 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { agents, companies, createDb, invites, joinRequests } from "@paperclipai/db";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
 import {
   accessRoutes,
   buildJoinDefaultsPayloadForAccept,
@@ -115,6 +121,9 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
     });
   });
 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
 const CLAIM_SECRET = "pcp_claim_right-secret-000000";
 
@@ -271,5 +280,96 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     app.set("trust proxy", "loopback");
     await replay(app, { claimSecret: CLAIM_SECRET });
     expect(updates[0].requestIp).toBe("203.0.113.9");
+  });
+});
+
+// Real Postgres: the guard is the UPDATE's WHERE clause, which the mock db above ignores.
+describeEmbeddedPostgres("a board re-accept when the join changes after the permission check", () => {
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
+  let db: ReturnType<typeof createDb>;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-invite-replay-");
+    db = createDb(tempDb.connectionString);
+  }, 60_000);
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  type Join = { status: "pending_approval" | "approved" | "rejected"; agent: 0 | 1 | null };
+  it.each<[string, Join, Join]>([
+    ["approved", { status: "pending_approval", agent: null }, { status: "approved", agent: 0 }],
+    ["rejected", { status: "pending_approval", agent: null }, { status: "rejected", agent: null }],
+    ["moved", { status: "approved", agent: 0 }, { status: "approved", agent: 1 }],
+  ])("writes nothing when the join is %s meanwhile", async (_label, read, now) => {
+    vi.clearAllMocks();
+    const companyId = randomUUID();
+    const agentIds = [randomUUID(), randomUUID()];
+    const token = `pcp_invite_${companyId}`;
+    await db.insert(companies).values({ id: companyId, name: "Race", issuePrefix: companyId.slice(0, 6) });
+    await db.insert(agents).values(agentIds.map((id) => ({ id, companyId, name: id })));
+    const [invite] = await db
+      .insert(invites)
+      .values({
+        companyId,
+        inviteType: "company_join",
+        allowedJoinTypes: "agent",
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        acceptedAt: new Date(),
+      })
+      .returning();
+    const saved = { url: "wss://gateway.example/", headers: { "x-openclaw-token": "saved-token-1234567890" } };
+    const [join] = await db
+      .insert(joinRequests)
+      .values({
+        inviteId: invite!.id,
+        companyId,
+        requestType: "agent",
+        adapterType: "openclaw_gateway",
+        status: read.status,
+        requestIp: "127.0.0.1",
+        agentName: "Gateway Agent",
+        agentDefaultsPayload: saved,
+        createdAgentId: read.agent === null ? null : agentIds[read.agent],
+      })
+      .returning();
+    accessServiceMock.decide.mockResolvedValue({ allowed: true });
+    accessServiceMock.canUser.mockImplementation(async () => {
+      await db
+        .update(joinRequests)
+        .set({ status: now.status, createdAgentId: now.agent === null ? null : agentIds[now.agent] })
+        .where(eq(joinRequests.id, join!.id));
+      return true;
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { ...BOARD, companyIds: [companyId], memberships: [{ ...BOARD.memberships[0], companyId }] };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "authenticated",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+    const res = await request(app)
+      .post(`/api/invites/${token}/accept`)
+      .send({
+        requestType: "agent",
+        adapterType: "openclaw_gateway",
+        agentDefaultsPayload: { url: "wss://other.example" },
+      });
+
+    expect(res.status).toBe(409);
+    const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join!.id));
+    expect(after!.agentDefaultsPayload).toEqual(saved);
+    expect(agentServiceMock.update).not.toHaveBeenCalled();
   });
 });
