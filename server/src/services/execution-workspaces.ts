@@ -1341,11 +1341,15 @@ export function executionWorkspaceService(db: Db) {
         const candidatePath = readNullableString(candidate.providerRef) ?? readNullableString(candidate.cwd);
         const matchesPath = candidatePath ? path.resolve(candidatePath) === resolvedWorktreePath : false;
         const recorded = candidate.branchName;
-        const { resolveRecordedBranchName } = await import("./workspace-runtime.js");
+        const { resolveRecordedBranchName, WORKTREE_RECLAIM_GIT_TIMEOUT_MS } = await import("./workspace-runtime.js");
+        const resolveIn = (repo: string) => resolveRecordedBranchName(repo, recorded!, WORKTREE_RECLAIM_GIT_TIMEOUT_MS);
         const matchesBranch = Boolean(input.liveBranchName && recorded)
-          && await resolveRecordedBranchName(input.worktreePath, recorded!)
-            // Fails closed: an unreadable repo still lets a `heads/<live>` claimant contend.
-            .catch(() => recorded!.replace(/^heads\//, "")) === input.liveBranchName;
+          // Ask the claimant's own checkout first: another repo's `heads/x` may be a real branch there.
+          && await resolveIn(candidatePath ?? input.worktreePath)
+            .catch(() => resolveIn(input.worktreePath))
+            .then((name) => name === input.liveBranchName)
+            // Fails closed: when no repo can be read, either spelling contends.
+            .catch(() => [recorded!, recorded!.replace(/^heads\//, "")].includes(input.liveBranchName!));
         if (!matchesPath && !matchesBranch) continue;
 
         const linkedIssueConditions = [eq(issues.executionWorkspaceId, candidate.id)];

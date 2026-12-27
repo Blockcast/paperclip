@@ -10560,10 +10560,10 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       .update(executionWorkspaces)
       .set({ branchName: `heads/${actualBranch}`, cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
       .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
-    const find = (at = worktreePath) => executionWorkspaceService(db).findGitWorktreeContention({
+    const find = (at = worktreePath, liveBranchName = actualBranch) => executionWorkspaceService(db).findGitWorktreeContention({
       companyId: ids.companyId,
       worktreePath: at,
-      liveBranchName: actualBranch,
+      liveBranchName,
       excludingExecutionWorkspaceId: ids.sourceWorkspaceId,
       excludingSourceIssueId: ids.sourceIssueId,
     });
@@ -10573,8 +10573,25 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     await expect(find(path.join(repoRoot, "missing"))).resolves.toMatchObject({
       claimedByWorkspaceId: ids.claimant!.workspaceId,
     });
+    // A claimant in another repo where `heads/<name>` is a real branch is not on <name>.
+    const otherRepo = await createTempRepo();
+    await runGit(otherRepo, ["branch", `heads/${actualBranch}`]);
+    await db
+      .update(executionWorkspaces)
+      .set({ cwd: otherRepo, providerRef: otherRepo })
+      .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
+    await expect(find()).resolves.toBeNull();
+    await db
+      .update(executionWorkspaces)
+      .set({ cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
+      .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
+
     await runGit(repoRoot, ["branch", `heads/${actualBranch}`, actualBranch]);
     await expect(find()).resolves.toBeNull();
+    // With no readable repo, the stored name still matches a live `heads/<name>`.
+    await expect(find(path.join(repoRoot, "missing"), `heads/${actualBranch}`)).resolves.toMatchObject({
+      claimedByWorkspaceId: ids.claimant!.workspaceId,
+    });
   }, 30_000);
 
   it("still contends on an idle orphan claimant with no source issue (BLO-45629)", async () => {

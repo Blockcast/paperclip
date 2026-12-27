@@ -688,6 +688,45 @@ describe("records saved as heads/<name> (BLO-67305)", () => {
     expect(git(["rev-parse", "HEAD"], worktreePath)).toBe(pushed);
   }, 60_000);
 
+  it("reads a remote-only heads/<name> as <name> only when a remote <name> contains it", async () => {
+    const repo = createRepo();
+    const commit = (parent: string) => git(["commit-tree", "main^{tree}", "-p", parent, "-m", "c"], repo);
+    const older = commit("main");
+    git(["update-ref", "refs/remotes/origin/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/origin/both", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
+    git(["update-ref", "refs/remotes/origin/both", commit(older)], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("both");
+  });
+
+  it("restores a missing detached worktree locked under the legacy name", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "legacy");
+    git(["worktree", "add", "-q", "-b", "legacy", worktreePath, "main"], repo);
+    git(["checkout", "-q", "--detach"], worktreePath);
+    git(["worktree", "lock", "--reason", "paperclip-owned branch=heads/legacy workspace=- run=-", worktreePath], repo);
+    fs.rmSync(worktreePath, { recursive: true, force: true });
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/legacy",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/legacy");
+  }, 60_000);
+
   it.each(["attached", "detached"])("removes the %s worktree locked under the legacy name and deletes branch <name>", async (head) => {
     const repo = createRepo();
     const worktreePath = path.join(path.dirname(repo), "legacy");

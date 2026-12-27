@@ -1516,11 +1516,19 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
     repoRoot,
     { timeoutMs },
   )).split("\n");
+  if (refs.includes(recordedRef)) return recorded;
+  // Local `x` wins: git would read `heads/x` as `x` and attach the worktree detached.
+  if (refs.includes(strippedRef)) return stripped;
   // A real `heads/x` may survive only on a remote; keeping the name lets a restore check out its pushed history.
-  // Not when local `x` exists: git would then read `heads/x` as `x` and attach the worktree detached.
-  const isReal = refs.includes(recordedRef)
-    || (!refs.includes(strippedRef) && refs.some((ref) => ref.startsWith("refs/remotes/")));
-  return isReal ? recorded : stripped;
+  const remoteRef = refs.find((ref) => ref.startsWith("refs/remotes/"));
+  if (!remoteRef) return stripped;
+  // A remote `x` that already contains it loses nothing by winning.
+  const holder = await runGit(
+    ["for-each-ref", "--count=1", `--contains=${remoteRef}`, "--format=%(refname)", `refs/remotes/*/${stripped}`],
+    repoRoot,
+    { timeoutMs },
+  );
+  return holder ? stripped : recorded;
 }
 
 function formatShortSha(value: string | null | undefined) {
@@ -6598,6 +6606,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     worktreePath,
     token: {
       branchName,
+      storedBranchName: input.workspace.branchName,
       executionWorkspaceId: input.workspace.id ?? null,
       runId: input.heartbeatRunId ?? null,
     },
@@ -6801,7 +6810,7 @@ export type WorktreeReclaimSafety = {
   detail: string | null;
 };
 
-const WORKTREE_RECLAIM_GIT_TIMEOUT_MS = 30_000;
+export const WORKTREE_RECLAIM_GIT_TIMEOUT_MS = 30_000;
 
 /**
  * BLO-49622: `git worktree remove` is a DESTRUCTIVE walk, so it must not share
