@@ -107,7 +107,10 @@ jobs:
         run: |
           set +e
           node scripts/check-git-egress-residual-triggers.mjs 2>&1 | tee "$RUNNER_TEMP/residual-trigger.txt"
-          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          code=${PIPESTATUS[0]}
+          # Node also exits 1 on a crash or load failure: only the printed verdict means fired.
+          if [ "$code" = 1 ] && ! grep -q '^verdict *= fired$' "$RUNNER_TEMP/residual-trigger.txt"; then code=2; fi
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Summarise
         if: always()
