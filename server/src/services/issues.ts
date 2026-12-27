@@ -2302,11 +2302,30 @@ async function getProjectDefaultGoalId(
 ) {
   if (!projectId) return null;
   const row = await db
-    .select({ goalId: projects.goalId })
+    .select({ goalId: goals.id })
     .from(projects)
+    .innerJoin(goals, and(eq(goals.id, projects.goalId), eq(goals.companyId, projects.companyId)))
     .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId)))
     .then((rows) => rows[0] ?? null);
   return row?.goalId ?? null;
+}
+
+// Internal callers copy a stored issue's goal onto follow-ups, so an unsuitable id that issues here
+// already store is dropped rather than refused, or those copies would start failing.
+async function assertIssueGoalId(db: ProjectGoalReader, companyId: string, goalId: string | null | undefined) {
+  if (!goalId) return goalId;
+  const [own] = await db
+    .select({ id: goals.id })
+    .from(goals)
+    .where(and(eq(goals.id, goalId), eq(goals.companyId, companyId)));
+  if (own) return goalId;
+  const [stored] = await db
+    .select({ id: issues.id })
+    .from(issues)
+    .where(and(eq(issues.companyId, companyId), eq(issues.goalId, goalId)))
+    .limit(1);
+  if (stored) return null;
+  throw unprocessable("Goal must belong to same company");
 }
 
 async function getWorkspaceInheritanceIssue(
@@ -12331,7 +12350,7 @@ export function issueService(db: Db) {
           originKind: issueData.originKind ?? "manual",
           goalId: resolveIssueGoalId({
             projectId: issueData.projectId,
-            goalId: issueData.goalId,
+            goalId: await assertIssueGoalId(tx, companyId, issueData.goalId),
             projectGoalId,
             defaultGoalId: defaultCompanyGoal?.id ?? null,
           }),
@@ -13380,7 +13399,7 @@ export function issueService(db: Db) {
           currentGoalId: lockedExisting.goalId,
           currentProjectGoalId,
           projectId: projectIdForGoalFallback,
-          goalId: issueData.goalId,
+          goalId: await assertIssueGoalId(tx, lockedExisting.companyId, issueData.goalId),
           projectGoalId: nextProjectGoalId,
           defaultGoalId: defaultCompanyGoal?.id ?? null,
         });
@@ -15906,11 +15925,11 @@ export function issueService(db: Db) {
         }
       }
 
-      if (goalIds.length > 0) {
+      if (start && goalIds.length > 0) {
         const rows = await db.select({
           id: goals.id, title: goals.title, description: goals.description,
           level: goals.level, status: goals.status,
-        }).from(goals).where(inArray(goals.id, goalIds));
+        }).from(goals).where(and(eq(goals.companyId, start.companyId), inArray(goals.id, goalIds)));
         for (const r of rows) goalMap.set(r.id, r);
       }
 
