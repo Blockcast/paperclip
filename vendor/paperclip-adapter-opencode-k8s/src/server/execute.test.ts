@@ -1398,11 +1398,7 @@ describe("execute — per-run Secret lifecycle", () => {
     );
   });
 
-  // The server retries a gateway timeout under the same run id, after a create that may have landed.
-  it.each([
-    ["launches", false],
-    ["leaves it for the sweep if the Job create then fails", true],
-  ])("replaces the Secret an earlier attempt of this run left behind, and %s", async (_what, jobFails) => {
+  const mockManifestWithRunLabels = () => {
     mockManifestWithSecrets();
     const manifest = vi.mocked(buildJobManifest).getMockImplementation()!(undefined as never);
     const labels = { "paperclip.io/run-id": "run-test-123", "paperclip.io/adapter-type": "opencode_k8s" };
@@ -1410,6 +1406,59 @@ describe("execute — per-run Secret lifecycle", () => {
       ...manifest,
       job: { ...manifest.job, metadata: { ...manifest.job.metadata, labels } },
     });
+    return labels;
+  };
+
+  // A per-Secret code would have the server retry a run whose Job may already have done the work.
+  it.each([
+    ["is used by a Job", {}, () => Promise.resolve({})],
+    ["is owned by a Job", { ownerReferences: [{}] }, () => Promise.reject(Object.assign(new Error("gone"), { code: 404 }))],
+  ])("reports k8s_job_create_failed when this run's env Secret %s", async (_why, owner, readJob) => {
+    const labels = mockManifestWithRunLabels();
+    const coreApi = makeCoreApi();
+    coreApi.createNamespacedSecret.mockRejectedValue(Object.assign(new Error("exists"), { code: 409 }));
+    coreApi.readNamespacedSecret.mockResolvedValue({ metadata: { labels, ...owner } });
+    const batchApi = makeBatchApi();
+    batchApi.readNamespacedJob.mockImplementation(readJob);
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+
+    expect((await execute(makeCtx())).errorCode).toBe("k8s_job_create_failed");
+  });
+
+  it("gives up on a hung Job read after a failed create, keeping the Secrets", async () => {
+    vi.useFakeTimers();
+    try {
+      mockManifestWithSecrets();
+      const batchApi = makeBatchApi();
+      batchApi.createNamespacedJob.mockRejectedValue(Object.assign(new Error("timeout"), { code: 504 }));
+      let markReadStarted!: () => void;
+      const readStarted = new Promise<void>((resolve) => { markReadStarted = resolve; });
+      batchApi.readNamespacedJob.mockImplementation(() => {
+        markReadStarted();
+        return new Promise(() => {});
+      });
+      const coreApi = makeCoreApi();
+      vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+      vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+
+      const resultPromise = execute(makeCtx());
+      await readStarted;
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      expect((await resultPromise).errorCode).toBe("k8s_job_create_failed");
+      expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The server retries a gateway timeout under the same run id, after a create that may have landed.
+  it.each([
+    ["launches", false],
+    ["leaves it for the sweep if the Job create then fails", true],
+  ])("replaces the Secret an earlier attempt of this run left behind, and %s", async (_what, jobFails) => {
+    const labels = mockManifestWithRunLabels();
     const coreApi = makeCoreApi();
     coreApi.createNamespacedSecret.mockRejectedValueOnce(Object.assign(new Error("exists"), { code: 409 }));
     coreApi.readNamespacedSecret.mockResolvedValue({ metadata: { labels, resourceVersion: "7" } });
