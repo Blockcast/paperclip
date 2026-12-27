@@ -3979,18 +3979,94 @@ describe("paperclip-plugin-linear", () => {
         });
         syncModule.paperclipGoalStatusToLinearStateType.mockReturnValue("completed");
         const { updateInitiative, updateIssue, getWorkflowStates } = await import("../src/linear.js");
-        vi.mocked(getWorkflowStates).mockResolvedValue([{ id: "state-done", name: "Done", type: "completed" }]);
+        vi.mocked(getWorkflowStates).mockImplementation(async (_fetch, _token, teamId) =>
+          [{ id: `${teamId}-done`, name: "Done", type: "completed" }]);
+        const { listIssuesByIds } = await import("../src/linear.js");
+        // The mirror was left in an earlier team, and Linear rejects any other team's state.
+        if (linearProjectId) vi.mocked(listIssuesByIds).mockResolvedValueOnce([{ id: "lin-goal", team: { id: "team-old" } } as never]);
+        vi.mocked(updateIssue).mockImplementation(async (_fetch, _token, _id, input) => {
+          if ("stateId" in input && input.stateId !== "team-old-done") throw new Error("state belongs to another team");
+          return {} as never;
+        });
         // Keeps the mirror-issue case off the initiative migration.
         await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.initiativesSupported }, false);
 
         await harness.emit("goal.updated", {}, { entityId: "goal-1", companyId: "comp-1" });
 
         if (linearProjectId) {
-          expect(updateIssue).toHaveBeenCalledWith(expect.anything(), expect.anything(), "lin-goal", { stateId: "state-done" });
+          expect(updateIssue).toHaveBeenCalledWith(expect.anything(), expect.anything(), "lin-goal", { stateId: "team-old-done" });
         } else {
           expect(updateInitiative).toHaveBeenCalledWith(expect.anything(), expect.anything(), "lin-goal", { status: "Completed" });
         }
         expect(syncModule.updateGoalLink).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ lastStatus: "achieved" }));
+      });
+
+      it("archives a migrated mirror with its own team's cancelled state", async () => {
+        await connect();
+        setDirection("bidirectional");
+        vi.spyOn(harness.ctx.goals, "get").mockResolvedValue(
+          { id: "goal-1", companyId: "comp-1", title: "T", description: null, level: "team", status: "active" } as never);
+        syncModule.getGoalLink.mockResolvedValue({
+          paperclipGoalId: "goal-1", paperclipCompanyId: "comp-1", linearIssueId: "lin-goal", linearProjectId: "lin-goals",
+          lastTitle: "T", lastStatus: "active", lastTargetDate: null, lastLevel: "team",
+        });
+        const { listIssuesByIds, getWorkflowStates, updateIssue } = await import("../src/linear.js");
+        vi.mocked(listIssuesByIds).mockResolvedValueOnce([{ id: "lin-goal", team: { id: "team-old" } } as never]);
+        vi.mocked(getWorkflowStates).mockImplementation(async (_fetch, _token, teamId) =>
+          [{ id: `${teamId}-canceled`, name: "Canceled", type: "canceled" }]);
+
+        await harness.emit("goal.updated", {}, { entityId: "goal-1", companyId: "comp-1" });
+
+        expect(updateIssue).toHaveBeenCalledWith(
+          expect.anything(), expect.anything(), "lin-goal", expect.objectContaining({ stateId: "team-old-canceled" }));
+      });
+
+      it("holds a goal push until the Linear webhook writing that goal has saved its link", async () => {
+        await connect();
+        setDirection("bidirectional");
+        let saved = {
+          paperclipGoalId: "goal-1", paperclipCompanyId: "comp-1", linearIssueId: "init-1", linearProjectId: null,
+          lastTitle: "T", lastStatus: "active", lastTargetDate: null, lastLevel: "team",
+        };
+        syncModule.getGoalLink.mockImplementation(async () => ({ ...saved }));
+        syncModule.getGoalLinkByLinear.mockImplementation(async () => ({ ...saved }));
+        syncModule.updateGoalLink.mockImplementation(async (_ctx: unknown, next: typeof saved) => { saved = next; });
+        syncModule.linearInitiativeStatusToPaperclip.mockReturnValue("planned");
+        let status = "active";
+        vi.spyOn(harness.ctx.goals, "get").mockImplementation(async () =>
+          ({ id: "goal-1", companyId: "comp-1", title: "T", description: null, level: "team", status }) as never);
+        let finishWrite!: () => void;
+        vi.spyOn(harness.ctx.goals, "update").mockImplementation(() => {
+          status = "planned";
+          return new Promise((resolve) => { finishWrite = () => resolve({} as never); });
+        });
+        const { updateInitiative } = await import("../src/linear.js");
+
+        const inbound = deliver("Initiative", "update", { id: "init-1", status: "Proposed" });
+        await vi.waitFor(() => expect(status).toBe("planned"));
+        const push = harness.emit("goal.updated", {}, { entityId: "goal-1", companyId: "comp-1" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        finishWrite();
+        await Promise.all([inbound, push]);
+
+        expect(updateInitiative).not.toHaveBeenCalled();
+      });
+
+      it("a re-run import retries the back-link of a linked project and counts a failure", async () => {
+        await connect();
+        harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", paperclipBaseUrl: "https://paperclip.test" });
+        const { listProjects, ensureProjectLink, updateProject } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "P", state: "planned" } as never]);
+        vi.mocked(ensureProjectLink).mockRejectedValueOnce(new Error("boom"));
+        vi.mocked(updateProject).mockRejectedValueOnce(new Error("boom"));
+        syncModule.getProjectLinkByLinear.mockResolvedValue(
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-1", paperclipCompanyId: "comp-1" });
+        vi.spyOn(harness.ctx.projects, "get").mockResolvedValue({ id: "proj-1" } as never);
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+
+        await expect(harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser))
+          .resolves.toMatchObject({ failed: 1 });
+        expect(harness.getState({ scopeKind: "instance", stateKey: "initial-import-done:comp-1:team-1" })).toBeUndefined();
       });
 
       it("renames an initiative-linked goal when the initiatives flag is unset", async () => {

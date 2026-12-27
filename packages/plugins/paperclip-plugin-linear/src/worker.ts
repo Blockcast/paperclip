@@ -46,19 +46,24 @@ import {
 // Caps a loop where the assignee writes to Linear itself and is woken by its own comment.
 const LINEAR_COMMENT_WAKES_PER_HOUR = 6;
 
-const wakeSlotQueues = new Map<string, Promise<unknown>>();
+const queues = new Map<string, Promise<unknown>>();
+
+// shortcut: serialized per worker process only; needs a compare-and-set in state if workers are ever replicated.
+function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const result = (queues.get(key) ?? Promise.resolve()).then(work);
+  queues.set(key, result.catch(() => {}));
+  return result;
+}
 
 // Deliveries overlap, so one issue's slots are read, checked and written one at a time.
 function updateWakeSlots(ctx: PluginContext, issueId: string, update: (recent: number[]) => number[] | null): Promise<boolean> {
   const key = { scopeKind: "issue" as const, scopeId: issueId, stateKey: STATE_KEYS.commentWakes };
-  const result = (wakeSlotQueues.get(issueId) ?? Promise.resolve()).then(async () => {
+  return oneAtATime(`wake:${issueId}`, async () => {
     const stored = ((await ctx.state.get(key)) as number[] | null) ?? [];
     const next = update(stored.filter((at) => Date.now() - at < 3_600_000));
     if (next) await ctx.state.set(key, next);
     return next !== null;
   });
-  wakeSlotQueues.set(issueId, result.catch(() => {}));
-  return result;
 }
 
 const MISSING_SIGNING_SECRET_WARNING =
@@ -4312,53 +4317,51 @@ async function handleWebhookEvent(
       }
 
     } else if (action === "update") {
-      const link = await sync.getGoalLinkByLinear(ctx, linearInitiativeId);
-      if (!link) return;
+      await withGoalLink(ctx, linearInitiativeId, async (link) => {
+        // SDK `goals.update` only accepts a known field whitelist
+        // (title/description/level/status/parentId/ownerAgentId). Linear's
+        // `targetDate` is intentionally not synced here — the Paperclip Goal
+        // type doesn't carry targetDate as a directly-mutable field.
+        const patch: { title?: string; description?: string; status?: sync.PaperclipGoalStatus } = {};
 
-      // SDK `goals.update` only accepts a known field whitelist
-      // (title/description/level/status/parentId/ownerAgentId). Linear's
-      // `targetDate` is intentionally not synced here — the Paperclip Goal
-      // type doesn't carry targetDate as a directly-mutable field.
-      const patch: { title?: string; description?: string; status?: sync.PaperclipGoalStatus } = {};
-
-      const newName = data.name as string | undefined;
-      if (newName && newName !== link.lastTitle) {
-        patch.title = newName;
-        link.lastTitle = newName;
-      }
-      if (data.description !== undefined) {
-        patch.description = (data.description as string | null) ?? undefined;
-      }
-      if (data.status !== undefined) {
-        const newStatus = sync.linearInitiativeStatusToPaperclip(data.status as string | null | undefined);
-        if (newStatus !== link.lastStatus) {
-          patch.status = newStatus;
-          link.lastStatus = newStatus;
+        const newName = data.name as string | undefined;
+        if (newName && newName !== link.lastTitle) {
+          patch.title = newName;
+          link.lastTitle = newName;
         }
-      }
+        if (data.description !== undefined) {
+          patch.description = (data.description as string | null) ?? undefined;
+        }
+        if (data.status !== undefined) {
+          const newStatus = sync.linearInitiativeStatusToPaperclip(data.status as string | null | undefined);
+          if (newStatus !== link.lastStatus) {
+            patch.status = newStatus;
+            link.lastStatus = newStatus;
+          }
+        }
 
-      if (Object.keys(patch).length === 0) return;
+        if (Object.keys(patch).length === 0) return;
 
-      try {
-        await ctx.goals.update(link.paperclipGoalId, patch, link.paperclipCompanyId);
-        await sync.updateGoalLink(ctx, link);
-        ctx.logger.info(`Webhook updated goal from Linear initiative: ${link.paperclipGoalId}`);
-      } catch (err) {
-        ctx.logger.warn(`Webhook failed to update goal ${link.paperclipGoalId}: ${err}`);
-      }
+        try {
+          await ctx.goals.update(link.paperclipGoalId, patch, link.paperclipCompanyId);
+          await sync.updateGoalLink(ctx, link);
+          ctx.logger.info(`Webhook updated goal from Linear initiative: ${link.paperclipGoalId}`);
+        } catch (err) {
+          ctx.logger.warn(`Webhook failed to update goal ${link.paperclipGoalId}: ${err}`);
+        }
+      });
 
     } else if (action === "remove") {
-      const link = await sync.getGoalLinkByLinear(ctx, linearInitiativeId);
-      if (!link) return;
-
-      try {
-        await ctx.goals.update(link.paperclipGoalId, { status: "cancelled" }, link.paperclipCompanyId);
-        link.lastStatus = "cancelled";
-        await sync.updateGoalLink(ctx, link);
-        ctx.logger.info(`Webhook cancelled goal (initiative removed in Linear): ${link.paperclipGoalId}`);
-      } catch (err) {
-        ctx.logger.warn(`Webhook failed to cancel goal ${link.paperclipGoalId}: ${err}`);
-      }
+      await withGoalLink(ctx, linearInitiativeId, async (link) => {
+        try {
+          await ctx.goals.update(link.paperclipGoalId, { status: "cancelled" }, link.paperclipCompanyId);
+          link.lastStatus = "cancelled";
+          await sync.updateGoalLink(ctx, link);
+          ctx.logger.info(`Webhook cancelled goal (initiative removed in Linear): ${link.paperclipGoalId}`);
+        } catch (err) {
+          ctx.logger.warn(`Webhook failed to cancel goal ${link.paperclipGoalId}: ${err}`);
+        }
+      });
     }
   }
 
@@ -4548,7 +4551,17 @@ async function runImport(ctx: PluginContext): Promise<{
         continue;
       }
       // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
-      if (await ctx.projects.get(linked.paperclipProjectId, companyId)) continue;
+      const project = await ctx.projects.get(linked.paperclipProjectId, companyId);
+      if (project) {
+        // An earlier run may have saved the link and then failed to write the back-link.
+        try {
+          await writePaperclipProjectBackLink(ctx, token, linked, project);
+        } catch (err) {
+          failed++;
+          ctx.logger.warn(`Failed to write project back-link for ${lp.name}: ${err}`);
+        }
+        continue;
+      }
       await sync.removeProjectLink(ctx, linked.paperclipProjectId);
     }
 
@@ -6017,7 +6030,39 @@ type GoalPushOutcome = "created" | "updated" | "unchanged" | "missing";
  *
  * Idempotent — repeated calls converge on the current goal state.
  */
-async function pushGoalToLinear(
+function pushGoalToLinear(ctx: PluginContext, companyId: string, goalId: string): Promise<GoalPushOutcome> {
+  return oneAtATime(`goal:${goalId}`, () => pushGoalNow(ctx, companyId, goalId));
+}
+
+/** Runs `work` on an initiative's goal link with no push of that goal in between. */
+async function withGoalLink(
+  ctx: PluginContext,
+  linearInitiativeId: string,
+  work: (link: sync.GoalLink) => Promise<void>,
+): Promise<void> {
+  const found = await sync.getGoalLinkByLinear(ctx, linearInitiativeId);
+  if (!found) return;
+  await oneAtATime(`goal:${found.paperclipGoalId}`, async () => {
+    // Read again: a push may have saved the link while this waited.
+    const link = await sync.getGoalLinkByLinear(ctx, linearInitiativeId);
+    if (link) await work(link);
+  });
+}
+
+// A mirror issue can sit in an earlier team, and Linear only accepts states of the issue's own team.
+async function mirrorStateId(
+  ctx: PluginContext,
+  token: string,
+  issueId: string,
+  matches: (type: string) => boolean,
+): Promise<string | undefined> {
+  const fetch = ctx.http.fetch.bind(ctx.http);
+  const [mirror] = await linear.listIssuesByIds(fetch, token, [issueId]);
+  const states = await linear.getWorkflowStates(fetch, token, mirror?.team?.id ?? await getTeamId(ctx));
+  return states.find((s) => matches(s.type))?.id;
+}
+
+async function pushGoalNow(
   ctx: PluginContext,
   companyId: string,
   goalId: string,
@@ -6158,9 +6203,9 @@ async function pushGoalToLinear(
       // Archive the orphaned old Linear issue. Best-effort: a failure here
       // leaves a stale ticket in Linear but does not undo the link migration.
       try {
-        const teamId = await getTeamId(ctx);
-        const states = await linear.getWorkflowStates(fetch, token, teamId);
-        const cancelledStateId = states.find((s) => s.type === "canceled" || s.type === "cancelled")?.id;
+        const cancelledStateId = await mirrorStateId(
+          ctx, token, oldLinearIssueId, (type) => type === "canceled" || type === "cancelled",
+        );
         if (cancelledStateId) {
           await linear.updateIssue(fetch, token, oldLinearIssueId, {
             stateId: cancelledStateId,
@@ -6217,9 +6262,9 @@ async function pushGoalToLinear(
       await linear.updateIssue(fetch, token, existing.linearIssueId, issueUpdate);
     }
     if (statusChanged) {
-      // Sent on its own: a mirror left in an earlier team rejects this team's state, and must not block the rename.
-      const states = await linear.getWorkflowStates(fetch, token, await getTeamId(ctx));
-      const stateId = states.find((s) => s.type === sync.paperclipGoalStatusToLinearStateType(goal.status))?.id;
+      // Sent on its own, so a rejected state does not block the rename.
+      const wanted = sync.paperclipGoalStatusToLinearStateType(goal.status);
+      const stateId = await mirrorStateId(ctx, token, existing.linearIssueId, (type) => type === wanted);
       if (stateId) await linear.updateIssue(fetch, token, existing.linearIssueId, { stateId });
     }
   }
