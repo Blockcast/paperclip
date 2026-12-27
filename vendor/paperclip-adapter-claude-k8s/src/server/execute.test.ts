@@ -1802,19 +1802,20 @@ describe("execute: job creation", () => {
     expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["the pod-log unlink", () => vi.spyOn(fsPromises, "unlink").mockReturnValue(new Promise(() => {})), () => false],
-    ["the outcome log line", () => undefined, (line: string) => line.includes("; keeping the run Secrets")],
-  ])("returns from a timed-out teardown when %s stalls", async (_call, arm, stalls) => {
+  // A landed Job whose delete never answers, so the teardown bound expires.
+  const armStalledTeardown = () => {
+    mockBatchCreateJob.mockRejectedValue(new ApiException(503, "Failed", "Service Unavailable", {}));
+    mockBatchReadJob.mockImplementation(ownJob);
+    mockBatchDeleteJob.mockReturnValue(new Promise(() => {}));
+  };
+
+  it("returns from a timed-out teardown when the outcome log line stalls", async () => {
     vi.useFakeTimers();
-    let spy: { mockRestore: () => void } | undefined;
     try {
-      mockBatchCreateJob.mockRejectedValue(new ApiException(503, "Failed", "Service Unavailable", {}));
-      mockBatchReadJob.mockImplementation(ownJob);
-      mockBatchDeleteJob.mockReturnValue(new Promise(() => {}));
-      spy = arm() ?? undefined;
+      armStalledTeardown();
       const ctx = envSecretCtx();
-      ctx.onLog = vi.fn((_stream: string, line: string) => (stalls(line) ? new Promise<void>(() => {}) : Promise.resolve()));
+      ctx.onLog = vi.fn((_stream: string, line: string) =>
+        line.includes("; keeping the run Secrets") ? new Promise<void>(() => {}) : Promise.resolve());
 
       let done = false;
       void execute(ctx).then(() => (done = true));
@@ -1822,7 +1823,36 @@ describe("execute: job creation", () => {
 
       expect(done).toBe(true);
     } finally {
-      spy?.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns when the pod-log unlink stalls, and does not relaunch until it settles", async () => {
+    vi.useFakeTimers();
+    let settle!: () => void;
+    const unlink = vi.spyOn(fsPromises, "unlink").mockReturnValue(new Promise<void>((resolve) => (settle = resolve)));
+    const run = async () => {
+      let result: Awaited<ReturnType<typeof execute>> | undefined;
+      void execute(envSecretCtx()).then((r) => (result = r));
+      await vi.advanceTimersByTimeAsync(120_000);
+      return result;
+    };
+    try {
+      armStalledTeardown();
+      expect(await run()).toBeDefined();
+
+      mockBatchCreateJob.mockClear();
+      expect((await run())?.errorMessage).toContain("is still being removed");
+      expect(mockBatchCreateJob).not.toHaveBeenCalled();
+
+      settle();
+      unlink.mockResolvedValue(undefined);
+      mockBatchReadJob.mockImplementation(jobRead(404));
+      await run();
+      expect(mockBatchCreateJob).toHaveBeenCalled();
+    } finally {
+      settle?.();
+      unlink.mockRestore();
       vi.useRealTimers();
     }
   });
