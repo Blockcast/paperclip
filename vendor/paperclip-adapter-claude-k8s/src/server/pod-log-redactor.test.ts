@@ -112,7 +112,7 @@ describe("pod-log-redactor: parity with command-redaction", () => {
   });
 
   it("carries the secret-name pattern and every hint verbatim", () => {
-    const namePattern = source.match(/const SECRET_NAME_PATTERN =\s*\n\s*String\.raw`([^`]*)`/);
+    const namePattern = source.match(/const SECRET_WORD_PATTERN =\s*\n\s*String\.raw`([^`]*)`/);
     expect(namePattern).not.toBeNull();
     expect(POD_LOG_REDACTOR_SCRIPT).toContain(namePattern![1]);
 
@@ -127,6 +127,17 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   // reorder — the regexes can all be present and still leak if the two GitHub
   // rules fall behind JWT, or if the OpenAI rule rises above it.
   const corpus: string[] = [
+    // Quoted values and string boundaries (BLO-67904).
+    ...[
+      'run --token "two synthetic-value-1"',
+      'TOKEN="it\'s-synthetic-value-1"',
+      "Authorization: Bearer 'two synthetic-value-1' end",
+      'run --token="a\\"synthetic-value-1" end',
+    ].flatMap((input) => [input, JSON.stringify([input])]),
+    ...["TOKEN=", "TOKEN=\\", "run --token "].flatMap((name) => {
+      const once = JSON.stringify([name, "next"]);
+      return [once, JSON.stringify(once)];
+    }),
     // Serialized quoted values (BLO-67097).
     ...[
       'TOKEN="synthetic value"',

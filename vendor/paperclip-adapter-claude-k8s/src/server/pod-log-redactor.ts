@@ -86,8 +86,9 @@ import { pipeline } from "node:stream/promises";
 
 const REDACTED = "***REDACTED***";
 
-const SECRET_NAME_PATTERN =
-  "[A-Za-z0-9_-]*(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)[A-Za-z0-9_-]*";
+const SECRET_WORD_PATTERN =
+  "(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)";
+const SECRET_NAME_PATTERN = "[A-Za-z0-9_-]*" + SECRET_WORD_PATTERN + "[A-Za-z0-9_-]*";
 
 // An unquoted value stops at a private-key header, which the key-block rule must see whole.
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
@@ -96,12 +97,20 @@ const VALUE_CHAR = "[^\\s\"'\\x60]";
 const ESCAPED_OPENER = "(?:\\\\\\\\){0,31}\\\\[\"']|(?:(?:\\\\\\\\){1,31}|\\\\{64,})[\"'](?![\\s,\\]}:])";
 const UNQUOTED_VALUE = "(?:" + ESCAPED_OPENER + ")?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
+// A "value" of only JSON punctuation is the gap between two strings.
+const JSON_PUNCTUATION = "[\\s,:\\[\\]{}]+\\\\*[\"']";
+const COMMAND_QUOTED_SECRET_RE = new RegExp(
+  "(Authorization\\s*:\\s*Bearer\\s+|(?:(?<![A-Za-z0-9_-])|(?<=\\\\[bfnrt]))(?=[A-Za-z0-9_-]*?" + SECRET_WORD_PATTERN + ")(?:-[A-Za-z0-9_-]*(?:\\s+|\\s*=\\s*)|[A-Za-z0-9_-]+\\s*=\\s*))" +
+    "(?!\\\\?[\"']" + JSON_PUNCTUATION + ")" +
+    "(?:\"[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*)*\"|'[^'\\r\\n]*'|\\\\\"[^\"\\\\\\r\\n]*(?:(?:\\\\\\\\\\\\\"|\\\\\\\\|\\\\[^\"\\\\\\r\\n])[^\"\\\\\\r\\n]*)*\\\\\")(?![A-Za-z0-9_])",
+  "gi",
+);
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
+  "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))(?!" + JSON_PUNCTUATION + ")" + UNQUOTED_VALUE + "(\\2)",
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(\\\\{0,63}[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
+  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(\\\\{0,63}[\"'])(?!" + JSON_PUNCTUATION + ")([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -153,12 +162,18 @@ function maskValue(value) {
   const open = opening ? opening[0] : "";
   let end = value.length;
   while (end > open.length && value[end - 1] === "\\") end--;
+  if (/^[,:\[\]{}]+$/.test(value.slice(open.length, end))) return value;
   return end > open.length ? open + REDACTED + value.slice(end) : value;
 }
 
 export function redactText(text) {
   if (!maybeContainsSecretText(text)) return text;
   return text
+    .replace(COMMAND_QUOTED_SECRET_RE, function (match, prefix) {
+      const quote = match.slice(prefix.length, prefix.length + (match[prefix.length] === "\\" ? 2 : 1));
+      if (match.length === prefix.length + 2 * quote.length) return match;
+      return prefix + quote + REDACTED + quote;
+    })
     .replace(COMMAND_AUTHORIZATION_BEARER_RE, function (match, prefix) {
       return prefix + maskValue(match.slice(prefix.length));
     })

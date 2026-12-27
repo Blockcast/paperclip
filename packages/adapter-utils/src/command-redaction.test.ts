@@ -258,3 +258,43 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     }
   });
 });
+
+describe("redactCommandText on quoted values and string boundaries (BLO-67904)", () => {
+  const value = ["synthetic", "value", "123456"].join("-");
+  const masked = REDACTED_COMMAND_TEXT_VALUE;
+
+  it.each(["run --token ", "run --token=", "TOKEN=", "Authorization: Bearer "])(
+    "handles a value in quotes after %j, raw and serialized",
+    (prefix) => {
+      for (const [quote, inner] of [['"', `two ${value}`], ['"', `it's-${value}`], ["'", `two "${value}"`]]) {
+        const input = `${prefix}${quote}${inner}${quote} end`;
+        const expected = `${prefix}${quote}${masked}${quote} end`;
+        expect(redactCommandText(input)).toBe(expected);
+        expect(JSON.parse(redactCommandText(JSON.stringify([input])))).toEqual([expected]);
+      }
+      const nextLine = `x\n${prefix}"two ${value}"`;
+      expect(JSON.parse(redactCommandText(JSON.stringify([nextLine])))).toEqual([`x\n${prefix}"${masked}"`]);
+      const escaped = `${prefix}"a\\"${value}" end`;
+      expect(redactCommandText(escaped)).toBe(`${prefix}"${masked}" end`);
+      expect(JSON.parse(redactCommandText(JSON.stringify([escaped])))).toEqual([`${prefix}"${masked}" end`]);
+    },
+  );
+
+  it.each(["TOKEN=", "TOKEN=\\", "run --token ", "run --token="])(
+    "leaves neighbouring strings alone after %j",
+    (name) => {
+      const once = JSON.stringify([name, "next"]);
+      expect(redactCommandText(once)).toBe(once);
+      const twice = JSON.stringify(once);
+      expect(redactCommandText(twice)).toBe(twice);
+    },
+  );
+
+  it("stays linear on unclosed quotes", () => {
+    for (const input of [`TOKEN="${"\\a".repeat(200_000)}`, 'TOKEN=\\" '.repeat(40_000)]) {
+      const started = performance.now();
+      redactCommandText(input);
+      expect(performance.now() - started).toBeLessThan(3_000);
+    }
+  });
+});

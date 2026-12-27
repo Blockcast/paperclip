@@ -1,7 +1,8 @@
 export const REDACTED_COMMAND_TEXT_VALUE = "***REDACTED***";
 
-const SECRET_NAME_PATTERN =
-  String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)[A-Za-z0-9_-]*`;
+const SECRET_WORD_PATTERN =
+  String.raw`(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)`;
+const SECRET_NAME_PATTERN = `[A-Za-z0-9_-]*${SECRET_WORD_PATTERN}[A-Za-z0-9_-]*`;
 
 // An unquoted value stops at a private-key header, which COMMAND_PEM_PRIVATE_KEY_RE must see whole.
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
@@ -12,12 +13,24 @@ const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
 const ESCAPED_OPENER = String.raw`(?:\\\\){0,31}\\["']|(?:(?:\\\\){1,31}|\\{64,})["'](?![\s,\]}:])`;
 const UNQUOTED_VALUE = `(?:${ESCAPED_OPENER})?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
+// A "value" of only JSON punctuation is the gap between two strings, as in `["TOKEN=","next"]`.
+const JSON_PUNCTUATION = String.raw`[\s,:\[\]{}]+\\*["']`;
+// A closed quoted value, raw or serialized once (`\"`), which may hold spaces and the other quote.
+// The name starts once per run of name characters, so matching stays linear. Groups repeat per
+// backslash, never per character. A closer followed by a letter is taken for an apostrophe.
+// shortcut: deeper serialization falls to the rules below, which mask only the first word.
+const COMMAND_QUOTED_SECRET_RE = new RegExp(
+  String.raw`(Authorization\s*:\s*Bearer\s+|(?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]))(?=[A-Za-z0-9_-]*?${SECRET_WORD_PATTERN})(?:-[A-Za-z0-9_-]*(?:\s+|\s*=\s*)|[A-Za-z0-9_-]+\s*=\s*))` +
+    String.raw`(?!\\?["']${JSON_PUNCTUATION})` +
+    String.raw`(?:"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|'[^'\r\n]*'|\\"[^"\\\r\n]*(?:(?:\\\\\\"|\\\\|\\[^"\\\r\n])[^"\\\r\n]*)*\\")(?![A-Za-z0-9_])`,
+  "gi",
+);
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,
+  String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))(?!${JSON_PUNCTUATION})${UNQUOTED_VALUE}(\2)`,
   "gi",
 );
 const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(\\{0,63}["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
+  String.raw`(\b${SECRET_NAME_PATTERN}\s*=\s*)(?:(\\{0,63}["'])(?!${JSON_PUNCTUATION})([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
@@ -208,9 +221,15 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
     const open = /^\\+["']/.exec(value)?.[0] ?? "";
     let end = value.length;
     while (end > open.length && value[end - 1] === "\\") end--;
+    if (/^[,:\[\]{}]+$/.test(value.slice(open.length, end))) return value;
     return end > open.length ? open + redactedValue + value.slice(end) : value;
   };
   return command
+    .replace(COMMAND_QUOTED_SECRET_RE, (match, prefix: string) => {
+      const quote = match.slice(prefix.length, prefix.length + (match[prefix.length] === "\\" ? 2 : 1));
+      if (match.length === prefix.length + 2 * quote.length) return match;
+      return prefix + quote + redactedValue + quote;
+    })
     .replace(
       COMMAND_AUTHORIZATION_BEARER_RE,
       (match, prefix: string) => prefix + maskValue(match.slice(prefix.length)),

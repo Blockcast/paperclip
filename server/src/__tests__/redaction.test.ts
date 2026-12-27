@@ -1614,3 +1614,18 @@ describe("redactSensitiveText cost on long word runs (BLO-57549)", () => {
     expect(output).not.toContain("hunter2");
   });
 });
+
+describe("sanitizeFeedbackText on serialized text and dotted values (BLO-67904)", () => {
+  const run = (input: string) => sanitizeFeedbackText(input, createFeedbackRedactionState(), "body", 1000);
+
+  it("keeps an escape in front of an address", () => {
+    const address = ["person", "example.com"].join("@");
+    const output = run(JSON.stringify(`contact\n${address}`));
+    expect(JSON.parse(output)).toBe("contact\n[REDACTED_EMAIL]");
+  });
+
+  it("takes every part of a long dotted value", () => {
+    const token = ["header01", "keypart1", "ivpart01", "bodypart", "tagpart1"].join(".");
+    expect(run(`got ${token}. done`)).toBe("got [REDACTED_JWT]. done");
+  });
+});

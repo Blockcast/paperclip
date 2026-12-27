@@ -11,3 +11,10 @@ describe("distillation redaction", () => {
     }
   });
 });
+
+describe("distillation redaction of dotted values", () => {
+  it("takes every part of a long dotted value (BLO-67904)", () => {
+    const token = ["header01", "keypart1", "ivpart01", "bodypart", "tagpart1"].join(".");
+    expect(redactDistillationSensitiveText(`got ${token}. done`)).toBe("got ***REDACTED***. done");
+  });
+});
