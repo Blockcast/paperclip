@@ -466,6 +466,7 @@ describeEmbeddedPostgres("access service", () => {
 
   it.each([
     { from: "archived", role: "admin", patch: { status: "active" as const }, expected: "admin" as const },
+    { from: "archived", role: "operator", patch: { status: "suspended" as const }, expected: "operator" as const },
     { from: "suspended", role: "viewer", patch: { membershipRole: "admin" }, expected: "admin" as const },
     { from: "pending", role: "viewer", patch: { membershipRole: "operator" }, expected: "operator" as const },
   ])("member update on a $from member seeds $expected default grants", async ({ from, role, patch, expected }) => {
