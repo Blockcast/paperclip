@@ -2281,6 +2281,35 @@ function isLexicalIdentifier(value: string): boolean {
   return new Set(segments.map((s) => s.length)).size > 1;
 }
 
+/** BLO-67654: a resource address on the Terraform CLI flag `-target`, as install
+ *  guides write it: `module.orc8r-app.null_resource.orc8r_seed_secrets`. Anchored
+ *  on the literal flag (ASSIGNMENT_RE captures bare `target`) AND the address
+ *  shape: optional `module.<name>` steps, then `<provider_type>.<name>`, lowercase,
+ *  each `._-` word a word under the lexical grammar. The dot and the underscored
+ *  type mean hex, base64 and base64url tokens cannot match at any length. The
+ *  length cap bounds how much plain-word material the shape can carry.
+ *  shortcut: `data.` addresses, indexed `["key"]` tails beyond the captured
+ *  prefix and uppercase names are not handled, widen if measured. */
+const TERRAFORM_ADDRESS_RE = /^(?:module\.[a-z0-9_-]+\.)*[a-z][a-z0-9]*(?:_[a-z0-9]+)+\.[a-z0-9_-]+$/;
+const TERRAFORM_ADDRESS_MAX_LENGTH = 96;
+
+function isTerraformTargetBinding(name: string, value: string, whole: string, offset: number): boolean {
+  return (
+    name === "target" &&
+    whole.charAt(offset - 1) === "-" &&
+    !/[A-Za-z0-9_-]/.test(whole.charAt(offset - 2)) &&
+    value.length <= TERRAFORM_ADDRESS_MAX_LENGTH &&
+    TERRAFORM_ADDRESS_RE.test(value) &&
+    value
+      .split(/[._-]/)
+      .every(
+        (word) =>
+          word.length <= LEXICAL_SEGMENT_MAX_LENGTH &&
+          (LEXICAL_SEGMENT_RE.test(word) || MIXED_LEXICAL_SEGMENT_RE.test(word)),
+      )
+  );
+}
+
 /** Character classes a value must draw from at least two of, before the entropy
  *  test is allowed to run. `----------------------------` and `aaaa...` are
  *  not secrets, and counting classes is the cheap guard that says so.
@@ -2589,6 +2618,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       // the literal flag `--force-with-lease`, which only the surrounding
       // bytes can establish — the name this pattern captures is bare `lease`.
       if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
+      if (isTerraformTargetBinding(name, value, whole, offset)) return match;
       if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
       if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
       if (isContentDigestAssignment(name, value)) return match;
