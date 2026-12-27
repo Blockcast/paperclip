@@ -76,6 +76,11 @@ describe("maybeSweepOrphanedRunSecrets", () => {
     await maybeSweepOrphanedRunSecrets(opts);
 
     expect(coreApi.listNamespacedSecret).toHaveBeenCalledTimes(1);
+    // Another namespace is not held back by this one's interval.
+    const other = maybeSweepOrphanedRunSecrets({ ...opts, namespace: "other" });
+    await vi.advanceTimersByTimeAsync(SWEEP_TIMEOUT_MS);
+    await other;
+    expect(coreApi.listNamespacedSecret).toHaveBeenCalledTimes(2);
     expect(onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("timed out"));
     vi.useRealTimers();
   });

@@ -628,6 +628,20 @@ describe("execute — concurrency guard", () => {
     expect(batchApi.createNamespacedJob).not.toHaveBeenCalled();
   });
 
+  it("still fails closed, structured, when no client can be built", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date("2200-01-01").getTime());
+    const broken = () => {
+      throw new Error("bad kubeconfig");
+    };
+    vi.mocked(getBatchApi).mockImplementation(broken);
+    vi.mocked(getCoreApi).mockImplementation(broken);
+
+    const result = await execute(makeCtx());
+    vi.mocked(Date.now).mockRestore();
+
+    expect(result.errorCode).toBe("k8s_concurrency_guard_unreachable");
+  });
+
   it("fails closed when listNamespacedJob never settles", async () => {
     vi.useFakeTimers();
     try {
