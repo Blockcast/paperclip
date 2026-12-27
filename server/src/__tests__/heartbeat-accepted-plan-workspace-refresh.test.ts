@@ -1023,9 +1023,11 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
   }, 120_000);
 
   it.each([
-    { rejectedAfterMs: 1_000, directive: "Make the plan only." },
-    { rejectedAfterMs: -1_000, directive: "Create child issues from the approved plan only" },
-  ])("lets the newest plan decision rule a queued acceptance (rejection at $rejectedAfterMs ms)", async ({ rejectedAfterMs, directive }) => {
+    { name: "a newer card rejected later", createdMs: 1_000, resolvedMs: 2_000, accepted: "plan", voided: true },
+    { name: "a rejection older than the approval", createdMs: 1_000, resolvedMs: -1_000, accepted: "plan", voided: false },
+    { name: "an older leftover card rejected later", createdMs: -60_000, resolvedMs: 2_000, accepted: "plan", voided: false },
+    { name: "a later non-plan confirmation", createdMs: 1_000, resolvedMs: 2_000, accepted: "other", voided: true },
+  ])("applies $name to a queued acceptance", async ({ createdMs, resolvedMs, accepted, voided }) => {
     const companyId = randomUUID();
     const issueId = randomUUID();
     const agentId = randomUUID();
@@ -1060,6 +1062,23 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       identifier: "PAP-9601",
     });
     await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const [planCard] = await db
+      .select({ id: issueThreadInteractions.id, createdAt: issueThreadInteractions.createdAt })
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    const otherCardId = randomUUID();
+    await db.insert(issueThreadInteractions).values({
+      id: otherCardId,
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "accepted",
+      continuationPolicy: "wake_assignee",
+      payload: { version: 1, prompt: "Run the migration?" },
+      result: { version: 1, outcome: "accepted" },
+      resolvedAt: new Date(),
+    });
+    const interactionId = accepted === "plan" ? planCard!.id : otherCardId;
     await db.insert(issueThreadInteractions).values({
       companyId,
       issueId,
@@ -1072,7 +1091,8 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         target: { type: "issue_document", issueId, key: "plan", revisionId: randomUUID() },
       },
       result: { version: 1, outcome: "rejected" },
-      resolvedAt: new Date(Date.now() + rejectedAfterMs),
+      createdAt: new Date(planCard!.createdAt.getTime() + createdMs),
+      resolvedAt: new Date(Date.now() + resolvedMs),
     });
     adapterExecute.mockImplementationOnce(async () => {
       await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, issueId));
@@ -1084,10 +1104,12 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
+      payload: { issueId, mutation: "interaction" },
       contextSnapshot: {
         issueId,
         taskId: issueId,
         wakeReason: "issue_commented",
+        interactionId,
         interactionKind: "request_confirmation",
         interactionStatus: "accepted",
         workspaceRefreshReason: "accepted_plan_confirmation",
@@ -1099,9 +1121,14 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       expect(latest?.status, JSON.stringify({ error: latest?.error, code: latest?.errorCode })).toBe("succeeded");
     }, { timeout: 60_000 });
     const adapterInput = adapterExecute.mock.calls[0]?.[0] as { context: Record<string, unknown> };
-    expect(adapterInput.context.paperclipTaskMarkdown).toContain(directive);
+    expect(adapterInput.context.paperclipTaskMarkdown).toContain(
+      voided ? "Make the plan only." : "Create child issues from the approved plan only",
+    );
     expect(adapterInput.context.paperclipWake).toMatchObject({
-      acceptedPlanContinuation: rejectedAfterMs < 0,
+      acceptedPlanContinuation: !voided,
+      planRejected: voided,
+      // Only the voided plan approval loses its interaction; another accepted confirmation keeps it.
+      interactionStatus: voided && accepted === "plan" ? null : "accepted",
     });
   }, 120_000);
 
