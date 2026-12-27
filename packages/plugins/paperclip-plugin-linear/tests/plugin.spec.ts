@@ -687,13 +687,15 @@ describe("paperclip-plugin-linear", () => {
       });
 
       it.each([
-        ["from an earlier release", "initial-import-done:comp-1"],
-        ["from before markers named a company", "initial-import-done"],
-      ])("imports the new team after a switch, with a marker %s", async (_name, marker) => {
+        ["from an earlier release", "initial-import-done:comp-1", false],
+        ["from before markers named a company", "initial-import-done", false],
+        ["and a team named only in settings", "initial-import-done:comp-1", true],
+      ] as const)("imports the new team after a switch, with a marker %s", async (_name, marker, fromSettings) => {
         await harness.ctx.state.delete({ scopeKind: "instance", stateKey: "initial-import-done" });
         await setInstanceState(marker, "2025-01-01T00:00:00Z");
         await setInstanceState(STATE_KEYS.oauthToken, "lin_token_123");
-        await setInstanceState(STATE_KEYS.oauthTeamId, "team-old");
+        if (fromSettings) harness.setConfig({ ...(await harness.ctx.config.get()), teamId: "team-old" });
+        else await setInstanceState(STATE_KEYS.oauthTeamId, "team-old");
         const { listProjects } = await import("../src/linear.js");
         const run = () => harness.performAction(ACTION_KEYS.triggerImport, {}, asUser);
 

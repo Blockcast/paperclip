@@ -578,10 +578,12 @@ async function leaveBoundTeam(ctx: PluginContext): Promise<void> {
     // A marker from an earlier release names no team, so it belongs to the one being left.
     const done = (await ctx.state.get(importDoneKey(companyId))) || (await ctx.state.get(importDoneKey()));
     if (done) {
-      const teamId = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
-      await ctx.state.delete(importDoneKey());
-      await ctx.state.delete(importDoneKey(companyId));
+      // An admin release has no company scope to read a configured team with.
+      const teamId = await findTeamId(ctx).catch(() => null);
       await ctx.state.set(importDoneKey(companyId, teamId), done);
+      await ctx.state.delete(importDoneKey());
+      // Without a team the key just written is the company's own.
+      if (teamId) await ctx.state.delete(importDoneKey(companyId));
     }
   }
   await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.goalsLinearProjectId });
