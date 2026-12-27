@@ -3286,10 +3286,10 @@ describe("paperclip-plugin-linear", () => {
         const found = await get(ref === "ABC-12" ? issue.id : ref, companyId);
         return found && { ...found, identifier: "ABC-12" };
       });
-      const seed = async (linearIssueId = "lin-old") => {
+      const seed = async (linearIssueId = "lin-old", syncDirection = "bidirectional") => {
         await set(`${STATE_KEYS.linkPrefix}ABC-12`, {
           paperclipIssueId: "ABC-12", paperclipCompanyId: "comp-1", linearIssueId,
-          linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection: "bidirectional",
+          linearIdentifier: "LUC-9", linearUrl: "https://linear.app/x/issue/LUC-9", syncDirection,
         });
         await set(`${STATE_KEYS.linearPrefix}${linearIssueId}`, "ABC-12");
       };
@@ -3325,9 +3325,13 @@ describe("paperclip-plugin-linear", () => {
       }
 
       // Re-binding the Linear issue the old link points at is not a conflict, and drops the old entry.
-      await seed("lin-iss-1");
+      await seed("lin-iss-1", "paperclip-to-linear");
       expect((await harness.executeTool(TOOL_NAMES.setBinding, by)).data).toMatchObject({ ok: true });
       expect(await stored()).toEqual([null, "LUC-1"]);
+      // It keeps the old one-way direction, until the caller names another.
+      expect((await actual.getLink(harness.ctx, issue.id))?.syncDirection).toBe("paperclip-to-linear");
+      await harness.executeTool(TOOL_NAMES.setBinding, { ...by, syncDirection: "linear-to-paperclip" });
+      expect((await actual.getLink(harness.ctx, issue.id))?.syncDirection).toBe("linear-to-paperclip");
       expect((await actual.getLinkByLinear(harness.ctx, "lin-iss-1"))?.paperclipIssueId).toBe(issue.id);
 
       // Another issue holds that Linear issue now: unlinking this one keeps its reverse key.
