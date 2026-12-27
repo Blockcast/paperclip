@@ -730,6 +730,11 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
       git(["remote", "add", remote, repo], repo);
       git(["update-ref", `refs/remotes/${remote}/pushed`, pushed], repo);
     }
+    // Over 256 KiB of ref names sorting after both matches: a tail-truncated listing would lose them.
+    fs.appendFileSync(
+      path.join(repo, ".git", "packed-refs"),
+      Array.from({ length: 1500 }, (_, i) => `${pushed} refs/remotes/z/${"x".repeat(200)}${i}\n`).join(""),
+    );
 
     await expect(
       ensurePersistedExecutionWorkspaceAvailable({

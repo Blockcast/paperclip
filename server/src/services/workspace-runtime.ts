@@ -6468,7 +6468,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
     // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
     const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
-    const remoteRefs = (await runGit(["for-each-ref", "--format=%(refname)", "refs/remotes"], repoRoot))
+    // Listing all of refs/remotes can overrun the stdout capture, which silently drops the refs that sort first.
+    const remoteRefs = (await runGit(["for-each-ref", "--format=%(refname)", ...wanted], repoRoot))
       .split("\n")
       .filter((ref) => wanted.includes(ref));
     if (remoteRefs.length > 0) {
