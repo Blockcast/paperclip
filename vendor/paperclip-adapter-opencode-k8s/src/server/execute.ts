@@ -23,7 +23,7 @@ import {
   createRunSecret,
   jobIsGone,
   maybeSweepOrphanedRunSecrets,
-  withK8sConcurrencyGuardTimeout,
+  withK8sTimeout,
 } from "./secret-sweep.js";
 import type * as k8s from "@kubernetes/client-node";
 
@@ -35,6 +35,8 @@ const gzipAsync = promisify(gzip);
 // brief apiserver blips without aborting a healthy run (BLO-10448).
 const MAX_CONSECUTIVE_READ_ERRORS = 5;
 const KEEPALIVE_INTERVAL_MS = 15_000;
+// The apiserver's default request timeout: a Job create not answered by then is treated as hung.
+const JOB_CREATE_TIMEOUT_MS = 60_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
 const DEFAULT_COMPACT_THRESHOLD = 90_000;
 const COMPACT_WINDOW_FRACTION = 0.5;
@@ -164,7 +166,7 @@ function secretCreateErrorMessage(err: unknown, what: string, msg: string): stri
 }
 
 // The server auto-retries the per-Secret codes as "no Job was created", so two cases keep the
-// generic code: this run already has a Job, or the API rejects the Secret as invalid (e.g. a bad
+// generic code: this run has or may get a Job, or the API rejects the Secret as invalid (e.g. a bad
 // `config.labels` key), which fails the same way every time.
 function secretCreateErrorCode(err: unknown, code: string): string {
   const { code: status, runHasJob } = (err ?? {}) as { code?: unknown; runHasJob?: boolean };
@@ -702,7 +704,7 @@ async function cleanupSecrets(
   );
   for (const secretName of names) {
     try {
-      await getCoreApi(kubeconfigPath).deleteNamespacedSecret({ name: secretName, namespace });
+      await withK8sTimeout(getCoreApi(kubeconfigPath).deleteNamespacedSecret({ name: secretName, namespace }));
     } catch {
       // best-effort: the Secret may already have been garbage-collected
     }
@@ -722,11 +724,11 @@ async function cleanupJob(
 ): Promise<void> {
   try {
     const batchApi = getBatchApi(kubeconfigPath);
-    await batchApi.deleteNamespacedJob({
+    await withK8sTimeout(batchApi.deleteNamespacedJob({
       name: jobName,
       namespace,
       body: { propagationPolicy: "Background" },
-    });
+    }));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await onLog("stderr", `[paperclip] Warning: failed to cleanup job ${jobName}: ${msg}\n`);
@@ -1508,7 +1510,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     while (true) {
       try {
         const batchApi = getBatchApi(kubeconfigPath);
-        const existing = await withK8sConcurrencyGuardTimeout(
+        const existing = await withK8sTimeout(
           batchApi.listNamespacedJob({
             namespace: guardNamespace,
             labelSelector: `paperclip.io/agent-id=${agentId},paperclip.io/adapter-type=opencode_k8s`,
@@ -1809,9 +1811,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
       Array.from(preparedSecrets, ([name, uid]) =>
-        coreApi
-          .deleteNamespacedSecret({ name, namespace, ...(uid ? { body: { preconditions: { uid } } } : {}) })
-          .catch(() => undefined),
+        withK8sTimeout(
+          coreApi.deleteNamespacedSecret({ name, namespace, ...(uid ? { body: { preconditions: { uid } } } : {}) }),
+        ).catch(() => undefined),
       ),
     );
   };
@@ -1945,11 +1947,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   let createdJob: k8s.V1Job | undefined;
   try {
-    createdJob = await batchApi.createNamespacedJob({ namespace, body: job });
+    createdJob = await withK8sTimeout(batchApi.createNamespacedJob({ namespace, body: job }), JOB_CREATE_TIMEOUT_MS);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
-    const gone = await jobIsGone(batchApi, jobName, namespace);
+    // After a timeout it may still land, so a 404 proves nothing: leave the Secrets to the sweep.
+    const gone = !(err as { timedOut?: boolean }).timedOut && (await jobIsGone(batchApi, jobName, namespace));
     if (gone) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {
@@ -2012,7 +2015,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     (name): name is string => Boolean(name),
   )) {
     try {
-      await coreApi.patchNamespacedSecret({
+      await withK8sTimeout(coreApi.patchNamespacedSecret({
         name: secretName,
         namespace,
         body: [
@@ -2030,7 +2033,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             ],
           },
         ] as unknown as k8s.V1Secret,
-      });
+      }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await onLog(
