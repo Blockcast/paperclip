@@ -2212,6 +2212,40 @@ Duplicate headings receive stable suffixes.
     expect(windowed.patches.find((patch) => patch.operationType === "project_page_distill")?.humanReviewRequired).toBe(true);
   });
 
+  it("suppresses secret-like project names and descriptions in generated pages and page paths", async () => {
+    const harness = createTestHarness({ manifest });
+    const nameToken = "n".repeat(30);
+    const descriptionToken = "d".repeat(30);
+    const project = {
+      ...existingProject(),
+      name: `Rotate ghp_${nameToken}`,
+      description: `Deploy with ghp_${descriptionToken}`,
+    };
+    harness.seed({ projects: [project], issues: [paperclipIssue({ projectId: project.id, status: "in_progress" })] });
+    harness.ctx.localFolders.readText = async () => {
+      throw new Error("missing");
+    };
+    await plugin.definition.setup(harness.ctx);
+
+    const page = await harness.performAction<{
+      warnings: string[];
+      patches: Array<{ pagePath: string; operationType: string; humanReviewRequired: boolean }>;
+    }>("distill-paperclip-project-page", { companyId: COMPANY_ID, projectId: project.id });
+
+    expect(page.patches.find((patch) => patch.operationType === "project_page_distill")).toMatchObject({
+      pagePath: `wiki/projects/suppressed-title-${project.id}/index.md`,
+      humanReviewRequired: true,
+    });
+    expect(page.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("Suppressed title content"),
+      expect.stringContaining("Suppressed description content"),
+    ]));
+    for (const surface of [page, harness.dbExecutes]) {
+      expect(JSON.stringify(surface)).not.toContain(nameToken);
+      expect(JSON.stringify(surface)).not.toContain(descriptionToken);
+    }
+  });
+
   it("creates source snapshots and only advances cursors after successful distillation outcomes", async () => {
     const harness = createTestHarness({ manifest });
     const issue = paperclipIssue({

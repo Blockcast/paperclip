@@ -623,7 +623,7 @@ export function redactDistillationSensitiveText(input: string): string {
 }
 
 function protectDistillationSourceBody(input: {
-  issue: Issue;
+  issue: Pick<Issue, "identifier" | "title">;
   sourceKind: "title" | "description" | "comment" | "document";
   sourceId: string;
   body: string;
@@ -660,7 +660,7 @@ function protectDistillationSourceBody(input: {
 }
 
 // Title and description also reach source refs, warnings, generated pages and page paths.
-function protectDistillationIssue(issue: Issue) {
+function protectDistillationIssue<T extends Pick<Issue, "id" | "identifier" | "title" | "description">>(issue: T) {
   const placeholder = `[Suppressed title ${issue.id}]`;
   const title = protectDistillationSourceBody({
     issue: { ...issue, title: placeholder },
@@ -683,6 +683,17 @@ function protectDistillationIssue(issue: Issue) {
       ? { redactionStatus: "suppressed_sensitive_content" as const, redactionReasons: reasons }
       : {},
   };
+}
+
+// A project's name and description reach generated pages and page paths too.
+function protectDistillationProject(project: Project) {
+  const { issue, warnings } = protectDistillationIssue({
+    id: project.id,
+    identifier: null,
+    title: project.name,
+    description: project.description,
+  });
+  return { project: { ...project, name: issue.title, description: issue.description }, warnings };
 }
 
 async function resolvePaperclipDistillationLimits(
@@ -3393,7 +3404,9 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
   const space = await requirePaperclipIngestionPolicy(ctx, { companyId: input.companyId, wikiId, spaceSlug: input.spaceSlug }, "execute", { requireEnabledProfile: true });
   const scope = paperclipCursorScopeMetadata(input);
   const issues = (await listPaperclipBundleIssues(ctx, input)).map((issue) => protectDistillationIssue(issue).issue);
-  const project = scope.projectId ? await ctx.projects.get(scope.projectId, input.companyId) : null;
+  const rawProject = scope.projectId ? await ctx.projects.get(scope.projectId, input.companyId) : null;
+  const protectedProject = rawProject && protectDistillationProject(rawProject);
+  const project = protectedProject?.project ?? null;
   const rawRootIssue = scope.rootIssueId ? await ctx.issues.get(scope.rootIssueId, input.companyId) : null;
   const protectedRoot = rawRootIssue && protectDistillationIssue(rawRootIssue);
   const rootIssue = protectedRoot?.issue ?? null;
@@ -3456,7 +3469,7 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
   }
 
   // A backfill window can leave the root issue out of the bundle, but pages still use its fields.
-  const warnings = [...new Set([...bundle.warnings, ...(protectedRoot?.warnings ?? [])])];
+  const warnings = [...new Set([...bundle.warnings, ...(protectedRoot?.warnings ?? []), ...(protectedProject?.warnings ?? [])])];
   const confidence: "high" | "medium" | "low" = bundle.clipped ? "medium" : "high";
   const reviewRequired = bundle.clipped || warnings.length > 0;
   const title = project?.name ?? rootIssue?.title ?? "Paperclip Project";
@@ -3604,7 +3617,7 @@ function eventPayload(event: PluginEvent): Record<string, unknown> {
     : {};
 }
 
-function sourceTitleForIssue(issue: Issue): string {
+function sourceTitleForIssue(issue: Pick<Issue, "identifier" | "title">): string {
   return issue.identifier ? `${issue.identifier} ${issue.title}` : issue.title;
 }
 
