@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRunIsolationDescriptor, sanitizeLabelValue } from "./job-manifest.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
-import { maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
+import { createRunSecret, maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
 import type * as k8s from "@kubernetes/client-node";
 
 const POLL_INTERVAL_MS = 2000;
@@ -1480,6 +1480,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   try {
     await maybeSweepOrphanedRunSecrets({
       namespace: guardNamespace,
+      kubeconfigPath,
       coreApi: getCoreApi(kubeconfigPath),
       batchApi: getBatchApi(kubeconfigPath),
       onLog,
@@ -1804,10 +1805,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const batchApi = getBatchApi(kubeconfigPath);
   const coreApi = getCoreApi(kubeconfigPath);
   const preparedSecretNames = new Set<string>();
-  // Deletes only what this execution created. A failed create may name another execution's Secret,
-  // or may still have landed: it is left alone, and the orphan sweep collects it if no Job owns it.
-  // shortcut: until then a re-execution of the same run id gets AlreadyExists; adopt the Secret as
-  // claude_k8s's createOrAdoptRunSecret does if that shows up.
+  // Deletes only names this execution created fresh. A failed create may name another execution's
+  // Secret, or may still have landed: it is left for a same-run retry to replace, or for the sweep.
   const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
       Array.from(preparedSecretNames, (name) =>
@@ -1832,8 +1831,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         : { stringData: { prompt } }),
     };
     try {
-      await coreApi.createNamespacedSecret({ namespace, body: promptSecret });
-      preparedSecretNames.add(promptSecretName);
+      if (await createRunSecret(coreApi, batchApi, promptSecret)) preparedSecretNames.add(promptSecretName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1862,8 +1860,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: envSecret.data,
     };
     try {
-      await coreApi.createNamespacedSecret({ namespace: envSecret.namespace, body: envSecretResource });
-      preparedSecretNames.add(envSecret.name);
+      if (await createRunSecret(coreApi, batchApi, envSecretResource)) preparedSecretNames.add(envSecret.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1892,11 +1889,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: mcpConfigSecret.data,
     };
     try {
-      await coreApi.createNamespacedSecret({
-        namespace: mcpConfigSecret.namespace,
-        body: mcpConfigSecretResource,
-      });
-      preparedSecretNames.add(mcpConfigSecret.name);
+      if (await createRunSecret(coreApi, batchApi, mcpConfigSecretResource)) {
+        preparedSecretNames.add(mcpConfigSecret.name);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1934,11 +1929,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: sharedDocsSecret.data,
     };
     try {
-      await coreApi.createNamespacedSecret({
-        namespace: sharedDocsSecret.namespace,
-        body: sharedDocsSecretResource,
-      });
-      preparedSecretNames.add(sharedDocsSecret.name);
+      if (await createRunSecret(coreApi, batchApi, sharedDocsSecretResource)) {
+        preparedSecretNames.add(sharedDocsSecret.name);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();

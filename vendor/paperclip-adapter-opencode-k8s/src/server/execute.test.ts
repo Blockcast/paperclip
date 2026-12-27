@@ -422,6 +422,7 @@ function makeCoreApi(
       .mockResolvedValueOnce(exitCodePod),
     listNamespacedSecret: vi.fn().mockResolvedValue({ items: [] }),
     createNamespacedSecret: vi.fn().mockResolvedValue({}),
+    readNamespacedSecret: vi.fn().mockRejectedValue(Object.assign(new Error("not found"), { code: 404 })),
     deleteNamespacedSecret: vi.fn().mockResolvedValue({}),
     patchNamespacedSecret: vi.fn().mockResolvedValue({}),
   };
@@ -1395,6 +1396,42 @@ describe("execute — per-run Secret lifecycle", () => {
     expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request.name)).toEqual(
       deleted.map((name) => `${JOB_NAME}-${name}`),
     );
+  });
+
+  // The server retries a gateway timeout under the same run id, after a create that may have landed.
+  it.each([
+    ["launches", false],
+    ["leaves it for the sweep if the Job create then fails", true],
+  ])("replaces the Secret an earlier attempt of this run left behind, and %s", async (_what, jobFails) => {
+    mockManifestWithSecrets();
+    const manifest = vi.mocked(buildJobManifest).getMockImplementation()!(undefined as never);
+    const labels = { "paperclip.io/run-id": "run-test-123", "paperclip.io/adapter-type": "opencode_k8s" };
+    vi.mocked(buildJobManifest).mockReturnValue({
+      ...manifest,
+      job: { ...manifest.job, metadata: { ...manifest.job.metadata, labels } },
+    });
+    const coreApi = makeCoreApi();
+    coreApi.createNamespacedSecret.mockRejectedValueOnce(Object.assign(new Error("exists"), { code: 409 }));
+    coreApi.readNamespacedSecret.mockResolvedValue({ metadata: { labels, resourceVersion: "7" } });
+    const batchApi = makeBatchApi();
+    batchApi.readNamespacedJob.mockRejectedValueOnce(Object.assign(new Error("not found"), { code: 404 }));
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+
+    if (jobFails) batchApi.createNamespacedJob.mockRejectedValue(new Error("quota"));
+    await execute(makeCtx());
+
+    expect(coreApi.deleteNamespacedSecret.mock.calls[0]![0]).toEqual({
+      name: `${JOB_NAME}-env`,
+      namespace: NAMESPACE,
+      body: { preconditions: { resourceVersion: "7" } },
+    });
+    expect(batchApi.createNamespacedJob).toHaveBeenCalledTimes(1);
+    if (jobFails) {
+      expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request.name)).toEqual(
+        [`${JOB_NAME}-env`, `${JOB_NAME}-mcp`],
+      );
+    }
   });
 
   it.each([

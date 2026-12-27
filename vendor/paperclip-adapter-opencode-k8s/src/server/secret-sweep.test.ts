@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createRunSecret,
   maybeSweepOrphanedRunSecrets,
   SWEEP_TIMEOUT_MS,
   sweepOrphanedRunSecrets,
@@ -63,6 +64,43 @@ describe("sweepOrphanedRunSecrets", () => {
   });
 });
 
+it.each([404, 409])("reports a delete that loses a race (%i) as skipped, not failed", async (code) => {
+  const onLog = vi.fn().mockResolvedValue(undefined);
+  await sweepOrphanedRunSecrets({
+    namespace: "ns",
+    coreApi: {
+      listNamespacedSecret: vi.fn().mockResolvedValue({ items: [secret("job-env")] }),
+      deleteNamespacedSecret: vi.fn().mockRejectedValue(Object.assign(new Error("lost"), { code })),
+    },
+    batchApi: { readNamespacedJob: vi.fn(gone) },
+    onLog,
+  } as unknown as SweepOptions);
+  expect(onLog.mock.calls).toEqual([["stdout", expect.stringContaining("Skipped")]]);
+});
+
+describe("createRunSecret", () => {
+  const labels = { "paperclip.io/run-id": "run-1", "paperclip.io/adapter-type": "opencode_k8s" };
+  const body = { metadata: { name: "job-env", namespace: "ns", labels } };
+  const exists = Object.assign(new Error("exists"), { code: 409 });
+
+  it.each([
+    ["belongs to another run", { labels: { ...labels, "paperclip.io/run-id": "run-2" } }, gone],
+    ["is another adapter's", { labels: { ...labels, "paperclip.io/adapter-type": "claude_k8s" } }, gone],
+    ["has an owner", { labels, ownerReferences: [{}] }, gone],
+    ["is used by a Job", { labels }, () => Promise.resolve({})],
+  ])("leaves an existing Secret that %s", async (_why, metadata, readJob) => {
+    const coreApi = {
+      createNamespacedSecret: vi.fn().mockRejectedValue(exists),
+      readNamespacedSecret: vi.fn().mockResolvedValue({ metadata }),
+      deleteNamespacedSecret: vi.fn(),
+    };
+    await expect(
+      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(readJob) } as never, body),
+    ).rejects.toBe(exists);
+    expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+  });
+});
+
 describe("maybeSweepOrphanedRunSecrets", () => {
   it("gives up on a hung API call without failing the run, then waits out the interval", async () => {
     vi.useFakeTimers();
@@ -81,6 +119,11 @@ describe("maybeSweepOrphanedRunSecrets", () => {
     await vi.advanceTimersByTimeAsync(SWEEP_TIMEOUT_MS);
     await other;
     expect(coreApi.listNamespacedSecret).toHaveBeenCalledTimes(2);
+    // Nor is another cluster or identity using the same namespace name.
+    const kubeconfig = maybeSweepOrphanedRunSecrets({ ...opts, kubeconfigPath: "/kube/b" });
+    await vi.advanceTimersByTimeAsync(SWEEP_TIMEOUT_MS);
+    await kubeconfig;
+    expect(coreApi.listNamespacedSecret).toHaveBeenCalledTimes(3);
     expect(onLog).toHaveBeenCalledWith("stderr", expect.stringContaining("timed out"));
     vi.useRealTimers();
   });
