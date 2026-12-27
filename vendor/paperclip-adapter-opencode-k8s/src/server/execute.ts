@@ -168,6 +168,13 @@ export function isK8s404(err: unknown): boolean {
   return false;
 }
 
+// The server also retries on provider-fault text in `errorMessage`, whatever the code, so the
+// upstream error stays in the run log when this run may have a Job.
+function secretCreateErrorMessage(err: unknown, what: string, msg: string): string {
+  const { runHasJob } = (err ?? {}) as { runHasJob?: boolean };
+  return `Failed to create ${what} Secret: ${runHasJob ? "this run may already have a Job (see the run log)" : msg}`;
+}
+
 // The server auto-retries the per-Secret codes as "no Job was created", so two cases keep the
 // generic code: this run already has a Job, or the API rejects the Secret as invalid (e.g. a bad
 // `config.labels` key), which fails the same way every time.
@@ -1846,7 +1853,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         exitCode: null,
         signal: null,
         timedOut: false,
-        errorMessage: `Failed to create prompt Secret: ${msg}`,
+        errorMessage: secretCreateErrorMessage(err, "prompt", msg),
         errorCode: secretCreateErrorCode(err, "k8s_prompt_secret_create_failed"),
       };
     }
@@ -1875,7 +1882,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         exitCode: null,
         signal: null,
         timedOut: false,
-        errorMessage: `Failed to create env Secret: ${msg}`,
+        errorMessage: secretCreateErrorMessage(err, "env", msg),
         errorCode: secretCreateErrorCode(err, "k8s_env_secret_create_failed"),
       };
     }
@@ -1904,7 +1911,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         exitCode: null,
         signal: null,
         timedOut: false,
-        errorMessage: `Failed to create mcp-config Secret: ${msg}`,
+        errorMessage: secretCreateErrorMessage(err, "mcp-config", msg),
         errorCode: secretCreateErrorCode(err, "k8s_mcp_config_secret_create_failed"),
       };
     }
@@ -1942,7 +1949,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         exitCode: null,
         signal: null,
         timedOut: false,
-        errorMessage: `Failed to create shared-docs Secret: ${msg}`,
+        errorMessage: secretCreateErrorMessage(err, "shared-docs", msg),
         errorCode: secretCreateErrorCode(err, "k8s_shared_docs_secret_create_failed"),
       };
     }
