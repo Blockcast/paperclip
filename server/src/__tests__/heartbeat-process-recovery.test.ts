@@ -2460,6 +2460,24 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
   });
 
+  it("follows a replacement Job when setup fails before the reservation is read again", async () => {
+    const runId = await seedLiveReattach("active");
+    const job = await mockReadAgentJobRunStatusByName("agent-claude-live-reattach");
+    mockReadAgentJobRunStatusByName.mockResolvedValue({ ...job, uid: "replacement-uid" });
+    // Without a Job list the pass reads the Job by name, after it has read the reservation.
+    mockListManagedAgentJobs.mockResolvedValue([{ ...job, uid: "replacement-uid" }]).mockResolvedValueOnce(null);
+    mockReadAgentJobRunStatusByName.mockImplementationOnce(async () => {
+      await db.execute(sql.raw(
+        `update external_runtime_reservations set job_uid = 'replacement-uid' where run_id = '${runId}'`,
+      ));
+      return job;
+    });
+
+    await reattachWithFailure(runId, "a setup write fails");
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
   it("still leaves the run running when recording the reattach failure fails", async () => {
     const runId = await seedLiveReattach("active");
     const rename = (from: string, to: string) => db.execute(sql.raw(`alter table if exists ${from} rename to ${to}`));
