@@ -25,9 +25,6 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   "anthropic/claude-sonnet-5-6": { input: 2.0, cachedInput: 0.1, output: 10.0 },
   // GPT-6 family, standard API rates as published at launch (GPT-6 Sol/Luna
   // 2026-09-22, GPT-6.1 Sol 2026-09-29; see openai.com/index/introducing-gpt-6-1-sol).
-  // Not modelled: the long-context surcharge (requests above 272K input
-  // tokens bill 2x input/cached and 1.5x output for the whole request), so
-  // this fallback under-estimates runs that cross that line.
   // Standard-speed rates from developers.openai.com/api/docs/pricing, checked 2026-12-13 against the
   // full flagship table (GPT-6.3 Astra, 6.2 Astra/Sol, 6.1 Sol/Terra, 6 Astra/Sol/Luna, 5.6, 5.5, 5.4).
   // `*-pro` rows are omitted: the page lists no cached-input rate for them.
@@ -48,17 +45,28 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   "openai/gpt-5.2-codex": { input: 1.5, cachedInput: 0.15, output: 6.0 },
 };
 
+// An OpenAI request above this many prompt tokens bills 2x input/cached and
+// 1.5x output for the whole request (models.dev `tiers`, checked 2026-12-27).
+export const LONG_CONTEXT_THRESHOLD_TOKENS = 272_000;
+const NO_LONG_CONTEXT_TIER = new Set(["openai/gpt-5.4-mini", "openai/gpt-5.2-codex"]);
+
+type Usage = { inputTokens: number; cachedInputTokens: number; outputTokens: number };
+
+// `longContext` is the part of `usage` that came from requests above the threshold.
 export function computeOpenAICompatibleCost(
   model: string | null,
-  usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number },
+  usage: Usage,
+  longContext?: Usage,
 ): number | null {
   if (!model) return null;
   const rate = OPENAI_PRICING_USD_PER_MTOK[model];
   if (!rate) return null;
   if (usage.inputTokens + usage.cachedInputTokens + usage.outputTokens === 0) return null;
-  return (
-    (usage.inputTokens * rate.input) / 1_000_000 +
-    (usage.cachedInputTokens * rate.cachedInput) / 1_000_000 +
-    (usage.outputTokens * rate.output) / 1_000_000
-  );
+  const price = (u: Usage, inputMultiplier: number, outputMultiplier: number) =>
+    ((u.inputTokens * rate.input + u.cachedInputTokens * rate.cachedInput) * inputMultiplier +
+      u.outputTokens * rate.output * outputMultiplier) /
+    1_000_000;
+  const tiered = model.startsWith("openai/") && !NO_LONG_CONTEXT_TIER.has(model);
+  // The base price already counts these tokens once, so add only the extra.
+  return price(usage, 1, 1) + (tiered && longContext ? price(longContext, 1, 0.5) : 0);
 }

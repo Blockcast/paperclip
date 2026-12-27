@@ -1278,7 +1278,7 @@ async function streamAndAwaitJob(
   // break the run.
   const fallbackCost =
     parsed.costUsd === 0
-      ? computeOpenAICompatibleCost(model || null, parsed.usage)
+      ? computeOpenAICompatibleCost(model || null, parsed.usage, parsed.longContextUsage)
       : null;
 
   return {
