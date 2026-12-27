@@ -23,8 +23,8 @@ FROM ${WEBFLOW_BOT_IMAGE}
 ARG DEBIAN_FRONTEND=noninteractive
 ARG APT_REFRESH=2026-12-27
 RUN echo "apt refresh ${APT_REFRESH}" \
- && apt-get update -qq \
- && apt-get upgrade -y -qq \
+ && apt-get update -qq --error-on=any \
+ && apt-get upgrade -y -qq --with-new-pkgs \
  && rm -rf /var/lib/apt/lists/*
 
 # figma-bot is a Python service: nothing in its image or Deployment runs npm or
