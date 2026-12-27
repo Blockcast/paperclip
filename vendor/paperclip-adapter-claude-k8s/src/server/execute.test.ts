@@ -1792,19 +1792,70 @@ describe("execute: job creation", () => {
 
   // The server retries "service unavailable" as a new run, and a gateway timeout under the same run.
   const jobRead = (code: number) => () => Promise.reject(new ApiException(code, "Read", {}, {}));
+  const ownJob = () => Promise.resolve({ metadata: { labels: { "paperclip.io/run-id": "run-test-001" } } });
+  const otherRunJob = () => Promise.resolve({ metadata: { labels: { "paperclip.io/run-id": "run-other" } } });
+  const withheld = "may already have a Job (see the run log)";
+  const upstream = 'Body: "Service Unavailable"\nHeaders: {}';
   it.each([
-    [503, "exists", () => Promise.resolve({}), "may already have a Job (see the run log)", 0],
-    [503, "cannot be read", jobRead(500), "may already have a Job (see the run log)", 0],
-    [503, "is gone", jobRead(404), 'Body: "Service Unavailable"\nHeaders: {}', 1],
-    [504, "cannot be read", jobRead(500), "(see the run log) (gateway timeout)", 0],
-  ])("handles a Job create %i when the Job %s", async (status, _state, readJob, ending, deletes) => {
+    [503, "is this run's", ownJob, withheld, 1, 1],
+    [504, "is this run's", ownJob, "(see the run log) (gateway timeout)", 1, 1],
+    [503, "belongs to another run", otherRunJob, withheld, 0, 0],
+    [503, "cannot be read", jobRead(500), withheld, 0, 0],
+    [503, "is gone", jobRead(404), upstream, 0, 1],
+    [504, "cannot be read", jobRead(500), "(see the run log) (gateway timeout)", 0, 0],
+  ])("handles a Job create %i when the Job %s", async (status, _state, readJob, ending, jobDeletes, deletes) => {
     const text = status === 503 ? "Service Unavailable" : "gateway timeout";
     mockBatchCreateJob.mockRejectedValue(new ApiException(status, "Failed", text, {}));
     mockBatchReadJob.mockImplementation(readJob);
 
     const result = await execute(envSecretCtx());
     expect(result.errorMessage?.endsWith(ending)).toBe(true);
+    expect(mockBatchDeleteJob).toHaveBeenCalledTimes(jobDeletes);
     expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(deletes);
+  });
+
+  it("keeps the Secrets when a landed Job cannot be torn down", async () => {
+    vi.useFakeTimers();
+    try {
+      mockBatchCreateJob.mockRejectedValue(new ApiException(503, "Failed", "Service Unavailable", {}));
+      mockBatchReadJob.mockImplementation(ownJob);
+      mockCoreDeletePod.mockRejectedValue(new Error("forbidden"));
+      const ctx = envSecretCtx();
+
+      const pending = execute(ctx);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await pending;
+
+      expect(mockCoreDeletePod).toHaveBeenCalled();
+      expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+      expect(ctx.onLog).toHaveBeenCalledWith(
+        "stderr",
+        expect.stringContaining("could not be torn down; keeping the run Secrets"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never tears down the Job a 409 create reports", async () => {
+    mockBatchCreateJob.mockRejectedValue(new ApiException(409, "Conflict", {}, {}));
+    mockBatchReadJob.mockImplementation(ownJob);
+
+    await execute(envSecretCtx());
+
+    expect(mockBatchDeleteJob).not.toHaveBeenCalled();
+    expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 413, 422])("treats a Job create rejected with %i as absent without reading it", async (status) => {
+    mockBatchCreateJob.mockRejectedValue(new ApiException(status, "Rejected", "invalid Job", {}));
+    mockBatchReadJob.mockImplementation(jobRead(500));
+
+    const result = await execute(envSecretCtx());
+
+    expect(result.errorMessage).toContain("invalid Job");
+    expect(mockBatchReadJob).not.toHaveBeenCalled();
+    expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -1869,6 +1920,8 @@ describe("execute: job creation", () => {
     mockCoreCreateSecret.mockResolvedValue({});
     mockCorePatchSecret.mockResolvedValue({});
     mockBatchCreateJob.mockRejectedValue(new Error("request timed out"));
+    // The launched Job is readable and carries this run's label, and still is not torn down.
+    mockBatchReadJob.mockImplementation(ownJob);
 
     const result = await execute({
       ...largePromptCtx(),
@@ -1876,6 +1929,7 @@ describe("execute: job creation", () => {
     } as AdapterExecutionContext);
 
     expect(result.errorCode).toBe("k8s_job_create_failed");
+    expect(mockBatchDeleteJob).not.toHaveBeenCalled();
     expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
     expect(ownerRefPatchCalls().map(([arg]) => (arg.body[0] as { value: { uid: string }[] }).value[0].uid))
       .toEqual(mockCoreCreateSecret.mock.calls.map(() => "live-uid"));
