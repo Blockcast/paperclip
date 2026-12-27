@@ -1398,6 +1398,28 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toBeNull();
   });
 
+  it.each([
+    "repos/o/r/contents/.github/actions/variables/action.yml",
+    "https://api.github.com/repos/o/r/contents/agents/variables",
+  ])("rewrites, not refuses, a repository file under a variables directory: %s", (path) => {
+    const result = run(() => ["api", "-X", "PUT", path, "-f", `message=${syntheticCredential}`]);
+
+    expect(result.status).toBe(0);
+    expect(result.seen).toContain("message=");
+    expect(result.seen).not.toContain(syntheticCredential);
+  });
+
+  it.each([
+    "repos/o/r/contents/../actions/variables",
+    "repos/o/r/contents/%2E%2E/actions/variables",
+    "repos/o/r/actions/variables?x=repos/o/r/contents/",
+  ])("still treats it as a variable write: %s", (path) => {
+    const result = run(() => ["api", path, "-f", `value=${syntheticCredential}`]);
+
+    expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+    expect(result.seen).toBeNull();
+  });
+
   it("passes a clean variable written through gh api", () => {
     const result = run(() => ["api", "repos/o/r/actions/variables", "-f", "name=X", "-f", "value=two"]);
 
