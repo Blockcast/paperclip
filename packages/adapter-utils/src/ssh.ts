@@ -2443,7 +2443,9 @@ export async function startSshEnvLabFixture(input: {
   try {
     return await startSshEnvLabFixtureLocked(input);
   } finally {
-    await fs.rm(lockPath, { force: true });
+    // If a person removed our lock, another process's start may hold it now.
+    const owner = await fs.readlink(lockPath).catch(() => null);
+    if (owner === String(process.pid)) await fs.rm(lockPath, { force: true });
   }
 }
 
