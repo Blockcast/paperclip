@@ -2457,7 +2457,8 @@ export function routineService(
 
     // The direct UPDATE above bypasses `syncRunStatusForIssue`, so close each fire's run here, atomically
     // with the cancel. A non-uuid `originRunId` (plugins write their own) would abort the whole dispatch.
-    const fireRunIds = stale.map((row) => row.originRunId).filter((id): id is string => isUuidLike(id));
+    // `isUuidLike` trims before it matches, so bind the trimmed value: Postgres rejects a padded uuid.
+    const fireRunIds = stale.map((row) => row.originRunId?.trim()).filter((id): id is string => isUuidLike(id));
     if (fireRunIds.length > 0) {
       const closed = await input.executor
         .update(routineRuns)
