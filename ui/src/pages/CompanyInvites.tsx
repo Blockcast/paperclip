@@ -180,6 +180,8 @@ export function CompanyInvites() {
       pushToast({ title: "Invite revoked", tone: "success" });
     },
     onError: (error) => {
+      // The refusal usually means the row on screen is stale.
+      void queryClient.invalidateQueries({ queryKey: inviteHistoryQueryKey });
       pushToast({
         title: "Failed to revoke invite",
         body: error instanceof Error ? error.message : "Unknown error",

@@ -4483,11 +4483,19 @@ export function accessRoutes(
     const revoked = await db
       .update(invites)
       .set({ revokedAt: new Date(), updatedAt: new Date() })
-      // An accept can land after the check above.
-      .where(and(eq(invites.id, id), isNull(invites.acceptedAt)))
+      // An accept or another revoke can land after the checks above.
+      .where(and(eq(invites.id, id), isNull(invites.acceptedAt), isNull(invites.revokedAt)))
       .returning()
       .then((rows) => rows[0]);
-    if (!revoked) throw conflict("Invite already consumed");
+    if (!revoked) {
+      const current = await db
+        .select()
+        .from(invites)
+        .where(eq(invites.id, id))
+        .then((rows) => rows[0]);
+      if (!current?.revokedAt) throw conflict("Invite already consumed");
+      return res.json(redactInviteRecord(current));
+    }
 
     if (invite.companyId) {
       await logActivity(db, {
