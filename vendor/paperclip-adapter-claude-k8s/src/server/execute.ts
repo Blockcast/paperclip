@@ -2174,19 +2174,6 @@ export async function waitForJobCompletion(
 }
 
 /**
- * Get the exit code from the Job's pod.
- */
-async function getPodExitCode(
-  namespace: string,
-  jobName: string,
-  jobUid: string,
-  kubeconfigPath?: string,
-): Promise<number | null> {
-  const state = await getPodTerminatedState(namespace, jobName, jobUid, kubeconfigPath);
-  return state?.exitCode ?? null;
-}
-
-/**
  * Get the claude container's terminated state (exit code, reason, message,
  * signal) from the Job's pod. Returns null if the pod or container is gone.
  * Used by the no-result error path to explain *why* a run was truncated.
@@ -2268,15 +2255,6 @@ async function getPodLookupWithRetry(
     if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs));
   }
   return last;
-}
-
-async function getPodTerminatedState(
-  namespace: string,
-  jobName: string,
-  jobUid: string,
-  kubeconfigPath?: string,
-): Promise<PodTerminatedState | null> {
-  return (await lookupPodState(namespace, jobName, jobUid, kubeconfigPath)).state;
 }
 
 /**
@@ -4210,6 +4188,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   let stdout = "";
   let exitCode: number | null = null;
   let podTerminatedState: PodTerminatedState | null = null;
+  let podLookup: PodLookupResult | undefined;
   let jobTimedOut = false;
   // PEN-4023: the bound that actually produced `jobTimedOut`, as observed at
   // runtime.  Null means no timeout fired, or one fired whose bound could not
@@ -4512,7 +4491,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
 
-    podTerminatedState = await getPodTerminatedState(namespace, jobName, jobUid, kubeconfigPath);
+    // Read before the `finally` deletes the pod: a later lookup only ever finds it gone.
+    podLookup = await getPodLookupWithRetry(namespace, jobName, jobUid, kubeconfigPath);
+    podTerminatedState = podLookup.state;
     exitCode = podTerminatedState?.exitCode ?? null;
     if ((exitCode ?? 0) !== 0 && podName) {
       containerLogTail = await readPodContainerLogTail({ namespace, podName, kubeconfigPath });
@@ -4691,30 +4672,14 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       };
     }
     if (parsedStream.truncatedMidStream) {
-      // Re-query pod state with retry — the initial single-shot read can lose
-      // to kubelet propagation lag and surface a useless "pod state unavailable"
-      // message that hides the real exit cause (OOMKilled, SIGTERM, etc).  The
-      // retry distinguishes pod-genuinely-gone from terminated-state-lag and
-      // gives the operator the actual exit code/reason where possible (FAR-107).
-      let lookup: PodLookupResult | undefined;
-      let refreshedState = podTerminatedState;
-      try {
-        lookup = await getPodLookupWithRetry(namespace, jobName, jobUid, kubeconfigPath);
-        refreshedState = lookup.state;
-        if (refreshedState && refreshedState.exitCode !== null) {
-          exitCode = refreshedState.exitCode;
-        }
-      } catch (err) {
-        await onLog("stderr", `[paperclip] truncation diagnostic: pod re-query failed (${err instanceof Error ? err.message : String(err)})\n`).catch(() => {});
-      }
-      const cause = describeTruncationCause(refreshedState, lookup);
+      const cause = describeTruncationCause(podTerminatedState, podLookup);
       const modelHint = parsedStream.model ? ` (model: ${parsedStream.model})` : "";
       return {
         exitCode,
         signal: null,
         timedOut: false,
         errorMessage: `Claude run was truncated mid-stream${modelHint} — assistant produced content but no result event arrived; ${cause}`,
-        errorCode: "claude_truncated",
+        errorCode: podTerminatedState?.reason === "OOMKilled" ? "oom_killed" : "claude_truncated",
         resultJson: { stdout },
       };
     }

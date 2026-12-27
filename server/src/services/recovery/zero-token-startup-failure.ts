@@ -204,6 +204,8 @@ export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   // other member: this module has no imports, and pulling in metrics.js would
   // drag prom-client into productivity-review's graph for one string.
   "caveman_proxy_not_ready",
+  // A kernel OOM kill, whether the adapter reports it or the reaper relabels a `job_failed`.
+  "oom_killed",
   "k8s_pod_schedule_failed",
   "adapter_failed",
   // PEN-5424: `run_log_unwritable` is the RENAME of the `adapter_failed` above

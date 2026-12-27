@@ -2876,7 +2876,8 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     it.each([
       ["exit code alone", "exit code 137, reason=Error"],
       ["reason alone", "reason=OOMKilled"],
-    ])("is true for a SIGKILLed container reported by %s", (_label, tail) => {
+      ["SIGTERM exit, as an eviction or drain leaves it", "exit code 143, SIGTERM, reason=Error"],
+    ])("is true for a killed container reported by %s", (_label, tail) => {
       expect(
         isInfraClassStrandedFailure({ ...baseRun, errorCode: "claude_truncated", error: tail }),
       ).toBe(true);
