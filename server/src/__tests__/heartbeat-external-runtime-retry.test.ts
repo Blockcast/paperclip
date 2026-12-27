@@ -134,6 +134,8 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   // PEN-2400: installed by the dispatch-failure test only; see beforeAll.
   let queuedDispatchFailureForTest: ((agentId: string) => void) | null = null;
+  // BLO-68143: emergency-lane continuations the dispatcher scheduled.
+  let dispatchContinuationsForTest: string[] = [];
 
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("heartbeat-external-runtime-retry-");
@@ -153,6 +155,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       beforeQueuedDispatchPassForTest: async (input) => {
         queuedDispatchFailureForTest?.(input.agentId);
       },
+      afterQueuedDispatchContinuationScheduledForTest: async (event) => {
+        dispatchContinuationsForTest.push(event.reason);
+      },
     });
     // afterEach only re-arms the passthrough for the *next* test -- without
     // this, the very first test in the file runs with
@@ -170,6 +175,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
 
   afterEach(async () => {
     queuedDispatchFailureForTest = null;
+    dispatchContinuationsForTest = [];
     mockAdapterExecute.mockReset();
     mockListAgentJobRunStatuses.mockReset().mockResolvedValue(null);
     mockListLiveAgentJobRunIds.mockReset().mockResolvedValue(null);
@@ -2611,9 +2617,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
   }, 120_000);
 
   it.each([
-    { holder: "a finished run", refused: 1 },
-    { holder: "the last queued run", refused: 2 },
-  ])("offers a full slot pool only the runs that can claim: slot held by $holder (BLO-68109)", async ({ holder, refused }) => {
+    { holder: "a finished run", refused: 1, lane: "normal" },
+    { holder: "the last queued run", refused: 2, lane: "normal" },
+    { holder: "a finished run", refused: 1, lane: "critical" },
+    { holder: "the last queued run", refused: 2, lane: "critical" },
+  ])("offers a full slot pool only the runs that can claim: slot held by $holder, $lane lane (BLO-68109, BLO-68143)", async ({ holder, refused, lane }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const finishedRunId = randomUUID();
@@ -2639,11 +2647,30 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       permissions: {},
     });
     const run = { companyId, agentId, invocationSource: "assignment", triggerDetail: "system", contextSnapshot: {} };
+    // A critical issue puts its queued run on the emergency lane.
+    const issueIds = [randomUUID(), randomUUID(), randomUUID()];
+    if (lane === "critical") {
+      await db.insert(issues).values(issueIds.map((id, index) => ({
+        id,
+        companyId,
+        title: `Critical work ${index}`,
+        identifier: `FSP-${index + 1}`,
+        status: "in_progress",
+        priority: "critical",
+        assigneeAgentId: agentId,
+      })));
+    }
+    const queued = (index: number) => ({
+      ...run,
+      status: "queued",
+      createdAt: new Date(Date.now() - (3 - index) * 1_000),
+      contextSnapshot: lane === "critical" ? { issueId: issueIds[index] } : {},
+    });
     await db.insert(heartbeatRuns).values([
       { ...run, id: finishedRunId, status: "succeeded" },
-      { ...run, id: randomUUID(), status: "queued", createdAt: new Date(Date.now() - 3_000) },
-      { ...run, id: randomUUID(), status: "queued", createdAt: new Date(Date.now() - 2_000) },
-      { ...run, id: lastQueuedRunId, status: "queued", createdAt: new Date(Date.now() - 1_000) },
+      { ...queued(0), id: randomUUID() },
+      { ...queued(1), id: randomUUID() },
+      { ...queued(2), id: lastQueuedRunId },
     ]);
     // The only slot is held by a run that is not `running`, so availableSlots reads 1.
     await db.insert(externalRuntimeReservations).values({
@@ -2675,8 +2702,77 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     await heartbeat.resumeQueuedRuns();
 
     expect(await refusals() - before).toBe(refused);
+    // A full pool must not restart the pass once per emergency row.
+    expect(dispatchContinuationsForTest).toEqual([]);
     const lastQueued = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, lastQueuedRunId));
     expect(lastQueued[0]!.startedAt !== null).toBe(holderRunId === lastQueuedRunId);
+  }, 120_000);
+
+  it("reaches a slot holder outside the scan window through the resume cursor (BLO-68143)", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const issueIds = [randomUUID(), randomUUID(), randomUUID()];
+    const holderRunId = randomUUID();
+    const windowed = heartbeatService(db, {
+      penstockAvailabilityGate: { checkAdapter: async () => ({ allow: true }), _resetForTesting() {} },
+      queuedRunDispatchBounds: { scanLimit: 1, maxScanBatches: 1, maxResumePasses: 8 },
+    });
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Windowed Slot Pool Co",
+      issuePrefix: "WSP",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(issues).values(issueIds.map((id, index) => ({
+      id,
+      companyId,
+      title: `Critical work ${index}`,
+      identifier: `WSP-${index + 1}`,
+      status: "in_progress",
+      priority: "critical",
+      assigneeAgentId: agentId,
+    })));
+    await db.insert(heartbeatRuns).values(issueIds.map((issueId, index) => ({
+      id: index === 2 ? holderRunId : randomUUID(),
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      createdAt: new Date(Date.now() - (3 - index) * 1_000),
+      contextSnapshot: { issueId },
+    })));
+    await db.insert(externalRuntimeReservations).values({
+      companyId,
+      agentId,
+      runId: holderRunId,
+      slotId: 0,
+      state: "reserved",
+      isolationMode: "pending",
+      isolationKey: `pending:${holderRunId}`,
+      isolationBoundAt: new Date(),
+    });
+
+    await windowed.resumeQueuedRuns();
+
+    await vi.waitFor(async () => {
+      const [holder] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, holderRunId));
+      expect(holder!.startedAt).not.toBeNull();
+    }, { timeout: 15_000 });
+    await windowed.drainInFlightExecutions(10_000);
   }, 120_000);
 
   // BLO-21256: audit of whether ExternalRuntimeIsolationConflictError -- the

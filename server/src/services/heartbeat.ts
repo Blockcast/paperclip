@@ -38428,12 +38428,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             await noteQueuedRunClaimRefused(agentId, refusal.arm, agent.companyId);
           }
           if (!claimed) {
-            if (await scheduleEmergencyContinuationForStillQueuedRun(queuedRun)) {
-              scheduledEmergencyContinuationAfterRefusal = true;
-              break;
-            }
             // BLO-68109: the slot pool is per agent, so once it is full only a run already
             // holding a slot (a branch-conflict requeue keeps its own) can still claim.
+            // BLO-68143: decided before the emergency continuation, which would otherwise
+            // start one pass per refused lane row. The scan resume cursor still reaches a
+            // holder outside this window.
             if (claimRefusals.slice(refusalsBeforeClaim).some(
               (refusal) => refusal.arm === "external_lifecycle_slots_exhausted",
             )) {
@@ -38451,6 +38450,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 passStoppedEarly = "slot_pool_full";
                 break;
               }
+              continue;
+            }
+            if (await scheduleEmergencyContinuationForStillQueuedRun(queuedRun)) {
+              scheduledEmergencyContinuationAfterRefusal = true;
+              break;
             }
             continue;
           }
