@@ -539,6 +539,17 @@ describe("PATCH /approvals/:id", () => {
     expect(mockApprovalService.updatePayload.mock.lastCall?.[1]).toMatchObject(kept);
     for (const res of await send({ ...storedPayload, adapterConfig: {} }, "agent-9")) expect(res.status).toBe(200);
     expect(mockApprovalService.updatePayload.mock.lastCall?.[1]).toMatchObject({ adapterConfig: storedPayload.adapterConfig });
+
+    // Model profiles are judged against the config after the restore.
+    Object.assign(storedPayload.adapterConfig, { enableGitHubPublishBroker: true });
+    for (const res of await send({
+      ...storedPayload,
+      adapterConfig: { agentCommand: "launcher" },
+      runtimeConfig: { modelProfiles: { cheap: { adapterConfig: { enableDocker: true } } } },
+    })) {
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("runtimeConfig.modelProfiles.cheap.adapterConfig.enableDocker");
+    }
   }, 60_000);
 
   it("rejects a body with no payload at all rather than clearing the card", async () => {

@@ -393,7 +393,7 @@ function checkAgentHirePayload(
   }
   const pinned = [
     ...changed.filter((key) => Object.hasOwn(sent, key)),
-    ...changedPinnedModelProfileKeys(sent, existing?.runtimeConfig, effective.runtimeConfig),
+    ...changedPinnedModelProfileKeys(configOf(effective), existing?.runtimeConfig, effective.runtimeConfig),
   ];
   if (pinned.length > 0) throw forbidden(`Agents cannot set these adapter configuration keys: ${pinned.join(", ")}.`);
   const typeOf = (config: Record<string, unknown>) => String(config.adapterType ?? "process");
