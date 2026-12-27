@@ -45,7 +45,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const scratchRoot = env[BROKER_SCRATCH_ROOT_ENV] || undefined;
   const server = await createPublishBrokerServer({ socketPath, workspaceRoot, scratchRoot, env });
   process.stderr.write(
-    `paperclip-github-broker: listening on ${server.socketPath}, publishing from under ${workspaceRoot}\n`,
+    `paperclip-github-broker: listening on ${server.socketPath}, publishing from under ${[workspaceRoot, scratchRoot].filter(Boolean).join(" and ")}\n`,
   );
 
   // A sidecar is terminated when the main container exits. Close the listener

@@ -220,7 +220,7 @@ export function prepareBrokeredInvocation(options: {
   env: NodeJS.ProcessEnv;
   realpath?: (p: string) => string;
   makeTempDir?: () => string;
-  /** Overridden in tests. Production is the workspace plus the shared `/tmp`. */
+  /** Overridden in tests. Production is the workspace, the scratch root if set, and the shared `/tmp`. */
   allowedFileRoots?: readonly string[];
   /** Overridden in tests. Production is {@link BROKER_PRIVATE_DIR}. */
   privateDir?: string;
