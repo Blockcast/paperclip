@@ -38970,7 +38970,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // Set only while the restore-failed flag write has failed.
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
     let adapterReturned = false;
-    let adapterFailed = false;
+    let resultFailed = false;
     const revokeRunGatewayTokens = async () => {
       try {
         await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
@@ -39000,25 +39000,28 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       );
       await takeReattachProgress(run, ownJob?.podLogPath ?? reattachingJob.podLogPath, stampedAt);
       // Once per distinct cause, so the run timeline says why it keeps retrying.
-      const cause = redactCurrentUserText(
-        isDbError(error)
-          ? describeDbError(error, "run setup db write failed")
-          : error instanceof Error
-            ? error.message
-            : "Unknown setup failure",
-        await getCurrentUserRedactionOptions(),
-      );
-      const backOff = refusedReattaches.get(run.id);
-      if (backOff && backOff.cause !== cause) {
-        await appendRunEvent(run, await nextRunEventSeq(run.id), {
-          eventType: "lifecycle",
-          stream: "system",
-          level: "warn",
-          message: `reattach failed, will retry: ${cause}`,
-        }).then(
-          () => void (backOff.cause = cause),
-          (eventError) => logger.warn({ err: eventError, runId: run.id }, "failed to record reattach failure"),
+      // The fault that broke setup may still be here; recording it must not undo the decision.
+      try {
+        const cause = redactCurrentUserText(
+          isDbError(error)
+            ? describeDbError(error, "run setup db write failed")
+            : error instanceof Error
+              ? error.message
+              : "Unknown setup failure",
+          await getCurrentUserRedactionOptions(),
         );
+        const backOff = refusedReattaches.get(run.id);
+        if (backOff && backOff.cause !== cause) {
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "warn",
+            message: `reattach failed, will retry: ${cause}`,
+          });
+          backOff.cause = cause;
+        }
+      } catch (recordError) {
+        logger.warn({ err: recordError, runId: run.id }, "failed to record reattach failure");
       }
       return true;
     };
@@ -39081,7 +39084,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       externalRuntimeReservation.jobName &&
       externalRuntimeReservation.jobUid
     ) {
-      reattachingJob ??= { name: externalRuntimeReservation.jobName, uid: externalRuntimeReservation.jobUid };
+      // The reservation may name a replacement Job launched since the reattach pass read it.
+      const { jobName: name, jobUid: uid } = externalRuntimeReservation;
+      reattachingJob = { name, uid, podLogPath: reattachingJob?.uid === uid ? reattachingJob?.podLogPath : undefined };
     }
     if (externalRuntimeReservation) {
       context.paperclipExternalRuntimeReservation = {
@@ -42343,7 +42348,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         }
         // A refusal adopted nothing, so a later error here is still a setup error.
         adapterReturned = adapterResult !== undefined && !reattachRefusal();
-        adapterFailed =
+        resultFailed =
           adapterResult !== undefined &&
           adapterReturned &&
           (isConfirmedAdapterTimeout(adapterResult) ||
@@ -42779,6 +42784,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         outcome = "failed";
         emptyResultOverride = true;
       }
+      // The overrides above can fail a successful result; that verdict must survive a finalize error too.
+      resultFailed ||= outcome === "failed";
 
       const nextSessionState = resolveNextSessionState({
         adapterType: agent.adapterType,
@@ -43535,8 +43542,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       });
     }
     } catch (outerErr) {
-          // A failure the adapter reported is recorded even when finalizing it threw twice.
-          if (!adapterFailed && (await leaveReattachRunning(outerErr, run.lastOutputAt))) return;
+          // A failed result is recorded even when finalizing it threw twice.
+          if (!resultFailed && (await leaveReattachRunning(outerErr, run.lastOutputAt))) return;
           if (outerErr instanceof BranchClaimConflictError) {
             try {
               const deferredRun = await deferRunForBranchClaimConflict(run, outerErr);

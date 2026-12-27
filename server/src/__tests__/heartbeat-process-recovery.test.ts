@@ -2439,17 +2439,50 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     ]);
   });
 
-  it("records an adapter's own failure when finalizing it throws twice", async () => {
+  it("follows a replacement Job launched after the reattach pass read the reservation", async () => {
+    const runId = await seedLiveReattach("active");
+    const job = await mockReadAgentJobRunStatusByName("agent-claude-live-reattach");
+    mockReadAgentJobRunStatusByName.mockResolvedValue({ ...job, uid: "replacement-uid" });
+    await db.execute(sql.raw(`
+      create function replace_job() returns trigger language plpgsql as $$ begin
+        update external_runtime_reservations set job_uid = 'replacement-uid' where run_id = new.run_id;
+        return new;
+      end $$;
+      create trigger replace_job after insert on heartbeat_run_events
+        for each row when (new.run_id = '${runId}' and new.message = 'run setup started') execute function replace_job();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function if exists replace_job() cascade"));
+    });
+
+    await reattachWithFailure(runId, "the adapter throws");
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it("still leaves the run running when recording the reattach failure fails", async () => {
+    const runId = await seedLiveReattach("active");
+    const rename = (from: string, to: string) => db.execute(sql.raw(`alter table if exists ${from} rename to ${to}`));
+    onTestFinished(async () => void (await rename("instance_settings_hidden", "instance_settings")));
+    mockAdapterExecute.mockImplementationOnce(async () => {
+      await rename("instance_settings", "instance_settings_hidden");
+      throw new Error("adapter blew up");
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it.each([
+    ["an adapter's own failure", { exitCode: 1, errorMessage: "the agent failed" }],
+    ["an empty result's failure", { exitCode: 0, errorMessage: null }],
+  ])("records %s when finalizing it throws twice", async (_name, result) => {
     const runId = await seedLiveReattach("succeeded");
     mockListManagedAgentJobs.mockResolvedValue([
       { ...(await mockReadAgentJobRunStatusByName("agent-claude-live-reattach")), phase: "active" },
     ]);
-    mockAdapterExecute.mockImplementationOnce(async () => ({
-      exitCode: 1,
-      signal: null,
-      timedOut: false,
-      errorMessage: "the agent failed",
-    }));
+    mockAdapterExecute.mockImplementationOnce(async () => ({ ...result, signal: null, timedOut: false }));
     await db.execute(sql.raw(`
       create sequence fail_finalize_count;
       create function fail_finalize() returns trigger language plpgsql as $$ begin
