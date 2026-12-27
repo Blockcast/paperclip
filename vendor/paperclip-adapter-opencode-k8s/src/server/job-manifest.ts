@@ -2055,6 +2055,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
       annotations: {
         "paperclip.io/adapter-type": "opencode_k8s",
         "paperclip.io/agent-name": agent.name,
+        // The server reads this file's mtime as the run's progress while it cannot attach.
+        "paperclip.io/pod-log-path": podLogPath,
       },
     },
     spec: {

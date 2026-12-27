@@ -2407,6 +2407,67 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(mockAdapterExecute).not.toHaveBeenCalled();
   });
 
+  it("keeps the Job's own progress when a reattach throws and the Job cannot be read", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-throw-log-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const podLogPath = path.join(dir, "run.pod.ndjson");
+    await fs.writeFile(podLogPath, "{}\n");
+    const wroteAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 30_000);
+    await fs.utimes(podLogPath, wroteAt, wroteAt);
+    const runId = await seedLiveReattach("failed", podLogPath);
+
+    await reattachWithFailure(runId, "the adapter throws");
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "running",
+      lastOutputAt: wroteAt,
+      lastUsefulActionAt: wroteAt,
+    });
+  });
+
+  it("records why a reattach keeps failing once per cause", async () => {
+    const runId = await seedLiveReattach("active");
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      throwOnce();
+      await heartbeat.__test_executeRunForTesting(runId);
+    }
+
+    const events = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, runId));
+    expect(events.map((event) => event.message).filter((message) => message?.startsWith("reattach failed"))).toEqual([
+      "reattach failed, will retry: adapter blew up",
+    ]);
+  });
+
+  it("records an adapter's own failure when finalizing it throws twice", async () => {
+    const runId = await seedLiveReattach("succeeded");
+    mockListManagedAgentJobs.mockResolvedValue([
+      { ...(await mockReadAgentJobRunStatusByName("agent-claude-live-reattach")), phase: "active" },
+    ]);
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      errorMessage: "the agent failed",
+    }));
+    await db.execute(sql.raw(`
+      create sequence fail_finalize_count;
+      create function fail_finalize() returns trigger language plpgsql as $$ begin
+        if nextval('fail_finalize_count') <= 2 then raise exception 'injected finalize failure'; end if;
+        return new;
+      end $$;
+      create trigger fail_finalize before update on heartbeat_runs
+        for each row when (new.id = '${runId}' and new.status = 'failed') execute function fail_finalize();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function fail_finalize() cascade; drop sequence fail_finalize_count"));
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed" });
+  });
+
   it("keeps a reattached run running when its worktree claim is refused", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-claim-log-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));

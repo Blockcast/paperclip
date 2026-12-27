@@ -239,6 +239,13 @@ describe("buildJobManifest", () => {
     expect(result.job.metadata?.labels?.["paperclip.io/run-id"]).toBe("run123456");
   });
 
+  it("annotates the Job with the pod log path its command writes", () => {
+    const result = buildJobManifest({ ctx: mockCtx, selfPod: mockSelfPod });
+
+    expect(result.job.metadata?.annotations?.["paperclip.io/pod-log-path"]).toBe(result.podLogPath);
+    expect(result.podLogPath).toMatch(/\.pod\.ndjson$/);
+  });
+
   it("sets paperclip.io/task-id label when context.taskId is present", () => {
     const ctx = {
       ...mockCtx,
