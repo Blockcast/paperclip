@@ -38448,11 +38448,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 .then((rows) => rows.map((row) => row.runId)));
               if (!prioritizedRuns.slice(candidatesConsidered).some((run) => queuedSlotHolders!.has(run.id))) {
                 passStoppedEarly = "slot_pool_full";
+                if (emergencyLaneCursorsByRunId.has(queuedRun.id)) scheduleDelayedAdmissionRetry(agentId);
                 break;
               }
-              continue;
-            }
-            if (await scheduleEmergencyContinuationForStillQueuedRun(queuedRun)) {
+            } else if (await scheduleEmergencyContinuationForStillQueuedRun(queuedRun)) {
               scheduledEmergencyContinuationAfterRefusal = true;
               break;
             }

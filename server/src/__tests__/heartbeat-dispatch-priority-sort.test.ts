@@ -4794,15 +4794,50 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
     await boundedHeartbeat.drainInFlightExecutions(60_000);
   }, 120_000);
 
+  // Refuses only the rows carrying this task: another agent is already reviewing it. A
+  // full slot pool would refuse every row, which ends the pass instead (BLO-68143).
+  async function seedHeldPrReviewTask(companyId: string) {
+    const holderAgentId = randomUUID();
+    const holderRunId = randomUUID();
+    const context = { taskKey: `pr_review:acme/held#${holderRunId.slice(0, 8)}`, reviewKind: "pr_review" };
+    await db.insert(agents).values({
+      id: holderAgentId,
+      companyId,
+      name: "HeldTaskReviewer",
+      role: "engineer",
+      status: "idle",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: holderRunId,
+      companyId,
+      agentId: holderAgentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "running",
+      contextSnapshot: context,
+      startedAt: new Date(),
+    });
+    return {
+      context,
+      release: () =>
+        db.update(heartbeatRuns)
+          .set({ status: "succeeded", finishedAt: new Date() })
+          .where(eq(heartbeatRuns.id, holderRunId)),
+    };
+  }
+
   it.each([
     { lane: "critical" },
     { lane: "recovery" },
   ] as const)(
-    "resumes the $lane lane past an external slot claim refusal",
+    "resumes the $lane lane past a held-task claim refusal",
     async ({ lane }) => {
       const companyId = randomUUID();
       const agentId = randomUUID();
-      const staleSlotRunId = randomUUID();
       const refusedIssueId = randomUUID();
       const olderEmergencyIssueId = randomUUID();
       const ordinaryIssueId = randomUUID();
@@ -4813,7 +4848,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
       const deeperRunId = randomUUID();
       const issuePrefix = `S${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
       const baseCreatedAt = new Date(Date.now() - 5 * 60 * 1000);
-      let releasedStaleSlot = false;
+      let releasedHeldTask = false;
 
       const boundedHeartbeat = heartbeatService(db, {
         penstockAvailabilityGate: allowPenstockGate,
@@ -4821,18 +4856,10 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
         afterQueuedDispatchContinuationScheduledForTest: async (event) => {
           if (
             (event.reason !== "resume_critical_lane" && event.reason !== "resume_recovery_lane")
-            || releasedStaleSlot
+            || releasedHeldTask
           ) return;
-          releasedStaleSlot = true;
-          await db
-            .update(externalRuntimeReservations)
-            .set({
-              state: "released",
-              releasedAt: new Date(),
-              releaseReason: "test_slot_released",
-              updatedAt: new Date(),
-            })
-            .where(eq(externalRuntimeReservations.runId, staleSlotRunId));
+          releasedHeldTask = true;
+          await heldTask.release();
         },
       });
 
@@ -4898,36 +4925,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
         },
       ]);
 
-      await db.insert(heartbeatRuns).values({
-        id: staleSlotRunId,
-        companyId,
-        agentId,
-        invocationSource: "assignment",
-        triggerDetail: "system",
-        status: "succeeded",
-        contextSnapshot: {},
-        startedAt: new Date(baseCreatedAt.getTime() - 60_000),
-        finishedAt: new Date(baseCreatedAt.getTime() - 30_000),
-        createdAt: new Date(baseCreatedAt.getTime() - 60_000),
-        updatedAt: new Date(baseCreatedAt.getTime() - 30_000),
-      });
-      await db.insert(externalRuntimeReservations).values({
-        companyId,
-        agentId,
-        runId: staleSlotRunId,
-        slotId: 0,
-        state: "launched",
-        jobName: `paperclip-agent-${staleSlotRunId}`,
-        jobUid: randomUUID(),
-        isolationMode: "run",
-        isolationKey: `run:${staleSlotRunId}`,
-        isolationBoundAt: new Date(baseCreatedAt.getTime() - 60_000),
-        reservedAt: new Date(baseCreatedAt.getTime() - 60_000),
-        launchingAt: new Date(baseCreatedAt.getTime() - 60_000),
-        launchedAt: new Date(baseCreatedAt.getTime() - 30_000),
-        createdAt: new Date(baseCreatedAt.getTime() - 60_000),
-        updatedAt: new Date(baseCreatedAt.getTime() - 30_000),
-      });
+      const heldTask = await seedHeldPrReviewTask(companyId);
 
       const queued = [
         { runId: olderEmergencyRunId, issueId: olderEmergencyIssueId, offset: 0, emergency: false },
@@ -4963,6 +4961,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
           wakeupRequestId: wakeId,
           contextSnapshot: {
             issueId,
+            ...(runId === refusedRunId ? heldTask.context : {}),
             wakeReason: isRecovery ? "source_scoped_recovery_action" : "issue_assigned",
             ...(isRecovery
               ? { source: "issue_recovery_action", recoveryActionId }
@@ -4991,7 +4990,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
       await waitForRunToSettle(boundedHeartbeat, olderEmergencyRunId, 60_000);
       await waitForRunToSettle(boundedHeartbeat, deeperRunId, 60_000);
 
-      expect(releasedStaleSlot).toBe(true);
+      expect(releasedHeldTask).toBe(true);
       expect(dispatchedRunIds[0]).toBe(olderEmergencyRunId);
       expect((await boundedHeartbeat.getRun(olderEmergencyRunId))?.status).not.toBe("queued");
       expect((await boundedHeartbeat.getRun(deeperRunId))?.status).not.toBe("queued");
@@ -5003,14 +5002,13 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
   it("advances the recovery lane through fully deferred admission-refusal pages", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
-    const staleSlotRunId = randomUUID();
     const issuePrefix = `D${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
     const baseCreatedAt = new Date(Date.now() - 5 * 60 * 1000);
     const recoveryRunIds = Array.from({ length: 5 }, () => randomUUID());
     const recoveryIssueIds = Array.from({ length: recoveryRunIds.length }, () => randomUUID());
     let recoveryContinuationSchedules = 0;
     let refusalStatusReads = 0;
-    let releasedStaleSlot = false;
+    let releasedHeldTask = false;
     let sawFullyDeferredRecoveryPage = false;
 
     const boundedHeartbeat = heartbeatService(db, {
@@ -5020,20 +5018,12 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
         refusalStatusReads += 1;
       },
       afterQueuedDispatchContinuationScheduledForTest: async (event) => {
-        if (event.reason !== "resume_recovery_lane" || releasedStaleSlot) return;
+        if (event.reason !== "resume_recovery_lane" || releasedHeldTask) return;
         recoveryContinuationSchedules += 1;
         if (recoveryContinuationSchedules <= refusalStatusReads) return;
         sawFullyDeferredRecoveryPage = true;
-        releasedStaleSlot = true;
-        await db
-          .update(externalRuntimeReservations)
-          .set({
-            state: "released",
-            releasedAt: new Date(),
-            releaseReason: "test_slot_released_after_deferred_page",
-            updatedAt: new Date(),
-          })
-          .where(eq(externalRuntimeReservations.runId, staleSlotRunId));
+        releasedHeldTask = true;
+        await heldTask.release();
       },
     });
 
@@ -5068,36 +5058,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
       })),
     );
 
-    await db.insert(heartbeatRuns).values({
-      id: staleSlotRunId,
-      companyId,
-      agentId,
-      invocationSource: "assignment",
-      triggerDetail: "system",
-      status: "succeeded",
-      contextSnapshot: {},
-      startedAt: new Date(baseCreatedAt.getTime() - 60_000),
-      finishedAt: new Date(baseCreatedAt.getTime() - 30_000),
-      createdAt: new Date(baseCreatedAt.getTime() - 60_000),
-      updatedAt: new Date(baseCreatedAt.getTime() - 30_000),
-    });
-    await db.insert(externalRuntimeReservations).values({
-      companyId,
-      agentId,
-      runId: staleSlotRunId,
-      slotId: 0,
-      state: "launched",
-      jobName: `paperclip-agent-${staleSlotRunId}`,
-      jobUid: randomUUID(),
-      isolationMode: "run",
-      isolationKey: `run:${staleSlotRunId}`,
-      isolationBoundAt: new Date(baseCreatedAt.getTime() - 60_000),
-      reservedAt: new Date(baseCreatedAt.getTime() - 60_000),
-      launchingAt: new Date(baseCreatedAt.getTime() - 60_000),
-      launchedAt: new Date(baseCreatedAt.getTime() - 30_000),
-      createdAt: new Date(baseCreatedAt.getTime() - 60_000),
-      updatedAt: new Date(baseCreatedAt.getTime() - 30_000),
-    });
+    const heldTask = await seedHeldPrReviewTask(companyId);
 
     for (const [index, runId] of recoveryRunIds.entries()) {
       const wakeId = randomUUID();
@@ -5130,6 +5091,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
           wakeReason: "source_scoped_recovery_action",
           source: "issue_recovery_action",
           recoveryActionId,
+          ...(index < 2 ? heldTask.context : {}),
         },
         createdAt,
         updatedAt: createdAt,
@@ -5154,7 +5116,7 @@ describeEmbeddedPostgres("heartbeat dispatch priority sort (BLO-12990)", () => {
     await waitForRunToSettle(boundedHeartbeat, recoveryRunIds[2]!, 60_000);
 
     expect(sawFullyDeferredRecoveryPage).toBe(true);
-    expect(releasedStaleSlot).toBe(true);
+    expect(releasedHeldTask).toBe(true);
     expect(refusalStatusReads).toBe(2);
     // The first successful dispatch must come from beyond the fully deferred
     // page. Earlier refused work may settle asynchronously after that point.
