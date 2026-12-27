@@ -3082,7 +3082,11 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
 
     it("lists a picker gpt-6 model with a non-zero context limit on both config paths", () => {
       const expected = {
-        "gpt-6.2-sol": { limit: { context: 1_050_000, input: 922_000, output: 128_000 }, reasoning: true },
+        "gpt-6.2-sol": expect.objectContaining({
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+          reasoning: true,
+          modalities: { input: ["text", "image", "pdf"], output: ["text"] },
+        }),
       };
       expect(openaiModels("openai/gpt-6.2-sol", { mcpServers: { paperclip: { command: "node" } } })).toEqual([
         expected,
