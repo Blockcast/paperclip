@@ -613,6 +613,7 @@ import type { RecoveryRunWriteClassNoticeText } from "./recovery/model-profile-h
 import {
   EXTERNAL_WAIT_RESUME_WAKE_REASONS,
   GITHUB_STATE_CHANGE_WAKE_REASONS,
+  isK8sJobCreateThatMayHaveLanded,
   recoveryService,
   STALE_PRE_CLAIM_ISSUE_LOCK_MS,
 } from "./recovery/service.js";
@@ -42566,7 +42567,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       } else if (
         outcome === "failed" &&
         isK8sAdapter(agent.adapterType) &&
-        isRetryableK8sCcrotateThrottleResult(adapterResult)
+        isRetryableK8sCcrotateThrottleResult(adapterResult) &&
+        // "gateway timeout" relaunches under this run id, but must not queue a new run.
+        !isK8sJobCreateThatMayHaveLanded(adapterResult.errorCode, adapterResult.errorMessage)
       ) {
         providerThrottledNoProgressOverride = true;
       } else if (outcome === "succeeded" && looksRateLimited) {

@@ -180,6 +180,19 @@ describe("recovery classifier boundary", () => {
     });
   });
 
+  it.each([
+    ["this run may already have a Job (see the run log)", "non_retryable"],
+    ["An earlier Job create in this run may have landed, so x on relaunch is not retried", "non_retryable"],
+    ["Failed to create Kubernetes Job: HTTP-Code: 503", "default"],
+  ])("classifies a k8s_job_create_failed continuation reading %s as %s", (error, kind) => {
+    expect(classifyContinuationFailure({
+      status: "failed",
+      errorCode: "k8s_job_create_failed",
+      error,
+      resultJson: null,
+    } as never).kind).toBe(kind);
+  });
+
   // BLO-32055. A run killed while a declared skill's `__runtime__` tree was
   // mid-refresh is the OPPOSITE of a missing-skill config fault: the sweep
   // completes on its own (measured live at 43m36s), so the next attempt succeeds.
