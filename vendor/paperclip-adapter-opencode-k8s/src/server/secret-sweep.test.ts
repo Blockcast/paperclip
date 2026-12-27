@@ -95,9 +95,42 @@ describe("createRunSecret", () => {
       deleteNamespacedSecret: vi.fn(),
     };
     await expect(
-      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(readJob) } as never, body),
+      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(readJob) } as never, body, new Map()),
     ).rejects.toBe(exists);
     expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+  });
+
+  const unavailable = Object.assign(new Error("gateway timeout"), { code: 504 });
+  const reject = (err: Error) => () => Promise.reject(err);
+
+  it.each([
+    ["Secret", reject(unavailable), gone],
+    ["Job", () => Promise.resolve({ metadata: { labels } }), reject(unavailable)],
+  ])("reports the failed %s read, not the 409, while reclaiming", async (_what, readSecret, readJob) => {
+    const coreApi = {
+      createNamespacedSecret: vi.fn().mockRejectedValue(exists),
+      readNamespacedSecret: vi.fn(readSecret),
+      deleteNamespacedSecret: vi.fn(),
+    };
+    await expect(
+      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(readJob) } as never, body, new Map()),
+    ).rejects.toBe(unavailable);
+    expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["read", reject(Object.assign(new Error("not found"), { code: 404 })), () => Promise.resolve({})],
+    ["delete", () => Promise.resolve({ metadata: { labels } }), gone],
+  ])("creates the Secret when the leftover is gone by the %s", async (_step, readSecret, deleteSecret) => {
+    const coreApi = {
+      createNamespacedSecret: vi.fn().mockRejectedValueOnce(exists).mockResolvedValue({ metadata: { uid: "u" } }),
+      readNamespacedSecret: vi.fn(readSecret),
+      deleteNamespacedSecret: vi.fn(deleteSecret),
+    };
+    const created = new Map<string, string | undefined>();
+    await createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(gone) } as never, body, created);
+    expect(coreApi.createNamespacedSecret).toHaveBeenCalledTimes(2);
+    expect(created.size).toBe(0);
   });
 });
 

@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRunIsolationDescriptor, sanitizeLabelValue } from "./job-manifest.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
-import { createRunSecret, maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
+import { createRunSecret, jobIsGone, maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
 import type * as k8s from "@kubernetes/client-node";
 
 const POLL_INTERVAL_MS = 2000;
@@ -1804,13 +1804,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const batchApi = getBatchApi(kubeconfigPath);
   const coreApi = getCoreApi(kubeconfigPath);
-  const preparedSecretNames = new Set<string>();
-  // Deletes only names this execution created fresh. A failed create may name another execution's
-  // Secret, or may still have landed: it is left for a same-run retry to replace, or for the sweep.
+  const preparedSecrets = new Map<string, string | undefined>();
+  // Deletes only the objects this execution made under a free name, by uid: a sibling execution may
+  // since have replaced one. A failed create is left for a same-run retry or the sweep.
   const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
-      Array.from(preparedSecretNames, (name) =>
-        coreApi.deleteNamespacedSecret({ name, namespace }).catch(() => undefined),
+      Array.from(preparedSecrets, ([name, uid]) =>
+        coreApi
+          .deleteNamespacedSecret({ name, namespace, ...(uid ? { body: { preconditions: { uid } } } : {}) })
+          .catch(() => undefined),
       ),
     );
   };
@@ -1831,7 +1833,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         : { stringData: { prompt } }),
     };
     try {
-      if (await createRunSecret(coreApi, batchApi, promptSecret)) preparedSecretNames.add(promptSecretName);
+      await createRunSecret(coreApi, batchApi, promptSecret, preparedSecrets);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1860,7 +1862,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: envSecret.data,
     };
     try {
-      if (await createRunSecret(coreApi, batchApi, envSecretResource)) preparedSecretNames.add(envSecret.name);
+      await createRunSecret(coreApi, batchApi, envSecretResource, preparedSecrets);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1889,9 +1891,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: mcpConfigSecret.data,
     };
     try {
-      if (await createRunSecret(coreApi, batchApi, mcpConfigSecretResource)) {
-        preparedSecretNames.add(mcpConfigSecret.name);
-      }
+      await createRunSecret(coreApi, batchApi, mcpConfigSecretResource, preparedSecrets);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1929,9 +1929,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       stringData: sharedDocsSecret.data,
     };
     try {
-      if (await createRunSecret(coreApi, batchApi, sharedDocsSecretResource)) {
-        preparedSecretNames.add(sharedDocsSecret.name);
-      }
+      await createRunSecret(coreApi, batchApi, sharedDocsSecretResource, preparedSecrets);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await cleanupPreparedSecrets();
@@ -1951,7 +1949,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     createdJob = await batchApi.createNamespacedJob({ namespace, body: job });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await cleanupPreparedSecrets();
+    // The create may have landed despite the error, and that Job needs its Secrets.
+    if (await jobIsGone(batchApi, jobName, namespace)) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {
       exitCode: null,

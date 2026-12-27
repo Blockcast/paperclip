@@ -26,46 +26,52 @@ export interface SweepOptions {
 
 const statusOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
+const unless404 = <T>(fallback: T) => (err: unknown): T => {
+  if (statusOf(err) === 404) return fallback;
+  throw err;
+};
+
+// Throws on anything but a success or a 404.
+const jobExists = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
+  batchApi.readNamespacedJob({ name: jobName, namespace }).then(() => true, unless404(false));
+
 // Only a 404 proves the Job is gone.
-const jobIsGone = (batchApi: SweepOptions["batchApi"], secretName: string, namespace: string): Promise<boolean> =>
-  batchApi.readNamespacedJob({ name: secretName.replace(RUN_SECRET_SUFFIX, ""), namespace }).then(
-    () => false,
-    (err) => statusOf(err) === 404,
-  );
+export const jobIsGone = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
+  jobExists(batchApi, jobName, namespace).then((exists) => !exists, () => false);
 
 /**
  * Creates a run Secret, replacing one an earlier attempt of the same run left behind: the server
  * retries a gateway timeout under the same run id, after a create that may have landed.
- * Resolves false for a replacement: a sibling execution may share that name, so a failing caller
- * must leave it to the sweep.
+ * Records in `created` the uid of a Secret made under a free name, for a failing caller to delete.
+ * A reclaimed name is not recorded: a sibling execution may share it, so it is left to the sweep.
  */
 export async function createRunSecret(
   coreApi: Pick<k8s.CoreV1Api, "createNamespacedSecret" | "readNamespacedSecret" | "deleteNamespacedSecret">,
   batchApi: SweepOptions["batchApi"],
   body: k8s.V1Secret,
-): Promise<boolean> {
+  created: Map<string, string | undefined>,
+): Promise<void> {
   const { name, namespace, labels } = body.metadata as { name: string; namespace: string; labels?: Record<string, string> };
   try {
-    await coreApi.createNamespacedSecret({ namespace, body });
-    return true;
+    const secret = await coreApi.createNamespacedSecret({ namespace, body });
+    created.set(name, secret.metadata?.uid);
   } catch (err) {
     if (statusOf(err) !== 409) throw err;
-    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(() => undefined))?.metadata;
-    const leftover =
-      found !== undefined &&
-      !found.ownerReferences?.length &&
-      ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
-        (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
-      ) &&
-      (await jobIsGone(batchApi, name, namespace));
-    if (!leftover) throw err;
-    await coreApi.deleteNamespacedSecret({
-      name,
-      namespace,
-      body: { preconditions: { resourceVersion: found.resourceVersion } },
-    });
+    // Read errors propagate: the server's same-run retry matches on a timeout's text, not on a 409.
+    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(unless404(undefined)))?.metadata;
+    if (found) {
+      const leftover =
+        !found.ownerReferences?.length &&
+        ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
+          (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
+        ) &&
+        !(await jobExists(batchApi, name.replace(RUN_SECRET_SUFFIX, ""), namespace));
+      if (!leftover) throw err;
+      await coreApi
+        .deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion: found.resourceVersion } } })
+        .catch(unless404(undefined));
+    }
     await coreApi.createNamespacedSecret({ namespace, body });
-    return false;
   }
 }
 
@@ -77,7 +83,7 @@ export async function sweepOrphanedRunSecrets({ namespace, coreApi, batchApi, on
     if (metadata?.ownerReferences?.length || metadata?.deletionTimestamp) continue;
     // Negated so an unreadable timestamp (NaN) keeps the Secret.
     if (!(Date.now() - new Date(creationTimestamp).getTime() >= SWEEP_AGE_FLOOR_MS)) continue;
-    if (!(await jobIsGone(batchApi, name, namespace))) continue;
+    if (!(await jobIsGone(batchApi, name.replace(RUN_SECRET_SUFFIX, ""), namespace))) continue;
     try {
       await coreApi.deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion } } });
       await onLog("stdout", `[paperclip] Swept ownerless Secret ${name} (no owning Job)\n`);
