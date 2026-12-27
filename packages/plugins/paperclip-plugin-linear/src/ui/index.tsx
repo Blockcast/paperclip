@@ -598,7 +598,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
         setTeams((loaded) => (loaded.some((t) => t.id === team.id) ? loaded : [...loaded, team]));
         setSelectedTeamId(team.id);
         setActionError(
-          `Team ${team.key} was created, but switching to it failed. Choose "Use this team" to retry. Error: ${errorMessage(err)}`,
+          `Team ${team.key} was created and sync already uses it, but the switch is only partly applied. Choose "Use this team" to finish it. Error: ${errorMessage(err)}`,
         );
         return;
       }

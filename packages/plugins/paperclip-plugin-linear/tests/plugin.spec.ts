@@ -3863,6 +3863,51 @@ describe("paperclip-plugin-linear", () => {
       });
 
       it.each([
+        ["issue", "getLinkByLinear"],
+        ["goal", "getGoalLinkByLinear"],
+        ["project", "getProjectLinkByLinear"],
+      ] as const)("an import that skipped another company's %s link is not marked done", async (_kind, lookup) => {
+        await connect();
+        setDirection("bidirectional");
+        const { listProjects, listOpenIssues } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-1", name: "Theirs", state: "planned" } as never]);
+        vi.mocked(listOpenIssues).mockResolvedValueOnce({
+          issues: [openIssue("lin-1", "Their issue")],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        syncModule[lookup].mockResolvedValue({ paperclipCompanyId: "comp-2" });
+        (harness.ctx.projects as any).create = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        const done = () => harness.getState({ scopeKind: "instance", stateKey: "initial-import-done:comp-1" });
+        const run = () => harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
+
+        await run();
+        expect(done()).toBeUndefined();
+
+        syncModule[lookup].mockResolvedValue(null);
+        await run();
+        expect(done()).toBeDefined();
+      });
+
+      it("renames an initiative-linked goal when the initiatives flag is unset", async () => {
+        await connect();
+        setDirection("bidirectional");
+        vi.spyOn(harness.ctx.goals, "get").mockResolvedValue(
+          { id: "goal-1", companyId: "comp-1", title: "New", description: null, level: "team", status: "active" } as never);
+        syncModule.getGoalLink.mockResolvedValue({
+          paperclipGoalId: "goal-1", paperclipCompanyId: "comp-1", linearIssueId: "init-1", linearProjectId: null,
+          lastTitle: "Old", lastStatus: "active", lastTargetDate: null, lastLevel: "team",
+        });
+        const { updateInitiative, updateIssue } = await import("../src/linear.js");
+
+        await harness.emit("goal.updated", {}, { entityId: "goal-1", companyId: "comp-1" });
+
+        expect(updateInitiative).toHaveBeenCalledWith(expect.anything(), expect.anything(), "init-1", { name: "New" });
+        expect(updateIssue).not.toHaveBeenCalled();
+      });
+
+      it.each([
         ["keeps the project of a filed issue", "proj-x", undefined],
         ["gives an unfiled issue the default project", undefined, "proj-default"],
       ])("a relink under another company's project link %s", async (_name, filedIn, moved) => {

@@ -4514,13 +4514,17 @@ async function runImport(ctx: PluginContext): Promise<{
     paused: "backlog",
   };
 
+  let hiddenByOtherCompany = false;
   for (const lp of linearProjects) {
     // A re-run must not duplicate a linked project (names can diverge) or the goal mirrors.
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
     const linked = await sync.getProjectLinkByLinear(ctx, lp.id);
     if (linked) {
       // Links are instance-wide, and the host rejects a lookup in any company but the invoking one.
-      if (linked.paperclipCompanyId !== companyId) continue;
+      if (linked.paperclipCompanyId !== companyId) {
+        hiddenByOtherCompany = true;
+        continue;
+      }
       // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
       if (await ctx.projects.get(linked.paperclipProjectId, companyId)) continue;
       await sync.removeProjectLink(ctx, linked.paperclipProjectId);
@@ -4637,8 +4641,10 @@ async function runImport(ctx: PluginContext): Promise<{
 
     for (const linearIssue of page.issues) {
       // Skip if already linked
-      const existing = await sync.getLinkByLinear(ctx, linearIssue.id);
-      if (existing || await sync.getGoalLinkByLinear(ctx, linearIssue.id)) {
+      const existing = await sync.getLinkByLinear(ctx, linearIssue.id)
+        ?? await sync.getGoalLinkByLinear(ctx, linearIssue.id);
+      if (existing) {
+        if (existing.paperclipCompanyId !== companyId) hiddenByOtherCompany = true;
         skipped++;
         continue;
       }
@@ -4805,7 +4811,8 @@ async function runImport(ctx: PluginContext): Promise<{
   }
 
   // Not marked done when nothing could be imported, so a later direction change can re-run it.
-  if (fromLinear) {
+  // Nor when another company's links hid items, so they are not lost to this company for good.
+  if (fromLinear && !hiddenByOtherCompany) {
     await ctx.state.set(importDoneKey(companyId), new Date().toISOString());
   }
 
@@ -6146,7 +6153,8 @@ async function pushGoalToLinear(
   }
 
   // Update path — push changed fields
-  const isInitiative = existing.linearProjectId === null && initiativesSupported === true;
+  // Only initiative links have no project; the support flag is a cache that disconnect drops.
+  const isInitiative = existing.linearProjectId === null;
   const update: Record<string, unknown> = {};
 
   if (goal.title !== existing.lastTitle) update.name = goal.title;

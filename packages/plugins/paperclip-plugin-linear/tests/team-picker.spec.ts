@@ -39,6 +39,7 @@ it("shows why switching to a new team failed and retries without creating anothe
   await act(async () => button("Create team").click());
 
   expect(container.textContent).toContain("webhook refused");
+  expect(container.textContent).toContain("only partly applied");
   expect(button("Create team")).toBeUndefined();
   expect(container.querySelector<HTMLSelectElement>("select")!.value).toBe("team-new");
 
