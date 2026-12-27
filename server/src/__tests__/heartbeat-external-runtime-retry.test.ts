@@ -2610,10 +2610,15 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(await readOrphanedRuntimeResourceRefreshSuccess()).toBe(1);
   }, 120_000);
 
-  it("stops offering candidates once the agent's slot pool refuses one (BLO-68109)", async () => {
+  it.each([
+    { holder: "a finished run", refused: 1 },
+    { holder: "the last queued run", refused: 2 },
+  ])("offers a full slot pool only the runs that can claim: slot held by $holder (BLO-68109)", async ({ holder, refused }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const finishedRunId = randomUUID();
+    const lastQueuedRunId = randomUUID();
+    const holderRunId = holder === "a finished run" ? finishedRunId : lastQueuedRunId;
 
     await db.insert(companies).values({
       id: companyId,
@@ -2636,19 +2641,19 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     const run = { companyId, agentId, invocationSource: "assignment", triggerDetail: "system", contextSnapshot: {} };
     await db.insert(heartbeatRuns).values([
       { ...run, id: finishedRunId, status: "succeeded" },
-      { ...run, id: randomUUID(), status: "queued" },
-      { ...run, id: randomUUID(), status: "queued" },
-      { ...run, id: randomUUID(), status: "queued" },
+      { ...run, id: randomUUID(), status: "queued", createdAt: new Date(Date.now() - 3_000) },
+      { ...run, id: randomUUID(), status: "queued", createdAt: new Date(Date.now() - 2_000) },
+      { ...run, id: lastQueuedRunId, status: "queued", createdAt: new Date(Date.now() - 1_000) },
     ]);
-    // The finished run still holds the only slot, so availableSlots reads 1 while the pool is full.
+    // The only slot is held by a run that is not `running`, so availableSlots reads 1.
     await db.insert(externalRuntimeReservations).values({
       companyId,
       agentId,
-      runId: finishedRunId,
+      runId: holderRunId,
       slotId: 0,
       state: "reserved",
       isolationMode: "pending",
-      isolationKey: `pending:${finishedRunId}`,
+      isolationKey: `pending:${holderRunId}`,
       isolationBoundAt: new Date(),
       // Its Job is still finishing, so neither finalize nor the reaper may release the slot yet.
       expectedJobName: "agent-claude-still-finishing",
@@ -2669,8 +2674,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     const before = await refusals();
     await heartbeat.resumeQueuedRuns();
 
-    expect(await refusals() - before).toBe(1);
-    expect(mockAdapterExecute).not.toHaveBeenCalled();
+    expect(await refusals() - before).toBe(refused);
+    const lastQueued = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, lastQueuedRunId));
+    expect(lastQueued[0]!.startedAt !== null).toBe(holderRunId === lastQueuedRunId);
   }, 120_000);
 
   // BLO-21256: audit of whether ExternalRuntimeIsolationConflictError -- the

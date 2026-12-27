@@ -6033,7 +6033,7 @@ export const KNOWN_QUEUED_RUN_CLAIM_REFUSAL_ARMS = [
   /**
    * External-lifecycle pool: every one of the agent's slots was held by an
    * unreleased reservation, although the running-run count left one free.
-   * Fork (b). Counted once per pass: the pass ends there (BLO-68109).
+   * Fork (b). The pass ends once no untried run holds a slot (BLO-68109).
    */
   "external_lifecycle_slots_exhausted",
   /**
@@ -7097,7 +7097,7 @@ function ensureRegistry(): {
         + "over-reporting — it is aging a row the claim path will never take. "
         + "claim_cas_lost means the row was genuinely claimable and this pass lost a "
         + "race; external_lifecycle_slots_exhausted means it was claimable and the agent's "
-        + "slot pool was held by unreleased reservations (counted once per pass). "
+        + "slot pool was held by unreleased reservations. "
         + "Both are fork (b). "
         + "The duplicate_dispatch_* arms are NEITHER fork and must be excluded from both "
         + "tallies: the row leaves the queue on that path, so the gauge is not reporting "
