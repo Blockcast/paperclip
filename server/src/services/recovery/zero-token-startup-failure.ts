@@ -276,6 +276,8 @@ export const ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES = new Set([
   "k8s_mcp_config_secret_create_failed",
   "k8s_shared_docs_secret_create_failed",
   "k8s_prompt_bundle_secret_create_failed",
+  // BLO-68177: an earlier attempt's pod-log unlink was stalled on the shared volume.
+  "k8s_pod_log_unlink_pending",
   // `k8s_job_create_failed` stays OUT: the code alone does not name a cluster
   // fault. It also covers an invalid Job spec from the agent's own config and a
   // 409 against a Job that may still be live, where re-dispatching to the same

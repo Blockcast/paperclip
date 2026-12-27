@@ -3888,7 +3888,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } catch {
         const errorMessage = `Pod log ${podLogPath} of an earlier attempt is still being removed`;
         await logQuietly(onLog, "stderr", `[paperclip] ${errorMessage}\n`);
-        return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_job_create_failed" };
+        return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_pod_log_unlink_pending" };
       }
     }
     // Create the `subPath` targets before the Job exists (BLO-32734). Without

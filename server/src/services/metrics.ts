@@ -4918,6 +4918,7 @@ export const KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES = [
   "k8s_shared_docs_secret_create_failed",
   "k8s_prompt_bundle_secret_create_failed",
   "k8s_job_create_failed",
+  "k8s_pod_log_unlink_pending",
   "k8s_job_state_mismatch",
   "k8s_job_deleted_externally",
 ] as const;

@@ -2294,6 +2294,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     ["k8s_mcp_config_secret_create_failed", "active"],
     ["k8s_shared_docs_secret_create_failed", "active"],
     ["k8s_prompt_bundle_secret_create_failed", "active"],
+    ["k8s_pod_log_unlink_pending", "active"],
     ["k8s_env_secret_create_failed", "failed"],
     ["k8s_concurrent_run_blocked", "failed"],
     ["k8s_job_create_failed", "active"],
