@@ -38981,6 +38981,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         );
       }
     };
+    // The reservation may name a replacement Job launched since the reattach pass read it.
+    const followReservedJob = (reservation: Awaited<ReturnType<typeof getActiveExternalRuntimeReservation>>) => {
+      if (reservation?.state !== "launched" || !reservation.jobName || !reservation.jobUid) return;
+      const { jobName: name, jobUid: uid } = reservation;
+      reattachingJob = { name, uid, podLogPath: reattachingJob?.uid === uid ? reattachingJob?.podLogPath : undefined };
+    };
     // True when a failed reattach is dealt with: the run is left running for a later one.
     const leaveReattachRunning = async (error: unknown, stampedAt: Date | null) => {
       if (!reattachingJob) return false;
@@ -38988,6 +38994,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const status = (await getRun(run.id).catch(() => null))?.status;
       // A run cancelled meanwhile is over. A claim refusal must still not reach the deferral.
       if (status && TERMINAL_RUN_STATUSES.has(status)) return claimRefused;
+      // Setup may have thrown before the reservation was read.
+      followReservedJob(await getActiveExternalRuntimeReservation(db, run.id).catch(() => null));
       const job = await readAgentJobRunStatusByName(reattachingJob.name).catch(() => null);
       const ownJob = job && job.phase !== "missing" && job.uid === reattachingJob.uid ? job : null;
       // A claim refusal never settles the run; the reaper records a Job that is gone.
@@ -39079,15 +39087,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       if (!latestRun || TERMINAL_RUN_STATUSES.has(latestRun.status)) return;
       throw new Error(`External runtime run ${run.id} has no executable-capacity reservation`);
     }
-    if (
-      externalRuntimeReservation?.state === "launched" &&
-      externalRuntimeReservation.jobName &&
-      externalRuntimeReservation.jobUid
-    ) {
-      // The reservation may name a replacement Job launched since the reattach pass read it.
-      const { jobName: name, jobUid: uid } = externalRuntimeReservation;
-      reattachingJob = { name, uid, podLogPath: reattachingJob?.uid === uid ? reattachingJob?.podLogPath : undefined };
-    }
+    followReservedJob(externalRuntimeReservation);
     if (externalRuntimeReservation) {
       context.paperclipExternalRuntimeReservation = {
         id: externalRuntimeReservation.id,
