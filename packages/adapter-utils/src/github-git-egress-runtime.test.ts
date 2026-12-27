@@ -859,8 +859,7 @@ describe("runPrePushHook", () => {
 
   const dirtyGit: GitReader = (args) => {
     if (args[0] === "rev-list") return "c0ffee0000000000\n";
-    if (args.includes("--format=%s")) return "wip";
-    if (args.includes("--format=%B")) return `wip\n\n${dump}\n`;
+    if (args[1] === "commit") return `tree 0\n\nwip\n\n${dump}\n`;
     return "";
   };
 
@@ -879,8 +878,7 @@ describe("runPrePushHook", () => {
       input: UPDATE,
       runGit: (args) => {
         if (args[0] === "rev-list") return "abc\n";
-        if (args.includes("--format=%s")) return "clean";
-        if (args.includes("--format=%B")) return "clean\n";
+        if (args[1] === "commit") return "tree 0\n\nclean\n";
         return "";
       },
     });
@@ -1042,6 +1040,89 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     scanCommit(gitlinkMove, runGit);
 
     expect(existsSync(marker)).toBe(false);
+  });
+
+  function repo() {
+    const dir = tempDir("git-egress-state-");
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", input, stdio: "pipe" }).trim();
+    git(["init", "-q"]);
+    git(["config", "user.email", "t@example.invalid"]);
+    git(["config", "user.name", "T"]);
+    const commit = (name: string, body: string, message = name) => {
+      writeFileSync(path.join(dir, name), body);
+      git(["add", "-A"]);
+      git(["commit", "-qm", message]);
+      return git(["rev-parse", "HEAD"]);
+    };
+    return { dir, git, commit };
+  }
+
+  it.each<[string, (r: ReturnType<typeof repo>) => string]>([
+    [
+      "log.diffMerges hides a binary file added by a merge",
+      ({ dir, git, commit }) => {
+        const base = commit("base", "base\n");
+        const side = commit("side", "side\n");
+        git(["checkout", "-q", "-b", "other", base]);
+        commit("other", "other\n");
+        git(["merge", "-q", "--no-commit", "--no-ff", side]);
+        writeFileSync(path.join(dir, "payload.bin"), `\0${vendorKey()}\n`);
+        git(["add", "-A"]);
+        git(["commit", "-qm", "merge"]);
+        git(["config", "log.diffMerges", "off"]);
+        return git(["rev-parse", "HEAD"]);
+      },
+    ],
+    [
+      "i18n.logOutputEncoding garbles the message",
+      ({ git, commit }) => {
+        const head = commit("a", "a\n", `key ${vendorKey()}`);
+        git(["config", "i18n.logOutputEncoding", "CP037"]);
+        return head;
+      },
+    ],
+    [
+      "a commit declares a false encoding",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            "author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n" +
+            // Even byte length: otherwise the UTF-16LE decode fails and git keeps the bytes.
+            `encoding UTF-16LE\n\nkeys ${vendorKey()}\n`,
+        );
+      },
+    ],
+    [
+      "a replace ref stands in for the commit",
+      ({ git, commit }) => {
+        const base = commit("base", "base\n");
+        const head = commit("secret", `${vendorKey()}\n`);
+        git(["replace", head, base]);
+        return head;
+      },
+    ],
+    [
+      "log.showRoot hides a root commit's files",
+      ({ git, commit }) => {
+        const head = commit("secret", `${vendorKey()}\n`);
+        git(["config", "log.showRoot", "false"]);
+        return head;
+      },
+    ],
+  ])("refuses the push when %s", async (_name, setUp) => {
+    const fixture = repo();
+    const head = setUp(fixture);
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("vendor-key");
   });
 
   async function refusals(files: Record<string, string | Buffer>): Promise<string> {

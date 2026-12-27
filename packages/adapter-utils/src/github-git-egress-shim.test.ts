@@ -626,8 +626,7 @@ describe("addedLinesFromPatch", () => {
     const findings = scanCommit(
       "deadbeefcafe0000",
       fakeGit({
-        "log -1 --format=%s deadbeefcafe0000": "add config",
-        "log -1 --format=%B deadbeefcafe0000": "add config\n",
+        "cat-file commit deadbeefcafe0000": commitObject("add config\n"),
         "show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv deadbeefcafe0000": patch,
       }),
     );
@@ -649,6 +648,8 @@ describe("addedLinesFromPatch", () => {
   });
 });
 
+const commitObject = (message: string) => `tree 0\n\n${message}`;
+
 describe("scanCommit", () => {
   const sha = "abcdef0123456789abcdef0123456789abcdef01";
 
@@ -656,8 +657,7 @@ describe("scanCommit", () => {
     const findings = scanCommit(
       sha,
       fakeGit({
-        [`log -1 --format=%s ${sha}`]: "wip",
-        [`log -1 --format=%B ${sha}`]: `wip\n\n${environmentDump()}\n`,
+        [`cat-file commit ${sha}`]: commitObject(`wip\n\n${environmentDump()}\n`),
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
@@ -677,8 +677,7 @@ describe("scanCommit", () => {
     const findings = scanCommit(
       sha,
       fakeGit({
-        [`log -1 --format=%s ${sha}`]: subject,
-        [`log -1 --format=%B ${sha}`]: `${subject}\n`,
+        [`cat-file commit ${sha}`]: commitObject(`${subject}\n`),
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
@@ -698,8 +697,7 @@ describe("scanCommit", () => {
     const findings = scanCommit(
       sha,
       fakeGit({
-        [`log -1 --format=%s ${sha}`]: "docs: bump the multicast reference",
-        [`log -1 --format=%B ${sha}`]: "docs: bump the multicast reference\n",
+        [`cat-file commit ${sha}`]: commitObject("docs: bump the multicast reference\n"),
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]:
           // Derived — see github-egress-scrub.test.ts on why.
           `+  <seriesInfo name='Internet-Draft' value='${["draft", "ramadan", "moq", "multicast", "00"].join("-")}'/>\n`,
@@ -712,8 +710,7 @@ describe("scanCommit", () => {
     const findings = scanCommit(
       sha,
       fakeGit({
-        [`log -1 --format=%s ${sha}`]: "fix: tidy the readme",
-        [`log -1 --format=%B ${sha}`]: "fix: tidy the readme\n",
+        [`cat-file commit ${sha}`]: commitObject("fix: tidy the readme\n"),
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+Hello, world.\n",
       }),
     );
@@ -725,8 +722,7 @@ describe("scanCommit", () => {
     // clean that was never inspected. `fakeGit` returns null for any key it is
     // not given, so each case below omits exactly one read.
     const complete: Record<string, string> = {
-      [`log -1 --format=%s ${sha}`]: "wip",
-      [`log -1 --format=%B ${sha}`]: "wip\n",
+      [`cat-file commit ${sha}`]: commitObject("wip\n"),
       [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+clean\n",
     };
     for (const omitted of Object.keys(complete)) {
@@ -743,8 +739,7 @@ describe("scanCommit", () => {
     const findings = scanCommit(
       sha,
       fakeGit({
-        [`log -1 --format=%s ${sha}`]: "",
-        [`log -1 --format=%B ${sha}`]: "",
+        [`cat-file commit ${sha}`]: commitObject(""),
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
@@ -757,8 +752,7 @@ describe("scanPrePushUpdates", () => {
     const shared = "1111111111111111111111111111111111111111";
     const runGit: GitReader = (args) => {
       if (args[0] === "rev-list") return `${shared}\n`;
-      if (args.includes("--format=%s")) return "shared";
-      if (args.includes("--format=%B")) return `shared\n\n${environmentDump()}\n`;
+      if (args[1] === "commit") return commitObject(`shared\n\n${environmentDump()}\n`);
       return "";
     };
     const findings = scanPrePushUpdates(
