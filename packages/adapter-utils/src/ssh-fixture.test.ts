@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { promises as fsPromises, symlinkSync, unlinkSync } from "node:fs";
+import { promises as fsPromises, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -207,6 +207,28 @@ describe("ssh env-lab fixture", () => {
     await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
 
     expect(await readlink(`${dir}.lock.reclaim`)).toBe("999999999");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === "win32")("warns when it cannot read its reclaim link", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await symlink("999999999", `${dir}.lock`);
+    onTestFinished(() => Promise.all([rm(`${dir}.lock`, { force: true }), rm(`${dir}.lock.reclaim`, { force: true })]).then(() => {}));
+    // A regular file in the link's place makes readlink fail with EINVAL.
+    const kill = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      unlinkSync(`${dir}.lock.reclaim`);
+      writeFileSync(`${dir}.lock.reclaim`, "");
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => {
+      kill.mockRestore();
+      warn.mockRestore();
+    });
+
+    await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${dir}.lock.reclaim`));
+    await expect(readFile(`${dir}.lock.reclaim`, "utf8")).resolves.toBe("");
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
   it("starts an isolated sshd fixture and executes commands through it", async () => {
