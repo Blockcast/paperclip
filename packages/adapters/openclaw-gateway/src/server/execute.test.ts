@@ -3,12 +3,15 @@ import { buildAgentParams, resolveAuthToken, resolveSessionKey } from "./execute
 
 describe("resolveAuthToken", () => {
   it("reads a Bearer or bare header value as the token, but no other scheme", () => {
-    vi.stubEnv("OPENCLAW_TOKEN", "");
+    vi.stubEnv("OPENCLAW_TOKEN", "server-token");
     try {
+      expect(resolveAuthToken({}, {})).toBe("server-token");
       expect(resolveAuthToken({}, { authorization: "Basic proxy-credential" })).toBeNull();
       expect(resolveAuthToken({}, { "x-openclaw-auth": "Basic proxy-credential" })).toBeNull();
       expect(resolveAuthToken({}, { Authorization: "Bearer gateway-token" })).toBe("gateway-token");
       expect(resolveAuthToken({}, { "x-openclaw-auth": "gateway-token" })).toBe("gateway-token");
+      expect(resolveAuthToken({}, { "x-openclaw-auth": "spaced gateway token" })).toBe("spaced gateway token");
+      expect(resolveAuthToken({}, { authorization: "Token proxy-credential" })).toBeNull();
     } finally {
       vi.unstubAllEnvs();
     }

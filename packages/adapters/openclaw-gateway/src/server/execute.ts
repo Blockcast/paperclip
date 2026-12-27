@@ -225,14 +225,16 @@ function toAuthorizationHeaderValue(rawToken: string): string {
   return /^bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
-export function tokenFromAuthHeader(rawHeader: string | null): string | null {
-  if (!rawHeader) return null;
-  const trimmed = rawHeader.trim();
-  if (!trimmed) return null;
-  const match = trimmed.match(/^bearer\s+(.+)$/i);
-  if (match) return nonEmpty(match[1]);
-  // Another scheme ("Basic ...") is not a gateway token.
-  return /\s/.test(trimmed) ? null : trimmed;
+// undefined: no auth header. null: an auth header is present but holds no gateway token.
+export function tokenFromAuthHeaders(headers: Record<string, string>): string | null | undefined {
+  const legacy = headerMapGetIgnoreCase(headers, "x-openclaw-auth");
+  const raw = (legacy ?? headerMapGetIgnoreCase(headers, "authorization"))?.trim();
+  if (!raw) return undefined;
+  const bearer = raw.match(/^bearer\s+(.+)$/i);
+  if (bearer) return nonEmpty(bearer[1]);
+  // x-openclaw-auth is a token header, so only a known HTTP scheme disqualifies it.
+  const otherScheme = legacy === null ? /\s/ : /^(basic|digest|negotiate|ntlm)\s/i;
+  return otherScheme.test(raw) ? null : raw;
 }
 
 export function resolveAuthToken(config: Record<string, unknown>, headers: Record<string, string>): string | null {
@@ -242,14 +244,9 @@ export function resolveAuthToken(config: Record<string, unknown>, headers: Recor
   const tokenHeader = headerMapGetIgnoreCase(headers, "x-openclaw-token");
   if (nonEmpty(tokenHeader)) return nonEmpty(tokenHeader);
 
-  const authHeader =
-    headerMapGetIgnoreCase(headers, "x-openclaw-auth") ??
-    headerMapGetIgnoreCase(headers, "authorization");
-  const fromHeader = tokenFromAuthHeader(authHeader);
-  if (fromHeader) return fromHeader;
-
-  // Fallback to environment variable
-  return nonEmpty(process.env.OPENCLAW_TOKEN);
+  const fromHeader = tokenFromAuthHeaders(headers);
+  // A rejected auth header must not swap in the server-wide token.
+  return fromHeader === undefined ? nonEmpty(process.env.OPENCLAW_TOKEN) : fromHeader;
 }
 
 function isSensitiveLogKey(key: string): boolean {
