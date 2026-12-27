@@ -701,7 +701,7 @@ export function buildGitArgv(
   ];
 }
 
-// The scanned repository's config must not choose a program for these reads to run.
+// Covers signature checks, fsmonitor and submodule diffs only, not a partial clone's lazy fetch.
 const READ_CONFIG = ["log.showSignature=false", "core.fsmonitor=false", "diff.submodule=short"].flatMap(
   (assignment) => ["-c", assignment],
 );
