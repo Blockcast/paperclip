@@ -2555,9 +2555,9 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   const fired = new Set<GitHubEgressScrubClass>();
   let text = input;
 
-  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string) => string) => {
-    text = text.replace(re, (match) => {
-      const replacement = replacer ? replacer(match) : redactionMarker(cls);
+  const apply = (re: RegExp, cls: GitHubEgressScrubClass, replacer?: (m: string, group: string) => string) => {
+    text = text.replace(re, (match, group) => {
+      const replacement = replacer ? replacer(match, group) : redactionMarker(cls);
       if (replacement === match) return match;
       fired.add(cls);
       return replacement;
