@@ -134,7 +134,7 @@ test("the Loki needle matches the structured key, not the bare event name", () =
 
 test("exit codes are distinct and UNREADABLE is not CLEAR", () => {
   // The workflow branches on these and the alert gives exit 1 and exit 2
-  // different alertnames: one means "bypass 3 re-opened", the other means
+  // different alertnames: one means "a broad mount was rendered", the other means
   // "nothing is currently watching for it".
   assert.equal(CLEAR, 0);
   assert.equal(FIRED, 1);

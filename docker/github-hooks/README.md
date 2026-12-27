@@ -46,7 +46,8 @@ change to open.
 
 `hooksDirectory()` in `github-git-egress-runtime.ts` returns `BAKED_HOOKS_DIR`, the image path, not
 the `DEFAULT_HOOKS_DIR` copy the chart seeds on the PVC. So the hook uid 1000 cannot rewrite is the
-one that runs, and it ships in the same image as the code it execs.
+one that runs, and it ships in the same image as the code it execs. An agent image from before that
+repoint (`adapterConfig.image` can pin one) still runs the PVC copy.
 
 ⛔ **The presence check is what makes that safe. Do not remove it.** Git itself treats a
 `core.hooksPath` holding no `pre-push` as success and publishes unscanned — silently.

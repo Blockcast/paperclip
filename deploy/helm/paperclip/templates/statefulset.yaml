@@ -371,8 +371,9 @@ spec:
               # the commit to amend. The `git` wrapper — now the root-owned image copy
               # at {{ include "paperclip.imageWrapperBinDir" . }} — injects
               # core.hooksPath and rejects --no-verify. Since PEN-4932 it points at
-              # the image's root-owned copy, not this one. Nothing runs this seeded
-              # copy; dropping the seed is a separate step.
+              # the image's root-owned copy, so agent images with that repoint do
+              # not run this seeded copy. An older pinned image (adapterConfig.image)
+              # still does; dropping the seed is a separate step.
               #
               # The chown is ownership, not a security boundary: this container is
               # runAsUser 1000 and the PVC is fsGroup 1000, so this copy is agent-writable

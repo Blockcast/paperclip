@@ -10,8 +10,8 @@
 // WHAT IT WATCHES
 // ---------------
 // §7.2 trigger 2 is "any agent Job rendering `paperclip.io/data-mount-scope:
-// broad:*`". It no longer re-opens bypass 3 (§2.1: the runtime runs the image's
-// root-owned hook), but the trigger stands as written. §7.2 calls it "a cheap
+// broad:*`". On agent images with the PEN-4932 repoint it no longer re-opens
+// bypass 3 (§2.1), but the trigger stands as written. §7.2 calls it "a cheap
 // alerting target" that "should be one". This is that alerting target. Until
 // PEN-4988 nothing watched ANY §7.2 trigger, and
 // the residual acceptance runs to 2027-01-31 unless one fires — so a trigger

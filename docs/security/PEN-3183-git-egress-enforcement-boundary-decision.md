@@ -79,10 +79,14 @@ The runtime runs the pre-push hook baked into the image at `/usr/local/libexec/p
 (`BAKED_HOOKS_DIR`, PEN-4932). The directory and the hook are `root:root` 0755, so uid 1000 cannot
 rewrite the hook under any data mount scope.
 
+That holds only on agent images that carry the PEN-4932 repoint. The Job runs
+`config.image || selfPod.image`, so an `adapterConfig.image` can pin an older image. Such an image
+still runs the PVC copy described below, which uid 1000 can rewrite under a broad mount.
+
 When this record was written, the runtime ran the copy the Helm chart seeds on the PVC, which uid
 1000 owns. Only a `readOnly: true` mount made it unwritable, and only under `narrowWritableSurface`,
 so a Job stamped `paperclip.io/data-mount-scope: broad:<reason>` re-opened bypass 3. It no longer
-does: the runtime does not run the PVC copy. §7.2 trigger 2 still watches for that annotation's
+does on those images: their runtime does not run the PVC copy. §7.2 trigger 2 still watches for that annotation's
 `broad:*` value.
 
 ### 2.2 The row's framing was right; its inventory has aged
@@ -503,7 +507,7 @@ scheduled task. Disposition is the CTO's and is tracked on PEN-4989.
 1. **A second disclosure event of the PEN-2526 class**, by any door.
 2. **Any agent Job rendering `paperclip.io/data-mount-scope: broad:*`** — this is a cheap alerting
    target and should be one. When written, a broad mount re-opened bypass 3 and returned the guard
-   to peers-not-layers. Since PEN-4932 it does not (§2.1). The trigger stands as written until the
+   to peers-not-layers. On agent images with the PEN-4932 repoint it does not (§2.1). The trigger stands as written until the
    decision's owner changes it.
 3. **Any change that widens read access to the token Secret**, or mounts it into a new container.
    Read "the token Secret" as *any* route by which uid 1000 obtains a github.com credential — which
@@ -872,8 +876,8 @@ Four things a reader should not infer from that paragraph:
      the push credential and accepts any working directory under the data mount,
      so it needs the scoped mount (isolation enabled and a data claim); on a
      shared claim mounted broad, a request could use other agents' files. The
-     pre-push hook it runs is the image's `root:root` copy (§2.1), so the hook
-     is not the reason. The Job builder now **refuses to build** in that
+     pre-push hook it runs is the image's `root:root` copy on repointed images
+     (§2.1), so on those the hook is not the reason. The Job builder now **refuses to build** in that
      combination rather than
      rendering a boundary that does not hold. This makes §7.2 trigger 2
      structural for broker-enabled runs instead of purely an alerting target —

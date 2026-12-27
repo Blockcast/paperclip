@@ -30,8 +30,10 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
     ? [
         'An agent Job rendered a BROAD read-write data mount (paperclip.io/data-mount-scope:',
         'broad:*). That is §7.2 trigger 2 of docs/security/',
-        'PEN-3183-git-egress-enforcement-boundary-decision.md. It does not let the agent rewrite',
-        'the pre-push hook: the runtime runs the root-owned copy baked into the image (§2.1).',
+        'PEN-3183-git-egress-enforcement-boundary-decision.md. On agent images that carry the',
+        'PEN-4932 repoint it does not let the agent rewrite the pre-push hook (§2.1). An older',
+        'image pinned by adapterConfig.image still runs the data-volume copy, which the agent can',
+        'rewrite under this mount, so check the Job image.',
         '',
         `Gate leg(s) that fell through: ${reasons ?? '(see the run log)'}`,
         '',

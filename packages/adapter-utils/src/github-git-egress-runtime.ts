@@ -59,7 +59,9 @@
 //   - CLOSED (PEN-4932) This module runs the hook baked into the image at
 //     `BAKED_HOOKS_DIR`, `root:root` 0755, so uid 1000 cannot rewrite it
 //     whatever the data mount scope. The copy the Helm chart seeds on the data
-//     volume is owned by uid 1000, but nothing here runs it.
+//     volume is owned by uid 1000, but nothing here runs it. An agent image
+//     from before this repoint still does (`adapterConfig.image` can pin one),
+//     so there a broad mount leaves the hook rewritable.
 //   - OPEN `/usr/bin/git` is mode 0755 and directly executable. Nothing routes
 //     it through this wrapper; the wrapper is reached via PATH, which the
 //     caller chooses. No file needs to be written to take that path — and the
