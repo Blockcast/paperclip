@@ -739,6 +739,12 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               Import complete: {(importResult as any).imported ?? 0} issues imported,{" "}
               {(importResult as any).projects ?? 0} projects,{" "}
               {(importResult as any).labels ?? 0} labels
+              {(importResult as any).hidden > 0 && (
+                <div style={{ color: "#f59e0b" }}>
+                  Left out because another company holds their Linear link: {(importResult as any).hidden}. They stay
+                  out until those links are released; run the import again then.
+                </div>
+              )}
             </div>
           )}
           {syncResult && (

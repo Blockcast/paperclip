@@ -4478,6 +4478,7 @@ async function runImport(ctx: PluginContext): Promise<{
   skipped: number;
   labels: number;
   projects: number;
+  hidden: number;
 }> {
   // Check if already ran
   const companyId = await getCompanyId(ctx);
@@ -4485,7 +4486,7 @@ async function runImport(ctx: PluginContext): Promise<{
     || await ctx.state.get(importDoneKey());
   if (importDone) {
     ctx.logger.info("Initial import already completed, skipping");
-    return { imported: 0, skipped: 0, labels: 0, projects: 0 };
+    return { imported: 0, skipped: 0, labels: 0, projects: 0, hidden: 0 };
   }
 
   const token = await resolveToken(ctx);
@@ -4514,7 +4515,7 @@ async function runImport(ctx: PluginContext): Promise<{
     paused: "backlog",
   };
 
-  let hiddenByOtherCompany = false;
+  let hidden = 0; // left out because another company holds the link
   for (const lp of linearProjects) {
     // A re-run must not duplicate a linked project (names can diverge) or the goal mirrors.
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
@@ -4522,7 +4523,7 @@ async function runImport(ctx: PluginContext): Promise<{
     if (linked) {
       // Links are instance-wide, and the host rejects a lookup in any company but the invoking one.
       if (linked.paperclipCompanyId !== companyId) {
-        hiddenByOtherCompany = true;
+        hidden++;
         continue;
       }
       // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
@@ -4644,7 +4645,7 @@ async function runImport(ctx: PluginContext): Promise<{
       const existing = await sync.getLinkByLinear(ctx, linearIssue.id)
         ?? await sync.getGoalLinkByLinear(ctx, linearIssue.id);
       if (existing) {
-        if (existing.paperclipCompanyId !== companyId) hiddenByOtherCompany = true;
+        if (existing.paperclipCompanyId !== companyId) hidden++;
         skipped++;
         continue;
       }
@@ -4812,7 +4813,7 @@ async function runImport(ctx: PluginContext): Promise<{
 
   // Not marked done when nothing could be imported, so a later direction change can re-run it.
   // Nor when another company's links hid items, so they are not lost to this company for good.
-  if (fromLinear && !hiddenByOtherCompany) {
+  if (fromLinear && hidden === 0) {
     await ctx.state.set(importDoneKey(companyId), new Date().toISOString());
   }
 
@@ -4826,7 +4827,7 @@ async function runImport(ctx: PluginContext): Promise<{
   });
 
   ctx.logger.info(`Import complete: ${imported} issues, ${labelMap.size} labels, ${projectMap.size} projects`);
-  return { imported, skipped, labels: labelMap.size, projects: projectMap.size };
+  return { imported, skipped, labels: labelMap.size, projects: projectMap.size, hidden };
 }
 
 // ---------------------------------------------------------------------------

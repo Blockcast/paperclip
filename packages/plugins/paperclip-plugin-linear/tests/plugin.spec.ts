@@ -3882,7 +3882,7 @@ describe("paperclip-plugin-linear", () => {
         const done = () => harness.getState({ scopeKind: "instance", stateKey: "initial-import-done:comp-1" });
         const run = () => harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
-        await run();
+        await expect(run()).resolves.toMatchObject({ hidden: 1 });
         expect(done()).toBeUndefined();
 
         syncModule[lookup].mockResolvedValue(null);
