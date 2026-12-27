@@ -177,5 +177,8 @@ test("the known-unpinned allowlist still describes something real", () => {
 test("the mcp-gateway runtime stage upgrades the base's apk packages", () => {
   // The floating node:22-alpine base shipped busybox CVE-2026-124747 after Alpine fixed it (BLO-61218).
   const stages = readFileSync(path.join(repoRoot, "packages/mcp-gateway/Dockerfile"), "utf8").split(/^FROM .*$/m);
-  assert.match(stages.at(-1), /^RUN apk upgrade --no-cache$/m);
+  // The epoch must reach the RUN line, or the registry cache replays last week's packages.
+  assert.match(stages.at(-1), /^ARG APK_EPOCH\nRUN .*\$\{APK_EPOCH\}.*apk upgrade --no-cache$/m);
+  const workflow = readFileSync(path.join(repoRoot, ".github/workflows/docker-mcp-gateway.yml"), "utf8");
+  assert.ok(suppliesBuildArg(workflow, "APK_EPOCH"));
 });
