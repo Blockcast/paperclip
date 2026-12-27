@@ -1562,6 +1562,16 @@ async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<str
   return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(() => null);
 }
 
+async function listRemoteBranchRefs(repoRoot: string, branchName: string): Promise<string[]> {
+  // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
+  const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
+  // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
+  const firstMatches = await Promise.all(
+    wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot)),
+  );
+  return wanted.filter((ref, i) => firstMatches[i] === ref);
+}
+
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
   const snapshot = parseObject(metadata?.baseRefSnapshot);
   const resolvedSha = snapshot.resolvedSha;
@@ -6076,6 +6086,31 @@ export async function realizeExecutionWorkspace(input: {
     }
   }
 
+  // `add -b` would recreate a branch only a remote carries from base, without its commits.
+  if (!await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`)) {
+    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
+    if (remoteRefs.length > 1) {
+      throw conflict(
+        `Cannot create ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
+          `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
+      );
+    }
+    if (remoteRefs.length === 1) {
+      // The `add -b` below then reports "already exists" and attaches this branch.
+      await recordGitOperation(input.recorder, {
+        phase: "worktree_prepare",
+        args: ["branch", branchName, remoteRefs[0]!],
+        cwd: repoRoot,
+        metadata: { repoRoot, branchName, remoteRef: remoteRefs[0] },
+        successMessage: `Created branch ${branchName} from ${remoteRefs[0]}\n`,
+        failureLabel: `git branch ${branchName}`,
+      }).catch((error) => {
+        // A concurrent preparation can create it first.
+        if (!gitErrorIncludes(error, "already exists")) throw error;
+      });
+    }
+  }
+
   let createdBaseRefSha = currentBaseRefSha;
   try {
     await assertWorktreePathUnchanged(repoRoot, worktreePath);
@@ -6466,13 +6501,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       throw error;
     }
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
-    const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
-    // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
-    const firstMatches = await Promise.all(
-      wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot)),
-    );
-    const remoteRefs = wanted.filter((ref, i) => firstMatches[i] === ref);
+    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
