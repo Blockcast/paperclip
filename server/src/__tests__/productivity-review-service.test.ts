@@ -2405,6 +2405,28 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(reviews[0]?.description).toContain("Never-invoked runs excluded (terminal, no adapter ever created");
   });
 
+  it("does not count silent exit_137 runs toward the no-comment streak (BLO-68255)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue();
+    await insertRuns({
+      companyId: seeded.companyId,
+      agentId: seeded.coderId,
+      issueId: seeded.issueId,
+      count: 12,
+      now,
+      spacingMs: 600_000,
+      status: "failed",
+      livenessState: "failed",
+      usageJson: { inputTokens: 12_880, outputTokens: 1_904 },
+      errorCode: "exit_137",
+    });
+
+    const service = productivityReviewService(db);
+    const result = await service.reconcileProductivityReviews({ now, companyId: seeded.companyId });
+
+    expect(result.created).toBe(0);
+  });
+
   // BLO-36535, Ally review on #2040: the exclusion must not swallow a run that
   // SPOKE. The walk breaks only on `commentRunIds.has(run.id)`, so a run removed
   // from `noCommentEligibleRuns` is never tested and can no longer break the
