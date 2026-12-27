@@ -57,17 +57,25 @@ export async function createRunSecret(
     created.set(name, secret.metadata?.uid);
   } catch (err) {
     if (statusOf(err) !== 409) throw err;
+    const jobName = name.replace(RUN_SECRET_SUFFIX, "");
+    // An earlier attempt may have reached the Job, so a failed read invites a retry only if the Job is gone.
+    const unproven = async (readErr: unknown): Promise<never> => {
+      if (await jobIsGone(batchApi, jobName, namespace)) throw readErr;
+      throw Object.assign(readErr as object, { runHasJob: true });
+    };
     // Read errors propagate: the server's same-run retry matches on a timeout's text, not on a 409.
-    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(unless404(undefined)))?.metadata;
+    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(unless404(undefined)).catch(unproven))?.metadata;
     if (found) {
       const sameRun = ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
         (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
       );
       if (!sameRun) throw err;
-      // This run has a Job, which may have done the work: flagged so the caller does not invite a retry.
-      if (found.ownerReferences?.length || (await jobExists(batchApi, name.replace(RUN_SECRET_SUFFIX, ""), namespace))) {
-        throw Object.assign(err as object, { runHasJob: true });
-      }
+    }
+    // This run has a Job, which may have done the work: flagged so the caller does not invite a retry.
+    if (found?.ownerReferences?.length || (await jobExists(batchApi, jobName, namespace).catch(unproven))) {
+      throw Object.assign(err as object, { runHasJob: true });
+    }
+    if (found) {
       await coreApi
         .deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion: found.resourceVersion } } })
         .catch(unless404(undefined));
