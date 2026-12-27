@@ -1052,9 +1052,12 @@ function isRejectedAsInvalid(err: unknown): boolean {
 }
 
 // A dropped connection (errno string `code`) or a timeout: the create can still commit after this,
-// so a 404 read does not show the Job absent.
+// so a 404 read does not show the Job absent. Never-connected errnos and a webhook call failure
+// stored nothing.
+const NEVER_SENT_CODES = new Set<unknown>(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 function mayStillBeCreating(err: unknown, msg: string): boolean {
   const { code: status } = (err ?? {}) as { code?: unknown };
+  if (NEVER_SENT_CODES.has(status) || (status === 500 && msg.includes("failed calling webhook"))) return false;
   return typeof status === "string" || status === 504 || /time(d )?out|deadline/i.test(msg);
 }
 
@@ -2472,6 +2475,7 @@ async function deleteJobPodsAndWait(
   jobName: string,
   onLog: AdapterExecutionContext["onLog"],
   kubeconfigPath?: string,
+  signal?: AbortSignal,
 ): Promise<PodTeardownOutcome> {
   const coreApi = getCoreApi(kubeconfigPath);
   const labelSelector = `job-name=${jobName}`;
@@ -2552,6 +2556,7 @@ async function deleteJobPodsAndWait(
         // is pure API load, and skipping it is what the collection-wide
         // `deleteAccepted` latch this replaces was doing, now per pod.
         if (pod.metadata?.deletionTimestamp || deletedPods.has(name)) continue;
+        if (signal?.aborted) return "unobserved";
         try {
           await coreApi.deleteNamespacedPod({ name, namespace });
           deletedPods.add(name);
@@ -2635,7 +2640,7 @@ export async function cleanupJob(
   kubeconfigPath?: string,
   podLogPath?: string,
   reportMissingPodLog = false,
-  opts?: { waitForPods?: boolean },
+  opts?: { waitForPods?: boolean; signal?: AbortSignal },
 ): Promise<boolean> {
   // The concurrency guard reaps *other* runs' stale Jobs in a loop with no time
   // bound (only its Job list sits inside the 15s guard timeout), and never
@@ -2645,7 +2650,9 @@ export async function cleanupJob(
     await deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog);
     return true;
   }
-  const outcome = await deleteJobPodsAndWait(namespace, jobName, onLog, kubeconfigPath);
+  const outcome = await deleteJobPodsAndWait(namespace, jobName, onLog, kubeconfigPath, opts?.signal);
+  // The caller gave up: a later attempt may own this Job name and pod-log path by now.
+  if (opts?.signal?.aborted) return false;
   if (outcome !== "gone") {
     // On `undeleted` at least one pod was not marked for deletion, so "leaving … for
     // K8s GC" would read as deferred cleanup when nothing is pending: the
@@ -2669,7 +2676,7 @@ export async function cleanupJob(
     await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
     return false;
   }
-  return deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog);
+  return deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog, opts?.signal);
 }
 
 /**
@@ -2694,6 +2701,7 @@ async function deleteJobOnly(
   kubeconfigPath?: string,
   podLogPath?: string,
   reportMissingPodLog = false,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   let gone = true;
   try {
@@ -2710,7 +2718,7 @@ async function deleteJobOnly(
   }
   // Unconditional: the pod log's lifetime is not a function of whether the
   // Kubernetes Job could be deleted.  They are unrelated resources.
-  await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
+  if (!signal?.aborted) await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
   return gone;
 }
 
@@ -4128,7 +4136,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
-        await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
+        await logQuietly(onLog, "stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
         // Unless rejected as invalid, the create may have landed despite the error. `release`
         // means no Job is left to need the Secrets; the ownerless sweep collects kept ones.
         let absent = isRejectedAsInvalid(err);
@@ -4142,18 +4150,25 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               batchApi.readNamespacedJob({ name: jobName, namespace }),
             );
           } catch (readErr) {
-            absent = release = isK8s404(readErr) && !mayStillBeCreating(err, msg);
+            // A Job committed after this read cannot mount released Secrets, so any 404 releases them.
+            release = isK8s404(readErr);
+            absent = release && !mayStillBeCreating(err, msg);
             state = `could not be read (${readErr instanceof Error ? readErr.message : String(readErr)})`;
           }
           // Nothing will supervise a Job this create landed, so tear it down. Not on a 409 (it may
           // be another invocation's live Job) or a reattach (the server preserves that Job).
           if (!isK8s409(err) && !reattachedJobUid && found?.metadata?.annotations?.[CREATE_ATTEMPT_ANNOTATION] === createAttempt) {
             // Bounded for the same mutex; longer than the pod wait inside. A timeout keeps the Secrets.
-            // shortcut: the race does not abort the calls; pass an AbortSignal if a late teardown ever bites.
+            const abort = new AbortController();
             release = await withK8sConcurrencyGuardTimeout(
-              cleanupJob(namespace, jobName, onLog, kubeconfigPath, podLogPath),
+              cleanupJob(namespace, jobName, onLog, kubeconfigPath, podLogPath, false, { signal: abort.signal }),
               POD_TEARDOWN_TIMEOUT_MS + K8S_CONCURRENCY_GUARD_TIMEOUT_MS,
-            ).catch(() => false);
+            ).catch(async () => {
+              // Stop the stalled teardown acting later, and reap the log while the mutex is still ours.
+              abort.abort();
+              await reapPodLogFile(podLogPath, jobName, onLog, false);
+              return false;
+            });
             state = release ? "had landed and was torn down" : "had landed and could not be torn down";
           }
           if (!absent) {
