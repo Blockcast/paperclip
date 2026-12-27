@@ -2,6 +2,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
+import { pipeline as pipelineCallback, type Readable } from "node:stream";
 import { open as openFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
@@ -69,7 +70,7 @@ type ExtensionDefinition = {
 const DEFAULT_BACKUP_WRITE_BUFFER_BYTES = 1024 * 1024;
 const BACKUP_DATA_CURSOR_ROWS = 100;
 const BACKUP_CLI_STDERR_BYTES = 64 * 1024;
-const BACKUP_CLI_STDERR_GRACE_MS = 5_000;
+const BACKUP_CLI_PIPE_GRACE_MS = 5_000;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -77,12 +78,12 @@ const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46
 function sanitizeRestoreErrorMessage(error: unknown): string {
   if (error && typeof error === "object") {
     const record = error as Record<string, unknown>;
-    const firstLine = typeof record.message === "string"
-      ? record.message.split(/\r?\n/, 1)[0]?.trim()
-      : "";
+    const lines = typeof record.message === "string" ? record.message.split(/\r?\n/) : [];
+    // psql can print NOTICE or WARNING lines ahead of the error that stopped the restore.
+    const line = (lines.find((l) => /\b(ERROR|FATAL|PANIC):/i.test(l)) ?? lines[0])?.trim();
     const detail = typeof record.detail === "string" ? record.detail.trim() : "";
     const severity = typeof record.severity === "string" ? record.severity.trim() : "";
-    const message = firstLine || detail || (error instanceof Error ? error.message : String(error));
+    const message = line || detail || (error instanceof Error ? error.message : String(error));
     return severity ? `${severity}: ${message}` : message;
   }
   return error instanceof Error ? error.message : String(error);
@@ -297,6 +298,12 @@ function appendCapturedStderr(previous: string, chunk: string): string {
   return bytes.subarray(start).toString("utf8");
 }
 
+// `raw.pipe(gunzip)` drops file read errors; `pipeline` passes them on to the returned stream.
+function openBackupStream(backupFile: string): Readable {
+  const raw = createReadStream(backupFile);
+  return backupFile.endsWith(".gz") ? pipelineCallback(raw, createGunzip(), () => {}) : raw;
+}
+
 async function waitForChildExit(child: ReturnType<typeof spawn>, label: string): Promise<void> {
   let stderr = "";
   // Decodes across chunk boundaries, so a split multibyte character stays whole.
@@ -307,9 +314,13 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
 
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
     child.once("error", reject);
-    // `close`, not `exit`, so stderr is fully read. The grace cuts off a leftover process that keeps it open.
+    // `close`, not `exit`, so both pipes are fully read. The graces cut off a leftover process that keeps one open.
     child.once("exit", () => {
-      setTimeout(() => child.stderr?.destroy(), BACKUP_CLI_STDERR_GRACE_MS).unref();
+      setTimeout(() => child.stderr?.destroy(), BACKUP_CLI_PIPE_GRACE_MS).unref();
+      // Restarts on every chunk, so output still being drained is not cut off.
+      // shortcut: a write stalled for the whole grace also fails the dump; lengthen it if that happens.
+      const idle = setTimeout(() => child.stdout?.destroy(), BACKUP_CLI_PIPE_GRACE_MS).unref();
+      child.stdout?.on("data", () => idle.refresh());
     });
     child.once("close", (code, signal) => resolve({ code, signal }));
   });
@@ -351,9 +362,15 @@ async function runPgDumpBackup(opts: {
     throw new Error("pg_dump did not expose stdout");
   }
 
+  const exited = waitForChildExit(child, pgDumpBin);
   await Promise.all([
-    pipeline(child.stdout, createGzip(), createWriteStream(opts.backupFile)),
-    waitForChildExit(child, pgDumpBin),
+    pipeline(child.stdout, createGzip(), createWriteStream(opts.backupFile)).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
+      // The grace closed stdout. A failed pg_dump is the better error; else the dump may be partial.
+      await exited;
+      throw new Error(`${pgDumpBin} exited but its output stayed open`);
+    }),
+    exited,
   ]);
 }
 
@@ -380,9 +397,7 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
     throw new Error("psql did not expose stdin");
   }
 
-  const input = opts.backupFile.endsWith(".gz")
-    ? createReadStream(opts.backupFile).pipe(createGunzip())
-    : createReadStream(opts.backupFile);
+  const input = openBackupStream(opts.backupFile);
 
   const exited = waitForChildExit(child, psqlBin);
   await Promise.all([
@@ -396,8 +411,7 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
 }
 
 async function hasStatementBreakpoints(backupFile: string): Promise<boolean> {
-  const raw = createReadStream(backupFile);
-  const stream = backupFile.endsWith(".gz") ? raw.pipe(createGunzip()) : raw;
+  const stream = openBackupStream(backupFile);
   let text = "";
 
   try {
@@ -409,13 +423,11 @@ async function hasStatementBreakpoints(backupFile: string): Promise<boolean> {
     return text.includes(STATEMENT_BREAKPOINT);
   } finally {
     stream.destroy();
-    raw.destroy();
   }
 }
 
 async function* readRestoreStatements(backupFile: string): AsyncGenerator<string> {
-  const raw = createReadStream(backupFile);
-  const stream = backupFile.endsWith(".gz") ? raw.pipe(createGunzip()) : raw;
+  const stream = openBackupStream(backupFile);
   stream.setEncoding("utf8");
   const reader = createInterface({
     input: stream,
@@ -448,7 +460,6 @@ async function* readRestoreStatements(backupFile: string): AsyncGenerator<string
   } finally {
     reader.close();
     stream.destroy();
-    raw.destroy();
   }
 }
 

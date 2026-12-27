@@ -123,14 +123,15 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
         // A shell that already exited did not time out, even if a helper it left behind holds the pipes.
         timedOut = killRunningHook("SIGKILL");
         // Let `close` drain the output. The grace covers pipe holders the kill cannot reach (`setsid`).
-        drainTimer = setTimeout(() => {
+        // setImmediate: after a long block, pending pipe reads run before the finish.
+        drainTimer = setTimeout(() => setImmediate(() => {
           onClose(child.exitCode);
           forgetHook();
           // A helper left running on purpose keeps its pipes so it can go on writing.
           if (!timedOut) return;
           child.stdout?.destroy();
           child.stderr?.destroy();
-        }, DRAIN_GRACE_MS);
+        }), DRAIN_GRACE_MS);
       });
     }, HOOK_TIMEOUT_MS);
 
@@ -171,6 +172,14 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
       // Flush a truncated final character, unless the cap is what cut it.
       if (stdoutBytes < MAX_OUTPUT_BYTES) stdout += stdoutDecoder.end();
       if (stderrBytes < MAX_OUTPUT_BYTES) stderr += stderrDecoder.end();
+      // Our SIGKILL leaves no exit code. With one, the shell exited just before the kill and did not time out.
+      if (timedOut && code !== null) {
+        timedOut = false;
+        logger.warn(
+          { agentId: env.PAPERCLIP_AGENT_ID, runId: env.PAPERCLIP_RUN_ID, timeoutMs: HOOK_TIMEOUT_MS },
+          "quota hook background work killed at the timeout",
+        );
+      }
       resolve({
         ok: !timedOut && code === 0,
         exitCode: code,

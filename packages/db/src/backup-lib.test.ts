@@ -74,7 +74,43 @@ describe("createBufferedTextFileWriter", () => {
   });
 });
 
+async function withFakeBinary(envVar: string, script: string, run: (dir: string) => Promise<void>) {
+  const dir = createTempDir("paperclip-db-fake-bin-");
+  const fake = path.join(dir, "fake");
+  fs.writeFileSync(fake, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const original = process.env[envVar];
+  process.env[envVar] = fake;
+  try {
+    await run(dir);
+  } finally {
+    if (original === undefined) delete process.env[envVar];
+    else process.env[envVar] = original;
+  }
+}
+
 describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
+  it("rejects, rather than crashing, when a .gz backup cannot be read", async () => {
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", "cat >/dev/null", async (dir) => {
+      const backupFile = path.join(dir, "missing.sql.gz");
+
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow("ENOENT");
+    });
+  });
+
+  it("reports the SQL error when psql prints a notice before it", async () => {
+    const stderr = ["NOTICE:  nothing to drop", "ERROR:  no such relation"]
+      .map((line) => `echo 'psql:<stdin>:1: ${line}' >&2`)
+      .join("\n");
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", `cat >/dev/null\n${stderr}\nexit 3`, async (dir) => {
+      const backupFile = path.join(dir, "notice.sql");
+      fs.writeFileSync(backupFile, "SELECT 1;\n");
+
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "with psql: psql:<stdin>:1: ERROR:  no such relation",
+      );
+    });
+  });
+
   it("reports psql's error when psql quits while the backup is still streaming in", async () => {
     const dir = createTempDir("paperclip-db-psql-quit-");
     const fakePsql = path.join(dir, "psql");
@@ -516,6 +552,7 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     ["written after the process exits", "(sleep 0.3; printf '\\342\\202\\254' >&2) >/dev/null &"],
     // Outlives the test timeout unless the parent stops waiting for stderr.
     ["with a process left holding it", "printf '\\342\\202\\254' >&2; sleep 90 >/dev/null &"],
+    ["with a process left holding stdout", "printf '\\342\\202\\254' >&2; sleep 90 2>/dev/null &"],
   ])(
     "keeps multibyte characters whole in pg_dump stderr %s",
     async (_name, emit) => {
@@ -545,6 +582,25 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
           process.env.PAPERCLIP_PG_DUMP_PATH = originalPgDumpPath;
         }
       }
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "fails a pg_dump that exits cleanly but leaves stdout open",
+    async () => {
+      const connectionString = await createTempDatabase();
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", "echo partial\nsleep 90 2>/dev/null &", async (backupDir) => {
+        await expect(
+          runDatabaseBackup({
+            connectionString,
+            backupDir,
+            retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+            backupEngine: "pg_dump",
+          }),
+        ).rejects.toThrow("output stayed open");
+        expect(fs.readdirSync(backupDir).filter((name) => name.endsWith(".gz"))).toEqual([]);
+      });
     },
     60_000,
   );

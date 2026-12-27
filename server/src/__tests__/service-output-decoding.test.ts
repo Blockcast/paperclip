@@ -241,6 +241,48 @@ describe.skipIf(process.platform === "win32")("service and hook output", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it("does not time out a quota hook whose shell exits just before the kill", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const realSetImmediate = globalThis.setImmediate;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms !== 60_000) return realSetTimeout(fn, ms);
+      return realSetTimeout(() => {
+        // Stall between the poll phase and the kill check, so the shell exits unseen.
+        const stalled = vi.spyOn(globalThis, "setImmediate").mockImplementationOnce(((check: () => void) =>
+          realSetImmediate(() => {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+            check();
+          })) as unknown as typeof setImmediate);
+        fn();
+        stalled.mockRestore();
+      }, 200);
+    }) as unknown as typeof setTimeout);
+    configureHooks("sleep 0.5; echo done");
+
+    const { result } = await runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" });
+
+    expect(result).toMatchObject({ ok: true, timedOut: false, exitCode: 0, stdout: "done\n" });
+  });
+
+  // `setsid` is Linux-only.
+  it.skipIf(process.platform !== "linux").each([
+    ["quota", 60_000, () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
+    ["lifecycle", 30_000, () => runLifecycleHook({ ...input, kind: "preRun" })],
+  ])("reads timed-out %s hook output still pending after the kill", async (_name, timeout, runHook) => {
+    const realSetTimeout = globalThis.setTimeout;
+    // Block across the escaped helper's write as the 500ms drain timer fires, so the pipe is not yet read.
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
+      realSetTimeout(() => {
+        if (ms === 500) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+        fn();
+      }, ms === timeout ? 200 : ms)) as unknown as typeof setTimeout);
+    configureHooks("setsid sh -c 'sleep 1; echo late' & wait");
+
+    const { result } = await runHook();
+
+    expect(result).toMatchObject({ ok: false, timedOut: true, stdout: "late\n" });
+  });
+
   it.each([
     ["quota", () => runQuotaExhaustedHook({ ...input, errorCode: "provider_quota_exhausted" })],
     ["lifecycle", () => runLifecycleHook({ ...input, kind: "preRun" })],

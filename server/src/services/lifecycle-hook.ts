@@ -102,12 +102,13 @@ function runCommand(
         }
       }
       // Let `close` drain the output. The grace drops pipe holders the kill cannot reach (`setsid`, Windows grandchildren).
-      drainTimer = setTimeout(() => {
+      // setImmediate: after a long block, pending pipe reads run before the finish.
+      drainTimer = setTimeout(() => setImmediate(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
         // A shell that SIGKILL cannot end (uninterruptible I/O) never emits `exit` or `close`.
         finish(child.exitCode);
-      }, DRAIN_GRACE_MS);
+      }), DRAIN_GRACE_MS);
     }, timeoutMs);
 
     // Decode across chunk boundaries so a split multibyte character stays whole.
