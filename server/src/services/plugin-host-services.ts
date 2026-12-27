@@ -1919,7 +1919,12 @@ export function buildHostServices(
               : []),
           ]);
         }
-        return (await projects.update(params.projectId, params.patch as any)) as Project;
+        // Plugins send JSON; the timestamp column takes a Date.
+        const { archivedAt } = params.patch;
+        return (await projects.update(params.projectId, {
+          ...params.patch,
+          ...(typeof archivedAt === "string" && { archivedAt: new Date(archivedAt) }),
+        } as any)) as Project;
       },
 
       async getWorkspaceForIssue(params) {

@@ -31,6 +31,7 @@ import {
   type PluginManagedProjectDeclaration,
   type PluginManagedProjectResolution,
 } from "@paperclipai/shared";
+import { assertReferencesInCompany } from "./goals.js";
 import { listCurrentRuntimeServicesForProjectWorkspaces } from "./workspace-runtime-read-model.js";
 import { parseProjectExecutionWorkspacePolicy } from "./execution-workspace-policy.js";
 import { mergeProjectWorkspaceRuntimeConfig, readProjectWorkspaceRuntimeConfig } from "./project-workspace-runtime-config.js";
@@ -99,7 +100,7 @@ async function attachGoals(db: Db, rows: ProjectRow[]): Promise<ProjectWithGoals
       goalTitle: goals.title,
     })
     .from(projectGoals)
-    .innerJoin(goals, eq(projectGoals.goalId, goals.id))
+    .innerJoin(goals, and(eq(projectGoals.goalId, goals.id), eq(projectGoals.companyId, goals.companyId)))
     .where(inArray(projectGoals.projectId, projectIds));
 
   const map = new Map<string, ProjectGoalRef[]>();
@@ -729,6 +730,11 @@ export function projectService(db: Db) {
   ): Promise<ProjectWithGoals> => {
     const { goalIds: inputGoalIds, ...projectData } = data;
     const ids = resolveGoalIds({ goalIds: inputGoalIds, goalId: projectData.goalId });
+    // `goalId` too: with `goalIds: []` it is still written to the legacy column.
+    await assertReferencesInCompany(db, companyId, {
+      goalIds: [...(ids ?? []), projectData.goalId],
+      agentId: projectData.leadAgentId,
+    });
 
     // Note: color is intentionally NOT auto-assigned. New projects default to
     // `color = null` (neutral gray) unless an explicit color is supplied. See PAP-68.
@@ -967,6 +973,10 @@ export function projectService(db: Db) {
         .where(eq(projects.id, id))
         .then((rows) => rows[0] ?? null);
       if (!existingProject) return null;
+      await assertReferencesInCompany(db, existingProject.companyId, {
+        goalIds: ids,
+        agentId: projectData.leadAgentId,
+      });
 
       if (projectData.name !== undefined) {
         const existingShortname = normalizeProjectUrlKey(existingProject.name);
