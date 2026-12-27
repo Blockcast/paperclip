@@ -3923,6 +3923,7 @@ describe("paperclip-plugin-linear", () => {
         ["keeps the project of a filed issue", "comp-2", "proj-x", undefined],
         ["gives an unfiled issue the default project", "comp-2", undefined, "proj-default"],
         ["keeps the project of a filed issue when the linked one is deleted", "comp-1", "proj-x", undefined],
+        ["keeps the project of a filed issue when the Linear project is unlinked", null, "proj-x", undefined],
       ])("a relink under an unusable project link %s", async (_name, linkCompany, filedIn, moved) => {
         await connect();
         harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", defaultProjectId: "proj-default" });
@@ -3934,8 +3935,9 @@ describe("paperclip-plugin-linear", () => {
           hasNextPage: false,
           endCursor: null,
         });
-        syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: linkCompany });
+        syncModule.getProjectLinkByLinear.mockResolvedValue(linkCompany
+          ? { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: linkCompany }
+          : null);
         harness.seed({ projects: [{ id: "proj-default", companyId: "comp-1", name: "Default" } as never] });
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const update = vi.spyOn(harness.ctx.issues, "update");
@@ -4202,6 +4204,61 @@ describe("paperclip-plugin-linear", () => {
         await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
 
         expect(listProjectMilestones).toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it("milestone reconcile recreates the milestone of a deleted project", async () => {
+        await connect();
+        await seedLink(STATE_KEYS.projectLinkPrefix, "proj-1", {
+          linearProjectId: "lin-proj-1",
+          linearProjectName: "Roadmap",
+          syncDirection: "bidirectional",
+        });
+        syncModule.getMilestoneLinkByLinear.mockResolvedValue({
+          paperclipMilestoneId: "ms-old",
+          paperclipCompanyId: "comp-1",
+          paperclipProjectId: "proj-dead",
+          linearMilestoneId: "lin-ms-1",
+        });
+        const { listProjectMilestones } = await import("../src/linear.js");
+        vi.mocked(listProjectMilestones).mockResolvedValueOnce([{ id: "lin-ms-1", name: "M1" } as never]);
+        const create = vi.spyOn(harness.ctx.milestones, "create");
+
+        await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
+
+        expect(syncModule.removeMilestoneLink).toHaveBeenCalledWith(expect.anything(), "ms-old");
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ projectId: "proj-1", name: "M1" }));
+        expect(syncModule.createMilestoneLink).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ paperclipProjectId: "proj-1", linearMilestoneId: "lin-ms-1" }),
+        );
+      });
+
+      it.each(["update", "remove"])("a project %s webhook leaves another company's linked project alone", async (action) => {
+        await connect();
+        syncModule.getProjectLinkByLinear.mockResolvedValue({
+          linearProjectId: "lin-proj-1",
+          paperclipProjectId: "proj-theirs",
+          paperclipCompanyId: "comp-2",
+          syncDirection: "bidirectional",
+        });
+        const update = vi.fn();
+        (harness.ctx.projects as any).update = update;
+
+        await deliver("Project", action, { id: "lin-proj-1", name: "Theirs" });
+
+        expect(syncModule.syncProjectFromLinear).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it("a project create webhook does not create a Company Goals project", async () => {
+        await connect();
+        setDirection("bidirectional");
+        const create = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).create = create;
+
+        await deliver("Project", "create", { id: "lin-goals", name: "Company Goals" });
+
         expect(create).not.toHaveBeenCalled();
       });
 
