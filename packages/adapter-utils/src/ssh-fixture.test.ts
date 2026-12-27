@@ -122,7 +122,6 @@ describe("ssh env-lab fixture", () => {
     await symlink("999999999", `${dir}.lock`);
 
     const started = await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
-    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
 
     expect(await readFile(started.clientPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
     expect(await readFile(started.hostPrivateKeyPath, "utf8")).toContain("PRIVATE KEY");
@@ -141,7 +140,6 @@ describe("ssh env-lab fixture", () => {
 
     await writeFile(path.join(dir, "ready"), "");
     const started = await first;
-    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
     await expect(readdir(path.dirname(dir))).resolves.not.toContain(`${path.basename(dir)}.lock`);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
@@ -149,7 +147,6 @@ describe("ssh env-lab fixture", () => {
     const dir = await fakeSshDir("exit 0");
     const statePath = path.join(dir, "state.json");
     const started = await startSshEnvLabFixture({ statePath });
-    onTestFinished(() => void process.kill(started.pid, "SIGKILL"));
 
     const again = await Promise.all([startSshEnvLabFixture({ statePath }), startSshEnvLabFixture({ statePath })]);
 
