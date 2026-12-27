@@ -2466,7 +2466,7 @@ export function agentRoutes(
    * Two keys this reaches are worth naming, because neither is obvious from
    * the list: `enableGitHubPublishBroker` is D1's gate, and `image` feeds
    * `brokerImage` in the claude_k8s adapter — the container that holds the
-   * GitHub push credential. (`image` is NOT pinned here; see the note below.)
+   * GitHub push credential.
    *
    * DIFF-BASED, not a presence test, for the reason `assertNoAgentInstructions
    * ConfigMutation` records above: this also runs against the EFFECTIVE config,
@@ -2499,11 +2499,6 @@ export function agentRoutes(
    * false on 2026-11-09: `services/agent-image-bump.ts` writes
    * `db.update(agents).set({...})` in-process, so it never passes through this
    * route and this guard cannot reach it.
-   *
-   * `serviceAccountName` is still NOT pinned here and is still an open
-   * question, tracked on PEN-6247 — it needs the issue-overlay route closed as
-   * well, which is a different home. Do not read its absence as a finding that
-   * it is safe.
    */
   function assertNoAgentPinnedAdapterConfigMutation(
     req: Request,
