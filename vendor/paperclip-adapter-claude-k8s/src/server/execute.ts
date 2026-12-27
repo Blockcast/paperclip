@@ -1051,13 +1051,18 @@ function isRejectedAsInvalid(err: unknown): boolean {
   return status === 400 || status === 413 || status === 422;
 }
 
-// A dropped connection (errno string `code`) or a timeout: the create can still commit after this,
-// so a 404 read does not show the Job absent. Never-connected errnos and a webhook call failure
-// stored nothing.
+// Never connected, or refused at admission: nothing was stored.
 const NEVER_SENT_CODES = new Set<unknown>(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+function isNeverStored(err: unknown, msg: string): boolean {
+  const { code: status } = (err ?? {}) as { code?: unknown };
+  return isRejectedAsInvalid(err) || NEVER_SENT_CODES.has(status)
+    || (status === 500 && msg.includes("failed calling webhook"));
+}
+
+// A dropped connection (errno string `code`) or a timeout: the create can still commit after this,
+// so a 404 read does not show the Job absent.
 function mayStillBeCreating(err: unknown, msg: string): boolean {
   const { code: status } = (err ?? {}) as { code?: unknown };
-  if (NEVER_SENT_CODES.has(status) || (status === 500 && msg.includes("failed calling webhook"))) return false;
   return typeof status === "string" || status === 504 || /time(d )?out|deadline/i.test(msg);
 }
 
@@ -2673,7 +2678,8 @@ export async function cleanupJob(
         `rather than deleting a Secret a live pod mounts${retainCost}\n`,
     );
     // Not deferred to the Job's eventual reaper: see the docstring.
-    await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
+    // Re-checked: the warning above can outlast the caller's bound.
+    if (!opts?.signal?.aborted) await reapPodLogFile(podLogPath, jobName, onLog, reportMissingPodLog);
     return false;
   }
   return deleteJobOnly(namespace, jobName, onLog, kubeconfigPath, podLogPath, reportMissingPodLog, opts?.signal);
@@ -4121,7 +4127,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           // Leave `existing` null and let the verdict refuse: a 409 we cannot
           // corroborate by reading is exactly the case that must fail closed.
           const readMsg = readErr instanceof Error ? readErr.message : String(readErr);
-          await onLog("stderr", `[paperclip] Job ${jobName} already exists but could not be read: ${readMsg}\n`);
+          await logQuietly(onLog, "stderr", `[paperclip] Job ${jobName} already exists but could not be read: ${readMsg}\n`);
         }
         verdict = jobAdoptionVerdict(existing, { jobName, runId, identity: currentJobIdentity });
       }
@@ -4137,9 +4143,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
         await logQuietly(onLog, "stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
-        // Unless rejected as invalid, the create may have landed despite the error. `release`
+        // Unless nothing was stored, the create may have landed despite the error. `release`
         // means no Job is left to need the Secrets; the ownerless sweep collects kept ones.
-        let absent = isRejectedAsInvalid(err);
+        let absent = isNeverStored(err, msg);
         let release = absent;
         if (!absent) {
           let found: k8s.V1Job | undefined;
@@ -4150,7 +4156,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               batchApi.readNamespacedJob({ name: jobName, namespace }),
             );
           } catch (readErr) {
-            // A Job committed after this read cannot mount released Secrets, so any 404 releases them.
+            // Any 404 releases them: a Job committed after this read then finds no Secrets to mount
+            // (unless a same-run relaunch re-creates them).
             release = isK8s404(readErr);
             absent = release && !mayStillBeCreating(err, msg);
             state = `could not be read (${readErr instanceof Error ? readErr.message : String(readErr)})`;
@@ -4166,14 +4173,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             ).catch(async () => {
               // Stop the stalled teardown acting later, and reap the log while the mutex is still ours.
               abort.abort();
-              await reapPodLogFile(podLogPath, jobName, onLog, false);
+              // Bounded too: a stalled log volume must not hold the mutex.
+              await withK8sConcurrencyGuardTimeout(reapPodLogFile(podLogPath, jobName, onLog, false)).catch(() => {});
               return false;
             });
             state = release ? "had landed and was torn down" : "had landed and could not be torn down";
           }
           if (!absent) {
             const secrets = release ? "deleting" : "keeping";
-            await logQuietly(onLog, "stderr", `[paperclip] Job ${jobName} ${state}; ${secrets} the run Secrets\n`);
+            await withK8sConcurrencyGuardTimeout(
+              logQuietly(onLog, "stderr", `[paperclip] Job ${jobName} ${state}; ${secrets} the run Secrets\n`),
+            ).catch(() => {});
           }
         }
         // A reattach keeps them either way, owned by the launched Job's UID.
