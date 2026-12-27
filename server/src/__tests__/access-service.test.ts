@@ -105,6 +105,18 @@ describeEmbeddedPostgres("access service", () => {
     expect(await grantCompanyIds()).toEqual([company.id, otherCompany.id].sort());
   });
 
+  it.each(["suspended", "pending"])("company access restores a %s member without adding grants", async (status) => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `narrowed-${randomUUID()}`;
+    await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status, membershipRole: "admin" });
+
+    await accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId });
+
+    expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId))).toEqual([]);
+  });
+
   it("refuses manual join approval for a suspended member and leaves the membership as it was", async () => {
     const { company } = await createCompanyWithOwner(db);
     const userId = `suspended-${randomUUID()}`;

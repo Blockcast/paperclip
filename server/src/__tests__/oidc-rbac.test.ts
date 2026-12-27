@@ -129,6 +129,7 @@ describe("reconcileDexUser (mocked db)", () => {
           where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: "existing" }]) }),
         }),
       })),
+      transaction: (run: (tx: unknown) => unknown) => run(db),
       _store: store,
     } as any;
     // Wire table names. The real drizzle objects expose their pg table name

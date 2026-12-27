@@ -1,6 +1,6 @@
 import type { Request } from "express";
-import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -72,6 +72,33 @@ describeEmbeddedPostgres("sign-in paths and existing memberships", () => {
 
     expect((await membershipOf("dex-new")).status).toBe("active");
     expect(await grantKeysOf("dex-new")).toEqual(["tasks:assign"]);
+  });
+
+  it("operator-group reconciliation rolls the membership write back when seeding fails", async () => {
+    const config = await dexConfig("DEXROLL");
+    const signIn = () => reconcileDexUser(db, "dex-rollback", ["operators"], config);
+    const breakGrants = () =>
+      db.execute(sql`alter table principal_permission_grants add constraint reject_seed check (false) not valid`);
+    const fixGrants = () => db.execute(sql`alter table principal_permission_grants drop constraint reject_seed`);
+
+    onTestFinished(async () => {
+      await db.execute(sql`alter table principal_permission_grants drop constraint if exists reject_seed`);
+    });
+
+    await breakGrants();
+    await expect(signIn()).rejects.toThrow();
+    expect(await membershipOf("dex-rollback")).toBeUndefined();
+    await fixGrants();
+    await signIn();
+
+    await setStatus("dex-rollback", "archived");
+    await db.delete(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, "dex-rollback"));
+    await breakGrants();
+    await expect(signIn()).rejects.toThrow();
+    expect((await membershipOf("dex-rollback")).status).toBe("archived");
+    await fixGrants();
+    await signIn();
+    expect(await grantKeysOf("dex-rollback")).toEqual(["tasks:assign"]);
   });
 
   it.each(["suspended", "pending"])("operator-group reconciliation keeps a %s member", async (status) => {
