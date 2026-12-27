@@ -1,4 +1,5 @@
 import { asNumber, asString, parseJson, parseObject } from "@paperclipai/adapter-utils/server-utils";
+import { LONG_CONTEXT_THRESHOLD_TOKENS } from "./pricing.js";
 
 function errorText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -39,6 +40,8 @@ export function parseOpenCodeJsonl(stdout: string) {
     cachedInputTokens: 0,
     outputTokens: 0,
   };
+  // Subset of `usage` from requests above the long-context price tier.
+  const longContextUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
   let costUsd = 0;
 
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -68,9 +71,17 @@ export function parseOpenCodeJsonl(stdout: string) {
       if (reason) lastStepReason = reason;
       const tokens = parseObject(part.tokens);
       const cache = parseObject(tokens.cache);
-      usage.inputTokens += asNumber(tokens.input, 0);
-      usage.cachedInputTokens += asNumber(cache.read, 0);
-      usage.outputTokens += asNumber(tokens.output, 0) + asNumber(tokens.reasoning, 0);
+      const input = asNumber(tokens.input, 0);
+      const cached = asNumber(cache.read, 0);
+      const output = asNumber(tokens.output, 0) + asNumber(tokens.reasoning, 0);
+      usage.inputTokens += input;
+      usage.cachedInputTokens += cached;
+      usage.outputTokens += output;
+      if (input + cached + asNumber(cache.write, 0) > LONG_CONTEXT_THRESHOLD_TOKENS) {
+        longContextUsage.inputTokens += input;
+        longContextUsage.cachedInputTokens += cached;
+        longContextUsage.outputTokens += output;
+      }
       costUsd += asNumber(part.cost, 0);
       continue;
     }
@@ -96,6 +107,7 @@ export function parseOpenCodeJsonl(stdout: string) {
     sessionId,
     summary: messages.join("\n\n").trim(),
     usage,
+    longContextUsage,
     costUsd,
     errorMessage: errors.length > 0 ? errors.join("\n") : null,
     toolErrorMessage: toolErrors.length > 0 ? toolErrors.join("\n") : null,

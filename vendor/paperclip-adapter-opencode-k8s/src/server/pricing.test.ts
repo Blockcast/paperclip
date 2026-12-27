@@ -21,6 +21,15 @@ describe("computeOpenAICompatibleCost", () => {
     ).toBeCloseTo(12.1, 6);
   });
 
+  it("adds the long-context surcharge only on tiered models", () => {
+    const usage = { inputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 1_000_000 };
+    // 6.1 Sol, all above the line: 2x (2 + 0.1) + 1.5x 10
+    expect(computeOpenAICompatibleCost("openai/gpt-6.1-sol", usage, usage)).toBeCloseTo(19.2, 6);
+    for (const model of ["openai/gpt-5.4-mini", "openai/gpt-5.2-codex", "anthropic/claude-opus-5"]) {
+      expect(computeOpenAICompatibleCost(model, usage, usage), model).toBe(computeOpenAICompatibleCost(model, usage));
+    }
+  });
+
   it("returns a positive cost for gpt-5.6-sol with non-zero usage", () => {
     const cost = computeOpenAICompatibleCost("openai/gpt-5.6-sol", {
       inputTokens: 100_000,

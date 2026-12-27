@@ -1244,6 +1244,17 @@ describe("execute — happy path", () => {
     expect(result.clearSession).toBe(false);
   });
 
+  it("prices a zero-cost run with the long-context surcharge (BLO-68132)", async () => {
+    setMockJsonl(
+      JSON.stringify({ type: "step_finish", part: { tokens: { input: 300_000, output: 1_000 }, cost: 0 }, sessionID: "ses_long" }),
+    );
+
+    const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol" }));
+
+    // 2x 300k input at $2/M + 1.5x 1k output at $10/M
+    expect(result.costUsd).toBeCloseTo(1.215);
+  });
+
   it("cleans up the job after completion", async () => {
     const batchApi = makeBatchApi();
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);

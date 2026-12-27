@@ -414,3 +414,22 @@ describe("isOpenCodeTypeDerefError", () => {
     expect(isOpenCodeTypeDerefError("", parsedError)).toBe(false);
   });
 });
+
+describe("parseOpenCodeJsonl long-context usage", () => {
+  const step = (input: number, read: number, write: number) =>
+    JSON.stringify({
+      type: "step_finish",
+      part: { tokens: { input, output: 10, reasoning: 5, cache: { read, write } } },
+    });
+
+  it("totals only the steps whose whole prompt is above 272K", () => {
+    const stdout = [
+      step(272_000, 0, 0), // at the line: base price
+      step(1_000, 271_000, 1_000), // cache read and write count towards the line
+      step(100_000, 0, 0),
+    ].join("\n");
+    const parsed = parseOpenCodeJsonl(stdout);
+    expect(parsed.usage).toEqual({ inputTokens: 373_000, cachedInputTokens: 271_000, outputTokens: 45 });
+    expect(parsed.longContextUsage).toEqual({ inputTokens: 1_000, cachedInputTokens: 271_000, outputTokens: 15 });
+  });
+});
