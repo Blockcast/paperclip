@@ -115,12 +115,22 @@ function assertNoPluginHostCommands(paths: string[]) {
   throw forbidden(`Plugins cannot set fields that can decide what the server runs (${paths.join(", ")}).`);
 }
 
-// A project or goal patch is written to the row as given, so only these keys get through.
+// A project, goal or issue patch is written to the row as given, so only these keys get through.
 const PLUGIN_PROJECT_PATCH_KEYS = [
   "name", "description", "status", "goalId", "goalIds", "leadAgentId", "targetDate", "color", "icon",
   "executionWorkspacePolicy", "archivedAt",
 ];
 const PLUGIN_GOAL_PATCH_KEYS = ["title", "description", "level", "status", "parentId", "ownerAgentId", "targetDate"];
+const PLUGIN_ISSUE_PATCH_KEYS = [
+  // `issues.update` refuses a changed id or company before this list; an unchanged echo is allowed.
+  "id", "companyId",
+  "title", "description", "status", "priority", "assigneeAgentId", "assigneeUserId", "billingCode",
+  "originKind", "originId", "originRunId", "requestDepth", "blockedByIssueIds", "labelIds",
+  "executionWorkspaceId", "executionWorkspacePreference", "executionWorkspaceSettings",
+  "projectId", "milestoneId", "estimate",
+  // Sent by the Linear plugin's webhook sync. Not a column, so nothing is written for it.
+  "dueDate",
+];
 
 function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: string[]) {
   const refused = Object.keys(patch).filter((key) => !allowed.includes(key));
@@ -2254,6 +2264,7 @@ export function buildHostServices(
         const expectedCurrentExecutionRunId = normalizeExpectedRunId(patch.expectedCurrentExecutionRunId);
         delete patch.expectedCurrentCheckoutRunId;
         delete patch.expectedCurrentExecutionRunId;
+        assertPluginPatchKeys(patch, PLUGIN_ISSUE_PATCH_KEYS);
         if (patch.originKind !== undefined) {
           patch.originKind = normalizePluginOriginKind(patch.originKind);
         }

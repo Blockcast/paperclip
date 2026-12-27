@@ -1875,6 +1875,7 @@ export interface PluginIssuesClient {
      */
     fencing?: PluginFencingPrecondition;
   }): Promise<Issue>;
+  /** The host refuses the whole patch if it names a field it does not allow. */
   update(
     issueId: string,
     patch: Partial<Pick<
@@ -1892,7 +1893,10 @@ export interface PluginIssuesClient {
       | "requestDepth"
       | "executionWorkspaceId"
       | "executionWorkspacePreference"
+      | "projectId"
+      | "milestoneId"
     >> & {
+      estimate?: number | null;
       blockedByIssueIds?: string[];
       labelIds?: string[];
       executionWorkspaceSettings?: Record<string, unknown> | null;
