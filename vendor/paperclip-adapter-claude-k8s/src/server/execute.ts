@@ -357,6 +357,7 @@ function rememberPromptBundleSizing(key: string, sizing: PromptBundleSizing): vo
 import {
   ADAPTER_TYPE_LABEL,
   ADAPTER_TYPE as ADAPTER_TYPE_VALUE,
+  confirmJobAbsent,
   createSweepGate,
   DEFAULT_SWEEP_AGE_FLOOR_SEC,
   DEFAULT_SWEEP_INTERVAL_SEC,
@@ -1038,6 +1039,14 @@ export function isK8s409(err: unknown): boolean {
 function secretCreateErrorCode(err: unknown, code: string): string {
   const { code: status, adoptWrite } = (err ?? {}) as { code?: unknown; adoptWrite?: boolean };
   return !adoptWrite && (status === 400 || status === 413 || status === 422) ? "k8s_job_create_failed" : code;
+}
+
+// The server also retries on provider-fault text in `errorMessage`, whatever the code, so the
+// upstream error stays in the run log when this run may have a Job. A timed-out create is still
+// marked: the server relaunches it under the same run id (`looksLikeRetryableDeadlineExceeded`).
+function mayHaveJobErrorMessage(msg: string): string {
+  const timedOut = /(?:deadline[_\s-]*exceeded|upstream request timeout|gateway timeout|504\b)/i.test(msg);
+  return `this run may already have a Job (see the run log)${timedOut ? " (gateway timeout)" : ""}`;
 }
 
 type SecretDisposition = "created" | "adopted" | "recreated";
@@ -4081,12 +4090,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const msg = err instanceof Error ? err.message : String(err);
         const why = isK8s409(err) ? ` (not adoptable: ${verdict.reason})` : "";
         await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}${why}\n`);
-        await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret, promptBundleSecret);
+        // The create may have landed despite the error, and that Job needs its Secrets; the
+        // ownerless sweep collects them if it did not. Bounded: this holds the creation mutex.
+        const gone = await withK8sConcurrencyGuardTimeout(
+          confirmJobAbsent({ batchApi, namespace, name: jobName }),
+        ).catch(() => false);
+        // A reattach keeps them either way, owned by the launched Job's UID.
+        if (gone || reattachedJobUid) {
+          await releaseStagedSecrets(promptSecret, envSecret, mcpConfigSecret, sharedDocsSecret, promptBundleSecret);
+        }
         return {
           exitCode: null,
           signal: null,
           timedOut: false,
-          errorMessage: `Failed to create Kubernetes Job: ${msg}`,
+          errorMessage: `Failed to create Kubernetes Job: ${gone ? msg : mayHaveJobErrorMessage(msg)}`,
           errorCode: "k8s_job_create_failed",
         };
       }

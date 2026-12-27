@@ -290,7 +290,7 @@ function errorStatusCode(err: unknown): number | null {
  * means we do not know, and not knowing is not grounds for deleting a
  * credential.  Both of those return false.
  */
-async function confirmJobAbsent(args: {
+export async function confirmJobAbsent(args: {
   batchApi: SecretSweepBatchApi;
   namespace: string;
   name: string;

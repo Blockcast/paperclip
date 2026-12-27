@@ -910,6 +910,8 @@ describe("execute: concurrency guard", () => {
   beforeEach(() => {
     mkdirSpy = vi.spyOn(fsPromises, "mkdir").mockResolvedValue(undefined);
     vi.clearAllMocks();
+    // As the real API answers a read of a Job that was never created.
+    mockBatchReadJob.mockRejectedValue(new ApiException(404, "Not Found", {}, {}));
     vi.unstubAllGlobals();
     process.env.PAPERCLIP_API_URL = "https://paperclip.test";
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
@@ -1788,6 +1790,23 @@ describe("execute: job creation", () => {
       },
     } as unknown as Partial<AdapterExecutionContext>);
 
+  // The server retries "service unavailable" as a new run, and a gateway timeout under the same run.
+  const jobRead = (code: number) => () => Promise.reject(new ApiException(code, "Read", {}, {}));
+  it.each([
+    [503, "exists", () => Promise.resolve({}), "may already have a Job (see the run log)", 0],
+    [503, "cannot be read", jobRead(500), "may already have a Job (see the run log)", 0],
+    [503, "is gone", jobRead(404), 'Body: "Service Unavailable"\nHeaders: {}', 1],
+    [504, "cannot be read", jobRead(500), "(see the run log) (gateway timeout)", 0],
+  ])("handles a Job create %i when the Job %s", async (status, _state, readJob, ending, deletes) => {
+    const text = status === 503 ? "Service Unavailable" : "gateway timeout";
+    mockBatchCreateJob.mockRejectedValue(new ApiException(status, "Failed", text, {}));
+    mockBatchReadJob.mockImplementation(readJob);
+
+    const result = await execute(envSecretCtx());
+    expect(result.errorMessage?.endsWith(ending)).toBe(true);
+    expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(deletes);
+  });
+
   it.each([
     ["prompt", largePromptCtx, 413],
     ["env", envSecretCtx, 422],
@@ -2009,6 +2028,8 @@ describe("execute: job creation", () => {
   // history or a spent one-shot rejection into the second.
   function armJobCreationDefaults() {
     vi.resetAllMocks();
+    // As the real API answers a read of a Job that was never created.
+    mockBatchReadJob.mockRejectedValue(new ApiException(404, "Not Found", {}, {}));
     mockReadSkillEntries.mockResolvedValue([]);
     mockGetSelfPodInfo.mockResolvedValue(makeSelfPodResult());
     mockCoreListPods.mockResolvedValue(unschedulablePodList("job-uid-1"));
