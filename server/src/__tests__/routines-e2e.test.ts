@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
@@ -26,6 +26,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { registerBodyParsers } from "../http/body-parsers.js";
 import { accessService } from "../services/access.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
@@ -136,7 +137,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
       import("../middleware/index.js"),
     ]);
     const app = express();
-    app.use(express.json());
+    registerBodyParsers(app);
     app.use((req, _res, next) => {
       (req as any).actor = actor;
       next();
@@ -316,6 +317,47 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
         "routine.run_triggered",
       ]),
     );
+  });
+
+  it("accepts a signed public trigger body no parser reads and stores its size and digest only", async () => {
+    const { companyId, agentId, projectId, userId } = await seedFixture();
+    const app = await createApp({
+      type: "board",
+      userId,
+      source: "session",
+      isInstanceAdmin: false,
+      companyIds: [companyId],
+    });
+    const routine = await request(app)
+      .post(`/api/companies/${companyId}/routines`)
+      .send({
+        projectId,
+        title: "Triage {{repo}}",
+        assigneeAgentId: agentId,
+        // A variable makes dispatch spread the payload.
+        variables: [{ name: "repo", type: "text", defaultValue: "paperclip" }],
+      });
+    const trigger = await request(app)
+      .post(`/api/routines/${routine.body.id}/triggers`)
+      .send({ kind: "webhook", signingMode: "github_hmac" });
+    const body = "opaque-marker";
+    const signature = createHmac("sha256", trigger.body.secretMaterial.webhookSecret).update(body).digest("hex");
+
+    const res = await request(app)
+      .post(`/api/routine-triggers/public/${trigger.body.trigger.publicId}/fire`)
+      .set("content-type", "text/plain")
+      .set("x-hub-signature-256", `sha256=${signature}`)
+      .send(body);
+
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    const [run] = await db
+      .select({ triggerPayload: routineRuns.triggerPayload })
+      .from(routineRuns)
+      .where(eq(routineRuns.id, res.body.id));
+    expect(run?.triggerPayload).toEqual({
+      __paperclipUnparsedBody: { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") },
+      variables: { repo: "paperclip" },
+    });
   });
 
   it("runs routines with variable inputs and interpolates the execution issue description", async () => {
