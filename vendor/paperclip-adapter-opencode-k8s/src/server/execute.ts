@@ -1227,7 +1227,10 @@ async function streamAndAwaitJob(
     }
   }
 
-  const errorParts = [parsedError, podFailureDescription].filter(Boolean);
+  // opencode's error for a model id it does not know names neither the model nor the cause (BLO-68088).
+  const namedError =
+    model && parsedError.includes("Unexpected server error") ? `${parsedError} (model: ${model})` : parsedError;
+  const errorParts = [namedError, podFailureDescription].filter(Boolean);
   let fallbackErrorMessage =
     errorParts.join("; ") || firstStderrLine || `OpenCode exited with code ${synthesizedExitCode ?? -1}`;
   if (recoveredLogTail) {

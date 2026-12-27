@@ -1816,6 +1816,15 @@ describe("execute — exit code handling", () => {
     expect(result.exitCode).toBe(1);
   });
 
+  it("names the model when opencode only says 'Unexpected server error' (BLO-68088)", async () => {
+    setMockJsonl(JSON.stringify({ type: "error", error: { name: "UnknownError", data: { message: "Unexpected server error. Check server logs for details." } } }));
+    vi.mocked(getCoreApi).mockReturnValue(makeCoreApi(1) as unknown as ReturnType<typeof getCoreApi>);
+
+    const result = await execute(makeCtx({ model: "openai/gpt-does-not-exist" }));
+
+    expect(result.errorMessage).toContain("(model: openai/gpt-does-not-exist)");
+  });
+
   it("handles null exit code gracefully (pod not found — 404 tolerance)", async () => {
     const coreApi = makeCoreApi(null);
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);

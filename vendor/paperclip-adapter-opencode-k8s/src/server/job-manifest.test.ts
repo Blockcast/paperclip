@@ -3070,4 +3070,30 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
       );
     });
   });
+
+  describe("opencode.json names the run's model (BLO-68088)", () => {
+    function openaiModels(model: string, config: Record<string, unknown> = {}) {
+      const result = buildJobManifest({ ctx: { ...mockCtx, config: { model, ...config } }, selfPod: mockSelfPod });
+      const cmd = result.job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
+      const inline = cmd.match(/echo '([^']+(?:'\\''[^']*)*)' > \S*opencode\/opencode\.json/)![1].replace(/'\\''/g, "'");
+      const mcp = result.mcpConfigSecret?.data["opencode.json"];
+      return [inline, ...(mcp ? [mcp] : [])].map((json) => JSON.parse(json).provider.openai.models);
+    }
+
+    it("lists a picker gpt-6 model with a non-zero context limit on both config paths", () => {
+      const expected = {
+        "gpt-6.2-sol": { limit: { context: 1_050_000, input: 922_000, output: 128_000 }, reasoning: true },
+      };
+      expect(openaiModels("openai/gpt-6.2-sol", { mcpServers: { paperclip: { command: "node" } } })).toEqual([
+        expected,
+        expected,
+      ]);
+    });
+
+    // A named id the provider answers with 404 is retried forever, so unknown ids stay unnamed.
+    it("does not name an id outside the picker, or a model of another provider", () => {
+      expect(openaiModels("openai/gpt-6.2-sl")).toEqual([undefined]);
+      expect(openaiModels("penstock-kimi/k3")).toEqual([undefined]);
+    });
+  });
 });
