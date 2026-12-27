@@ -352,8 +352,8 @@ import {
   ensureRuntimeServicesForRun,
   formatManagedGitWorktreeBranchInspection,
   inspectManagedGitWorktreeBranch,
-  isGitWorktreeOffRecordedBranch,
   persistAdapterManagedRuntimeServices,
+  readGitWorktreeBranchDrift,
   realizeExecutionWorkspace,
   releaseRuntimeServicesForRun,
   type ExecutionWorkspaceInput,
@@ -39702,12 +39702,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       issueRef?.executionWorkspacePreference === "inherit" && existingExecutionWorkspace?.strategyType === "git_worktree"
         ? existingExecutionWorkspace
         : null;
+    const inheritedWorktreePath = inheritedWorktree?.providerRef ?? inheritedWorktree?.cwd;
+    const inheritedWorktreeDrift = inheritedWorktree
+      ? await readGitWorktreeBranchDrift(inheritedWorktreePath, inheritedWorktree.branchName)
+      : null;
+    // A branch this issue may have moved itself stays with restore: leaving would drop its own work.
     const inheritedWorktreeMoved =
       inheritedWorktree !== null &&
-      await isGitWorktreeOffRecordedBranch(
-        inheritedWorktree.providerRef ?? inheritedWorktree.cwd,
-        inheritedWorktree.branchName,
-      );
+      inheritedWorktreeDrift !== null &&
+      await db
+        .select({ issueId: workspaceOperations.issueId })
+        .from(workspaceOperations)
+        .where(and(
+          eq(workspaceOperations.companyId, agent.companyId),
+          eq(workspaceOperations.executionWorkspaceId, inheritedWorktree.id),
+          eq(workspaceOperations.phase, "workspace_finalize"),
+        ))
+        .orderBy(desc(workspaceOperations.startedAt))
+        .limit(1)
+        .then((rows) => rows[0]?.issueId !== issueId);
     const workspaceReuseRequest = resolveExecutionWorkspaceReuseRequestForIssue({
       issueExecutionWorkspaceId: requestedExecutionWorkspaceId,
       issueExecutionWorkspacePreference: issueRef?.executionWorkspacePreference ?? null,
@@ -41072,7 +41085,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       ...executionWorkspace.warnings,
       ...(inheritedWorktreeMoved
         ? [
-            `The inherited worktree is no longer on branch "${existingExecutionWorkspace?.branchName}", so this run got its own. Any earlier work is on that branch.`,
+            `The inherited worktree at "${inheritedWorktreePath}" is on ${inheritedWorktreeDrift === "HEAD" ? "a detached HEAD" : `branch "${inheritedWorktreeDrift}"`}, not "${inheritedWorktree?.branchName}", and this issue was not the last to run there, so this run got its own. Nothing left there is carried over.`,
           ]
         : []),
       ...(sharedCheckoutWarning ? [sharedCheckoutWarning] : []),

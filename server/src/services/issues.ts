@@ -13619,7 +13619,7 @@ export function issueService(db: Db) {
         if (
           issueData.executionWorkspaceSettings !== undefined &&
           nextExecutionWorkspaceId &&
-          nextExecutionWorkspacePreference === "reuse_existing"
+          (nextExecutionWorkspacePreference === "reuse_existing" || nextExecutionWorkspacePreference === "inherit")
         ) {
           const configPatch =
             buildReusedExecutionWorkspaceConfigPatchFromIssueSettings(nextExecutionWorkspaceSettings);
@@ -13631,6 +13631,7 @@ export function issueService(db: Db) {
               .select({
                 id: executionWorkspaces.id,
                 metadata: executionWorkspaces.metadata,
+                strategyType: executionWorkspaces.strategyType,
               })
               .from(executionWorkspaces)
               .where(
@@ -13639,8 +13640,9 @@ export function issueService(db: Db) {
                   eq(executionWorkspaces.companyId, lockedExisting.companyId),
                 ),
               )
-              .then((rows: Array<{ id: string; metadata: unknown }>) => rows[0] ?? null);
-            if (workspace) {
+              .then((rows: Array<{ id: string; metadata: unknown; strategyType: string }>) => rows[0] ?? null);
+            // "inherit" binds the issue to a workspace only when it is a worktree (BLO-67460).
+            if (workspace && (nextExecutionWorkspacePreference === "reuse_existing" || workspace.strategyType === "git_worktree")) {
               await tx
                 .update(executionWorkspaces)
                 .set({

@@ -4038,6 +4038,18 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
       mode: "isolated_workspace",
       workspaceRuntime: { profile: "agent" },
     });
+
+    await svc.update(child.id, {
+      executionWorkspaceSettings: {
+        mode: "isolated_workspace",
+        workspaceStrategy: { type: "git_worktree", teardownCommand: "echo bye" },
+      },
+    });
+    const [workspaceRow] = await db
+      .select({ metadata: executionWorkspaces.metadata })
+      .from(executionWorkspaces)
+      .where(eq(executionWorkspaces.id, executionWorkspaceId));
+    expect(workspaceRow?.metadata).toMatchObject({ config: { teardownCommand: "echo bye" } });
   });
 
   it("BLO-18760: defaults projectId to the assignee's sole led project when no other workspace signal is present", async () => {
