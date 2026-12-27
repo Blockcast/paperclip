@@ -205,11 +205,11 @@ describe("PEN-2918 (D) — acceptance, against real Postgres", () => {
     // PEN-6486: this used to assert only `toContain("parkedUntil")`, back when
     // the caveat said the ladder could not see a park. The ladder now can, so
     // the thing worth pinning is the pair of facts a reader of these counts
-    // needs: that the park is a real attendance term, and that it is BOUNDED,
-    // which is why a parked row can still read `unattended_*`.
+    // needs: that the park is a real attendance term, and (BLO-68340) that it
+    // now holds until `parkedUntil`, which older rows were not measured under.
     const caveats = body.caveats.join(" ");
     expect(caveats).toContain("live deliberate park");
-    expect(caveats).toContain("BOUNDED");
+    expect(caveats).toContain("a park holds until parkedUntil");
     // And the window warning, which is what makes a count spanning 2026-11-11
     // readable at all: rows are never rewritten, so a window reaching back
     // past the change still holds determinations the two-term test made.
