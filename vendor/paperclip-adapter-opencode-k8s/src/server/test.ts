@@ -90,6 +90,8 @@ async function checkRbac(
     { resource: "secrets", group: "", verb: "create", code: "k8s_rbac_secret_create", label: "create Secrets" },
     { resource: "secrets", group: "", verb: "delete", code: "k8s_rbac_secret_delete", label: "delete Secrets" },
     { resource: "secrets", group: "", verb: "get", code: "k8s_rbac_secret_get", label: "get Secrets" },
+    // Warn only: runs work without it, but the orphan-Secret sweep does not.
+    { resource: "secrets", group: "", verb: "list", code: "k8s_rbac_secret_list", label: "list Secrets", level: "warn" as const },
     { resource: "persistentvolumeclaims", group: "", verb: "get", code: "k8s_rbac_pvc_get", label: "get PersistentVolumeClaims" },
     { resource: "persistentvolumeclaims", group: "", verb: "create", code: "k8s_rbac_pvc_create", label: "create PersistentVolumeClaims" },
     { resource: "persistentvolumeclaims", group: "", verb: "delete", code: "k8s_rbac_pvc_delete", label: "delete PersistentVolumeClaims" },
@@ -120,7 +122,7 @@ async function checkRbac(
       } else {
         checks.push({
           code: check.code,
-          level: "error",
+          level: check.level ?? "error",
           message: `RBAC: not allowed to ${check.label} in ${namespace}`,
           hint: `Grant the service account permission to ${check.verb} ${check.resource} in namespace ${namespace}.`,
         });

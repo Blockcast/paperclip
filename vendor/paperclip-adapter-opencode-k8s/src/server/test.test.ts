@@ -123,6 +123,17 @@ describe("testEnvironment — RBAC", () => {
     expect(result.status).toBe("fail");
   });
 
+  it("warns, without failing, when the orphan sweep cannot list Secrets", async () => {
+    vi.mocked(getAuthzApi).mockReturnValue(
+      makeAuthz((resource, verb) => !(resource === "secrets" && verb === "list")) as unknown as ReturnType<typeof getAuthzApi>,
+    );
+
+    const result = await testEnvironment(makeCtx());
+
+    expect(result.checks.find((c) => c.code === "k8s_rbac_secret_list")?.level).toBe("warn");
+    expect(result.status).not.toBe("fail");
+  });
+
   it("emits warn when SelfSubjectAccessReview itself throws", async () => {
     vi.mocked(getAuthzApi).mockReturnValue({
       createSelfSubjectAccessReview: vi.fn().mockRejectedValue(new Error("SSAR not available")),

@@ -93,7 +93,8 @@ rules:
   #     Never probes update, so it cannot fail on the verb's absence.
   #   opencode-k8s (vendored in-tree at vendor/paperclip-adapter-opencode-k8s/
   #     since PEN-3916) — zero `replaceNamespaced*` and zero PUT in non-test
-  #     src/; its own checkRbac probes secrets create/delete/get.
+  #     src/; its own checkRbac probes secrets
+  #     create/delete/get/list.
   #     This USED to hold only at a pinned ref, enforced over the network by
   #     scripts/check-opencode-k8s-pin-reachable.mjs. There is no pin now, so
   #     the property is asserted in-tree on every change by
@@ -134,10 +135,14 @@ rules:
   # If a future adopt path needs a PUT again, re-add `update` with the call site
   # named — do not reach for delete-then-create, which is reachable with the
   # verbs below but races any pod already mounting the Secret.
+  # (opencode_k8s createRunSecret does delete-then-create only after the Secret's
+  # Job reads 404, so no pod of it can be mounting the Secret.)
   #
-  # `list` (BLO-21857) — required by the orphan-Secret sweep in
-  # vendor/paperclip-adapter-claude-k8s/src/server/secret-sweep.ts, whose first
-  # call is listNamespacedSecret with a label selector. This IS a real
+  # `list` (BLO-21857) — required by the orphan-Secret sweeps in BOTH
+  # vendor/paperclip-adapter-claude-k8s/src/server/secret-sweep.ts and
+  # vendor/paperclip-adapter-opencode-k8s/src/server/secret-sweep.ts (BLO-67741),
+  # whose first call is listNamespacedSecret with a label selector. Retiring one
+  # sweep does not retire this verb. This IS a real
   # widening — but a narrower one than an earlier revision of this
   # comment claimed. It said the SA could now read every Secret's values
   # "rather than only those it can name for a `get`", implying `get` was

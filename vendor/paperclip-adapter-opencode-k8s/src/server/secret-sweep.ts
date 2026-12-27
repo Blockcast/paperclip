@@ -3,7 +3,7 @@
  *
  * A trimmed copy of paperclip-adapter-claude-k8s/src/server/secret-sweep.ts (BLO-21857), which
  * explains each check. The trees are vendored separately, so they cannot share a module. This
- * adapter never adopts a Secret, so it needs no launch-at annotation.
+ * adapter replaces a leftover Secret instead of adopting it, so it needs no launch-at annotation.
  */
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import type * as k8s from "@kubernetes/client-node";
@@ -18,9 +18,55 @@ const RUN_SECRET_SUFFIX = /-(prompt|env|mcp|shared-docs)$/;
 
 export interface SweepOptions {
   namespace: string;
+  kubeconfigPath?: string;
   coreApi: Pick<k8s.CoreV1Api, "listNamespacedSecret" | "deleteNamespacedSecret">;
   batchApi: Pick<k8s.BatchV1Api, "readNamespacedJob">;
   onLog: AdapterExecutionContext["onLog"];
+}
+
+const statusOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+
+// Only a 404 proves the Job is gone.
+const jobIsGone = (batchApi: SweepOptions["batchApi"], secretName: string, namespace: string): Promise<boolean> =>
+  batchApi.readNamespacedJob({ name: secretName.replace(RUN_SECRET_SUFFIX, ""), namespace }).then(
+    () => false,
+    (err) => statusOf(err) === 404,
+  );
+
+/**
+ * Creates a run Secret, replacing one an earlier attempt of the same run left behind: the server
+ * retries a gateway timeout under the same run id, after a create that may have landed.
+ * Resolves false for a replacement: a sibling execution may share that name, so a failing caller
+ * must leave it to the sweep.
+ */
+export async function createRunSecret(
+  coreApi: Pick<k8s.CoreV1Api, "createNamespacedSecret" | "readNamespacedSecret" | "deleteNamespacedSecret">,
+  batchApi: SweepOptions["batchApi"],
+  body: k8s.V1Secret,
+): Promise<boolean> {
+  const { name, namespace, labels } = body.metadata as { name: string; namespace: string; labels?: Record<string, string> };
+  try {
+    await coreApi.createNamespacedSecret({ namespace, body });
+    return true;
+  } catch (err) {
+    if (statusOf(err) !== 409) throw err;
+    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(() => undefined))?.metadata;
+    const leftover =
+      found !== undefined &&
+      !found.ownerReferences?.length &&
+      ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
+        (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
+      ) &&
+      (await jobIsGone(batchApi, name, namespace));
+    if (!leftover) throw err;
+    await coreApi.deleteNamespacedSecret({
+      name,
+      namespace,
+      body: { preconditions: { resourceVersion: found.resourceVersion } },
+    });
+    await coreApi.createNamespacedSecret({ namespace, body });
+    return false;
+  }
 }
 
 export async function sweepOrphanedRunSecrets({ namespace, coreApi, batchApi, onLog }: SweepOptions): Promise<void> {
@@ -31,17 +77,16 @@ export async function sweepOrphanedRunSecrets({ namespace, coreApi, batchApi, on
     if (metadata?.ownerReferences?.length || metadata?.deletionTimestamp) continue;
     // Negated so an unreadable timestamp (NaN) keeps the Secret.
     if (!(Date.now() - new Date(creationTimestamp).getTime() >= SWEEP_AGE_FLOOR_MS)) continue;
-    try {
-      await batchApi.readNamespacedJob({ name: name.replace(RUN_SECRET_SUFFIX, ""), namespace });
-      continue;
-    } catch (err) {
-      // Only a 404 proves the Job is gone.
-      if ((err as { code?: unknown }).code !== 404) continue;
-    }
+    if (!(await jobIsGone(batchApi, name, namespace))) continue;
     try {
       await coreApi.deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion } } });
       await onLog("stdout", `[paperclip] Swept ownerless Secret ${name} (no owning Job)\n`);
     } catch (err) {
+      // Already gone, or changed since the list: the precondition did its job.
+      if (statusOf(err) === 404 || statusOf(err) === 409) {
+        await onLog("stdout", `[paperclip] Skipped ownerless Secret ${name}: already gone or changed\n`);
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       await onLog("stderr", `[paperclip] Failed to sweep ownerless Secret ${name}: ${msg}\n`);
     }
@@ -51,13 +96,14 @@ export async function sweepOrphanedRunSecrets({ namespace, coreApi, batchApi, on
 const lastSweptAt = new Map<string, number>();
 
 /**
- * At most one sweep per namespace per interval in this process. Never throws, and never holds the run past the
+ * At most one sweep per kubeconfig and namespace per interval in this process. Never throws, and never holds the run past the
  * timeout (a hung API call is abandoned, not cancelled).
  * shortcut: runs only when an opencode_k8s run starts; give it a timer if orphans outlive quiet periods.
  */
 export async function maybeSweepOrphanedRunSecrets(opts: SweepOptions): Promise<void> {
-  if (Date.now() - (lastSweptAt.get(opts.namespace) ?? 0) < SWEEP_INTERVAL_MS) return;
-  lastSweptAt.set(opts.namespace, Date.now());
+  const key = `${opts.kubeconfigPath ?? ""}\n${opts.namespace}`;
+  if (Date.now() - (lastSweptAt.get(key) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweptAt.set(key, Date.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
