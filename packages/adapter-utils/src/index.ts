@@ -66,6 +66,7 @@ export {
   REDACTED_COMMAND_TEXT_VALUE,
   redactCommandText,
   COMMAND_EMPTY_KEY_JWE_RE,
+  keepJsonEscape,
 } from "./command-redaction.js";
 // PEN-3157. Exported from the barrel, not just the `./*` subpath, because the
 // consumer that needed it most could not find it: `paperclip-api` writes to

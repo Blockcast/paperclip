@@ -119,6 +119,20 @@ describe("redaction", () => {
     }
   });
 
+  it("keeps serialized feedback text parseable around compact tokens (BLO-67097)", () => {
+    const part = (value: string) => Buffer.from(value).toString("base64url");
+    const header = part(JSON.stringify({ alg: "dir", enc: "A256GCM" }));
+    const emptyKey = [header, "", part("synthetic-iv"), part("synthetic ciphertext"), part("synthetic-tag-16")].join(".");
+    const signed = [header, part("synthetic-claims"), part("synthetic-signature")].join(".");
+    for (const token of [emptyKey, signed]) {
+      for (const gap of ["\n", "\t", "\r", "\u001b"]) {
+        const line = JSON.stringify({ text: `got${gap}${token} end` });
+        const output = sanitizeFeedbackText(line, createFeedbackRedactionState(), "body", 1000);
+        expect(JSON.parse(output)).toEqual({ text: `got${gap}[REDACTED_JWT] end` });
+      }
+    }
+  });
+
   it("redacts jwt-looking values even when key name is not sensitive", () => {
     const input = {
       session: "aaa.bbb.ccc",

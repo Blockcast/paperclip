@@ -222,4 +222,21 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     const twice = JSON.stringify({ outer: once });
     expect(JSON.parse(JSON.parse(redactCommandText(twice)).outer)).toEqual({ text: expected });
   });
+
+  it.each(["TOKEN=", "run --token ", "run --token=", "Authorization: Bearer "])(
+    "leaves a string that ends in a backslash after %j parseable",
+    (name) => {
+      const line = JSON.stringify([`${name}\\`, "next"]);
+      expect(redactCommandText(line)).toBe(line);
+    },
+  );
+
+  it("stays linear on long backslash runs", () => {
+    for (const opener of [63, 100_000]) {
+      const input = `TOKEN=${"\\".repeat(opener)}"${"\\".repeat(400_000)}`;
+      const started = performance.now();
+      redactCommandText(input);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
 });
