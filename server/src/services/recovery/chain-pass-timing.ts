@@ -3,8 +3,8 @@
  *
  * WHY THIS EXISTS
  *
- * The recovery chain in `index.ts` is nine sequential passes (eight when this
- * module was written; pass 9 was added by PEN-4385). Only pass 1
+ * The recovery chain in `index.ts` is eight sequential passes (PEN-4385 added
+ * `reapUnclaimableQueuedRuns`, now pass 8). Only pass 1
  * (`reconcileStrandedAssignedIssues`) was instrumented — `pass-timing.ts`
  * measures *inside* it. Every later pass had no timing at all, and the chain's own
  * gauge (`paperclip_heartbeat_recovery_chain_duration_seconds`) reports only
