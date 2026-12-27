@@ -10,10 +10,7 @@ export function JoinRequestAgentSettings({
   };
 }) {
   if (request.requestType !== "agent") return null;
-  const settings = [
-    ...(request.capabilities ? [["capabilities", request.capabilities] as const] : []),
-    ...Object.entries(request.agentDefaultsPayload ?? {}),
-  ];
+  const settings = Object.entries(request.agentDefaultsPayload ?? {});
   // A missing flag (an older server) must not read as safe.
   const onServer = request.runsOnServer !== false;
 
@@ -25,6 +22,14 @@ export function JoinRequestAgentSettings({
           {onServer ? "Can run programs on the Paperclip server" : "Does not run on the Paperclip server"}
         </Badge>
       </div>
+      {request.capabilities && (
+        <>
+          <div className="mt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Capabilities</div>
+          <div className="max-h-40 overflow-auto whitespace-pre-wrap break-words" tabIndex={0} aria-label="Capabilities">
+            {request.capabilities}
+          </div>
+        </>
+      )}
       <div className="mt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         Requested settings
       </div>
