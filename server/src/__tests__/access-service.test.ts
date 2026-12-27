@@ -117,6 +117,44 @@ describeEmbeddedPostgres("access service", () => {
     expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId))).toEqual([]);
   });
 
+  it("company access seeds grants when an archive commits while it restores a suspended member", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `raced-${randomUUID()}`;
+    const member = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status: "suspended", membershipRole: "admin" })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    let commitArchive!: () => void;
+    const held = new Promise<void>((resolve) => (commitArchive = resolve));
+    let markArchived!: () => void;
+    const archived = new Promise<void>((resolve) => (markArchived = resolve));
+    const archiving = db.transaction(async (tx) => {
+      await tx.update(companyMemberships).set({ status: "archived" }).where(eq(companyMemberships.id, member.id));
+      markArchived();
+      await held;
+    });
+    await archived;
+
+    const restoring = accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId });
+    await expect
+      .poll(async () => {
+        const rows = await db.execute(
+          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+        );
+        return Array.from(rows).length;
+      })
+      .toBe(1);
+    commitArchive();
+    await Promise.all([archiving, restoring]);
+
+    const grants = await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId));
+    expect(grants.map((grant) => grant.permissionKey).sort()).toEqual(
+      grantsForHumanRole("admin").map((grant) => grant.permissionKey).sort(),
+    );
+  });
+
   it("refuses manual join approval for a suspended member and leaves the membership as it was", async () => {
     const { company } = await createCompanyWithOwner(db);
     const userId = `suspended-${randomUUID()}`;
