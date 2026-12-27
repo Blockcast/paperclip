@@ -8213,13 +8213,15 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
     };
 
     const promotion = svc.update(blockedId, { status: "in_progress" });
+    // Attached now: promotion can reject while relationUpdate is still being awaited.
+    const promotionRejected = expect(promotion).rejects.toMatchObject({ status: 422 });
     try {
       await waitForBlockedTransactions(1);
     } finally {
       releaseRelationWriter.resolve();
     }
     await relationUpdate;
-    await expect(promotion).rejects.toMatchObject({ status: 422 });
+    await promotionRejected;
 
     const row = await db
       .select({ status: issues.status })
@@ -8276,6 +8278,8 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
     await relationWriterReady.promise;
 
     const checkout = svc.checkout(blockedId, assigneeAgentId, ["todo"], null);
+    // Attached now: checkout can reject while relationUpdate is still being awaited.
+    const checkoutRejected = expect(checkout).rejects.toMatchObject({ status: 422 });
     try {
       const deadline = Date.now() + 10_000;
       let checkoutWaitedForRelationWriter = false;
@@ -8301,7 +8305,7 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
     }
 
     await relationUpdate;
-    await expect(checkout).rejects.toMatchObject({ status: 422 });
+    await checkoutRejected;
     const row = await db
       .select({ status: issues.status, checkoutRunId: issues.checkoutRunId })
       .from(issues)
@@ -8361,6 +8365,8 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
     await blockerUpdateReady.promise;
 
     const checkout = svc.checkout(blockedId, assigneeAgentId, ["todo"], null);
+    // Attached now: checkout can reject while blockerUpdate is still being awaited.
+    const checkoutRejected = expect(checkout).rejects.toMatchObject({ status: 422 });
     try {
       const deadline = Date.now() + 10_000;
       let checkoutWaitedForBlockerUpdate = false;
@@ -8386,7 +8392,7 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
     }
 
     await blockerUpdate;
-    await expect(checkout).rejects.toMatchObject({ status: 422 });
+    await checkoutRejected;
     const row = await db
       .select({ status: issues.status, checkoutRunId: issues.checkoutRunId })
       .from(issues)
