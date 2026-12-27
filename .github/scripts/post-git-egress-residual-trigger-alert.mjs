@@ -60,6 +60,8 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '  2. Loki answered with a non-success status — a malformed query or a rejected range.',
         '  3. WINDOW_MINUTES was set to something non-numeric. Refused deliberately: a NaN range',
         '     returns an empty result, which is a confident FALSE CLEAR.',
+        '  4. The detector crashed or failed to load (Node exit 1 with no verdict). Read the run',
+        '     output.',
         '',
         'Until it runs again the residual acceptance is unwatched. That is the condition this',
         'alert exists to make visible, not an incidental CI failure.',
