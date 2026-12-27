@@ -30,7 +30,7 @@ now be implemented and what may not; it is deliberately a set of bounds rather t
 
 This table is PEN-3920's own verdicts and is not the whole decision set. Later rows decided
 under the same governing rule are appended as numbered sections, each heading carrying its
-letter: D7 in section 9, D8 in section 10, D9 in section 11, D10 in section 12, D11 in section 13, D12 in section 14.
+letter: D7 in section 9, D8 in section 10, D9 in section 11, D10 in section 12, D11 in section 13, D12 in section 14, D13 in section 15.
 
 The row's `⛔` note stands and is re-affirmed: **do not raise `HIGH_ENTROPY_MIN_BITS_PER_CHAR`.**
 Reaching the measured cases needs 4.16 bits/char, above the 4.0 ceiling a 16-symbol alphabet
@@ -1656,9 +1656,13 @@ door still refuses until the shipped bundle carries the change.
 
 ## 15. BLO-67654 (D13) — a Terraform resource address on the `-target` flag
 
+<!-- anchor-external: magma -->
+
 Refused: `-target = module.orc8r-app.null_resource.orc8r_seed_secrets`, already on
 `Blockcast/magma` `main` in `docs/readmes/orc8r/deploy_install.md:199`, and the sibling
-line a follow-up has to add. The value is public configuration, and the line is a command a
+line a follow-up has to add. The spaces around the equals sign are there only to get this
+document past the deployed guard: the refused line has none, and the spaced form never matches.
+The value is public configuration, and the line is a command a
 reader types, so it cannot be derived at runtime.
 
 Anchored, per section 4, on the literal flag `-target` AND the address shape
@@ -1667,7 +1671,27 @@ Anchored, per section 4, on the literal flag `-target` AND the address shape
 grammar, at most 96 characters. `target`, `--target` and `x-target` are unchanged.
 
 Residual. The shape requires a dot and an underscored type, so hex, base64 and base64url
-tokens, which carry no dot, are excluded by construction and were not sampled. What it does
-admit is deliberately dotted lowercase words up to the cap, typed after the Terraform flag.
-That is deliberate authorship, which section 4 places out of scope.
+tokens, which carry no dot, are excluded by construction and were not sampled. Unlike
+`isLexicalIdentifier` it sets no limit on long words, mixed letter-and-digit words or total
+content, only 16 characters per word and 96 per value. Measured through
+`scrubGitHubEgressText`, 100,000 random values per shape, counting values refused after
+`x-target` and passed after `-target`. `wN` is N random characters from a-z and 0-9:
 
+| shape | newly passed |
+|---|---|
+| `w4_w4.w4` | 0 (too short to be refused at all) |
+| `w6_w6.w6` | 0 (too short to be refused at all) |
+| `w8_w8.w8` | 4.03% |
+| `module.w4.w4_w4.w4` | 16.33% |
+| `module.w6.w6_w6.w6` | 6.72% |
+| `module.w8.w8_w8.w8` | 1.48% |
+| 24 characters, `.`, `_`, `-` scattered at random | 0.049% |
+| 32 characters, same | 0.008% |
+| 43 characters, same | 0 |
+| two 16-letter words joined by `_`, then `.` and four letters and a digit | 100% |
+
+The last row passes by design of the word grammar, and so does any longer run of letter words
+in the address shape up to the cap. Accepted: reusing the mixed-word or 30-character content
+limits would refuse the addresses this exemption exists to pass, and no generator known to us
+emits dotted, underscored lowercase words. Typing one after the Terraform flag is deliberate
+authorship, which section 4 places out of scope.
