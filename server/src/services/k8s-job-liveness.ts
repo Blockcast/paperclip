@@ -199,7 +199,7 @@ export type AgentJobRunStatus = {
   // set it — it only classifies phase.
   name?: string | null;
   uid?: string | null;
-  // The claude_k8s Job's transcript file, set only by readAgentJobRunStatusByName.
+  // The Job's transcript file, from its annotation.
   podLogPath?: string;
 };
 
@@ -556,6 +556,7 @@ export async function listManagedAgentJobs(): Promise<ManagedAgentJob[] | null> 
       const createdAtRaw = job.metadata?.creationTimestamp;
       const createdAt = createdAtRaw ? new Date(createdAtRaw) : null;
       jobs.push({
+        podLogPath: job.metadata?.annotations?.["paperclip.io/pod-log-path"],
         ...classifyAgentJobRunStatus(job),
         runId,
         agentId,
