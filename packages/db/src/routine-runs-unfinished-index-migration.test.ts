@@ -1,5 +1,5 @@
 /**
- * BLO-66882: migration 0284's partial index must back the routine fire-gap
+ * BLO-66882: migration 0285's partial index must back the routine fire-gap
  * gauge's "oldest unfinished fire" probe. A routine with nothing unfinished has
  * no row to stop at, so without the index the probe reads every later run.
  *
@@ -25,7 +25,7 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.();
 }, 60_000);
 
-describeEmbeddedPostgres("routine_runs unfinished partial index (migration 0284)", () => {
+describeEmbeddedPostgres("routine_runs unfinished partial index (migration 0285)", () => {
   it("answers the gauge's unfinished-fire probe from the index when nothing is unfinished", async () => {
     const database = await startEmbeddedPostgresTestDatabase("paperclip-routine-runs-unfinished-plan-");
     cleanups.push(database.cleanup);

@@ -126,13 +126,17 @@ function selectScheduledRoutinesWithFireReceipts(db: Db) {
       timezone: routineTriggers.timezone,
       resumedAt,
       pausedSlotAt,
-      quietSlotAt: lastSkippedSlotAt("no_external_activity"),
+      // A project-scope gate with no project can never open, so its quiet slots restart nothing.
+      quietSlotAt: sql<Date | string | null>`case
+        when ${routines.activityGateScope} <> 'project' or ${routines.projectId} is not null
+        then ${lastSkippedSlotAt("no_external_activity")}
+      end`,
       // The oldest unfinished fire newer than the latest restart and than the newest fire that completed.
       // Compared on created_at, not completed_at: a late completion must not hide a newer fire that
       // died, nor bring back one that a later fire already succeeded past.
       // shortcut: the newest fire is taken from the 10 latest completions, so 10 older runs completing
       // after it hide it. If that ever pages, index max(created_at) over completed rows.
-      // Backed by `routine_runs_routine_unfinished_idx` (migration 0284).
+      // Backed by `routine_runs_routine_unfinished_idx` (migration 0285).
       unfinishedSince: sql<Date | string | null>`(
         select ${routineRuns.createdAt} from ${routineRuns}
         where ${routineRuns.companyId} = ${routines.companyId} and ${routineRuns.routineId} = ${routines.id}

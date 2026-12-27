@@ -678,6 +678,29 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
     }
   });
 
+  it("keeps aging a routine whose project-scope gate has no project and so can never open (BLO-66882)", async () => {
+    const companyId = await insertCompany();
+    const routineId = await insertRoutine({ companyId });
+    await db.update(routines)
+      .set({ activityGatePolicy: "require_external_activity", activityGateScope: "project" })
+      .where(sql`${routines.id} = ${routineId}`);
+    const ago = (hours: number) => new Date(NOW.getTime() - hours * HOUR_S * 1000);
+    await insertRun({
+      companyId,
+      routineId,
+      status: "completed",
+      completedAt: ago(40),
+      linkedIssueId: await insertExecutionIssue(companyId),
+    });
+    await insertRun({ companyId, routineId, status: "skipped", completedAt: ago(1), failureReason: "no_external_activity" });
+
+    await refreshRoutineFireGapMetrics(db, NOW);
+
+    for (const metric of [ROUTINE_LAST_DONE_FIRE_AGE_METRIC, ROUTINE_LAST_FIRE_START_AGE_METRIC]) {
+      expect(await gaugeValue(metric, routineId)).toBe(String(40 * HOUR_S));
+    }
+  });
+
   it.each([
     // A quiet gate must not hide a fire that died: the completion age still runs from it.
     ["no_external_activity", 30 * HOUR_S],
