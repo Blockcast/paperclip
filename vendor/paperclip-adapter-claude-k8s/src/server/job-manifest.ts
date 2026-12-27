@@ -5332,8 +5332,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   //
   // The throw stays, on its OTHER leg, which was always independent: the
   // broker's `workspaceRoot` is `dataMountPath`, so this condition decides
-  // whether a request's `cwd` is confined to this run's workspace or to every
-  // agent's. Under the broad fallback the whole volume is mounted rw, which
+  // whether a request's `cwd` is confined to the trees mounted for this run or
+  // may be any agent's. Under the broad fallback the whole volume is mounted rw, which
   // turns the broker from a boundary into a longer path to the same token. Do
   // not relax this because the hook argument moved.
   //
@@ -5348,8 +5348,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
       `claude_k8s: refusing to build Job manifest — enableGitHubPublishBroker is set, but the data volume ` +
         `would be mounted broad read-write (reason: ${broadDataMountReason}). The broker holds the push ` +
         `credential and accepts any working directory under the data mount, so under a broad mount a ` +
-        `request could use every agent's files, not just this run's. Fix the data mount scope (see ` +
-        `BLO-32734) or leave the broker disabled; do not ship it broad.`,
+        `request could use any agent's files on the volume, not only the trees mounted for this run. ` +
+        `Fix the data mount scope (see BLO-32734) or leave the broker disabled; do not ship it broad.`,
     );
   }
   // Fail closed on an env-delivered credential, for the same reason and in the
@@ -5984,9 +5984,8 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
                       : undefined,
                     secretMounts: brokerSecretMounts,
                     // The agent's `data` and runtime-cache mounts, with the
-                    // same read-only/writable split the agent got — including
-                    // the read-only `subPath` bind over the pre-push hook the
-                    // broker executes. Copied rather than re-derived because a
+                    // same read-only/writable split the agent got. Copied
+                    // rather than re-derived because a
                     // different split here would be a second opinion about
                     // which paths exist, and the one that matters (the
                     // repository being published) must be the same tree the
