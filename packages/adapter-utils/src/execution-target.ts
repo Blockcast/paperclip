@@ -1642,7 +1642,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     return { agentCommand, stop };
   } catch (error) {
     // A sandbox that stalled the launch would stall each cleanup exec for the whole run timeout too.
-    await stop(15_000);
+    await stop(60_000);
     throw error;
   }
 }
@@ -1713,6 +1713,7 @@ await fs.mkdir(stdinDir, { recursive: true });
 await fs.mkdir(eventsDir, { recursive: true });
 
 let writeChain = Promise.resolve();
+let lostEvent = false;
 
 function writeEvent(event) {
   seq += 1;
@@ -1722,8 +1723,19 @@ function writeEvent(event) {
     await fs.rename(file + ".tmp", file);
   });
   // A lost event corrupts the stream: end the agent, and keep the wrapper to report its exit.
-  writeChain = write.catch(() => signalGroup("SIGKILL"));
+  writeChain = write.catch((error) => {
+    signalGroup("SIGKILL");
+    if (lostEvent) return;
+    lostEvent = true;
+    // Queued, not returned: returning it would wait on itself.
+    void writeStderr("Event write failed, agent killed: " + error.message);
+  });
   return writeChain;
+}
+
+function writeStderr(message) {
+  const data = Buffer.from("[paperclip] " + message + "\\n").toString("base64");
+  return writeEvent({ type: "data", stream: "stderr", data });
 }
 
 // Registered before spawn so a signal cannot land between the two.
@@ -1746,11 +1758,7 @@ const child = spawn(config.command, Array.isArray(config.args) ? config.args : [
   detached: true,
 });
 // An agent that closes stdin with input still queued must not end the wrapper (EPIPE).
-child.stdin.on("error", (error) => void writeEvent({
-  type: "data",
-  stream: "stderr",
-  data: Buffer.from("[paperclip] Agent stdin write failed: " + error.message + "\\n").toString("base64"),
-}));
+child.stdin.on("error", (error) => void writeStderr("Agent stdin write failed: " + error.message));
 
 function signalGroup(signal) {
   if (!child.pid) return;
