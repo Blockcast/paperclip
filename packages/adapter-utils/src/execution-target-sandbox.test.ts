@@ -745,6 +745,155 @@ describe("sandbox adapter execution targets", () => {
     }
   }, 30_000);
 
+  // stdin stays open, as an ACP client holds it, so only the bridge can end the proxy.
+  async function runProxyWithOpenStdin(command: string) {
+    const proxy = spawn(command, [], { stdio: ["pipe", "ignore", "pipe"] });
+    let stderr = "";
+    proxy.stderr!.on("data", (chunk) => (stderr += chunk));
+    const timeout = setTimeout(() => proxy.kill("SIGKILL"), 15_000);
+    const code = await new Promise((resolve) => proxy.once("close", resolve));
+    clearTimeout(timeout);
+    return { code, stderr };
+  }
+
+  // Runs `block` on the events directory before the wrapper starts.
+  function eventsDirRunner(block: (eventsDir: string) => Promise<unknown>): AdapterSandboxExecutionTarget["runner"] {
+    const local = createLocalSandboxRunner();
+    return {
+      execute: async (request) => {
+        const script = request.args?.find((arg) => arg.includes("nohup node"));
+        const eventsDir = script?.match(/'([^']+\/events)'/)?.[1];
+        if (eventsDir) {
+          await mkdir(eventsDir, { recursive: true });
+          await block(eventsDir);
+        }
+        return local.execute(request);
+      },
+    };
+  }
+
+  it("delivers no output after a lost event, and says why ahead of a waiting exit", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-eventhole-"));
+    cleanupDirs.push(rootDir);
+    const pidPath = path.join(rootDir, "child.pid");
+    let firstTmp = "";
+    const { start } = await startEofBridge({
+      rootDir,
+      agentLines: [
+        "import { writeFileSync, writeSync } from 'node:fs';",
+        "writeSync(1, 'lost-out');",
+        "writeSync(2, 'late-err');",
+        `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+      ],
+      // The first write blocks on the FIFO until it is read; renaming it over a directory then fails.
+      runner: eventsDirRunner(async (eventsDir) => {
+        const first = path.join(eventsDir, "000000000001.json");
+        firstTmp = `${first}.tmp`;
+        await mkdir(first);
+        await execFileAsync("mkfifo", [firstTmp]);
+      }),
+    });
+
+    const bridge = await start();
+    try {
+      await expectProcessGone(pidPath);
+      // Lets the wrapper queue the exit behind the blocked write.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await readFile(firstTmp);
+      const result = await runProxyWithInput(bridge!.agentCommand, "");
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("Event write failed, agent killed");
+      expect(result.stderr).not.toContain("late-err");
+      expect(result.code).toBe(1);
+    } finally {
+      await bridge!.stop();
+    }
+  }, 30_000);
+
+  it("reports the agent's own exit code when only the first exit write fails", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-exitretry-"));
+    cleanupDirs.push(rootDir);
+    const { start } = await startEofBridge({
+      rootDir,
+      // Writes nothing, so the exit is the first event.
+      agentLines: ["process.exitCode = 0;"],
+      runner: eventsDirRunner((eventsDir) => mkdir(path.join(eventsDir, "000000000001.json.tmp"))),
+    });
+
+    const bridge = await start();
+    try {
+      const result = await runProxyWithOpenStdin(bridge!.agentCommand);
+      expect(result.stderr).toContain("Exit event write failed");
+      expect(result.code).toBe(0);
+    } finally {
+      await bridge!.stop();
+    }
+  }, 30_000);
+
+  it("ends the session with an error when no event can be written", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-allfail-"));
+    cleanupDirs.push(rootDir);
+    const holderPath = path.join(rootDir, "holder.pid");
+    const { start } = await startEofBridge({
+      rootDir,
+      // The detached grandchild keeps the agent's stdout open after the agent is killed.
+      agentLines: [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const holder = spawn('sleep', ['60'], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] });",
+        `writeFileSync(${JSON.stringify(holderPath)}, String(holder.pid));`,
+        "process.stdout.write('x');",
+        "setInterval(() => {}, 1000);",
+      ],
+      runner: eventsDirRunner(async (eventsDir) => {
+        for (let seq = 1; seq <= 20; seq += 1) {
+          await mkdir(path.join(eventsDir, `${String(seq).padStart(12, "0")}.json.tmp`));
+        }
+      }),
+    });
+
+    const bridge = await start();
+    try {
+      const result = await runProxyWithOpenStdin(bridge!.agentCommand);
+      expect(result.stderr).toContain("without reporting the agent's exit");
+      expect(result.code).toBe(1);
+    } finally {
+      await bridge!.stop();
+      const holder = Number(await readFile(holderPath, "utf8").catch(() => ""));
+      if (holder > 0) {
+        try { process.kill(holder, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  }, 30_000);
+
+  it("ends the session with an error when the events directory is gone", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-nodir-"));
+    cleanupDirs.push(rootDir);
+    const pidPath = path.join(rootDir, "child.pid");
+    // A silent agent, so the wrapper never tries a write and stays up.
+    const { start, sessions } = await startEofBridge({
+      rootDir,
+      agentLines: [
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+        "process.stdin.resume();",
+      ],
+    });
+
+    const bridge = await start();
+    try {
+      // The wrapper creates the directory at startup, so remove it only once the agent runs.
+      await vi.waitFor(() => readFile(pidPath, "utf8"), { timeout: 10_000 });
+      const [session] = await sessions();
+      await rm(path.join(session!.parentPath, session!.name, "events"), { recursive: true });
+      const result = await runProxyWithOpenStdin(bridge!.agentCommand);
+      expect(result.stderr).toContain("without reporting the agent's exit");
+      expect(result.code).toBe(1);
+    } finally {
+      await bridge!.stop();
+    }
+  }, 30_000);
+
   it("survives an agent that closes stdin with input still queued", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-epipe-"));
     cleanupDirs.push(rootDir);
