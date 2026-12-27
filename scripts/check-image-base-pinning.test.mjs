@@ -173,3 +173,9 @@ test("the known-unpinned allowlist still describes something real", () => {
     assert.ok(refs.has(ref), `ALLOWED_LITERAL_BASES entry \`${ref}\` matches no FROM — remove it. (${reason})`);
   }
 });
+
+test("the mcp-gateway runtime stage upgrades the base's apk packages", () => {
+  // The floating node:22-alpine base shipped busybox CVE-2026-124747 after Alpine fixed it (BLO-61218).
+  const stages = readFileSync(path.join(repoRoot, "packages/mcp-gateway/Dockerfile"), "utf8").split(/^FROM .*$/m);
+  assert.match(stages.at(-1), /^RUN apk upgrade --no-cache$/m);
+});

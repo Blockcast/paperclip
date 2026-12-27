@@ -23,6 +23,7 @@ RUN cd packages/mcp-gateway && pnpm build
 
 FROM ${NODE_BASE}
 # The base lags Alpine's fixed packages (busybox CVE-2026-124747, BLO-61218).
+# shortcut: BuildKit caches this layer until the base digest moves; bust the cache if a later CVE needs it sooner.
 RUN apk upgrade --no-cache
 # The runtime only runs `node dist/server.js`; the base image's bundled
 # npm/corepack/yarn are dead weight that carry their own CVEs (BLO-51891:
