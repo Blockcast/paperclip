@@ -56,11 +56,13 @@
 //     root-owned and FIRST on PATH, ahead of both `/usr/bin` and the PVC
 //     directories. `deploy/helm/paperclip/tests/agent-egress-path.test.mjs`
 //     holds that ordering.
-//   - CLOSED, CONDITIONALLY (BLO-32734) The hooks directory is re-exposed
-//     `readOnly: true` over an emptyDir root overlay. It is still owned
-//     `node:node`: the MOUNT closes this, not the ownership, and only when
-//     `narrowWritableSurface` holds. A Job rendering
-//     `paperclip.io/data-mount-scope: broad:*` re-opens it.
+//   - CLOSED (PEN-4932) This module runs the hook baked into the image at
+//     `BAKED_HOOKS_DIR`, `root:root` 0755, so uid 1000 cannot rewrite it
+//     whatever the data mount scope. The copy the Helm chart seeds on the data
+//     volume is owned by uid 1000, but nothing here runs it. An agent image
+//     from before this repoint (`adapterConfig.image` can pin one) still looks
+//     on that path, where uid 1000 can rewrite the copy (broad mount) or supply
+//     its own hook (narrowed Job, writable emptyDir).
 //   - OPEN `/usr/bin/git` is mode 0755 and directly executable. Nothing routes
 //     it through this wrapper; the wrapper is reached via PATH, which the
 //     caller chooses. No file needs to be written to take that path — and the
@@ -444,8 +446,8 @@ function withSignoff(
  * of this. Two things there
  * are easy to misread from here: this does NOT prevent two runs pushing to one
  * branch (it prevents the destructive recovery, which was the unbounded half of
- * PEN-4764), and it is an accident guard rather than enforcement, because it
- * sits on the same agent-writable surface as the rest of this door — PEN-3183
+ * PEN-4764), and it is an accident guard rather than enforcement, because the
+ * agent can go around it like the rest of this door — PEN-3183
  * is the row that moves enforcement off the agent's machine.
  */
 function forcePushRefusal(forcePush: GitForcePush): GitEgressRuntimeError {

@@ -1524,8 +1524,7 @@ test("the image build asserts the baked guard, not only this test suite (PEN-493
   // push fails somewhere else. What the consumer does on a bad image is the
   // reason that matters — `runGitEgressRuntime` REFUSES a publish when it
   // finds no executable pre-push where it looks, so a wrong image does not
-  // degrade, it stops every push in the fleet once stage 3b-ii repoints the
-  // runtime here.
+  // degrade, it stops every push in the fleet.
   const serverDockerfile = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const agentDockerfile = fs.readFileSync(path.join(repoRoot, "Dockerfile.agent"), "utf8");
 

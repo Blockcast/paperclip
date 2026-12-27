@@ -2,8 +2,8 @@
 //
 // The alert is the only part of this guard that reaches a human, so the property
 // worth pinning is that exit 1 and exit 2 stay DISTINGUISHABLE. Collapsing them
-// would report "bypass 3 has re-opened" when the truth is "nothing is watching
-// for bypass 3 re-opening" — a condition nobody has observed.
+// would report "a broad mount was rendered" when the truth is "nothing is watching
+// for one" — a condition nobody has observed.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
