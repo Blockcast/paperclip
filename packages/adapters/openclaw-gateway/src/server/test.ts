@@ -6,7 +6,7 @@ import type {
 import { asString, parseObject } from "@paperclipai/adapter-utils/server-utils";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { tokenFromAuthHeader } from "./execute.js";
+import { tokenFromAuthHeaders } from "./execute.js";
 
 function summarizeStatus(checks: AdapterEnvironmentCheck[]): AdapterEnvironmentTestResult["status"] {
   if (checks.some((check) => check.level === "error")) return "fail";
@@ -60,10 +60,7 @@ function resolveAuthToken(config: Record<string, unknown>, headers: Record<strin
   const tokenHeader = headerMapGetIgnoreCase(headers, "x-openclaw-token");
   if (nonEmpty(tokenHeader)) return nonEmpty(tokenHeader);
 
-  const authHeader =
-    headerMapGetIgnoreCase(headers, "x-openclaw-auth") ??
-    headerMapGetIgnoreCase(headers, "authorization");
-  return tokenFromAuthHeader(authHeader);
+  return tokenFromAuthHeaders(headers) ?? null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
