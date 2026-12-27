@@ -7,9 +7,10 @@ const SECRET_NAME_PATTERN =
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
-// The optional escaped quote is how a quoted value opens in serialized text (`\"`). Only an odd run of
-// backslashes escapes it; the bound keeps matching linear.
-const UNQUOTED_VALUE = `(?:(?:\\\\\\\\){0,31}\\\\["'])?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
+// How a quoted value opens in serialized or repr'd text. An odd run of up to 63 backslashes always
+// escapes the quote. An even or longer run may not, so a delimiter after the quote means it closed a string.
+const ESCAPED_OPENER = String.raw`(?:\\\\){0,31}\\["']|(?:(?:\\\\){1,31}|\\{64,})["'](?![\s,\]}:])`;
+const UNQUOTED_VALUE = `(?:${ESCAPED_OPENER})?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,

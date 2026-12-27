@@ -223,6 +223,24 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     expect(JSON.parse(JSON.parse(redactCommandText(twice)).outer)).toEqual({ text: expected });
   });
 
+  const two = "\\".repeat(2);
+  it.each([
+    ["run --token ", two, `${two}"`],
+    ["Authorization: Bearer ", two, ""],
+    ["TOKEN=", two, ""],
+    ["TOKEN=", "\\".repeat(64), ""],
+    ["run --token ", "\\".repeat(65), ""],
+  ])("masks after %j with a longer opener, case %#", (name, slashes, closer) => {
+    expect(redactCommandText(`${name}${slashes}"${value}${closer}`)).toBe(`${name}${slashes}"${masked}${closer}`);
+  });
+
+  it.each([",", "]", "}", ":", " "])("keeps a run before a quote followed by %j", (next) => {
+    for (const slashes of [two, "\\".repeat(64)]) {
+      const input = `TOKEN=${slashes}"${next}"tail"`;
+      expect(redactCommandText(input)).toBe(input);
+    }
+  });
+
   it.each(["TOKEN=", "run --token ", "run --token=", "Authorization: Bearer "])(
     "leaves a string that ends in a backslash after %j parseable",
     (name) => {

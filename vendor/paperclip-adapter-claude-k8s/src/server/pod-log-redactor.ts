@@ -93,7 +93,8 @@ const SECRET_NAME_PATTERN =
 // Not "(?:(?!header)char)+": a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
-const UNQUOTED_VALUE = "(?:(?:\\\\\\\\){0,31}\\\\[\"'])?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
+const ESCAPED_OPENER = "(?:\\\\\\\\){0,31}\\\\[\"']|(?:(?:\\\\\\\\){1,31}|\\\\{64,})[\"'](?![\\s,\\]}:])";
+const UNQUOTED_VALUE = "(?:" + ESCAPED_OPENER + ")?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",

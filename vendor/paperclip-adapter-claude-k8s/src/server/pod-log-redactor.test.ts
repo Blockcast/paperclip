@@ -137,6 +137,10 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     ].map((text) => JSON.stringify(text)),
     JSON.stringify(["TOKEN=\\", "next"]),
     `TOKEN=${"\\".repeat(64)}"synthetic-value`,
+    'run --token \\\\"synthetic-value\\\\"',
+    'Authorization: Bearer \\\\"synthetic-value',
+    'TOKEN=\\\\"synthetic-value',
+    'TOKEN=\\\\",next',
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [
