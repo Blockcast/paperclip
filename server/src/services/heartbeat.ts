@@ -42007,6 +42007,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // throttle. A replacement launch that fails before its pod runs is
             // finalized with THIS verdict, not the launch failure's.
             let lastInRunThrottleResult: Awaited<ReturnType<typeof adapter.execute>> | null = null;
+            let jobCreateFailed = false;
             while (true) {
               const executionReservation = externalRuntimeReservation;
               if (executionReservation) {
@@ -42084,6 +42085,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   : undefined,
                 onExternalRuntimeLaunched: executionReservation
                   ? async ({ jobName, jobUid }) => {
+                       // Job names are per run, so this create or adoption settles any earlier failed create.
+                       jobCreateFailed = false;
                        const stamped = await recordExternalRuntimeJobIdentity(db, {
                          runId: run.id,
                          reservationId: executionReservation.id,
@@ -42125,6 +42128,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 },
                 authToken: authToken ?? undefined,
               }).finally(() => retryRestoreFailureFlag?.()); // before the release, so a promoted run reads the flag
+              // Pre-create failures (e.g. the agent DB PVC) share this code; only the create call has this prefix.
+              jobCreateFailed ||=
+                adapterResult.errorCode === "k8s_job_create_failed" &&
+                adapterResult.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true;
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||
@@ -42252,6 +42259,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 `[paperclip] Retryable ccrotate throttle before model progress; retrying in ${Math.ceil(retryDelayMs / 1000)}s (${ccrotateRetryAttempt}/${K8S_CCROTATE_IN_RUN_RETRY_MAX_ATTEMPTS}).\n`,
               );
               await sleepMs(retryDelayMs);
+            }
+            // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
+            // no Job, and a new run would delete that Job as stale. The upstream text is replaced
+            // because it alone can tag the run for retry.
+            if (jobCreateFailed && adapterResult.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode)) {
+              adapterResult = {
+                ...adapterResult,
+                errorCode: "k8s_job_create_failed",
+                errorMessage: `An earlier Job create in this run may have landed, so ${adapterResult.errorCode} on relaunch is not retried as a new run (see the run log)`,
+              };
             }
             // Adapter returned and reported no workspace-restore failure. Record
             // the workspace_finalize barrier so dependents that share this
