@@ -757,6 +757,7 @@ describe("shell aliases", () => {
 });
 
 describe("runPrePushHook", () => {
+  const UPDATE = `refs/heads/m ${"a".repeat(40)} refs/heads/m ${"b".repeat(40)}\n`;
   const dump = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHOES"]
     .map((name, index) => `${name}=value-${index}`)
     .join("\n");
@@ -780,7 +781,7 @@ describe("runPrePushHook", () => {
 
   it("exits zero for a clean push", async () => {
     const code = await runPrePushHook({
-      input: "refs/heads/m a refs/heads/m b\n",
+      input: UPDATE,
       runGit: (args) => {
         if (args[0] === "rev-list") return "abc\n";
         if (args.includes("--format=%s")) return "clean";
@@ -794,7 +795,7 @@ describe("runPrePushHook", () => {
   it("aborts the push and explains which commit to amend", async () => {
     const errors: string[] = [];
     const code = await runPrePushHook({
-      input: "refs/heads/m a refs/heads/m b\n",
+      input: UPDATE,
       runGit: dirtyGit,
       stderr: (message) => errors.push(message),
     });
@@ -810,7 +811,7 @@ describe("runPrePushHook", () => {
     // rev-list reported an empty commit set and the push proceeded unscanned.
     const errors: string[] = [];
     const code = await runPrePushHook({
-      input: "refs/heads/m a refs/heads/m b\n",
+      input: UPDATE,
       runGit: () => null,
       stderr: (message) => errors.push(message),
     });
@@ -832,7 +833,7 @@ describe("runPrePushHook", () => {
     // scan reaches `rev-list`, and its failure must still abort and be named.
     const errors: string[] = [];
     const code = await runPrePushHook({
-      input: "refs/heads/m a refs/heads/m b\n",
+      input: UPDATE,
       // `cat-file -t` answers "commit" (no tag object to scan); everything else
       // fails, which lands on the rev-list read.
       runGit: (args) => (args[0] === "cat-file" && args[1] === "-t" ? "commit\n" : null),
@@ -848,7 +849,7 @@ describe("runPrePushHook", () => {
     // Anything thrown leaves the verdict unknown, which must refuse, not pass.
     const errors: string[] = [];
     const code = await runPrePushHook({
-      input: "refs/heads/m a refs/heads/m b\n",
+      input: UPDATE,
       runGit: () => {
         throw new Error("git went missing");
       },

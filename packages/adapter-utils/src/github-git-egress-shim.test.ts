@@ -424,17 +424,49 @@ describe("gitGlobalOptions", () => {
 
 describe("parsePrePushInput", () => {
   it("parses git's ref-update lines and ignores blank ones", () => {
+    const [a, b] = ["a".repeat(40), "b".repeat(40)];
     const updates = parsePrePushInput(
-      "refs/heads/main aaa refs/heads/main bbb\n\nrefs/heads/x ccc refs/heads/x ddd\n",
+      `refs/heads/main ${a} refs/heads/main ${b}\n\nrefs/heads/x ${b} refs/heads/x ${a}\n`,
     );
     expect(updates).toHaveLength(2);
     expect(updates[0]).toEqual({
       localRef: "refs/heads/main",
-      localSha: "aaa",
+      localSha: a,
       remoteRef: "refs/heads/main",
-      remoteSha: "bbb",
+      remoteSha: b,
     });
   });
+
+  it("parses new tags, deletions and SHA-256 object ids", () => {
+    const [oid, zero] = ["c".repeat(40), "0".repeat(40)];
+    const [oid256, zero256] = ["d".repeat(64), "0".repeat(64)];
+    const updates = parsePrePushInput(
+      [
+        `refs/tags/v1 ${oid} refs/tags/v1 ${zero}`,
+        `(delete) ${zero} refs/heads/x ${oid}`,
+        `refs/heads/y ${oid256} refs/heads/y ${zero256}`,
+      ].join("\n"),
+    );
+    expect(updates.map((u) => [u.localSha, u.remoteSha])).toEqual([
+      [oid, zero],
+      [zero, oid],
+      [oid256, zero256],
+    ]);
+  });
+
+  it.each(["HEAD", "-x", "abc123", "A".repeat(40), "a".repeat(41), "a".repeat(63)])(
+    "throws when either sha field is %s",
+    (bad) => {
+      const good = "a".repeat(40);
+      for (const [local, remote] of [
+        [bad, good],
+        [good, bad],
+      ]) {
+        const input = `refs/heads/x ${local} refs/heads/x ${remote}\nrefs/heads/y ${good} refs/heads/y ${good}\n`;
+        expect(() => parsePrePushInput(input)).toThrow(GitEgressInputError);
+      }
+    },
+  );
 
   it("returns nothing for empty input", () => {
     expect(parsePrePushInput("")).toEqual([]);

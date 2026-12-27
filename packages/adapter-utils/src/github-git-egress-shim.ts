@@ -1105,6 +1105,9 @@ export function isNullSha(sha: string): boolean {
   return NULL_SHA_RE.test(sha);
 }
 
+// The sha fields reach git as arguments, so anything but a full object id is refused.
+const OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 /**
  * Parse the pre-push hook's stdin: one `<local ref> <local sha> <remote ref>
  * <remote sha>` line per ref being updated.
@@ -1130,12 +1133,9 @@ export function parsePrePushInput(input: string): PrePushRefUpdate[] {
     if (!line) continue;
     const parts = line.split(/\s+/);
     if (parts.length < 4) throw new GitEgressInputError(line);
-    updates.push({
-      localRef: parts[0]!,
-      localSha: parts[1]!,
-      remoteRef: parts[2]!,
-      remoteSha: parts[3]!,
-    });
+    const [localRef, localSha, remoteRef, remoteSha] = parts as [string, string, string, string];
+    if (!OBJECT_ID_RE.test(localSha) || !OBJECT_ID_RE.test(remoteSha)) throw new GitEgressInputError(line);
+    updates.push({ localRef, localSha, remoteRef, remoteSha });
   }
   return updates;
 }
