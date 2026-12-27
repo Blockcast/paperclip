@@ -384,9 +384,14 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
     ? createReadStream(opts.backupFile).pipe(createGunzip())
     : createReadStream(opts.backupFile);
 
+  const exited = waitForChildExit(child, psqlBin);
   await Promise.all([
-    pipeline(input, child.stdin),
-    waitForChildExit(child, psqlBin),
+    // A broken stdin pipe can mean psql quit first; its own failure is then the one to report.
+    pipeline(input, child.stdin).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE") await exited;
+      throw error;
+    }),
+    exited,
   ]);
 }
 

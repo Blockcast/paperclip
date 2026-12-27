@@ -74,6 +74,31 @@ describe("createBufferedTextFileWriter", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
+  it("reports psql's error when psql quits while the backup is still streaming in", async () => {
+    const dir = createTempDir("paperclip-db-psql-quit-");
+    const fakePsql = path.join(dir, "psql");
+    // Closing stdin first makes the write fail before the exit is seen.
+    fs.writeFileSync(fakePsql, "#!/bin/sh\nexec 0<&-\necho boom >&2\nsleep 0.3\nexit 3\n", { mode: 0o755 });
+    const backupFile = path.join(dir, "large.sql");
+    fs.writeFileSync(backupFile, "SELECT 1;\n".repeat(500_000));
+    const originalPsqlPath = process.env.PAPERCLIP_PSQL_PATH;
+    process.env.PAPERCLIP_PSQL_PATH = fakePsql;
+
+    try {
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "failed with exit code 3: boom",
+      );
+    } finally {
+      if (originalPsqlPath === undefined) {
+        delete process.env.PAPERCLIP_PSQL_PATH;
+      } else {
+        process.env.PAPERCLIP_PSQL_PATH = originalPsqlPath;
+      }
+    }
+  });
+});
+
 describeEmbeddedPostgres("runDatabaseBackup", () => {
   it(
     "backs up and restores large table payloads without materializing one giant string",
