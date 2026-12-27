@@ -1234,6 +1234,7 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
         ].join("\n"),
         status: "todo",
         priority: input.sourceIssue.priority,
+        // The workspace comes through parentId: an explicit inherit would pin a moved worktree and strand (BLO-67869).
         parentId: input.sourceIssue.id,
         projectId: input.sourceIssue.projectId,
         goalId: input.sourceIssue.goalId,
@@ -1242,7 +1243,6 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
         originId: input.sourceIssue.id,
         originFingerprint: input.classification.stopFingerprint,
         billingCode: input.sourceIssue.billingCode,
-        inheritExecutionWorkspaceFromIssueId: input.sourceIssue.id,
       })
       .catch(async (error: unknown) => {
         if (!isActiveTaskWatchdogUniqueConflict(error)) throw error;

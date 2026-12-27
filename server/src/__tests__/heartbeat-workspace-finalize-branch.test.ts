@@ -25,7 +25,9 @@ import {
   issueComments,
   issueDocuments,
   issuePlanDecompositions,
+  issueRelations,
   issues,
+  issueWatchdogs,
   projects,
   projectWorkspaces,
   workspaceOperations,
@@ -38,6 +40,7 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
+import { taskWatchdogService } from "../services/task-watchdogs.ts";
 import { waitForRunToFinish } from "./helpers/wait-for-run-to-finish.js";
 
 const execFileAsync = promisify(execFile);
@@ -370,6 +373,108 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });
     expect(stdout.trim()).toBe("another-task");
   }, 90_000);
+
+  it.each(["task_watchdog", "harness_liveness_escalation"])(
+    "gives a system-filed %s issue its own worktree once the source's moved branch",
+    async (originKind) => {
+      const repoRoot = await createGitRepo();
+      tempRoots.push(repoRoot);
+      const { companyId, projectId, agentId, issueId } = await seedRunTarget(db, repoRoot);
+      const seen: ReturnType<typeof readAdapterWorkspace>[] = [];
+      adapterExecute.mockImplementation(async (input?: unknown) => {
+        seen.push(readAdapterWorkspace(input));
+        return { exitCode: 0, signal: null, timedOut: false, resultJson: { subtype: "success" }, summary: "ok", provider: "test", model: "test-model" };
+      });
+      const heartbeat = createHeartbeat();
+      const sourceRun = await wakeIssue(heartbeat, agentId, issueId);
+      expect((await waitForRunToFinish(heartbeat, sourceRun!.id, 30_000))?.status).toBe("succeeded");
+      await waitForHeartbeatIdle(db);
+      const source = seen[0]!;
+
+      // Diverged, with another run live in the worktree, so restoring the recorded branch is refused.
+      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded branch work"]);
+      await runGit(source.cwd, ["checkout", "-b", "another-task", "HEAD~1"]);
+      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "another task"]);
+      const peerAgentId = randomUUID();
+      const peerIssueId = randomUUID();
+      await db.insert(agents).values({
+        id: peerAgentId,
+        companyId,
+        name: "Peer",
+        role: "engineer",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      await db.insert(issues).values({
+        id: peerIssueId,
+        companyId,
+        projectId,
+        title: "Another task in the same worktree",
+        status: "in_progress",
+        priority: "medium",
+        assigneeAgentId: peerAgentId,
+        executionWorkspaceId: source.executionWorkspaceId,
+      });
+      await db.insert(heartbeatRuns).values({
+        companyId,
+        agentId: peerAgentId,
+        status: "running",
+        contextSnapshot: { issueId: peerIssueId },
+      });
+
+      const findFiled = () =>
+        db
+          .select()
+          .from(issues)
+          .where(and(eq(issues.companyId, companyId), eq(issues.originKind, originKind)))
+          .then((rows) => rows[0]!);
+      let filed: Awaited<ReturnType<typeof findFiled>>;
+      if (originKind === "task_watchdog") {
+        await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+        await db.insert(issueWatchdogs).values({ companyId, issueId, watchdogAgentId: agentId, status: "active" });
+        await taskWatchdogService(db).reconcileTaskWatchdogs({ companyId });
+        filed = await findFiled();
+        const run = await wakeIssue(heartbeat, agentId, filed.id);
+        expect((await waitForRunToFinish(heartbeat, run!.id, 30_000))?.status).toBe("succeeded");
+      } else {
+        await instanceSettingsService(db).updateExperimental({ enableIssueGraphLivenessAutoRecovery: true });
+        const stale = new Date(Date.now() - 25 * 60 * 60 * 1000);
+        const blockedIssueId = randomUUID();
+        await db
+          .update(issues)
+          .set({ status: "backlog", createdAt: stale, updatedAt: stale, lastActivityAt: stale })
+          .where(eq(issues.id, issueId));
+        await db.insert(issues).values({
+          id: blockedIssueId,
+          companyId,
+          projectId,
+          title: "Blocked parent",
+          status: "blocked",
+          priority: "medium",
+          assigneeAgentId: agentId,
+          createdAt: stale,
+          updatedAt: stale,
+          lastActivityAt: stale,
+        });
+        await db.insert(issueRelations).values({ companyId, issueId, relatedIssueId: blockedIssueId, type: "blocks" });
+        // The sweep wakes the escalation itself.
+        expect((await heartbeat.reconcileIssueGraphLiveness()).escalationsCreated).toBe(1);
+        filed = await findFiled();
+      }
+
+      await waitForHeartbeatIdle(db, 30_000);
+      expect(seen.length).toBeGreaterThan(1);
+      expect(seen.at(-1)!.cwd).not.toBe(source.cwd);
+      const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });
+      expect(stdout.trim()).toBe("another-task");
+      // Filed through parentId, so it is not pinned to the source's worktree.
+      expect(filed.executionWorkspacePreference).not.toBe("reuse_existing");
+      expect(filed.executionWorkspaceId).not.toBe(source.executionWorkspaceId);
+    },
+    90_000,
+  );
 
   it("repairs clean unrecorded branch drift before recording workspace finalization", async () => {
     const repoRoot = await createGitRepo();

@@ -14053,8 +14053,9 @@ export function recoveryService(
         originId: input.finding.incidentKey,
         originFingerprint: livenessRecoveryLeafFingerprint(input.finding),
         billingCode: recoveryIssue.billingCode,
+        // Reuse comes through parentId: an explicit inherit would pin a moved worktree and strand (BLO-67869).
         ...(reuseRecoveryExecutionWorkspace
-          ? { inheritExecutionWorkspaceFromIssueId: recoveryIssue.id }
+          ? {}
           : {
             executionWorkspaceId: null,
             executionWorkspacePreference: null,
