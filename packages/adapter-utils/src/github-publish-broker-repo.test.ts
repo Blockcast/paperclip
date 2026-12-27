@@ -577,8 +577,14 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
 // BLO-68357: run isolation clones `--shared` onto the pod's scratch volume, so the checkout and the
 // objects it borrows are under different roots.
 describe("a run-isolated checkout on the scratch volume", () => {
+  // Not under `/tmp`, which the broker admits for file arguments whatever its roots are.
+  let scratchRoot: string;
+  beforeEach(() => {
+    scratchRoot = mkdtempSync("/var/tmp/broker-scratch-");
+  });
+  afterEach(() => rmSync(scratchRoot, { recursive: true, force: true }));
+
   function runCheckout() {
-    const scratchRoot = path.join(workdir, "scratch");
     const clone = path.join(scratchRoot, "run", "workspace");
     mkdirSync(path.dirname(clone), { recursive: true });
     git(workdir, "clone", "-q", "--shared", checkout, clone);

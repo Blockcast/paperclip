@@ -463,9 +463,9 @@ export function admitInvocation(tool: BrokeredTool, argv: readonly string[], env
 /**
  * Resolve the working directory a request asked for, or refuse it.
  *
- * The broker shares the agent's workspace volume — it has to, because it runs
- * git against the agent's repository. Confining `cwd` to that volume stops a
- * request naming a directory inside the broker's OWN filesystem, so that a
+ * The broker shares the agent's workspace volume, and for a run-isolated
+ * checkout the pod's scratch volume too — it has to, because it runs git against
+ * the agent's repository. Confining `cwd` to those roots stops a request naming a directory inside the broker's OWN filesystem, so that a
  * tool resolving a RELATIVE path cannot be aimed at one.
  *
  * ⚠ That is all it does. It is not what stops a tool reading a broker-local
@@ -479,7 +479,7 @@ export function admitInvocation(tool: BrokeredTool, argv: readonly string[], env
  * Compared after resolution, so `..` cannot walk out, and with a trailing
  * separator so `/paperclip-evil` does not pass a `/paperclip` prefix test.
  * Symlink resolution is the CALLER's job (the broker passes `realpathSync`),
- * because a path that resolves out of the volume through a link the agent
+ * because a path that resolves out of those roots through a link the agent
  * planted is exactly the case this must catch.
  */
 export function resolveBrokerCwd(
