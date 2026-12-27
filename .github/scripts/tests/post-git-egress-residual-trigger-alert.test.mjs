@@ -160,3 +160,15 @@ test("main() runs when the script is invoked through a symlink", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an exit 0 without a printed clear verdict is unreadable", () => {
+  for (const detector of ["", "process.exit(0);"]) {
+    // Assert the step's code: the workflow skips the alert entirely on "0".
+    assert.equal(runCheckStep(detector).exitCode, "2", JSON.stringify(detector));
+  }
+});
+
+test("a printed clear verdict stays clear through the workflow step", () => {
+  const report = renderReport({ occurrences: [], windowMinutes: 90, lokiUrl: "x" });
+  assert.equal(runCheckStep(`console.log(${JSON.stringify(report)});`).exitCode, "0");
+});
