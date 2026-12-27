@@ -322,7 +322,12 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
       // shortcut: a write stalled for the whole grace also fails the dump; lengthen it if that happens.
       let silentTicks = 0;
       const idle = setInterval(() => {
-        if (++silentTicks === BACKUP_CLI_IDLE_TICKS) child.stdout?.destroy();
+        // The last step waits for the pipe to be polled: a stall may have left output unread.
+        if (++silentTicks === BACKUP_CLI_IDLE_TICKS) {
+          setImmediate(() => {
+            if (silentTicks >= BACKUP_CLI_IDLE_TICKS) child.stdout?.destroy();
+          });
+        }
       }, BACKUP_CLI_PIPE_GRACE_MS / BACKUP_CLI_IDLE_TICKS).unref();
       child.stdout?.on("data", () => {
         silentTicks = 0;

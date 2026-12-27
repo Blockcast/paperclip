@@ -607,19 +607,22 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     60_000,
   );
 
-  it.skipIf(process.platform === "win32")(
-    "keeps pg_dump output still unread when the event loop stalls past the grace",
-    async () => {
+  it.skipIf(process.platform === "win32").each([
+    { when: "from the start", tailAfterSec: 1, stallAfterMs: 300, stallMs: 6_000 },
+    { when: "across the last silent tick", tailAfterSec: 4.8, stallAfterMs: 4_300, stallMs: 1_500 },
+  ])(
+    "keeps pg_dump output still unread when the event loop stalls $when",
+    async ({ tailAfterSec, stallAfterMs, stallMs }) => {
       const connectionString = await createTempDatabase();
-      const script = 'echo partial\n(sleep 1; echo tail) &\ntouch "$0.exiting"';
+      const script = `echo partial\n(sleep ${tailAfterSec}; echo tail) &\ntouch "$0.exiting"`;
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
         const poll = setInterval(() => {
           if (!fs.existsSync(path.join(dir, "fake.exiting"))) return;
           clearInterval(poll);
           // Blocking from the check phase makes due timers run before the pipe is polled.
           setTimeout(
-            () => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_000)),
-            300,
+            () => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stallMs)),
+            stallAfterMs,
           );
         }, 20);
         try {
