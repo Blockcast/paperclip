@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { buildImageWrapperPreflightShell, buildOpencodeRuntimeShell, buildPrePushHookPreflightShell, IMAGE_WRAPPER_BIN_DIR, resolveOpencodeVersion } from "./runtime-pin.js";
 import type * as k8s from "@kubernetes/client-node";
-import { STATIC_MODELS } from "./models.js";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 import {
   asString,
@@ -965,14 +964,11 @@ function penstockSessionHeaders(agent: { id: string; name?: string | null }): Re
   return { "x-penstock-session": `agent:${label}` };
 }
 
-// BLO-68088: opencode fetches models.dev in the background and a Job pod has no cached copy, so a
-// model newer than the bundled list fails when the fetch is slow. Naming it removes that dependency.
-// Picker ids only: a named id that the provider answers with 404 is retried silently, without end.
-const NAMED_OPENAI_MODELS = new Set(
-  STATIC_MODELS.map((m) => m.id).filter((id) => id.startsWith("openai/gpt-6")),
-);
-// What models.dev lists for the gpt-6 models. A bare `{}` would leave context 0 (no compaction),
-// text-only input, and no reasoning efforts.
+// BLO-68088. The picker ids opencode 1.19.6 does not bundle. Exact ids, so a mistyped one is never
+// declared: an `openai` 404 retries for minutes with no output.
+const UNBUNDLED_OPENAI_MODELS = new Set(["openai/gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.3-astra"]);
+// What models.dev lists for the gpt-6 models, for a pod that cannot fetch it. A bare `{}` would leave
+// context 0 (no compaction), text-only input, and no reasoning efforts.
 const GPT_6_MODEL = {
   limit: { context: 1_050_000, input: 922_000, output: 128_000 },
   reasoning: true,
@@ -986,6 +982,13 @@ const GPT_6_MODEL = {
   ),
 };
 
+// `run` does not wait for models.dev and a Job pod has no cached copy, so fetch it first. Declare the model only if the catalog still lacks it: a declared model loses the >272K price tiers.
+function buildModelFallbackShell(model: string): string {
+  if (!UNBUNDLED_OPENAI_MODELS.has(model)) return "";
+  const content = JSON.stringify({ provider: { openai: { models: { [model.slice("openai/".length)]: GPT_6_MODEL } } } });
+  return `timeout -s KILL 30 opencode models openai --refresh 2>/dev/null | grep -xF ${shellQuote(model)} >/dev/null || export OPENCODE_CONFIG_CONTENT=${shellQuote(content)}; `;
+}
+
 /**
  * Provider options for BOTH opencode config paths (opencode does not merge
  * config sources, so whichever file wins must carry the full set):
@@ -994,14 +997,11 @@ const GPT_6_MODEL = {
  *    penstockSessionHeaders) — opencode passes `options` to the AI SDK's
  *    provider factory, which merges `headers` into every request.
  */
-function providerConfig(agent: { id: string; name?: string | null }, model: string): Record<string, unknown> {
+function providerConfig(agent: { id: string; name?: string | null }): Record<string, unknown> {
   const headers = penstockSessionHeaders(agent);
   return {
     anthropic: { options: { headers } },
-    openai: {
-      options: { chunkTimeout: OPENAI_PROVIDER_CHUNK_TIMEOUT_MS, headers },
-      ...(NAMED_OPENAI_MODELS.has(model) ? { models: { [model.slice("openai/".length)]: GPT_6_MODEL } } : {}),
-    },
+    openai: { options: { chunkTimeout: OPENAI_PROVIDER_CHUNK_TIMEOUT_MS, headers } },
     [PENSTOCK_KIMI_PROVIDER_ID]: penstockKimiProvider(headers),
   };
 }
@@ -1114,7 +1114,7 @@ function buildRuntimeConfigJson(
   const runtime: Record<string, unknown> = {
     ...(options.includeSchema ? { $schema: "https://opencode.ai/config.json" } : {}),
     disabled_providers: ["opencode"],
-    provider: providerConfig(agent, asString(config.model, "").trim()),
+    provider: providerConfig(agent),
     snapshot: false,
     ...(options.ponytailPluginPath ? { plugin: [options.ponytailPluginPath] } : {}),
     ...(options.mcp && Object.keys(options.mcp).length > 0 ? { mcp: options.mcp } : {}),
@@ -2008,7 +2008,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // so a verdict after it would describe a pod that had already reached GitHub.
   // Advisory — the push path already fails closed; this buys time-to-diagnosis.
   const prePushHookPreflight = buildPrePushHookPreflightShell({ dataMountPath: workspaceMountPath });
-  const baseMainCommand = `set -o pipefail; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${opencodeRuntime}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${credentialSetup}${envGuardPluginSetup}${configSetup}${dbResetGuard}${compactPrefix}mkdir -p $(dirname ${shellQuote(podLogPath)}) && : > ${shellQuote(podLogPath)} && cat /tmp/prompt/prompt.txt | ${launcherCommand} ${opencodeArgsEscaped} | tee -a ${shellQuote(podLogPath)}`;
+  const baseMainCommand = `set -o pipefail; ${imageWrapperPreflight}; ${prePushHookPreflight}; ${isolatedRuntimePrep}${opencodeRuntime}${workspaceSetup}${sharedDocsBridge}${sharedDocOverlaySetup}${credentialSetup}${envGuardPluginSetup}${configSetup}${dbResetGuard}${buildModelFallbackShell(model)}${compactPrefix}mkdir -p $(dirname ${shellQuote(podLogPath)}) && : > ${shellQuote(podLogPath)} && cat /tmp/prompt/prompt.txt | ${launcherCommand} ${opencodeArgsEscaped} | tee -a ${shellQuote(podLogPath)}`;
   // Redirect Chrome's BrowserMetrics spool off the shared CephFS HOME to the
   // main container's per-pod runtime-cache emptyDir. The
   // agent-browser designer tool launches system Chrome with the default
