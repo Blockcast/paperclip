@@ -16,6 +16,31 @@ describe("resolveAuthToken", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("skips an empty or rejected x-openclaw-auth in favour of authorization", () => {
+    vi.stubEnv("OPENCLAW_TOKEN", "server-token");
+    try {
+      for (const legacy of ["", "Basic proxy-credential", "Bearer "]) {
+        expect(resolveAuthToken({}, { "x-openclaw-auth": legacy, authorization: "Bearer gateway-token" })).toBe(
+          "gateway-token",
+        );
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never reads a bare scheme name as the token", () => {
+    vi.stubEnv("OPENCLAW_TOKEN", "server-token");
+    try {
+      for (const value of ["Bearer ", "Basic"]) {
+        expect(resolveAuthToken({}, { authorization: value })).toBeNull();
+        expect(resolveAuthToken({}, { "x-openclaw-auth": value })).toBeNull();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("resolveSessionKey", () => {

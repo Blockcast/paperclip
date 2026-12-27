@@ -227,14 +227,18 @@ function toAuthorizationHeaderValue(rawToken: string): string {
 
 // undefined: no auth header. null: an auth header is present but holds no gateway token.
 export function tokenFromAuthHeaders(headers: Record<string, string>): string | null | undefined {
-  const legacy = headerMapGetIgnoreCase(headers, "x-openclaw-auth");
-  const raw = (legacy ?? headerMapGetIgnoreCase(headers, "authorization"))?.trim();
-  if (!raw) return undefined;
-  const bearer = raw.match(/^bearer\s+(.+)$/i);
-  if (bearer) return nonEmpty(bearer[1]);
-  // x-openclaw-auth is a token header, so only a known HTTP scheme disqualifies it.
-  const otherScheme = legacy === null ? /\s/ : /^(basic|digest|negotiate|ntlm)\s/i;
-  return otherScheme.test(raw) ? null : raw;
+  let rejected = false;
+  for (const name of ["x-openclaw-auth", "authorization"]) {
+    const raw = headerMapGetIgnoreCase(headers, name)?.trim();
+    if (!raw) continue;
+    const bearer = raw.match(/^bearer\s+(.+)$/i);
+    if (bearer) return bearer[1];
+    // x-openclaw-auth is a token header, so only a known HTTP scheme disqualifies it.
+    const notToken = name === "authorization" ? /\s|^(bearer|basic|digest|negotiate|ntlm)$/i : /^(bearer|basic|digest|negotiate|ntlm)(\s|$)/i;
+    if (!notToken.test(raw)) return raw;
+    rejected = true;
+  }
+  return rejected ? null : undefined;
 }
 
 export function resolveAuthToken(config: Record<string, unknown>, headers: Record<string, string>): string | null {
