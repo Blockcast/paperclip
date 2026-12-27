@@ -971,8 +971,20 @@ function penstockSessionHeaders(agent: { id: string; name?: string | null }): Re
 const NAMED_OPENAI_MODELS = new Set(
   STATIC_MODELS.map((m) => m.id).filter((id) => id.startsWith("openai/gpt-6")),
 );
-// What models.dev lists for every gpt-6 model. A bare `{}` would leave context 0 (no compaction).
-const GPT_6_MODEL = { limit: { context: 1_050_000, input: 922_000, output: 128_000 }, reasoning: true };
+// What models.dev lists for the gpt-6 models. A bare `{}` would leave context 0 (no compaction),
+// text-only input, and no reasoning efforts.
+const GPT_6_MODEL = {
+  limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+  reasoning: true,
+  attachment: true,
+  modalities: { input: ["text", "image", "pdf"], output: ["text"] },
+  variants: Object.fromEntries(
+    ["low", "medium", "high", "xhigh", "max"].map((effort) => [
+      effort,
+      { reasoningEffort: effort, reasoningSummary: "auto", include: ["reasoning.encrypted_content"] },
+    ]),
+  ),
+};
 
 /**
  * Provider options for BOTH opencode config paths (opencode does not merge
