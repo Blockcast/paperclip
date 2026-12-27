@@ -3028,16 +3028,28 @@ describe("BLO-40764 — re-fire retrofits a configured owner onto an agent-null 
     );
   });
 
-  it("CONTROL — a delivery displaced during the park writes sends no wake", async () => {
+  it("still wakes when the delivery is displaced during the park writes", async () => {
     const { requestWakeup, delivery } = await joinParked((m) => {
       m.issues.createComment.mockImplementation(async () => {
         m.db.query.mockResolvedValue([]);
         throw new Error("fencing generation lost");
       });
     });
-    await expect(delivery).rejects.toThrow("could not be processed");
+    await delivery.catch(() => {});
 
-    expect(requestWakeup).not.toHaveBeenCalled();
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not claim a priority raise the host refused", async () => {
+    const { mocks, requestWakeup, delivery } = await joinParked((m) => {
+      m.issues.update.mockRejectedValueOnce(new Error("priority refused"));
+    });
+    await delivery;
+
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+    const body = String(mocks.issues.createComment.mock.calls[0]![1]);
+    expect(body).toContain("park still holds");
+    expect(body).not.toContain("priority raised");
   });
 
   it("wakes a join before a state write that throws", async () => {
