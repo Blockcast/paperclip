@@ -745,6 +745,11 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
                   out until those links are released; run the import again then.
                 </div>
               )}
+              {(importResult as any).failed > 0 && (
+                <div style={{ color: "#f59e0b" }}>
+                  Failed to create or link: {(importResult as any).failed}. Run the import again to retry them.
+                </div>
+              )}
             </div>
           )}
           {syncResult && (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linearInitiativeStatusToPaperclip } from "../src/sync.js";
+import { linearInitiativeStatusToPaperclip, paperclipGoalStatusToLinearStateType } from "../src/sync.js";
 
 describe("linearInitiativeStatusToPaperclip", () => {
   it("maps completed → achieved", () => {
@@ -42,5 +42,11 @@ describe("linearInitiativeStatusToPaperclip", () => {
   it("treats null/undefined as planned", () => {
     expect(linearInitiativeStatusToPaperclip(null)).toBe("planned");
     expect(linearInitiativeStatusToPaperclip(undefined)).toBe("planned");
+  });
+});
+
+describe("paperclipGoalStatusToLinearStateType", () => {
+  it("uses Linear's spelling for the cancelled state type", () => {
+    expect(paperclipGoalStatusToLinearStateType("cancelled")).toBe("canceled");
   });
 });

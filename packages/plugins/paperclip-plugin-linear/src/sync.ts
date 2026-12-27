@@ -1112,7 +1112,7 @@ export function paperclipGoalStatusToLinearStateType(status: string): string {
   switch (status) {
     case "active": return "started";
     case "achieved": return "completed";
-    case "cancelled": return "cancelled";
+    case "cancelled": return "canceled"; // Linear's WorkflowState.type spelling
     default: return "unstarted"; // planned / unknown
   }
 }

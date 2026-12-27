@@ -1194,7 +1194,7 @@ export async function listInitiatives(
 export async function createInitiative(
   fetch: LinearFetch,
   token: string,
-  input: { name: string; description?: string; targetDate?: string | null },
+  input: { name: string; description?: string; targetDate?: string | null; status?: string },
 ): Promise<LinearInitiative> {
   const data = await gql<{
     initiativeCreate: { initiative: LinearInitiative };
@@ -1210,7 +1210,7 @@ export async function updateInitiative(
   fetch: LinearFetch,
   token: string,
   id: string,
-  input: { name?: string; description?: string; targetDate?: string | null },
+  input: { name?: string; description?: string; targetDate?: string | null; status?: string },
 ): Promise<LinearInitiative> {
   const data = await gql<{
     initiativeUpdate: { initiative: LinearInitiative };

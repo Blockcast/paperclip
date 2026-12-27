@@ -566,10 +566,27 @@ async function isOtherTeamEvent(ctx: PluginContext, teamIds: unknown): Promise<b
 }
 
 /** Without a company this is the marker written before the import was tracked per company. */
-const importDoneKey = (companyId?: string) => ({
+const importDoneKey = (companyId?: string, teamId?: unknown) => ({
   scopeKind: "instance" as const,
-  stateKey: companyId ? `initial-import-done:${companyId}` : "initial-import-done",
+  stateKey: ["initial-import-done", companyId, teamId].filter(Boolean).join(":"),
 });
+
+/** Call before the bound team or workspace may change. */
+async function leaveBoundTeam(ctx: PluginContext): Promise<void> {
+  const companyId = await getCompanyId(ctx);
+  if (companyId) {
+    // A marker from an earlier release names no team, so it belongs to the one being left.
+    const done = (await ctx.state.get(importDoneKey(companyId))) || (await ctx.state.get(importDoneKey()));
+    if (done) {
+      const teamId = await ctx.state.get({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId });
+      await ctx.state.delete(importDoneKey());
+      await ctx.state.delete(importDoneKey(companyId));
+      await ctx.state.set(importDoneKey(companyId, teamId), done);
+    }
+  }
+  await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.goalsLinearProjectId });
+  await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.initiativesSupported });
+}
 
 async function getCompanyId(ctx: PluginContext): Promise<string | null> {
   const stored = await ctx.state.get({
@@ -1071,6 +1088,10 @@ const plugin = definePlugin({
         // Fetched before any write: a failure must not leave this company owning a half-made connection.
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
 
+        // With no owner, an unscoped marker was left by a company that already let go.
+        if (!(await getCompanyId(ctx))) await ctx.state.delete(importDoneKey());
+        await leaveBoundTeam(ctx);
+
         // Claim before storing the token, so events never pair it with another company.
         await ctx.state.set(
           { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
@@ -1230,19 +1251,11 @@ const plugin = definePlugin({
       }
 
       // The company letting go keeps its finished import; the next one gets its own.
-      // shortcut: a connection released before this shipped still blocks the next import; an operator clears the marker.
-      const owner = await getCompanyId(ctx);
-      const unscopedImport = owner ? await ctx.state.get(importDoneKey()) : null;
-      if (owner && unscopedImport) {
-        await ctx.state.set(importDoneKey(owner), unscopedImport);
-        await ctx.state.delete(importDoneKey());
-      }
+      await leaveBoundTeam(ctx);
 
       // Clear all OAuth state
       // Caches of the Linear workspace, which the next connection may not share.
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.workspaceUrlKey });
-      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.goalsLinearProjectId });
-      await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.initiativesSupported });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTokenOwner });
       await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthActor });
@@ -1341,6 +1354,7 @@ const plugin = definePlugin({
         { name, key, description },
       );
 
+      await leaveBoundTeam(ctx);
       await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, companyId);
 
       // Bind the new team to this plugin instance (same state the OAuth
@@ -1367,6 +1381,7 @@ const plugin = definePlugin({
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
         const team = teams.find((t) => t.id === teamId);
         if (!team) throw new Error("That team is not available to the connected Linear account.");
+        await leaveBoundTeam(ctx);
         await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, companyId);
         await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamId }, teamId);
         await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthTeamKey }, team.key);
@@ -4479,14 +4494,17 @@ async function runImport(ctx: PluginContext): Promise<{
   labels: number;
   projects: number;
   hidden: number;
+  failed: number;
 }> {
   // Check if already ran
   const companyId = await getCompanyId(ctx);
-  const importDone = (companyId && await ctx.state.get(importDoneKey(companyId)))
+  const boundTeamId = await findTeamId(ctx);
+  const importDone = (companyId && (await ctx.state.get(importDoneKey(companyId, boundTeamId))
+      || await ctx.state.get(importDoneKey(companyId))))
     || await ctx.state.get(importDoneKey());
   if (importDone) {
     ctx.logger.info("Initial import already completed, skipping");
-    return { imported: 0, skipped: 0, labels: 0, projects: 0, hidden: 0 };
+    return { imported: 0, skipped: 0, labels: 0, projects: 0, hidden: 0, failed: 0 };
   }
 
   const token = await resolveToken(ctx);
@@ -4516,6 +4534,7 @@ async function runImport(ctx: PluginContext): Promise<{
   };
 
   let hidden = 0; // left out because another company holds the link
+  let failed = 0; // creations and links that did not go through
   for (const lp of linearProjects) {
     // A re-run must not duplicate a linked project (names can diverge) or the goal mirrors.
     if (lp.name === GOALS_LINEAR_PROJECT_NAME) continue;
@@ -4544,6 +4563,7 @@ async function runImport(ctx: PluginContext): Promise<{
         projectMap.set(lp.name, created.id);
         ctx.logger.info(`Created project: ${lp.name}`);
       } catch (err) {
+        failed++;
         ctx.logger.warn(`Failed to create project ${lp.name}: ${err}`);
       }
     }
@@ -4568,6 +4588,7 @@ async function runImport(ctx: PluginContext): Promise<{
             await getProjectById(ctx, paperclipProjectId, companyId),
           );
         } catch (err) {
+          failed++;
           ctx.logger.warn(`Failed to create project link/back-link for ${lp.name}: ${err}`);
         }
       }
@@ -4606,6 +4627,7 @@ async function runImport(ctx: PluginContext): Promise<{
         await writePaperclipProjectBackLink(ctx, token, link, ep);
         ctx.logger.info(`Pushed Paperclip project to Linear: ${ep.name}`);
       } catch (err) {
+        failed++;
         ctx.logger.warn(`Failed to push project ${ep.name} to Linear: ${err}`);
       }
     }
@@ -4803,6 +4825,7 @@ async function runImport(ctx: PluginContext): Promise<{
         imported++;
         ctx.logger.info(`Imported ${linearIssue.identifier}: ${linearIssue.title}`);
       } catch (err) {
+        failed++;
         ctx.logger.warn(`Failed to import ${linearIssue.identifier}: ${err}`);
       }
     }
@@ -4812,9 +4835,9 @@ async function runImport(ctx: PluginContext): Promise<{
   }
 
   // Not marked done when nothing could be imported, so a later direction change can re-run it.
-  // Nor when another company's links hid items, so they are not lost to this company for good.
-  if (fromLinear && hidden === 0) {
-    await ctx.state.set(importDoneKey(companyId), new Date().toISOString());
+  // Nor when items were hidden or failed, so a re-run can still bring them in.
+  if (fromLinear && hidden === 0 && failed === 0) {
+    await ctx.state.set(importDoneKey(companyId, teamId), new Date().toISOString());
   }
 
   const companyIdForLog = companyId;
@@ -4827,7 +4850,7 @@ async function runImport(ctx: PluginContext): Promise<{
   });
 
   ctx.logger.info(`Import complete: ${imported} issues, ${labelMap.size} labels, ${projectMap.size} projects`);
-  return { imported, skipped, labels: labelMap.size, projects: projectMap.size, hidden };
+  return { imported, skipped, labels: labelMap.size, projects: projectMap.size, hidden, failed };
 }
 
 // ---------------------------------------------------------------------------
@@ -5978,6 +6001,11 @@ function goalDescription(goal: { description: string | null; level: string }): s
   return goal.description ? `${header}\n\n${goal.description}` : header;
 }
 
+/** Linear's InitiativeStatus for each Paperclip goal status. */
+const INITIATIVE_STATUS: Record<string, string> = {
+  planned: "Planned", active: "Active", achieved: "Completed", cancelled: "Canceled",
+};
+
 type GoalPushOutcome = "created" | "updated" | "unchanged" | "missing";
 
 /**
@@ -6019,6 +6047,7 @@ async function pushGoalToLinear(
           name: goal.title,
           description: goalDescription(goal),
           targetDate: goal.targetDate ?? undefined,
+          status: INITIATIVE_STATUS[goal.status],
         });
         // Cache that initiatives are supported
         await ctx.state.set(
@@ -6096,6 +6125,7 @@ async function pushGoalToLinear(
         name: goal.title,
         description: goalDescription(goal),
         targetDate: goal.targetDate ?? undefined,
+        status: INITIATIVE_STATUS[goal.status],
       });
 
       // Suppress the inbound Initiative.create webhook for this initiative —
@@ -6166,7 +6196,10 @@ async function pushGoalToLinear(
     update.description = goalDescription(goal);
   }
 
-  if (Object.keys(update).length === 0) {
+  const statusChanged = goal.status !== existing.lastStatus;
+  if (statusChanged && isInitiative) update.status = INITIATIVE_STATUS[goal.status];
+
+  if (Object.keys(update).length === 0 && !statusChanged) {
     return "unchanged";
   }
 
@@ -6180,6 +6213,12 @@ async function pushGoalToLinear(
     if (update.description) issueUpdate.description = update.description;
     if (Object.keys(issueUpdate).length > 0) {
       await linear.updateIssue(fetch, token, existing.linearIssueId, issueUpdate);
+    }
+    if (statusChanged) {
+      // Sent on its own: a mirror left in an earlier team rejects this team's state, and must not block the rename.
+      const states = await linear.getWorkflowStates(fetch, token, await getTeamId(ctx));
+      const stateId = states.find((s) => s.type === sync.paperclipGoalStatusToLinearStateType(goal.status))?.id;
+      if (stateId) await linear.updateIssue(fetch, token, existing.linearIssueId, { stateId });
     }
   }
 
