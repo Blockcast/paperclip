@@ -45,7 +45,7 @@ const COPIED_CONFIG_KEY =
 // Never names the resolved path or quotes a line: either could be something only the broker can read.
 const refuseCheckout = (why: string) => new PublishBrokerRefusal(`refusing to publish from this checkout: ${why}`);
 
-/** A checkout file's text, or null if there is none. Refuses one that is not a file under `root`. */
+/** A checkout file's text, or null if there is none. Refuses one that is not a file under `roots`. */
 function readContained(file: string, roots: readonly string[], maxBytes = MAX_FILE_BYTES): string | null {
   let fd: number;
   try {
@@ -90,7 +90,7 @@ function list(dir: string): Dirent[] {
   }
 }
 
-/** Where a directory really is, or null if there is none. Refuses one outside `root`. */
+/** Where a directory really is, or null if there is none. Refuses one outside `roots`. */
 function resolveDir(dir: string, roots: readonly string[], what: string): string | null {
   let real: string;
   try {
