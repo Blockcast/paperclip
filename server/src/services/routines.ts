@@ -52,6 +52,7 @@ import {
   getBuiltinRoutineVariableValues,
   extractRoutineVariableNames,
   interpolateRoutineTemplate,
+  isUuidLike,
   isValidRoutineDateString,
   pluginOperationIssueOriginKind,
   stringifyRoutineVariableValue,
@@ -2222,6 +2223,7 @@ export function routineService(
     run: typeof routineRuns.$inferSelect;
     issueId: string | null;
     nextRunAt?: Date | null;
+    supersededIssueIds: string[];
     error: unknown;
   }) {
     const failureReason = input.error instanceof Error ? input.error.message : String(input.error);
@@ -2282,7 +2284,13 @@ export function routineService(
     } catch (err) {
       // Best effort by construction — this must never mask the original abort.
       logger.error(
-        { err, routineId: input.run.routineId, runId: input.run.id, issueId: input.issueId },
+        {
+          err,
+          routineId: input.run.routineId,
+          runId: input.run.id,
+          issueId: input.issueId,
+          supersededIssueIds: input.supersededIssueIds,
+        },
         "failed to reconcile rolled-back routine dispatch",
       );
     }
@@ -2440,7 +2448,38 @@ export function routineService(
           noLiveRecoveryAction,
         ),
       )
-      .returning({ id: issues.id, identifier: issues.identifier, createdAt: issues.createdAt });
+      .returning({
+        id: issues.id,
+        identifier: issues.identifier,
+        createdAt: issues.createdAt,
+        originRunId: issues.originRunId,
+      });
+
+    // The direct UPDATE above bypasses `syncRunStatusForIssue`, so close each fire's run here, atomically
+    // with the cancel. A non-uuid `originRunId` (plugins write their own) would abort the whole dispatch.
+    const fireRunIds = stale.map((row) => row.originRunId).filter((id): id is string => isUuidLike(id));
+    if (fireRunIds.length > 0) {
+      const closed = await input.executor
+        .update(routineRuns)
+        .set({
+          status: "failed",
+          failureReason: "Execution issue moved to cancelled",
+          completedAt: input.now,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(routineRuns.companyId, input.routine.companyId),
+            inArray(routineRuns.id, fireRunIds),
+            // Never rewrite an outcome the fire already recorded.
+            eq(routineRuns.status, "issue_created"),
+          ),
+        )
+        .returning();
+      for (const run of closed) {
+        await syncTriggerResultForFinalizedRun(run, "cancelled", input.executor);
+      }
+    }
 
     return stale;
   }
@@ -2556,9 +2595,10 @@ export function routineService(
   async function syncTriggerResultForFinalizedRun(
     run: typeof routineRuns.$inferSelect,
     status: string,
+    executor: Db = db,
   ) {
     if (!run.triggerId) return;
-    await db
+    await executor
       .update(routineTriggers)
       .set({ lastResult: nextResultText(status), updatedAt: new Date() })
       .where(and(
@@ -3140,6 +3180,7 @@ export function routineService(
           run: dispatchedRun,
           issueId: dispatchedIssueId,
           nextRunAt,
+          supersededIssueIds: supersededFires.map((row) => row.id),
           error,
         });
         if (committed) await attestSupersededFires(dispatchedRun.id);
