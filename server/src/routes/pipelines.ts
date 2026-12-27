@@ -998,6 +998,7 @@ async function writeRouteEvent(
     type: input.type,
     ...actorPatch,
     payload: input.payload ?? {},
+    createdAt: sql`clock_timestamp()`,
   }).returning();
   return event!;
 }

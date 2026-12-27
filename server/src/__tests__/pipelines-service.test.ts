@@ -2809,12 +2809,14 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect((await svc.listCaseEvents(company.id, created.case.id)).map((event) => event.type))
       .not.toContain("automation_failed");
 
-    // The two moves share a timestamp; give the older one the higher id so that id order gets it wrong.
+    // History keeps write order within one transaction, even with the older move on the higher id.
     await db.update(pipelineCaseEvents).set({ id: "ffffffff-ffff-ffff-ffff-ffffffffffff" }).where(and(
       eq(pipelineCaseEvents.caseId, created.case.id),
       eq(pipelineCaseEvents.type, "transitioned"),
       eq(pipelineCaseEvents.toStageId, stageId("waiting")),
     ));
+    const moves = (await svc.listCaseEvents(company.id, created.case.id)).filter((event) => event.type === "transitioned");
+    expect(moves.map((event) => event.toStageId)).toEqual([stageId("waiting"), stageId("review")]);
     await svc.transitionCase({
       companyId: company.id,
       caseId: created.case.id,
@@ -2824,6 +2826,28 @@ describeEmbeddedPostgres("pipelineService", () => {
     });
     const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "previous_stage" });
     expect(plan.targetStage?.id).toBe(stageId("review"));
+
+    // With its pieces done, entering "waiting" skips to "review": the response names that run.
+    await svc.ingestCase({
+      companyId: company.id,
+      pipelineId: pipeline.id,
+      caseKey: "child",
+      title: "Child",
+      stageKey: "done",
+      parentCaseId: created.case.id,
+      actor: userActor,
+    });
+    const [published] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, created.case.id));
+    const moved = await svc.transitionCase({
+      companyId: company.id,
+      caseId: created.case.id,
+      toStageKey: "waiting",
+      expectedVersion: published!.version,
+      actor: userActor,
+    });
+    const [named] = await db.select().from(pipelineAutomationExecutions)
+      .where(eq(pipelineAutomationExecutions.id, moved.automationLedger!.id));
+    expect(named?.stageId).toBe(stageId("review"));
   });
 
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {

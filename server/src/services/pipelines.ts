@@ -1526,6 +1526,8 @@ async function writeCaseEvent(
       toStageId: input.toStageId ?? null,
       stageGeneration: input.stageGeneration ?? null,
       payload: input.payload ?? {},
+      // Not the transaction's now(): history sorts by created_at, so one transaction's events must not tie.
+      createdAt: sql`clock_timestamp()`,
     })
     .returning();
   return event!;
@@ -2547,12 +2549,7 @@ export function pipelineService(
         ne(pipelineStages.id, input.currentStageId),
         isNotNull(pipelineCaseEvents.toStageId),
       ))
-      // One transaction's events share created_at, so stage moves are told apart by generation.
-      .orderBy(
-        desc(pipelineCaseEvents.createdAt),
-        sql`${pipelineCaseEvents.stageGeneration} desc nulls last`,
-        desc(pipelineCaseEvents.id),
-      );
+      .orderBy(desc(pipelineCaseEvents.createdAt), desc(pipelineCaseEvents.id));
     const seenStageIds = new Set<string>();
     const stages: Array<typeof pipelineStages.$inferSelect> = [];
     for (const { stage } of rows) {
@@ -4217,7 +4214,9 @@ export function pipelineService(
         holdCaseId: input.holdCaseId,
       });
     }
-    return { case: updated, event, automationLedger: ledger };
+    // A nested auto-advance may have dropped `ledger`; name the one still queued for this case.
+    const queued = input.automationLedgers.find((entry) => entry.caseId === current.id) ?? null;
+    return { case: updated, event, automationLedger: queued };
   }
 
   // A case can enter an auto-advance stage after its children are already
