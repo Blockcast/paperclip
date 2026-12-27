@@ -2343,13 +2343,20 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       // Binds execution_run_id, putting the row inside the partial unique index.
       bindExecutionRun: true,
     });
+    const { trigger } = await svc.createTrigger(routine.id, {
+      kind: "schedule",
+      cronExpression: "0 6 * * *",
+      timezone: "UTC",
+    }, {});
+    await db.update(routineRuns).set({ triggerId: trigger.id }).where(eq(routineRuns.id, wedged.issue.originRunId!));
 
     resetRoutineDispatchMetrics();
     const warnSpy = vi.spyOn(logger, "warn");
     let run: Awaited<ReturnType<typeof svc.runRoutine>>;
     let supersedeWarns: unknown[][];
     try {
-      run = await svc.runRoutine(routine.id, { source: "schedule" });
+      // Manual, so the successor does not overwrite the predecessor's trigger result.
+      run = await svc.runRoutine(routine.id, { source: "manual" });
     } finally {
       // Read before restoring: `mockRestore` also clears `mock.calls`.
       supersedeWarns = warnSpy.mock.calls.filter((call) => (call as unknown[]).includes(SUPERSEDE_WARN));
@@ -2368,12 +2375,19 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     // strands in this routine's history were produced.
     expect(predecessor.status).toBe("cancelled");
     expect(predecessor.cancelledAt).not.toBeNull();
+
+    const [fire] = await db.select().from(routineRuns).where(eq(routineRuns.id, wedged.issue.originRunId!));
+    expect(fire).toMatchObject({ status: "failed", failureReason: "Execution issue moved to cancelled" });
+    expect(fire.completedAt).not.toBeNull();
+    const [triggerRow] = await db.select().from(routineTriggers).where(eq(routineTriggers.id, trigger.id));
+    expect(triggerRow.lastResult).toBe("Execution issue cancelled");
   });
 
   it.each([
-    { outcome: "persisted", persisted: true, receipts: 1 },
-    { outcome: "rolled back", persisted: false, receipts: 0 },
-  ])("attests a supersede only if it $outcome when COMMIT reports an error", async ({ persisted, receipts }) => {
+    { outcome: "persisted", persisted: true, reconciles: true, receipts: 1 },
+    { outcome: "rolled back", persisted: false, reconciles: true, receipts: 0 },
+    { outcome: "persisted but cannot be reconciled", persisted: true, reconciles: false, receipts: 0 },
+  ])("attests a supersede only if it can: $outcome, when COMMIT reports an error", async ({ persisted, reconciles, receipts }) => {
     const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
     const wedged = await seedGatingExecutionIssue({
       companyId,
@@ -2398,14 +2412,33 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       });
       throw new Error("commit failed");
     });
+    const errorSpy = vi.spyOn(logger, "error");
+    const insert = db.insert.bind(db);
+    // Outside the dispatch transaction, only the reconcile writes a run row through `db`.
+    const insertSpy = vi.spyOn(db, "insert").mockImplementation(((table: Parameters<typeof db.insert>[0]) => {
+      if (!reconciles && table === routineRuns) throw new Error("reconcile failed");
+      return insert(table);
+    }) as typeof db.insert);
     let supersedeWarns: unknown[][];
+    let reconcileErrors: unknown[][];
     try {
       await expect(svc.runRoutine(routine.id, { source: "schedule" })).rejects.toThrow("commit failed");
     } finally {
       supersedeWarns = warnSpy.mock.calls.filter((call) => (call as unknown[]).includes(SUPERSEDE_WARN));
+      reconcileErrors = errorSpy.mock.calls.filter((call) =>
+        (call as unknown[]).includes("failed to reconcile rolled-back routine dispatch"));
       warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      insertSpy.mockRestore();
       transactionSpy.mockRestore();
     }
+
+    expect(reconcileErrors).toHaveLength(reconciles ? 0 : 1);
+    if (!reconciles) expect(reconcileErrors[0][0]).toMatchObject({ supersededIssueIds: [wedged.issue.id] });
+    // The run row moves with the cancel, so it is terminal whether or not the receipts got written.
+    const [fire] = await db.select().from(routineRuns).where(eq(routineRuns.id, wedged.issue.originRunId!));
+    expect(fire.status).toBe(persisted ? "failed" : "issue_created");
+    expect(fire.completedAt !== null).toBe(persisted);
 
     const [predecessor] = await db.select().from(issues).where(eq(issues.id, wedged.issue.id));
     expect(predecessor.status === "cancelled").toBe(persisted);
@@ -2447,6 +2480,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     // Exactly what the recovery path produced on BLO-31881: `blocked`, and no
     // blocker edge to ever resolve.
     await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, stranded.issue.id));
+    await db
+      .update(routineRuns)
+      .set({ status: "completed" })
+      .where(eq(routineRuns.id, stranded.issue.originRunId!));
 
     resetRoutineDispatchMetrics();
     const run = await svc.runRoutine(routine.id, { source: "schedule" });
@@ -2470,6 +2507,33 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(comments).toHaveLength(1);
     expect(comments[0].body).toContain("outlived its own cadence");
     expect(comments[0].createdByRunId).toBeNull();
+
+    // An outcome the fire already recorded is not rewritten by the supersede.
+    const [fire] = await db.select().from(routineRuns).where(eq(routineRuns.id, stranded.issue.originRunId!));
+    expect(fire).toMatchObject({ status: "completed", failureReason: null });
+  });
+
+  it("supersedes a predecessor whose originRunId is not a routine run id", async () => {
+    const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
+    const wedged = await seedGatingExecutionIssue({
+      companyId,
+      agentId,
+      routine,
+      issueSvc,
+      runStatus: "queued",
+      runStartedAt: new Date(Date.now() - YOUNG_RETRY_AGE_MS),
+      issueCreatedAt: new Date(Date.now() - STALE_FIRE_AGE_MS),
+      updatedAt: new Date("2026-03-20T12:01:00.000Z"),
+      bindExecutionRun: true,
+    });
+    // `originRunId` is free text: casting this to uuid would abort the dispatch transaction.
+    await db.update(issues).set({ originRunId: "not-a-uuid" }).where(eq(issues.id, wedged.issue.id));
+
+    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+
+    expect(run.status).toBe("issue_created");
+    const [predecessor] = await db.select().from(issues).where(eq(issues.id, wedged.issue.id));
+    expect(predecessor.status).toBe("cancelled");
   });
 
   // The dangerous path for the supersede: `always_enqueue` leaves
@@ -2674,9 +2738,9 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
 
     const runs = await db.select().from(routineRuns).where(eq(routineRuns.routineId, routine.id));
     expect(runs.some((run) => run.status === "issue_created")).toBe(true);
-    // The failure mode is an errored run, so assert no run recorded a failure
-    // rather than only asserting the happy row exists.
-    expect(runs.filter((run) => run.status === "failed")).toHaveLength(0);
+    // The failure mode is an errored run, so assert no run but the superseded
+    // predecessor recorded a failure, rather than only that the happy row exists.
+    expect(runs.filter((run) => run.status === "failed").map((run) => run.id)).toEqual([wedged.issue.originRunId]);
   });
 
   // Ally review, BLO-31996: the third supersede protection, and the one that is
