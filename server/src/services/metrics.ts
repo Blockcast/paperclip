@@ -4861,6 +4861,9 @@ export const KNOWN_TERMINAL_FAILED_WAKE_ERROR_CODES = [
   // relabel, so omitting it would silently move them to `other` and change
   // this gauge's meaning without anything upstream having changed.
   CAVEMAN_PROXY_NOT_READY_ERROR_CODE,
+  // BLO-68317: the other two `job_failed` relabels, listed for the same reason.
+  "oom_killed",
+  "exit_137",
   "job_missing",
   "adapter_failed",
   // PEN-5424: `run_log_unwritable` is the RENAME of the `adapter_failed` above
