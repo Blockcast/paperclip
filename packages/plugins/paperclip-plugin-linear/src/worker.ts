@@ -918,11 +918,14 @@ async function updateExistingPaperclipIssueFromLinear(
   if (params.description !== undefined) patch.description = params.description;
   if (params.projectId && issue.projectId !== params.projectId) {
     const linearProjectId = params.linearIssue.project?.id;
-    // defaultProjectId only files an unfiled issue, unless the Linear project is linked to it.
-    const isFallback = params.projectId === (await ctx.config.get()).defaultProjectId
-      && !(linearProjectId
-        && (await sync.getProjectLinkByLinear(ctx, linearProjectId))?.paperclipProjectId === params.projectId);
+    const projectLink = linearProjectId ? await sync.getProjectLinkByLinear(ctx, linearProjectId) : null;
+    // A fallback only files an unfiled issue: anything under another company's link, or
+    // defaultProjectId when the Linear project is not linked to it.
+    const isFallback = (projectLink !== null && projectLink.paperclipCompanyId !== companyId)
+      || (params.projectId === (await ctx.config.get()).defaultProjectId
+        && projectLink?.paperclipProjectId !== params.projectId);
     if (!issue.projectId || !isFallback) patch.projectId = params.projectId;
+    else ctx.logger.warn(`Linear relink did not move ${issue.identifier ?? issue.id}: the target project is only a fallback`);
   }
   if (params.labelIds.length > 0) patch.labelIds = params.labelIds;
   if (!issue.assigneeUserId && !issue.assigneeAgentId && params.assigneeUserId) {
@@ -4559,12 +4562,14 @@ async function runImport(ctx: PluginContext): Promise<{
     if (linked) {
       // Links are instance-wide, and the host rejects a lookup in any company but the invoking one.
       if (linked.paperclipCompanyId !== companyId) continue;
-      // A deleted project leaves its link behind; drop it so this run can relink. Lookup errors must throw.
+      // A deleted project leaves its link behind. Lookup errors must throw.
       if (await ctx.projects.get(linked.paperclipProjectId, companyId)) continue;
-      await sync.removeProjectLink(ctx, linked.paperclipProjectId);
+      // Replacing a paperclip-to-linear link would let Linear write where it could not.
+      if (linked.syncDirection === "paperclip-to-linear") continue;
     }
 
-    if (fromLinear && !projectMap.has(lp.name)) {
+    // A stale link that is left here may write Paperclip, whatever the global setting says.
+    if ((fromLinear || linked) && !projectMap.has(lp.name)) {
       try {
         const status = linearStatusMap[lp.state?.toLowerCase() ?? ""] ?? "backlog";
         const created = await (ctx.projects as any).create({
@@ -4587,12 +4592,14 @@ async function runImport(ctx: PluginContext): Promise<{
       const existingLink = await sync.getProjectLink(ctx, paperclipProjectId);
       if (!existingLink) {
         try {
+          if (linked) await sync.removeProjectLink(ctx, linked.paperclipProjectId);
           const link = await sync.createProjectLink(ctx, {
             paperclipProjectId,
             paperclipCompanyId: companyId,
             linearProjectId: lp.id,
             linearProjectName: lp.name,
             linearState: lp.state?.toLowerCase() ?? "planned",
+            syncDirection: linked?.syncDirection,
           });
           await writePaperclipProjectBackLink(
             ctx,
@@ -4708,17 +4715,6 @@ async function runImport(ctx: PluginContext): Promise<{
         if (labelId) issueLabelIds.push(labelId);
       }
 
-      // Resolve project: prefer the Linear-project-link record (created
-      // during phase 1 above), then in-flight name match (covers projects
-      // created mid-import), then the configured defaultProjectId fallback.
-      const projectId = await resolveProjectIdForLinearIssue(
-        ctx,
-        companyId,
-        linearIssue.project,
-        linearIssue.identifier,
-        (name) => projectMap.get(name),
-      );
-
       const workspaceSlug = await resolveLinearWorkspaceSlug(ctx, linearIssue.url);
       const description = linearIssue.description
         ? linkifyBareLinearIssueRefs(linearIssue.description, workspaceSlug)
@@ -4726,6 +4722,17 @@ async function runImport(ctx: PluginContext): Promise<{
       const assigneeUserId = await resolvePaperclipUserIdForEmail(ctx, linearIssue.assignee?.email);
 
       try {
+        // Resolve project: prefer the Linear-project-link record (created
+        // during phase 1 above), then in-flight name match (covers projects
+        // created mid-import), then the configured defaultProjectId fallback.
+        const projectId = await resolveProjectIdForLinearIssue(
+          ctx,
+          companyId,
+          linearIssue.project,
+          linearIssue.identifier,
+          (name) => projectMap.get(name),
+        );
+
         // Host-side link dedup mirrors the webhook create path: if the host
         // already has a linear_issue_links row but plugin state is missing,
         // rebuild the plugin link and update the existing Paperclip row
@@ -5883,11 +5890,25 @@ async function runProjectSync(
 
     try {
       let existing = await sync.getProjectLinkByLinear(ctx, lp.id);
-      // A deleted project leaves its link behind; drop it so this run can replace it. Lookup errors must throw.
+      // A deleted project leaves its link behind. It goes only once a replacement exists. Lookup errors must throw.
+      let stale: sync.ProjectLink | null = null;
       if (existing?.paperclipCompanyId === companyId && !(await ctx.projects.get(existing.paperclipProjectId, companyId))) {
-        await sync.removeProjectLink(ctx, existing.paperclipProjectId);
+        // Replacing a paperclip-to-linear link would let Linear write where it could not.
+        if (existing.syncDirection === "paperclip-to-linear") continue;
+        stale = existing;
         existing = null;
       }
+      const linkProject = async (paperclipProjectId: string) => {
+        if (stale) await sync.removeProjectLink(ctx, stale.paperclipProjectId);
+        return sync.createProjectLink(ctx, {
+          paperclipProjectId,
+          paperclipCompanyId: companyId,
+          linearProjectId: lp.id,
+          linearProjectName: lp.name,
+          linearState: lp.state ?? "planned",
+          syncDirection: stale?.syncDirection,
+        });
+      };
       if (existing) {
         if (existing.paperclipCompanyId !== companyId) {
           skippedOtherCompany++;
@@ -5924,13 +5945,7 @@ async function runProjectSync(
         continue;
       }
       if (adoption.project) {
-        const link = await sync.createProjectLink(ctx, {
-          paperclipProjectId: adoption.project.id,
-          paperclipCompanyId: companyId,
-          linearProjectId: lp.id,
-          linearProjectName: lp.name,
-          linearState: lp.state ?? "planned",
-        });
+        const link = await linkProject(adoption.project.id);
         await writePaperclipProjectBackLink(
           ctx,
           token,
@@ -5955,7 +5970,7 @@ async function runProjectSync(
         continue;
       }
 
-      if (!(await linearWritesPaperclip(ctx))) continue;
+      if (!stale && !(await linearWritesPaperclip(ctx))) continue;
 
       if (!supportsCreate) {
         skippedCreate++;
@@ -5983,13 +5998,7 @@ async function runProjectSync(
         }
         throw err;
       }
-      const link = await sync.createProjectLink(ctx, {
-        paperclipProjectId: createdProj.id,
-        paperclipCompanyId: companyId,
-        linearProjectId: lp.id,
-        linearProjectName: lp.name,
-        linearState: lp.state ?? "planned",
-      });
+      const link = await linkProject(createdProj.id);
       await writePaperclipProjectBackLink(ctx, token, link, {
         id: createdProj.id,
         name: lp.name,
