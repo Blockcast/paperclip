@@ -986,7 +986,10 @@ const GPT_6_MODEL = {
 function buildModelFallbackShell(model: string): string {
   if (!UNBUNDLED_OPENAI_MODELS.has(model)) return "";
   const content = JSON.stringify({ provider: { openai: { models: { [model.slice("openai/".length)]: GPT_6_MODEL } } } });
-  return `timeout -s KILL 30 opencode models openai --refresh 2>/dev/null | grep -xF ${shellQuote(model)} >/dev/null || export OPENCODE_CONFIG_CONTENT=${shellQuote(content)}; `;
+  const notice = `[paperclip] ${model} is not in the opencode catalog; declaring it without >272K price tiers`;
+  // Listing needs a key but not a real one (an external launcher may own auth). Grouped, so that the
+  // `||` cannot swallow a failed config write earlier in the command's `&&` chain.
+  return `{ OPENAI_API_KEY="\${OPENAI_API_KEY:-catalog-probe}" timeout -s KILL 30 opencode models openai --refresh 2>/dev/null | grep -xF ${shellQuote(model)} >/dev/null || [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ] || { echo ${shellQuote(notice)} >&2; export OPENCODE_CONFIG_CONTENT=${shellQuote(content)}; }; } && `;
 }
 
 /**

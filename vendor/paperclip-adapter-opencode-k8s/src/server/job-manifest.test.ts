@@ -3075,14 +3075,14 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
     const fallbackShell = (model: string) => {
       const { job } = buildJobManifest({ ctx: { ...mockCtx, config: { model } }, selfPod: mockSelfPod });
       const cmd = job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
-      return cmd.match(/timeout -s KILL 30 opencode models .*?export OPENCODE_CONFIG_CONTENT='[^']*'; /)?.[0];
+      return cmd.match(/\{ OPENAI_API_KEY=[^\n]*?export OPENCODE_CONFIG_CONTENT='[^']*'; \}; \} && /)?.[0];
     };
 
     // Runs the generated snippet against a fake `opencode` that lists `catalog`.
-    const declared = (catalog: string) => {
+    const declared = (catalog: string, before = "") => {
       const dir = mkdtempSync(join(tmpdir(), "blo68088-"));
       writeFileSync(join(dir, "opencode"), `#!/bin/sh\necho ${catalog}\n`, { mode: 0o755 });
-      const script = `${fallbackShell("openai/gpt-6.2-sol")}printf %s "\$OPENCODE_CONFIG_CONTENT"`;
+      const script = `${before}${fallbackShell("openai/gpt-6.2-sol")}printf %s "\$OPENCODE_CONFIG_CONTENT"`;
       const { stdout } = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
       rmSync(dir, { recursive: true, force: true });
       return stdout;
@@ -3095,6 +3095,10 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
         input: 922_000,
         output: 128_000,
       });
+    });
+
+    it("does not let a failed earlier step through", () => {
+      expect(declared("openai/gpt-6.2-sol-pro", "false && ")).toBe("");
     });
 
     // A declared id the provider answers with 404 retries for minutes, so unknown ids stay undeclared.
