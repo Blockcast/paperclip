@@ -2876,11 +2876,21 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     it.each([
       ["exit code alone", "exit code 137, reason=Error"],
       ["reason alone", "reason=OOMKilled"],
-      ["SIGTERM exit, as an eviction or drain leaves it", "exit code 143, SIGTERM, reason=Error"],
+      ["a live pod with lagging status", "container terminated state not yet observable (pod phase=Running)"],
     ])("is true for a killed container reported by %s", (_label, tail) => {
       expect(
         isInfraClassStrandedFailure({ ...baseRun, errorCode: "claude_truncated", error: tail }),
       ).toBe(true);
+    });
+
+    it("is false for lagging status on a terminal pod, which may be an agent crash", () => {
+      expect(
+        isInfraClassStrandedFailure({
+          ...baseRun,
+          errorCode: "claude_truncated",
+          error: "container terminated state not yet observable (pod phase=Failed)",
+        }),
+      ).toBe(false);
     });
 
     // The discriminator is the KILL, not the pod death: an agent-side crash is
