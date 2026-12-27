@@ -38997,7 +38997,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // below). The run/reservation/lease are intentionally left untouched, so
     // the finally block below must not treat this exit as a completion.
     let abandonedForLiveOwnJob = false;
-    // Set on a reattach: that Job may be live, so a setup error must not re-queue or fail the run.
+    // Set on a reattach or a ccrotate relaunch: that Job may be live, so a setup error must not
+    // re-queue or fail the run.
     let reattachingJob = reattachFrom;
     let runScratch: HeartbeatRunScratch | null = null;
     // Set only while the restore-failed flag write has failed.
@@ -42184,6 +42185,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                          jobName,
                          jobUid,
                        });
+                       if (stamped && ccrotateRetryAttempt > 0) reattachingJob = { name: jobName, uid: jobUid };
                        if (!stamped) {
                          // The reservation was released (reaped process_lost, or
                          // reclaimed) between the ownership check that gated this
@@ -42349,6 +42351,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 `[paperclip] Retryable ccrotate throttle before model progress; retrying in ${Math.ceil(retryDelayMs / 1000)}s (${ccrotateRetryAttempt}/${K8S_CCROTATE_IN_RUN_RETRY_MAX_ATTEMPTS}).\n`,
               );
               await sleepMs(retryDelayMs);
+              // A throw from the replacement must not be read as the throttled attempt's result,
+              // whose Job is finished.
+              adapterResult = undefined;
+              reattachingJob = null;
             }
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
             // no Job, and a new run would delete that Job as stale. The upstream text is replaced
