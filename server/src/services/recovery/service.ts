@@ -2133,9 +2133,26 @@ type ContinuationRetryClassification = {
   errorCode: string | null;
 };
 
+// The k8s adapters (and the heartbeat relaunch guard) say this in the message when a failed create
+// may have left a Job. A new run would delete that Job as stale and repeat its work. A create whose
+// Job is shown absent reports the upstream error instead.
+export function isK8sJobCreateThatMayHaveLanded(
+  errorCode: string | null | undefined,
+  errorMessage: string | null | undefined,
+): boolean {
+  return (
+    errorCode === "k8s_job_create_failed" &&
+    /may already have a Job|create in this run may have landed/.test(errorMessage ?? "")
+  );
+}
+
 export function classifyContinuationFailure(latestRun: LatestIssueRun): ContinuationRetryClassification {
   const errorCode = readNonEmptyString(latestRun?.errorCode);
-  if (errorCode && NON_RETRYABLE_CONTINUATION_ERROR_CODES.has(errorCode)) {
+  if (
+    errorCode &&
+    (NON_RETRYABLE_CONTINUATION_ERROR_CODES.has(errorCode) ||
+      isK8sJobCreateThatMayHaveLanded(errorCode, latestRun?.error))
+  ) {
     return { kind: "non_retryable", maxAttempts: 0, baseBackoffMs: 0, errorCode };
   }
   if (errorCode && TRANSIENT_INFRA_CONTINUATION_ERROR_CODES.has(errorCode)) {

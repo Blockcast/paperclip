@@ -22,6 +22,7 @@ import type {
   AdapterExecutionResult,
 } from "@paperclipai/adapter-utils";
 import { coalescedContextSnapshotSql, heartbeatService, shouldScheduleAutomaticRunRetry } from "../services/heartbeat.js";
+import { classifyContinuationFailure } from "../services/recovery/service.js";
 import { logger } from "../middleware/logger.js";
 import { resetPluginEventOutboxDbForTests, setPluginEventOutboxDb } from "../services/activity-log.js";
 import {
@@ -3434,5 +3435,67 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     // read an explicit 0, or the alert would stay open forever after a
     // successful recovery.
     expect(await readStrandedGaugeForAgent(agentId)).toBe(0);
+  }, 120_000);
+
+  it.each([
+    ["may have landed", "this run may already have a Job (see the run log) (gateway timeout)", "k8s_job_create_failed", false],
+    ["is shown absent", "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout", "provider_throttled_no_progress", true],
+  ])("decides the new-run retry when every relaunch ends in a 504 create whose Job %s", async (_, errorMessage, finalErrorCode, retried) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Timed Out Create Co",
+      issuePrefix: "TOC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: {},
+    });
+
+    mockAdapterExecute.mockResolvedValue({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "k8s_job_create_failed",
+      errorMessage,
+      resultJson: { retry_after_seconds: 1 },
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const run = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0]!);
+    // The in-run relaunch under the same run id is unchanged.
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(7);
+    expect(run).toMatchObject({ status: "failed", errorCode: finalErrorCode });
+    expect(shouldScheduleAutomaticRunRetry(run)).toBe(retried);
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs).toHaveLength(retried ? 2 : 1);
+    // The sweep reads the persisted `error` column.
+    if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
 });
