@@ -153,18 +153,20 @@ const URI_SCHEME = String.raw`(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9
 // What follows the `@`. A marker an earlier pass wrote is taken whole. A quoted value after a final `=`,
 // whose name the match swallows, goes too; a quote followed by a separator or `+` closes the text around
 // the URI, unless the `+` opens a value. shortcut: a quoted value that opens with a separator or a closing
-// bracket passes, as does one opening with `+` that is under 16 characters or runs into `(` or `[`.
+// bracket passes, as does one opening with `+` that is under 16 characters or runs into `(` or `[`, and so
+// does the rest of one after an inner quote followed by whitespace, `+`, a separator or a closing bracket.
 // A quoted value once entered is always taken: the match already holds its name, so leaving it would hide
-// it from ASSIGNMENT_RE. A quote after `=` with a value character next opens another, which QUOTED_NEXT_RE
-// takes in a loop: as a repeated group it overflows the stack on a long run.
+// it from ASSIGNMENT_RE. A quote with a value character next does not end it, and after `=` neither does a
+// `+`. QUOTED_NEXT_RE takes those in a loop: as a repeated group it overflows the stack on a long run.
 // The class is greedy and loops only at a marker: `(?:marker|class)+` overflows the stack on a long run.
 const TAIL_CHAR = String.raw`[^\s<>"')\]]`;
 const QUOTED_CHAR = String.raw`[^\s"'<>]`;
 const markersThen = (char: string) => String.raw`(?:(?<=\[paperclip-egress-scrub) redacted: [a-z-]+\]${char}*)*`;
 const QUOTED_RUN = `${QUOTED_CHAR}*${markersThen(QUOTED_CHAR)}`;
+const VALUE_OPENER = String.raw`[^\s"'<>+${"`"},;:&|)\]}]`;
 const URI_TAIL =
   `${TAIL_CHAR}+${markersThen(TAIL_CHAR)}` +
-  String.raw`(?:(?<==)["'](?=[^\s"'<>+${"`"},;:&|)\]}]|\+[A-Za-z0-9+/=_.\-]{15,}(?![A-Za-z0-9+/=_.\-(\[]))` +
+  String.raw`(?:(?<==)["'](?=${VALUE_OPENER}|\+[A-Za-z0-9+/=_.\-]{15,}(?![A-Za-z0-9+/=_.\-(\[]))` +
   QUOTED_RUN +
   `["']?)?`;
 
@@ -183,7 +185,7 @@ const CREDENTIALED_URI_RE = new RegExp(
 const BARE_USERINFO_URI_RE = new RegExp(URI_SCHEME + String.raw`([A-Za-z0-9_.~%+=\-]{24,})@`, "gi");
 const EMAIL_LOGIN_RE = /^(.+)%40(?:[a-z0-9\-]{1,23}\.){1,4}[a-z]{2,24}$/i;
 const URI_TAIL_RE = new RegExp(URI_TAIL, "iy");
-const QUOTED_NEXT_RE = new RegExp(String.raw`(?<==["'])(?=[a-z0-9+/=_.\-])${QUOTED_RUN}["']?`, "iy");
+const QUOTED_NEXT_RE = new RegExp(String.raw`(?:(?<=["'])(?=${VALUE_OPENER})|(?<==["'])(?=\+))${QUOTED_RUN}["']?`, "iy");
 
 // A whole run of dotted base64url segments. Candidate only: redactJwtRun looks for a header in it.
 // `\.\.?` lets a part be empty: a direct-key JWE has no encrypted key (`header..iv.ciphertext.tag`).

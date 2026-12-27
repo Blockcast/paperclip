@@ -291,6 +291,22 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressText(input).text).toBe(marker);
     });
 
+    it.each(["$", "!", "%", "#", "*", "@", "{"])(
+      "takes a glued URI's quoted value opening with %s",
+      (first) => {
+        const glued = uri("https", `u:pw@h2?password="${first}${SYNTHETIC_OPAQUE_VALUE}"`);
+        const input = uri("https", `u:pw@host?q="x="${glued}`);
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      },
+    );
+
+    it.each([`"'`, `'"`])("takes a quoted query value past an inner quote: %s", ([quote, inner]) => {
+      for (const host of ["u:pw@host", `${SYNTHETIC_OPAQUE_VALUE}@host`]) {
+        const input = uri("https", `${host}?password=${quote}ab${inner}${SYNTHETIC_OPAQUE_VALUE}${quote}`);
+        expect(scrubGitHubEgressText(input).text).toBe(marker);
+      }
+    });
+
     it("redacts a quoted value holding the start of a marker", () => {
       const input = uri("https", `u:pw@host?token="${SYNTHETIC_OPAQUE_VALUE}[paperclip-egress-scrub x"`);
       expect(scrubGitHubEgressText(input).text).toBe(`${marker} x"`);
