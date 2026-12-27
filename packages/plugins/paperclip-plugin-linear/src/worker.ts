@@ -2600,7 +2600,10 @@ const plugin = definePlugin({
             linearIdentifier: linearIssue.identifier,
             linearUrl: linearIssue.url,
             linearStateType: linearIssue.state.type,
-            syncDirection: effectiveSyncDirection,
+            // Re-binding the same Linear issue keeps its direction unless the caller names one.
+            syncDirection: syncDirection
+              ? effectiveSyncDirection
+              : issueLinks.find((l) => l.linearIssueId === linearIssue!.id)?.syncDirection ?? effectiveSyncDirection,
             replaceExisting,
           });
           // An older identifier-keyed entry would make periodic sync run this link twice.
