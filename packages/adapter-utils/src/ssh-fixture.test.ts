@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { promises as fsPromises } from "node:fs";
+import { promises as fsPromises, symlinkSync, unlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -174,6 +174,22 @@ describe("ssh env-lab fixture", () => {
 
     await expect(startSshEnvLabFixture({ statePath: path.join(dir, "state.json") })).rejects.toThrow("already being started");
     expect(await readlink(`${dir}.lock`)).toBe("999999999");
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a lock another start took after the dead owner was read", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await symlink("999999999", `${dir}.lock`);
+    onTestFinished(() => rm(`${dir}.lock`, { force: true }));
+    // The old owner releases and exits, and a third start links the lock, between the read and the removal.
+    const kill = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      unlinkSync(`${dir}.lock`);
+      symlinkSync(String(process.pid), `${dir}.lock`);
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    onTestFinished(() => kill.mockRestore());
+
+    await expect(startSshEnvLabFixture({ statePath: path.join(dir, "state.json") })).rejects.toThrow("already being started");
+    expect(await readlink(`${dir}.lock`)).toBe(String(process.pid));
   });
 
   it("starts an isolated sshd fixture and executes commands through it", async () => {
