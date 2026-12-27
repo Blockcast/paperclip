@@ -42068,6 +42068,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   : undefined,
                 onExternalRuntimeLaunched: executionReservation
                   ? async ({ jobName, jobUid }) => {
+                       // Job names are per run, so this create or adoption settles any earlier failed create.
+                       jobCreateFailed = false;
                        const stamped = await recordExternalRuntimeJobIdentity(db, {
                          runId: run.id,
                          reservationId: executionReservation.id,
@@ -42109,7 +42111,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 },
                 authToken: authToken ?? undefined,
               }).finally(() => retryRestoreFailureFlag?.()); // before the release, so a promoted run reads the flag
-              jobCreateFailed ||= adapterResult.errorCode === "k8s_job_create_failed";
+              // Pre-create failures (e.g. the agent DB PVC) share this code; only the create call has this prefix.
+              jobCreateFailed ||=
+                adapterResult.errorCode === "k8s_job_create_failed" &&
+                adapterResult.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true;
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||

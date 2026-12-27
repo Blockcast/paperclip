@@ -428,10 +428,51 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(new Set(reservationIds)).toEqual(new Set([reservation.id]));
   }, 120_000);
 
+  const refused = { exitCode: null, signal: null, timedOut: false };
+  const createFailed = {
+    ...refused,
+    errorCode: "k8s_job_create_failed",
+    errorMessage: "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout",
+    resultJson: { retry_after_seconds: 1 },
+  };
+  const guardUnreachable = {
+    ...refused,
+    errorCode: "k8s_concurrency_guard_unreachable",
+    errorMessage: "Concurrency guard unreachable: HTTP-Code: 503 Service Unavailable",
+  };
+
   it.each([
-    ["k8s_concurrent_run_blocked", "Concurrent run blocked: Job agent-claude-landed is still running for this agent"],
-    ["k8s_concurrency_guard_unreachable", "Concurrency guard unreachable: HTTP-Code: 503 Service Unavailable"],
-  ])("does not retry as a new run when the relaunch after a 504 Job create returns %s (BLO-68193)", async (errorCode, errorMessage) => {
+    {
+      name: "the relaunch after a 504 Job create is blocked by a concurrent run",
+      attempts: [createFailed, {
+        ...refused,
+        errorCode: "k8s_concurrent_run_blocked",
+        errorMessage: "Concurrent run blocked: Job agent-claude-landed is still running for this agent",
+      }],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create cannot list Jobs",
+      attempts: [createFailed, guardUnreachable],
+      retried: false,
+    },
+    {
+      name: "the failure was before the create call",
+      attempts: [{ ...createFailed, errorMessage: "HTTP-Code: 504 Message: Gateway Timeout" }, guardUnreachable],
+      retried: true,
+    },
+    {
+      name: "a later relaunch created the Job",
+      attempts: [createFailed, {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        launches: true,
+        resultJson: { api_error_status: 429, retry_after_seconds: 1 },
+      }, guardUnreachable],
+      retried: true,
+    },
+  ])("retries as a new run=$retried when $name (BLO-68193)", async ({ attempts, retried }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const runId = randomUUID();
@@ -464,15 +505,14 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       contextSnapshot: {},
     });
 
-    const refused = { exitCode: null, signal: null, timedOut: false };
-    mockAdapterExecute
-      .mockResolvedValueOnce({
-        ...refused,
-        errorCode: "k8s_job_create_failed",
-        errorMessage: "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout",
-        resultJson: { retry_after_seconds: 1 },
-      })
-      .mockResolvedValue({ ...refused, errorCode, errorMessage });
+    mockAdapterExecute.mockImplementation(async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+      const attempt = attempts[mockAdapterExecute.mock.calls.length - 1]!;
+      if ("launches" in attempt) {
+        await ctx.onMeta?.({ adapterType: "claude_k8s", command: "kubectl job/agent-claude-relaunched" });
+        await ctx.onExternalRuntimeLaunched?.({ jobName: "agent-claude-relaunched", jobUid: "job-uid-relaunched" });
+      }
+      return attempt;
+    });
 
     await heartbeat.__test_executeRunForTesting(runId);
 
@@ -481,10 +521,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       .from(heartbeatRuns)
       .where(eq(heartbeatRuns.id, runId))
       .then((rows) => rows[0]!);
-    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
-    expect(run).toMatchObject({ status: "failed", errorCode: "k8s_job_create_failed" });
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(attempts.length);
+    expect(run.status).toBe("failed");
+    expect(run.errorCode).toBe(retried ? guardUnreachable.errorCode : "k8s_job_create_failed");
     // Judged as an issue run, the kind whose pre-Job refusals are otherwise retried.
-    expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(false);
+    expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(retried);
   }, 120_000);
 
   it("does not finalize a run whose reservation is re-armed after the reaper's reservation snapshot", async () => {
