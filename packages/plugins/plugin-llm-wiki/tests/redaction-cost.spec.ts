@@ -35,7 +35,13 @@ describe("hasCutDistillationKey (BLO-66856)", () => {
     600_000,
   );
 
+  it.each([" ", ">"])("does not overflow on a long run of %j under a header", (unit) => {
+    expect(hasCutDistillationKey(header + unit.repeat(9_000_000))).toBe(false);
+  }, 600_000);
+
   it.each([
+    `${header}BEGIN PRIVATE KEY-----\n${material}`,
+    `${header}-BEGIN PRIVATE KEY-----\\n${material}`,
     `${header}\nComment: ${header} ${material}`,
     `${header}\r\nVersion:\t\n\nComment:\t${material}>>`,
     `${header}\nComment: x ${material}`,

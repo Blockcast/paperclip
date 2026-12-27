@@ -585,8 +585,9 @@ const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/gi;
 // A block cut before its END line. Requires key material under the header, so prose naming a header does not match.
 // Each match takes its field lines whole and always succeeds, so later headers do not rescan them (BLO-66856).
+// A header may start on the previous header's dashes, so trailing material is taken only after a separator.
 const DISTILLATION_PRIVATE_KEY_CUT_RE =
-  /-----BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*(?<![ \t>]))*(?:[\s>]|\\+[rn])*[A-Za-z0-9+/]*)/gi;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*(?<![ \t>]))*[\s>]*(?:\\+[rn][\s>]*)*(?:(?<=[\s>]|\\[rn])[A-Za-z0-9+/]*)?)/gi;
 const DISTILLATION_KEY_MATERIAL_RE = /(?:[\s>]|\\[rn])[A-Za-z0-9+/]{16}/i;
 
 export function hasCutDistillationKey(input: string): boolean {
