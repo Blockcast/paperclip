@@ -52,6 +52,7 @@ import { parseObject, asBoolean, asNumber } from "../../adapters/utils.js";
 import { runningProcesses } from "../../adapters/index.js";
 import { PENDING_SINCE } from "../approval-queue-metrics.js";
 import { visibleIssueCondition } from "../issue-visibility.js";
+import { findStandingPlanRejection } from "../plan-decisions.js";
 import { wakeRequestTargetsIssueCondition } from "../agent-wakeup-target.js";
 import { isDeliberateParkActive } from "../issue-park-expiry.js";
 import { HttpError, forbidden, notFound } from "../../errors.js";
@@ -4016,7 +4017,7 @@ export function recoveryService(
   }
 
   async function getLatestAcceptedContinuationInteraction(companyId: string, issueId: string) {
-    return db
+    const latest = await db
       .select({
         id: issueThreadInteractions.id,
         kind: issueThreadInteractions.kind,
@@ -4038,6 +4039,11 @@ export function recoveryService(
       .orderBy(desc(sql`coalesce(${issueThreadInteractions.resolvedAt}, ${issueThreadInteractions.updatedAt})`), desc(issueThreadInteractions.id))
       .limit(1)
       .then((rows) => rows[0] ?? null);
+    if (!latest) return null;
+    // BLO-67760: the run drops a voided plan approval, so no run is ever recorded under its id and
+    // replaying it would never stop.
+    const voided = await findStandingPlanRejection(db, companyId, issueId);
+    return voided?.has(latest.id) ? null : latest;
   }
 
   async function hasSuccessfulIssueRunSince(

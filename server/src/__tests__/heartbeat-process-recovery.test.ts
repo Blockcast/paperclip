@@ -13545,7 +13545,11 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(issue?.status).toBe("in_progress");
   });
 
-  it("requeues accepted interaction continuations stranded in_review without execution state", async () => {
+  it.each([
+    { rejectedLater: false, requeued: 1 },
+    // BLO-67760: the run would drop this approval, so replaying it could never settle.
+    { rejectedLater: true, requeued: 0 },
+  ])("requeues a stranded in_review accepted continuation (voided by a later rejection: $rejectedLater)", async ({ rejectedLater, requeued }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
@@ -13593,14 +13597,35 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
+      createdAt: resolvedAt,
+      payload: { version: 1, prompt: "Approve the plan?", target: { type: "issue_document", issueId, key: "plan" } },
       result: { outcome: "accepted" },
     });
+    if (rejectedLater) {
+      await db.insert(issueThreadInteractions).values({
+        companyId,
+        issueId,
+        kind: "request_confirmation",
+        status: "rejected",
+        continuationPolicy: "none",
+        createdAt: new Date(resolvedAt.getTime() + 60_000),
+        resolvedAt: new Date(resolvedAt.getTime() + 120_000),
+        payload: { version: 1, prompt: "Approve the revised plan?", target: { type: "issue_document", issueId, key: "plan" } },
+        result: { outcome: "rejected" },
+      });
+    }
 
     const heartbeat = createHeartbeat();
     const result = await heartbeat.reconcileStrandedAssignedIssues();
 
-    expect(result.continuationRequeued).toBe(1);
+    expect(result.continuationRequeued).toBe(requeued);
+    if (rejectedLater) {
+      const replayed = await db.select({ contextSnapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+        .where(eq(heartbeatRuns.agentId, agentId));
+      expect(replayed.map((row) => (row.contextSnapshot as Record<string, unknown>).interactionId))
+        .not.toContain(interactionId);
+      return;
+    }
     expect(result.issueIds).toEqual([issueId]);
 
     const run = await db

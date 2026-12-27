@@ -1764,6 +1764,22 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).not.toContain("Create child issues from the approved plan only");
   });
 
+  it("keeps the plan directive when an accepted confirmation follows a rejected plan", () => {
+    const prompt = renderPaperclipWakePrompt({
+      reason: "issue_commented",
+      issue: { id: "issue-1", identifier: "PAP-3404", title: "Plan first", status: "in_progress", workMode: "planning" },
+      interactionKind: "request_confirmation",
+      interactionStatus: "accepted",
+      planRejected: true,
+      commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      comments: [],
+      fallbackFetchNeeded: false,
+    });
+
+    expect(prompt).toContain("Make the plan only.");
+    expect(prompt).not.toContain("accepted-plan continuation");
+  });
+
   it("renders accepted-plan continuation guidance for planning issues", () => {
     const prompt = renderPaperclipWakePrompt({
       reason: "issue_commented",

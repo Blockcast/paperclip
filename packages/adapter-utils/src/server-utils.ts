@@ -720,6 +720,7 @@ type PaperclipWakePayload = {
   interactionKind: string | null;
   interactionStatus: string | null;
   acceptedPlanContinuation: boolean;
+  planRejected: boolean;
   checkboxSelection: PaperclipWakeCheckboxSelection | null;
   executionWorkspace: PaperclipWakeExecutionWorkspace | null;
   annotationDeltas: PaperclipWakeAnnotationDelta[];
@@ -1437,6 +1438,7 @@ export function normalizePaperclipWakePayload(value: unknown): PaperclipWakePayl
     interactionKind: asString(payload.interactionKind, "").trim() || null,
     interactionStatus: asString(payload.interactionStatus, "").trim() || null,
     acceptedPlanContinuation: asBoolean(payload.acceptedPlanContinuation, false),
+    planRejected: asBoolean(payload.planRejected, false),
     checkboxSelection,
     executionWorkspace,
     childIssueSummaries,
@@ -1655,6 +1657,7 @@ export function renderPaperclipWakePrompt(
     const hasWakeComments = normalized.comments.length > 0;
     const acceptedPlanContinuation =
       !hasWakeComments &&
+      !normalized.planRejected &&
       (normalized.acceptedPlanContinuation ||
         (normalized.interactionKind === "request_confirmation" && normalized.interactionStatus === "accepted"));
     let directive = "Make the plan only. Do not write code or perform implementation work.";

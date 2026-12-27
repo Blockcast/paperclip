@@ -427,6 +427,7 @@ import {
   refreshIssueContinuationSummary,
 } from "./issue-continuation-summary.js";
 import { buildPlanReviewContext } from "./plan-review-context.js";
+import { findStandingPlanRejection } from "./plan-decisions.js";
 import { truncateText } from "./truncate-text.js";
 import { describeGitFailure, executionWorkspaceService, mergeExecutionWorkspaceConfig } from "./execution-workspaces.js";
 import {
@@ -11948,6 +11949,7 @@ export async function buildPaperclipWakePayload(input: {
     interactionKind,
     interactionStatus,
     acceptedPlanContinuation: isAcceptedPlanRefreshContext(input.contextSnapshot),
+    planRejected: input.contextSnapshot.planRejected === true,
     checkboxSelection: Object.keys(checkboxSelection).length > 0 ? checkboxSelection : null,
     checkedOutByHarness: input.contextSnapshot[PAPERCLIP_HARNESS_CHECKOUT_KEY] === true,
     dependencyBlockedInteraction: input.contextSnapshot.dependencyBlockedInteraction === true,
@@ -14357,6 +14359,7 @@ export function buildPaperclipTaskMarkdown(input: {
     reviewFeedbackSuppressionPredicate?: string | null;
   } | null;
   acceptedPlanContinuation?: boolean;
+  planRejected?: boolean;
   // PEN-3275: the run's write-containment notice, derived by the caller from the run
   // `contextSnapshot` via `recoveryRunWriteClassNotice`. `null`/absent means unconstrained —
   // including a wake that positively declared `normal_model`, which carries no guard tuple.
@@ -14466,6 +14469,7 @@ export function buildPaperclipTaskMarkdown(input: {
   const parkUntil = input.park?.until?.trim() || null;
   const acceptedPlanContinuation =
     !wakeComment &&
+    !input.planRejected &&
     (input.acceptedPlanContinuation || (
       input.interaction?.kind === "request_confirmation" &&
       input.interaction.status === "accepted" &&
@@ -16613,29 +16617,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const target = parseObject(parseObject(payload).target);
     return readNonEmptyString(target.type) === "issue_document" &&
       readNonEmptyString(target.key) === "plan";
-  }
-
-  // BLO-67760: a plan card rejected under `wake_assignee_on_accept` or `none` queues no wake, so
-  // nothing merges into an already queued acceptance. The run has to read the decision itself.
-  async function isLatestPlanDecisionRejected(companyId: string, issueId: string) {
-    const latest = await db
-      .select({ status: issueThreadInteractions.status })
-      .from(issueThreadInteractions)
-      .where(
-        and(
-          eq(issueThreadInteractions.companyId, companyId),
-          eq(issueThreadInteractions.issueId, issueId),
-          eq(issueThreadInteractions.kind, "request_confirmation"),
-          inArray(issueThreadInteractions.status, ["accepted", "rejected"]),
-          sql`${issueThreadInteractions.payload} -> 'target' ->> 'type' = 'issue_document'`,
-          sql`${issueThreadInteractions.payload} -> 'target' ->> 'key' = 'plan'`,
-          sql`${issueThreadInteractions.payload} -> 'target' ->> 'issueId' = ${issueId}`,
-        ),
-      )
-      .orderBy(desc(issueThreadInteractions.resolvedAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-    return latest?.status === "rejected";
   }
 
   async function getAcceptedPlanApprovalInteractionForRun(
@@ -39272,14 +39253,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           && readNonEmptyString(context.interactionStatus) === "accepted"
         )
       : false;
-    if (acceptedPlanContinuationWake && issueId && await isLatestPlanDecisionRejected(agent.companyId, issueId)) {
+    // A card rejected under `wake_assignee_on_accept` or `none` queues no wake, so nothing merges into
+    // an already queued acceptance. The run has to read the decision itself.
+    delete context.planRejected;
+    const voidedPlanApprovals = acceptedPlanContinuationWake && issueId
+      ? await findStandingPlanRejection(db, agent.companyId, issueId)
+      : null;
+    if (voidedPlanApprovals) {
       acceptedPlanContinuationWake = false;
+      context.planRejected = true;
       delete context.workspaceRefreshReason;
-      // An accepted confirmation on a planning issue reads as a plan acceptance on its own.
-      if (
-        readNonEmptyString(context.interactionKind) === "request_confirmation" &&
-        readNonEmptyString(context.interactionStatus) === "accepted"
-      ) {
+      // `planRejected` stops another accepted confirmation reading as a plan approval, so it keeps its keys.
+      if (voidedPlanApprovals.has(readNonEmptyString(context.interactionId) ?? "")) {
         clearInteractionContinuationWakeContext(context);
       }
     }
@@ -39510,6 +39495,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       },
       prReview: paperclipPrReview,
       acceptedPlanContinuation: isAcceptedPlanRefreshContext(context),
+      planRejected: context.planRejected === true,
       // PEN-3275: read from this run's persisted `contextSnapshot` (the `context` this function
       // parsed off the run row), not from the pre-merge wake payload. `mergeCoalescedContextSnapshot`
       // runs at enqueue and writes its result to that row, so by execution time the guard tuple
