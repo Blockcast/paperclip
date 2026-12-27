@@ -53,6 +53,13 @@ export function originAndPathForLog(value: string | null): string | null {
   return "[unparseable URL]";
 }
 
+// pino `streamWrite` hook for the server logger. Invite tokens are bearer credentials carried in
+// URLs, so they reach the url, params, message, Referer and error stacks: mask the serialized line
+// by token shape. Keep the prefixes in step with the token creators.
+export function maskInviteTokens(line: string): string {
+  return line.replace(/pcp_(invite|bootstrap)_[\w-]+/g, "pcp_$1_[REDACTED]");
+}
+
 const SILENCED_SUCCESS_METHODS = new Set(["GET", "HEAD"]);
 
 const SILENCED_SUCCESS_API_PATHS = [
