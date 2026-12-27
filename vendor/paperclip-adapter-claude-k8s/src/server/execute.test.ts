@@ -1849,12 +1849,24 @@ describe("execute: job creation", () => {
   const errno = (code: string) => Object.assign(new Error(`connect ${code}`), { code });
   const webhook = 'Body: "failed calling webhook: Post https://hook/?timeout=10s: connection refused"';
   it.each([
+    ["is refused a connection", errno("ECONNREFUSED")],
+    ["cannot resolve the API host", errno("ENOTFOUND")],
+    ["gets no DNS answer", errno("EAI_AGAIN")],
+    ["fails an admission webhook", new ApiException(500, "Failed", webhook, {})],
+  ])("treats a Job create that %s as absent without reading it", async (_case, error) => {
+    mockBatchCreateJob.mockRejectedValue(error);
+    mockBatchReadJob.mockImplementation(jobRead(500));
+
+    const result = await execute(envSecretCtx());
+
+    expect(result.errorMessage).not.toContain(withheld);
+    expect(mockBatchReadJob).not.toHaveBeenCalled();
+    expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     ["the connection dropped", errno("ECONNRESET"), withheld],
     ["etcd timed out", new ApiException(500, "Failed", "etcdserver: request timed out", {}), withheld],
-    ["the connection was refused", errno("ECONNREFUSED"), "connect ECONNREFUSED"],
-    ["the API host did not resolve", errno("ENOTFOUND"), "connect ENOTFOUND"],
-    ["DNS was unavailable", errno("EAI_AGAIN"), "connect EAI_AGAIN"],
-    ["an admission webhook failed", new ApiException(500, "Failed", webhook, {}), "Headers: {}"],
   ])("releases the Secrets on a 404 when %s, and words the error by whether it can still commit", async (_case, error, ending) => {
     mockBatchCreateJob.mockRejectedValue(error);
 
@@ -1862,6 +1874,31 @@ describe("execute: job creation", () => {
 
     expect(result.errorMessage?.endsWith(ending)).toBe(true);
     expect(mockCoreDeleteSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the pod-log unlink", () => vi.spyOn(fsPromises, "unlink").mockReturnValue(new Promise(() => {})), () => false],
+    ["the outcome log line", () => undefined, (line: string) => line.includes("; keeping the run Secrets")],
+  ])("returns from a timed-out teardown when %s stalls", async (_call, arm, stalls) => {
+    vi.useFakeTimers();
+    let spy: { mockRestore: () => void } | undefined;
+    try {
+      mockBatchCreateJob.mockRejectedValue(new ApiException(503, "Failed", "Service Unavailable", {}));
+      mockBatchReadJob.mockImplementation(ownJob);
+      mockBatchDeleteJob.mockReturnValue(new Promise(() => {}));
+      spy = arm() ?? undefined;
+      const ctx = envSecretCtx();
+      ctx.onLog = vi.fn((_stream: string, line: string) => (stalls(line) ? new Promise<void>(() => {}) : Promise.resolve()));
+
+      let done = false;
+      void execute(ctx).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(done).toBe(true);
+    } finally {
+      spy?.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("does no more teardown once the bound has expired", async () => {
@@ -4685,6 +4722,26 @@ describe("cleanupJob pod-log reaping", () => {
     await pending;
 
     expect(mockBatchDeleteJob).toHaveBeenCalledTimes(jobDeletes);
+    expect(await exists(podLogPath)).toBe(true);
+  });
+
+  it("leaves the pod log alone when aborted while the retention warning is stalled", async () => {
+    const podLogPath = await makePodLog("aborted-warning.pod.ndjson");
+    mockCoreListPods.mockResolvedValue({ items: [{ metadata: { name: "p", deletionTimestamp: new Date() } }] });
+    let answer!: () => void;
+    const onLog = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+    const abort = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const pending = cleanupJob("ns", "job-warned", onLog, undefined, podLogPath, false, { signal: abort.signal });
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(onLog).toHaveBeenCalled();
+      abort.abort();
+      answer();
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(await exists(podLogPath)).toBe(true);
   });
 
