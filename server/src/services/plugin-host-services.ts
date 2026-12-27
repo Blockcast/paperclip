@@ -38,6 +38,7 @@ import {
   isClosedExecutionWorkspace,
   pluginOperationIssueOriginKind,
   resolveCreateIssueStatusDefault,
+  updateProjectSchema,
 } from "@paperclipai/shared";
 import { companyService } from "./companies.js";
 import { recordPluginMetric, recordPluginMetricObservation } from "./metrics.js";
@@ -1919,11 +1920,11 @@ export function buildHostServices(
               : []),
           ]);
         }
-        // Plugins send JSON; the timestamp column takes a Date.
-        const { archivedAt } = params.patch;
+        // Plugins send JSON; the timestamp column takes a Date. Same check as the HTTP route.
+        const archivedAt = updateProjectSchema.shape.archivedAt.parse(params.patch.archivedAt);
         return (await projects.update(params.projectId, {
           ...params.patch,
-          ...(typeof archivedAt === "string" && { archivedAt: new Date(archivedAt) }),
+          ...(archivedAt && { archivedAt: new Date(archivedAt) }),
         } as any)) as Project;
       },
 
