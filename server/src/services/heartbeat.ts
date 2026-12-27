@@ -142,6 +142,7 @@ import {
   agentTaskSessions,
   agentWakeupRequests,
   activityLog,
+  branchRunClaims,
   approvals,
   companyMemberships,
   companySkillTestRuns,
@@ -39663,21 +39664,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const inheritedWorktreeDrift = inheritedWorktree
       ? await readGitWorktreeBranchDrift(inheritedWorktreePath, inheritedWorktree.branchName)
       : null;
-    // A branch this issue may have moved itself stays with restore: leaving would drop its own work.
-    const inheritedWorktreeMoved =
-      inheritedWorktree !== null &&
-      inheritedWorktreeDrift !== null &&
-      await db
-        .select({ issueId: workspaceOperations.issueId })
-        .from(workspaceOperations)
+    // Leaving would drop this issue's own work, so it stays if it may have moved the branch: it claimed
+    // the tree last (claims precede the adapter, so a dead run counts), or it claimed it before and
+    // restore can adopt the branch.
+    let inheritedWorktreeMoved = false;
+    if (inheritedWorktree && inheritedWorktreeDrift) {
+      const claims = await db
+        .select({ issueId: branchRunClaims.issueId })
+        .from(branchRunClaims)
         .where(and(
-          eq(workspaceOperations.companyId, agent.companyId),
-          eq(workspaceOperations.executionWorkspaceId, inheritedWorktree.id),
-          eq(workspaceOperations.phase, "workspace_finalize"),
+          eq(branchRunClaims.companyId, agent.companyId),
+          eq(branchRunClaims.executionWorkspaceId, inheritedWorktree.id),
         ))
-        .orderBy(desc(workspaceOperations.startedAt))
-        .limit(1)
-        .then((rows) => rows[0]?.issueId !== issueId);
+        .orderBy(desc(branchRunClaims.acquiredAt));
+      inheritedWorktreeMoved = claims[0]?.issueId !== issueId &&
+        !(inheritedWorktreeDrift.adoptable && claims.some((claim) => claim.issueId === issueId));
+    }
     const workspaceReuseRequest = resolveExecutionWorkspaceReuseRequestForIssue({
       issueExecutionWorkspaceId: requestedExecutionWorkspaceId,
       issueExecutionWorkspacePreference: issueRef?.executionWorkspacePreference ?? null,
@@ -41042,7 +41044,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       ...executionWorkspace.warnings,
       ...(inheritedWorktreeMoved
         ? [
-            `The inherited worktree at "${inheritedWorktreePath}" is on ${inheritedWorktreeDrift === "HEAD" ? "a detached HEAD" : `branch "${inheritedWorktreeDrift}"`}, not "${inheritedWorktree?.branchName}", and this issue was not the last to run there, so this run got its own. Nothing left there is carried over.`,
+            `The inherited worktree at "${inheritedWorktreePath}" is on ${inheritedWorktreeDrift?.head === "HEAD" ? "a detached HEAD" : `branch "${inheritedWorktreeDrift?.head}"`}, not "${inheritedWorktree?.branchName}", and this issue was not the last to run there, so this run got its own. Nothing left there is carried over.`,
           ]
         : []),
       ...(sharedCheckoutWarning ? [sharedCheckoutWarning] : []),
