@@ -24,6 +24,7 @@ import {
   ENVIRONMENT_RUN_LINE_RE,
   type GitHubEgressScrubClass,
   hasSplitPrivateKey,
+  redactionMarker,
   scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";

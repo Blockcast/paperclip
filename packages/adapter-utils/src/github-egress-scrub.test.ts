@@ -712,6 +712,13 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
     });
 
+    it.each([
+      ["a locale table", "si-LK\0sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["short strings after a key prefix", `x ${aws[0].slice(0, 4)}\0ABCDEFGH\0IJKLMNOP\0zz`],
+    ])("does not join %s across two NULs", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).redacted).toBe(false);
+    });
+
     // The preceding character's low byte is zero, and the key ends the input.
     it("reads a UTF-16BE key that follows a character with a zero low byte", () => {
       const text = Buffer.from(`\u4e00${aws[0]}${aws[1]}`, "utf16le").swap16().toString("utf8");
@@ -721,7 +728,7 @@ describe("scrubGitHubEgressText", () => {
 
   it.each(["\n", "\r\n"])("reads a NUL-separated dump with a value spanning lines (%j)", (newline) => {
     const entries = ["VAR_A=1", "VAR_B=2", `VAR_C=first${newline}second`, "VAR_D=4", "VAR_E=5"];
-    for (const text of [entries.join("\0"), `${entries.join("\0")}\0`]) {
+    for (const text of [entries.join("\0"), `${entries.join("\0")}\0`, `@@\n${entries.join("\0")}`]) {
       expect(scrubGitHubEgressNulText(text).classes).toContain("environment-dump");
     }
     expect(scrubGitHubEgressNulText(`${entries.slice(1).join("\0")}\0`).redacted).toBe(false);

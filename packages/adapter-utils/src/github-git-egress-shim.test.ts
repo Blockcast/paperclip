@@ -1625,6 +1625,7 @@ describe("merge commits (BLO-46233)", () => {
   for (const [label, header, subject] of [
     ["a NUL in the subject", "", () => `${vendorKey().slice(0, 12)}\0${vendorKey().slice(12)}`],
     ["a message in another encoding", "encoding UTF-7\n", () => `+AGc-${vendorKey().slice(1)}`],
+    ["another encoding with a NUL in the body", "encoding UTF-7\n", () => `+AGc-${vendorKey().slice(1)}\n\n\0`],
   ] as const) {
     it(`refuses ${label} without reprinting it`, () => {
       withMergedBranch((git, dir) => {

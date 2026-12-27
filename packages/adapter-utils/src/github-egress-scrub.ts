@@ -259,8 +259,11 @@ const ENV_NUL_INERT_LINE = String.raw`[ \t]*(?:#[^\r\n\0]*)?`;
 
 // `env -0` values may span lines, so there only a NUL ends an entry. Starting entries only at the
 // start or after a NUL, never at every line, keeps this linear.
-// shortcut: in a patch, a dump that starts mid-value counts one entry fewer.
+// shortcut: in a patch, a dump that starts mid-value, or whose first value spans lines, counts one
+// entry fewer.
 const ENV_NUL_ENTRY = String.raw`(?<![^\0])[ \t]*[A-Z][A-Z0-9_]{2,}=[^\0]*`;
+// The first entry may also start a line, as after a patch's `@@`, if its value ends on that line.
+const ENV_NUL_FIRST_ENTRY = String.raw`(?:${ENV_NUL_ENTRY}|(?<![^\n])[ \t]*[A-Z][A-Z0-9_]{2,}=[^\n\0]*)`;
 
 /** For testing ONE line, line ending already stripped: a run can contain an
  *  assignment or an inert line, and anything else ends it. */
@@ -278,7 +281,10 @@ const environmentDump = (line: string, inert: string, end: string) =>
 // Newline runs go first and unchanged, so reading NULs as line ends only ever adds matches.
 const ENVIRONMENT_DUMP_RES = [
   environmentDump(ENV_ASSIGNMENT_LINE, ENV_INERT_LINE, String.raw`\r?\n`),
-  new RegExp(`(?:${ENV_NUL_ENTRY}\\0){${ENVIRONMENT_DUMP_MIN_RUN - 1},}${ENV_NUL_ENTRY}`, "g"),
+  new RegExp(
+    `${ENV_NUL_FIRST_ENTRY}\\0(?:${ENV_NUL_ENTRY}\\0){${ENVIRONMENT_DUMP_MIN_RUN - 2},}${ENV_NUL_ENTRY}`,
+    "g",
+  ),
   environmentDump(ENV_NUL_ASSIGNMENT_LINE, ENV_NUL_INERT_LINE, String.raw`(?:\r?\n|\0)`),
 ];
 
@@ -2825,7 +2831,12 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
   let length = 0;
   for (let i = 0; i < text.length; i += 1) {
     let unit = 32;
-    if (i + 1 < text.length && text.charCodeAt(littleEndian ? i + 1 : i) === 0) {
+    // Big-endian, exactly two NULs are a zero low byte and the next unit's high byte, not a pair.
+    if (
+      i + 1 < text.length &&
+      text.charCodeAt(littleEndian ? i + 1 : i) === 0 &&
+      (littleEndian || text.charCodeAt(i + 1) !== 0 || text.charCodeAt(i + 2) === 0)
+    ) {
       unit = text.charCodeAt(littleEndian ? i : i + 1);
       i += 1;
     }
@@ -2835,13 +2846,16 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
 }
 
 /** A key split by one NUL and set off from a word by another: deleting NULs loses that edge,
- *  keeping them leaves the key in pieces. */
+ *  keeping them leaves the key in pieces. A second NUL inside ends it, so that neighbouring
+ *  NUL-terminated strings do not join into a key. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
-  // 1 where a NUL stood, by offset into `joined`.
+  // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
   const nulAt = new Uint8Array(joined.length + 1);
-  for (let at = text.indexOf("\0"), nuls = 0; at !== -1; at = text.indexOf("\0", at + 1), nuls += 1) {
-    nulAt[at - nuls] = 1;
+  const nuls = new Uint32Array(text.length - joined.length);
+  for (let at = text.indexOf("\0"), n = 0; at !== -1; at = text.indexOf("\0", at + 1), n += 1) {
+    nuls[n] = at - n;
+    nulAt[at - n] = 1;
   }
   const hasRightEdge = (key: string, start: number) => {
     const end = start + key.length;
@@ -2849,17 +2863,23 @@ function hasNulBoundedVendorKey(text: string): boolean {
     // `dop_v1_` may have run past its NUL, so any NUL after its shortest form counts.
     return nulAt.subarray(key.startsWith("dop_v1_") ? start + 39 : end, end + 1).includes(1);
   };
+  let next = 0; // the first NUL inside the match
   for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
-    if (hasRightEdge(match[0], match.index)) return true;
+    while (next < nuls.length && nuls[next]! <= match.index) next += 1;
+    const key = match[0].slice(0, (nuls[next + 1] ?? joined.length) - match.index);
+    // The shortest `dop_v1_` and `AKIA` keys.
+    if (key.length >= (key.startsWith("dop_v1_") ? 39 : 20) && hasRightEdge(key, match.index)) return true;
   }
-  for (let at = text.indexOf("\0"), nuls = 0; at !== -1; at = text.indexOf("\0", at + 1), nuls += 1) {
+  for (let n = 0; n < nuls.length; n += 1) {
+    const start = nuls[n]!;
+    const at = start + n; // in `text`
     // Only the last NUL of a run, so one position is never scanned twice.
     if (text[at + 1] === "\0") continue;
     // NULs two characters each side are UTF-16 padding, not an edge; the UTF-16 readings cover it.
     if ((at < 2 || text[at - 2] === "\0") && text[at + 2] === "\0") continue;
-    VENDOR_KEY_AT_RE.lastIndex = at - nuls;
-    const match = VENDOR_KEY_AT_RE.exec(joined);
-    if (match && hasRightEdge(match[0], at - nuls)) return true;
+    VENDOR_KEY_AT_RE.lastIndex = start;
+    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, nuls[n + 2] ?? joined.length));
+    if (match && hasRightEdge(match[0], start)) return true;
   }
   return false;
 }
