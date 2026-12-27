@@ -3075,15 +3075,15 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
     const fallbackShell = (model: string) => {
       const { job } = buildJobManifest({ ctx: { ...mockCtx, config: { model } }, selfPod: mockSelfPod });
       const cmd = job.spec?.template?.spec?.containers?.[0]?.command?.[2] ?? "";
-      return cmd.match(/\{ OPENAI_API_KEY=[^\n]*?export OPENCODE_CONFIG_CONTENT='[^']*'; \}; \} && /)?.[0];
+      return cmd.match(/\{ \( OPENAI_API_KEY=[^\n]*?export OPENCODE_CONFIG_CONTENT='[^']*'; \}; \} && /)?.[0];
     };
 
     // Runs the generated snippet against a fake `opencode` that lists `catalog`.
-    const declared = (catalog: string, before = "") => {
+    const declared = (catalog: string, before = "", exitCode = 0) => {
       const dir = mkdtempSync(join(tmpdir(), "blo68088-"));
-      writeFileSync(join(dir, "opencode"), `#!/bin/sh\necho ${catalog}\n`, { mode: 0o755 });
-      const script = `${before}${fallbackShell("openai/gpt-6.2-sol")}printf %s "\$OPENCODE_CONFIG_CONTENT"`;
-      const { stdout } = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
+      writeFileSync(join(dir, "opencode"), `#!/bin/sh\necho ${catalog}\nexit ${exitCode}\n`, { mode: 0o755 });
+      const script = `set -o pipefail; ${before}${fallbackShell("openai/gpt-6.2-sol")}printf %s "\$OPENCODE_CONFIG_CONTENT"`;
+      const { stdout } = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
       rmSync(dir, { recursive: true, force: true });
       return stdout;
     };
@@ -3095,6 +3095,10 @@ describe("buildJobManifest — serviceAccountName allowlist (PAPERCLIP_ALLOWED_S
         input: 922_000,
         output: 128_000,
       });
+    });
+
+    it("trusts the listing even when `opencode models` then fails", () => {
+      expect(declared("openai/gpt-6.2-sol", "", 137)).toBe("");
     });
 
     it("does not let a failed earlier step through", () => {
