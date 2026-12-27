@@ -2850,6 +2850,78 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(named?.stageId).toBe(stageId("review"));
   });
 
+  it("defaults a previous-stage retry to the last stage of a review's auto-advance chain", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Review chain");
+    const onEnter = { type: "run_routine", routineId: routine.id };
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-chain",
+      name: "Review chain",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "draft", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "draft", name: "Draft", kind: "working", config: { onEnter, autoAdvanceOnChildrenTerminal: "check" } },
+        { key: "check", name: "Check", kind: "working", config: { onEnter } },
+        { key: "publish", name: "Publish", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "chain", title: "Chain", actor: userActor });
+    await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "chain-child", title: "Child", stageKey: "done", parentCaseId: created.case.id, actor: userActor });
+    const [ready] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, created.case.id));
+
+    await svc.reviewCase({ companyId: company.id, caseId: created.case.id, decision: "approve", expectedVersion: ready!.version, actor: userActor });
+    const [checked] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, created.case.id));
+    await svc.transitionCase({ companyId: company.id, caseId: created.case.id, toStageKey: "publish", expectedVersion: checked!.version, actor: userActor });
+
+    const stages = await svc.listStages(company.id, pipeline.id);
+    const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: created.case.id, scope: "previous_stage" });
+    expect(plan.targetStage?.id).toBe(stages.find((stage) => stage.key === "check")!.id);
+    // An attempt sorts after the event that queued it, so an earlier report cannot count as its answer.
+    const ordered = await db
+      .select({ afterTrigger: sql<boolean>`${pipelineAutomationExecutions.createdAt} > ${pipelineCaseEvents.createdAt}` })
+      .from(pipelineAutomationExecutions)
+      .innerJoin(pipelineCaseEvents, eq(pipelineCaseEvents.id, pipelineAutomationExecutions.triggeringEventId))
+      .where(eq(pipelineAutomationExecutions.caseId, created.case.id));
+    expect(ordered).toEqual([{ afterTrigger: true }]);
+  });
+
+  it("records finished children once and passes a parent's children gate when a stage is deleted", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "delete-gate",
+      name: "Delete gate",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open" },
+        { key: "gather", name: "Gather", kind: "working", config: { autoAdvanceOnChildrenTerminal: "check" } },
+        { key: "check", name: "Check", kind: "working", config: { autoAdvanceOnChildrenTerminal: "publish", requireChildrenTerminal: true } },
+        { key: "publish", name: "Publish", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const ingest = (caseKey: string, stageKey: string, parentCaseId?: string) =>
+      svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, stageKey, parentCaseId, actor: userActor });
+    // Two direct children, and a grandchild that reaches the root through a second parent.
+    const root = await ingest("root", "gather");
+    await ingest("first", "intake", root.case.id);
+    await ingest("second", "intake", root.case.id);
+    const middle = await ingest("middle", "done", root.case.id);
+    await ingest("nested", "intake", middle.case.id);
+    const stages = await svc.listStages(company.id, pipeline.id);
+    const stageId = (key: string) => stages.find((stage) => stage.key === key)!.id;
+
+    await svc.deleteStage({ companyId: company.id, pipelineId: pipeline.id, stageId: stageId("intake"), moveCasesToStageId: stageId("done") });
+
+    const [fresh] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, root.case.id));
+    expect(fresh!.stageId).toBe(stageId("publish"));
+    expect((await svc.listCaseEvents(company.id, root.case.id)).filter((event) => event.type === "children_terminal")).toHaveLength(1);
+  });
+
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry previous stage");

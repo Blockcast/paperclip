@@ -1780,7 +1780,11 @@ async function hasChildrenTerminalEventForRollup(
       eq(pipelineCaseEvents.caseId, caseId),
       eq(pipelineCaseEvents.type, "children_terminal"),
       sql`${pipelineCaseEvents.payload} -> 'rollup' = ${JSON.stringify(rollup)}::jsonb`,
-      stageEntry ? sql`${pipelineCaseEvents.createdAt} > ${stageEntry.createdAt.toISOString()}::timestamptz` : undefined,
+      // now() is the transaction start: one transaction records a rollup once, even after moving the case.
+      stageEntry
+        ? sql`(${pipelineCaseEvents.createdAt} > ${stageEntry.createdAt.toISOString()}::timestamptz
+            or ${pipelineCaseEvents.createdAt} >= now())`
+        : undefined,
     ))
     .limit(1)
     .then((rows) => rows[0] ?? null);
@@ -2211,6 +2215,8 @@ async function enqueueStageAutomationLedger(
       stageId: input.stage.id,
       stageGeneration: input.stageGeneration,
       error: "pending_dispatch",
+      // Comparable with case event times: a report made before this attempt must sort before it.
+      createdAt: sql`clock_timestamp()`,
     })
     .onConflictDoNothing({
       target: [
@@ -2548,6 +2554,8 @@ export function pipelineService(
         eq(pipelineStages.pipelineId, input.pipelineId),
         ne(pipelineStages.id, input.currentStageId),
         isNotNull(pipelineCaseEvents.toStageId),
+        // Written after the moves it caused; its transition event already records the stage.
+        ne(pipelineCaseEvents.type, "review_decided"),
       ))
       .orderBy(desc(pipelineCaseEvents.createdAt), desc(pipelineCaseEvents.id));
     const seenStageIds = new Set<string>();
@@ -4795,6 +4803,7 @@ export function pipelineService(
             })
             .where(and(eq(pipelineCases.pipelineId, input.pipelineId), eq(pipelineCases.stageId, stage.id)))
             .returning();
+          const finishedParentIds = new Set<string>();
           for (const movedCase of movedCases) {
             const previous = casesInStage.find((row) => row.id === movedCase.id);
             const wasTerminal = isTerminalKind(previous?.terminalKind);
@@ -4832,11 +4841,13 @@ export function pipelineService(
             if (!wasTerminal && movedCase.terminalKind === "done") {
               await handleBlockersResolved(tx, input.companyId, movedCase.id);
             }
-            if (!wasTerminal && isTerminal) {
-              await handleChildrenTerminal(tx, input.companyId, previous?.parentCaseId, automationLedgers, {
-                runningRunIdsToCancel,
-              });
-            }
+            if (!wasTerminal && isTerminal && previous?.parentCaseId) finishedParentIds.add(previous.parentCaseId);
+          }
+          // After every move and count, so a parent's next stage sees all its children finished.
+          for (const parentCaseId of finishedParentIds) {
+            await handleChildrenTerminal(tx, input.companyId, parentCaseId, automationLedgers, {
+              runningRunIdsToCancel,
+            });
           }
         }
         await tx.delete(pipelineTransitions).where(or(eq(pipelineTransitions.fromStageId, stage.id), eq(pipelineTransitions.toStageId, stage.id)));
