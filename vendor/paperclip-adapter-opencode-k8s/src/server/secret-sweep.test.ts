@@ -119,6 +119,27 @@ describe("createRunSecret", () => {
   });
 
   it.each([
+    ["the failed Secret read", reject(unavailable), 1],
+    ["the reclaim", () => Promise.resolve({ metadata: { labels } }), 2],
+  ])("does not wait on a hung Job read after %s, and does not invite a retry", async (_after, readSecret, reads) => {
+    vi.useFakeTimers();
+    const coreApi = {
+      createNamespacedSecret: vi.fn().mockRejectedValue(exists),
+      readNamespacedSecret: vi.fn(readSecret),
+      deleteNamespacedSecret: vi.fn(),
+    };
+    const batchApi = { readNamespacedJob: vi.fn(() => new Promise(() => {})) };
+    const outcome = expect(
+      createRunSecret(coreApi as never, batchApi as never, body, new Map()),
+    ).rejects.toMatchObject({ runHasJob: true });
+    await vi.advanceTimersByTimeAsync(reads * 15_000);
+    await outcome;
+    expect(batchApi.readNamespacedJob).toHaveBeenCalledTimes(reads);
+    expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it.each([
     ["read", reject(Object.assign(new Error("not found"), { code: 404 })), () => Promise.resolve({})],
     ["delete", () => Promise.resolve({ metadata: { labels } }), gone],
   ])("creates the Secret when the leftover is gone by the %s", async (_step, readSecret, deleteSecret) => {
