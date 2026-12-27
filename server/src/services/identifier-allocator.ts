@@ -13,7 +13,7 @@
 // `issues` insert — otherwise two concurrent creators race on
 // `issue_counter` and produce a duplicate identifier despite the
 // self-correcting `greatest(issueCounter, currentMax) + 1`.
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   companies,
@@ -249,6 +249,7 @@ interface LinearConfig {
 const LINEAR_STATE_KEY_OAUTH_TOKEN = "oauth-token";
 const LINEAR_STATE_KEY_SECRET_TOKEN_REF = "secret-token-ref";
 const LINEAR_STATE_KEY_OAUTH_TEAM_ID = "oauth-team-id";
+const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
 
 async function getLinearConfigForCompany(
   db: IdentifierAllocatorDb,
@@ -334,8 +335,31 @@ async function getLinearConfigForCompany(
     return { apiKey, teamId: oauthTeamId };
   }
 
-  const directToken = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TOKEN);
+  // One statement, so the token cannot be paired with an owner written after it was read.
+  const connectionRows = await db
+    .select({ key: pluginState.stateKey, value: pluginState.valueJson })
+    .from(pluginState)
+    .where(
+      and(
+        eq(pluginState.pluginId, plugin.id),
+        eq(pluginState.scopeKind, "instance"),
+        inArray(pluginState.stateKey, [LINEAR_STATE_KEY_OAUTH_TOKEN, LINEAR_STATE_KEY_COMPANY_ID]),
+      ),
+    );
+  const connection = new Map(connectionRows.map((row) => [row.key, row.value]));
+  const directToken = connection.get(LINEAR_STATE_KEY_OAUTH_TOKEN);
   if (typeof directToken === "string" && directToken !== "") {
+    // Instance-wide token: only the connection's owner company may use it, as in the plugin's worker.ts.
+    const owner = connection.get(LINEAR_STATE_KEY_COMPANY_ID);
+    if (owner !== companyId) {
+      const reason = owner
+        ? `OAuth connection is not owned by company ${companyId}. ` +
+          `A board user of the owning company manages it in the plugin's settings page.`
+        : `OAuth connection has no owner yet, so company ${companyId} cannot use it. ` +
+          `A board user can claim it in the plugin's settings page: choose the team, run Import issues, or connect Linear.`;
+      const hint = settingsTokenRef ? ` linearTokenRef is set without teamId; set teamId to use it.` : "";
+      throw new Error(`${LINEAR_PLUGIN_KEY} ${reason}${hint}`);
+    }
     return { apiKey: directToken, teamId: oauthTeamId };
   }
 
