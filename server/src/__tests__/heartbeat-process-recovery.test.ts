@@ -2323,6 +2323,65 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
+  // A DB error on a setup write that runs before the reattach reads its reservation.
+  async function failSetupWrite(runId: string) {
+    await db.execute(sql.raw(`
+      create function fail_setup() returns trigger language plpgsql as $$ begin
+        raise exception 'injected setup write failure';
+      end $$;
+      create trigger fail_setup before insert on heartbeat_run_events
+        for each row when (new.run_id = '${runId}' and new.message = 'run setup started') execute function fail_setup();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function if exists fail_setup() cascade"));
+    });
+  }
+
+  function throwOnce() {
+    mockAdapterExecute.mockImplementationOnce(async (ctx) => {
+      await ctx.onLog("stderr", "[paperclip] adapter blew up\n");
+      throw new Error("adapter blew up");
+    });
+  }
+
+  async function reattachWithFailure(runId: string, failure: "a setup write fails" | "the adapter throws") {
+    if (failure === "the adapter throws") throwOnce();
+    else await failSetupWrite(runId);
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
+    await heartbeat.drainInFlightExecutions(10_000);
+  }
+
+  it.each([
+    ["a setup write fails", "active"],
+    ["a setup write fails", "failed"],
+    ["the adapter throws", "active"],
+    ["the adapter throws", "failed"],
+  ] as const)("keeps a reattached run running when %s and the Job read is %s", async (failure, jobRead) => {
+    const runId = await seedLiveReattach(jobRead);
+    const before = await heartbeat.getRun(runId);
+
+    await reattachWithFailure(runId, failure);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "running",
+      errorCode: null,
+      lastOutputAt: before!.lastOutputAt,
+      lastUsefulActionAt: before!.lastUsefulActionAt,
+    });
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(0);
+  });
+
+  it.each([
+    ["a setup write fails", "setup_failed"],
+    ["the adapter throws", "adapter_failed"],
+  ] as const)("still fails a reattach when %s and the Job is gone", async (failure, errorCode) => {
+    const runId = await seedLiveReattach("missing");
+
+    await reattachWithFailure(runId, failure);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode });
+  });
+
   it("keeps a reattached run running when its worktree claim is refused", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-claim-log-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
@@ -2454,9 +2513,11 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
   });
 
   it.each([
-    ["keeps", "active", false],
-    ["revokes", "missing", true],
-  ] as const)("%s the run's gateway tokens when a refused reattach's Job is %s", async (_verb, jobRead, revoked) => {
+    ["keeps", "refused", "active", false],
+    ["revokes", "refused", "missing", true],
+    ["keeps", "thrown", "active", false],
+    ["revokes", "thrown", "missing", true],
+  ] as const)("%s the run's gateway tokens when a %s reattach's Job is %s", async (_verb, how, jobRead, revoked) => {
     const runId = await seedLiveReattach(jobRead);
     const { companyId, agentId } = (await heartbeat.getRun(runId))!;
     const [profile] = await db.insert(toolProfiles).values({ companyId, profileKey: "reattach", name: "reattach" }).returning();
@@ -2474,7 +2535,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       subjectId: runId,
       expiresAt: new Date(Date.now() + 60 * 60_000),
     });
-    refuseOnce("k8s_env_secret_create_failed");
+    if (how === "thrown") throwOnce();
+    else refuseOnce("k8s_env_secret_create_failed");
 
     await heartbeat.__test_executeRunForTesting(runId);
 
