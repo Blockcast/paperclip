@@ -11500,6 +11500,66 @@ export function issueService(db: Db) {
       };
     },
 
+    // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
+    listPlanAcceptancesDeferredBy: async (claim: {
+      companyId: string;
+      sourceIssueId: string;
+      createdAt: Date;
+    }) => {
+      const deferredRuns = await db
+        .select({
+          agentId: heartbeatRuns.agentId,
+          interactionId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'interactionId'`,
+        })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.companyId, claim.companyId),
+          gte(heartbeatRuns.startedAt, claim.createdAt),
+          sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'otherActiveClaimIssueId' = ${claim.sourceIssueId}`,
+        ));
+      const interactionIds = [...new Set(deferredRuns.map((run) => run.interactionId))]
+        .filter((id): id is string => id !== null && isUuidLike(id));
+      if (interactionIds.length === 0) return [];
+
+      const rows = await db
+        .select({
+          issue: { id: issues.id, assigneeAgentId: issues.assigneeAgentId, status: issues.status },
+          interaction: issueThreadInteractions,
+        })
+        .from(issueThreadInteractions)
+        .innerJoin(issues, eq(issues.id, issueThreadInteractions.issueId))
+        .leftJoin(issuePlanDecompositions, eq(issuePlanDecompositions.acceptedInteractionId, issueThreadInteractions.id))
+        .where(and(
+          eq(issueThreadInteractions.companyId, claim.companyId),
+          inArray(issueThreadInteractions.id, interactionIds),
+          eq(issueThreadInteractions.kind, "request_confirmation"),
+          eq(issueThreadInteractions.status, "accepted"),
+          isNull(issuePlanDecompositions.id),
+        ));
+
+      const waiting: typeof rows = [];
+      for (const row of rows) {
+        const stillAssigned = deferredRuns.some(
+          (run) => run.interactionId === row.interaction.id && run.agentId === row.issue.assigneeAgentId,
+        );
+        if (!stillAssigned) continue;
+        // A later plan card supersedes this acceptance and drives its own wake.
+        const later = await db
+          .select({ payload: issueThreadInteractions.payload })
+          .from(issueThreadInteractions)
+          .where(and(
+            eq(issueThreadInteractions.issueId, row.issue.id),
+            eq(issueThreadInteractions.kind, "request_confirmation"),
+            // The id test is needed: a JS Date drops microseconds, so the row is "later" than itself.
+            ne(issueThreadInteractions.id, row.interaction.id),
+            gt(issueThreadInteractions.createdAt, row.interaction.createdAt),
+          ));
+        if (later.some((card) => readAcceptedPlanConfirmationTarget(card.payload)?.key === "plan")) continue;
+        waiting.push(row);
+      }
+      return waiting;
+    },
+
     decomposeAcceptedPlan: async (
       sourceIssueId: string,
       data: AcceptedPlanDecompositionInput,

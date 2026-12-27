@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { eq, ne } from "drizzle-orm";
+import express from "express";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -37,6 +39,8 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
+import { issueRoutes } from "../routes/issues.ts";
+import { errorHandler } from "../middleware/index.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1275,4 +1279,134 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(adapterInput.context.acceptedPlanWakeRouting).toBeUndefined();
     expect(adapterInput.context.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
   }, 120_000);
+
+  it("keeps a deferred plan acceptance on retry and re-wakes it when the other claim completes", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const projectWorkspaceId = randomUUID();
+    const claimIssueId = randomUUID();
+    const deferredIssueId = randomUUID();
+    const agentId = randomUUID();
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Deferred Plan", status: "active" });
+    await db.insert(projectWorkspaces).values({
+      id: projectWorkspaceId,
+      companyId,
+      projectId,
+      name: "Primary",
+      cwd: repoRoot,
+      isPrimary: true,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const planningIssue = {
+      companyId,
+      projectId,
+      projectWorkspaceId,
+      status: "in_progress",
+      workMode: "planning",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+    };
+    await db.insert(issues).values([
+      { ...planningIssue, id: claimIssueId, title: "Earlier accepted plan", identifier: "PAP-9501" },
+      { ...planningIssue, id: deferredIssueId, title: "Later accepted plan", identifier: "PAP-9502" },
+    ]);
+    const claimRevisionId = await seedAcceptedPlanAcceptance({ companyId, issueId: claimIssueId, ownerAgentId: agentId });
+    await seedAcceptedPlanAcceptance({ companyId, issueId: deferredIssueId, ownerAgentId: agentId });
+    const interactionId = await db
+      .select({ id: issueThreadInteractions.id })
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, deferredIssueId))
+      .then((rows) => rows[0]!.id);
+
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", userId: "local-board", source: "local_implicit", isInstanceAdmin: true };
+      next();
+    });
+    app.use("/api", issueRoutes(db, {} as any));
+    app.use(errorHandler);
+    const decompose = () =>
+      request(app)
+        .post(`/api/issues/${claimIssueId}/accepted-plan-decompositions`)
+        .send({ acceptedPlanRevisionId: claimRevisionId, children: [{ title: "child-1" }] });
+
+    // Run the decomposition once for a real claim row, then put it back in flight under the agent.
+    expect((await decompose()).status).toBe(200);
+    await db
+      .update(issuePlanDecompositions)
+      .set({ status: "in_flight", completedAt: null, ownerAgentId: agentId, ownerUserId: null })
+      .where(eq(issuePlanDecompositions.sourceIssueId, claimIssueId));
+
+    const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+    const acceptance = {
+      issueId: deferredIssueId,
+      interactionId,
+      interactionKind: "request_confirmation",
+      interactionStatus: "accepted",
+    };
+    const run = await heartbeat.wakeup(agentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_commented",
+      payload: { ...acceptance, mutation: "interaction" },
+      contextSnapshot: {
+        ...acceptance,
+        taskId: deferredIssueId,
+        wakeReason: "issue_commented",
+        workspaceRefreshReason: "accepted_plan_confirmation",
+      },
+    });
+    const runContexts = () =>
+      adapterExecute.mock.calls
+        .map(([input]) => input.context)
+        .filter((context) => context.interactionId === interactionId);
+    await vi.waitFor(async () => {
+      expect((await heartbeat.getRun(run!.id))?.status).toBe("succeeded");
+    }, { timeout: 60_000 });
+    expect(runContexts()).toHaveLength(1);
+
+    await db
+      .update(heartbeatRuns)
+      .set({ status: "failed", errorCode: "adapter_failed", error: "boom" })
+      .where(eq(heartbeatRuns.id, run!.id));
+    const now = new Date();
+    await heartbeat.scheduleBoundedRetry(run!.id, { now, delayMs: 1_000 });
+    await heartbeat.promoteDueScheduledRetries(new Date(now.getTime() + 2_000));
+    await heartbeat.resumeQueuedRuns();
+    await vi.waitFor(() => expect(runContexts()).toHaveLength(2), { timeout: 60_000 });
+    const retry = runContexts()[1]!;
+    expect(retry.paperclipWake).toMatchObject({ acceptedPlanDeferredFor: "PAP-9501", interactionStatus: "accepted" });
+    expect(retry.paperclipTaskMarkdown).toContain("in-flight plan decomposition claim on \"PAP-9501\"");
+    expect(retry.paperclipTaskMarkdown).not.toContain("Create child issues from the approved plan only");
+
+    expect((await decompose()).status).toBe(200);
+    await vi.waitFor(() => {
+      const woken = runContexts().find((context) => !context.acceptedPlanWakeRouting);
+      expect(woken?.issueId).toBe(deferredIssueId);
+      expect(woken?.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
+    }, { timeout: 60_000 });
+  }, 180_000);
 });

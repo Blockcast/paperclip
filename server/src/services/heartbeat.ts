@@ -11361,7 +11361,6 @@ type AcceptedPlanWakeRoutingDecision = {
   otherActiveClaimIdentifier: string | null;
   otherActiveClaimTitle: string;
   forceFreshSession: boolean;
-  suppressAcceptedContinuation: boolean;
 };
 
 // The issue whose in-flight decomposition claim deferred this run's accepted plan, if any.
@@ -11376,7 +11375,6 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
   agentId: string;
   issueId: string | null;
   acceptedPlanContinuationWake: boolean;
-  contextSnapshot: Record<string, unknown>;
 }): Promise<AcceptedPlanWakeRoutingDecision | null> {
   if (args.issueId === null) return null;
   if (!args.acceptedPlanContinuationWake) return null;
@@ -11402,16 +11400,11 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
   const otherActiveClaim = activeClaims[0];
   if (!otherActiveClaim) return null;
 
-  const hasAcceptedContinuationWake =
-    readNonEmptyString(args.contextSnapshot.interactionKind) === "request_confirmation" &&
-    readNonEmptyString(args.contextSnapshot.interactionStatus) === "accepted";
-
   return {
     otherActiveClaimIssueId: otherActiveClaim.sourceIssueId,
     otherActiveClaimIdentifier: otherActiveClaim.identifier ?? null,
     otherActiveClaimTitle: otherActiveClaim.title,
     forceFreshSession: true,
-    suppressAcceptedContinuation: hasAcceptedContinuationWake,
   };
 }
 
@@ -14471,6 +14464,7 @@ export function buildPaperclipTaskMarkdown(input: {
   const acceptedPlanContinuation =
     !wakeComment &&
     !input.planRejected &&
+    !input.acceptedPlanDeferredFor &&
     (input.acceptedPlanContinuation || (
       input.interaction?.kind === "request_confirmation" &&
       input.interaction.status === "accepted" &&
@@ -39381,21 +39375,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           agentId: agent.id,
           issueId,
           acceptedPlanContinuationWake,
-          contextSnapshot: context,
         })
       : null;
     if (acceptedPlanWakeRoutingDecision) {
       context.forceFreshSession = true;
+      // The acceptance keys stay: a retry built from this context must recompute the deferral.
       context.acceptedPlanWakeRouting = {
         reason: "other_issue_claim_in_flight",
         otherActiveClaimIssueId: acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId,
         otherActiveClaimIdentifier: acceptedPlanWakeRoutingDecision.otherActiveClaimIdentifier,
         otherActiveClaimTitle: acceptedPlanWakeRoutingDecision.otherActiveClaimTitle,
       };
-      if (acceptedPlanWakeRoutingDecision.suppressAcceptedContinuation) {
-        clearInteractionContinuationWakeContext(context);
-        delete context.workspaceRefreshReason;
-      }
     } else {
       delete context.acceptedPlanWakeRouting;
     }

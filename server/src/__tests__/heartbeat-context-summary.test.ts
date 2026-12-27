@@ -168,6 +168,9 @@ describe("buildPaperclipTaskMarkdown", () => {
       otherActiveClaimIssueId: "issue-2",
       otherActiveClaimIdentifier: "PAP-9",
     };
+    // The deferred run keeps the acceptance, which must not read as "create the children now".
+    context.interactionKind = "request_confirmation";
+    context.interactionStatus = "accepted";
     const issue = { id: "issue-1", identifier: "PAP-1", title: "Plan first", workMode: "planning" };
 
     // No plan document: the plan-review lookup is the only query this payload makes.
@@ -180,8 +183,14 @@ describe("buildPaperclipTaskMarkdown", () => {
         issueSummary: { ...issue, status: "in_progress", priority: "low" },
       }),
     );
-    const markdown = buildPaperclipTaskMarkdown({ issue, acceptedPlanDeferredFor: "PAP-9" });
+    const markdown = buildPaperclipTaskMarkdown({
+      issue,
+      interaction: { kind: "request_confirmation", status: "accepted" },
+      acceptedPlanDeferredFor: "PAP-9",
+    });
 
+    expect(wake).not.toContain("Create child issues");
+    expect(markdown).not.toContain("Create child issues from the approved plan");
     expect(wake).toMatch(/accepted-plan decomposition: deferred.*PAP-9/);
     expect(markdown).toMatch(/Accepted plan decomposition is deferred.*PAP-9/);
   });
