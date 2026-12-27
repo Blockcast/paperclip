@@ -3439,6 +3439,7 @@ function buildGitHubPublishBrokerSidecar(opts: {
   image: string;
   imagePullPolicy: string;
   workspaceRoot: string;
+  scratchRoot?: string;
   secretMounts: k8s.V1VolumeMount[];
   dataMounts: k8s.V1VolumeMount[];
   env: k8s.V1EnvVar[];
@@ -3455,6 +3456,7 @@ function buildGitHubPublishBrokerSidecar(opts: {
       ...opts.env,
       { name: "PAPERCLIP_GITHUB_BROKER_SOCKET", value: GITHUB_BROKER_SOCKET_PATH },
       { name: "PAPERCLIP_GITHUB_BROKER_WORKSPACE_ROOT", value: opts.workspaceRoot },
+      ...(opts.scratchRoot ? [{ name: "PAPERCLIP_GITHUB_BROKER_SCRATCH_ROOT", value: opts.scratchRoot }] : []),
       { name: "PAPERCLIP_GITHUB_BROKER_FETCH_PORT", value: String(GITHUB_BROKER_FETCH_PORT) },
     ],
     securityContext: {
@@ -5975,6 +5977,11 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
                     image: brokerImage,
                     imagePullPolicy: asString(config.imagePullPolicy, "IfNotPresent"),
                     workspaceRoot: dataMountPath,
+                    // A run-isolated checkout is on the runtime-cache emptyDir. The mount point, not the
+                    // checkout directory, which the agent could replace with a link to `/`.
+                    scratchRoot: isolation.workspaceRoot.startsWith(`${RUNTIME_CACHE_MOUNT_PATH}/`)
+                      ? RUNTIME_CACHE_MOUNT_PATH
+                      : undefined,
                     secretMounts: brokerSecretMounts,
                     // The agent's `data` and runtime-cache mounts, with the
                     // same read-only/writable split the agent got — including
@@ -5986,10 +5993,11 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
                     // agent committed in.
                     //
                     // NOT every mount the agent has: the two overlay emptyDirs
-                    // are dropped, so the broker sees the volume's own content
-                    // at those paths rather than the agent's scratch copy. That
-                    // is narrower, which is the safe direction, but it is not
-                    // parity and should not be read as parity.
+                    // are dropped, and `dataMountPath` itself is one of them. So
+                    // outside the `data` subPath binds the broker sees its own
+                    // image's filesystem there, neither the volume's content nor
+                    // the agent's scratch copy. That is narrower, which is the
+                    // safe direction, but it is not parity.
                     dataMounts: volumeMounts.filter(
                       (m) => m.name === "data" || m.name === RUNTIME_CACHE_VOLUME_NAME,
                     ),

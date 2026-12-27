@@ -484,7 +484,7 @@ export function admitInvocation(tool: BrokeredTool, argv: readonly string[], env
  */
 export function resolveBrokerCwd(
   cwd: string,
-  workspaceRoot: string,
+  roots: string | readonly string[],
   realpath: (p: string) => string,
 ): string {
   if (!path.isAbsolute(cwd)) {
@@ -496,19 +496,21 @@ export function resolveBrokerCwd(
   } catch {
     throw new PublishBrokerRefusal(`refusing a working directory that does not resolve: \`${cwd}\``);
   }
-  const root = realpath(workspaceRoot);
-  if (!isUnderRoot(resolved, root)) {
+  const real = [roots].flat().map((root) => realpath(root));
+  if (!isUnderRoot(resolved, real)) {
     throw new PublishBrokerRefusal(
       `refusing a working directory outside the shared workspace: \`${cwd}\` resolves to \`${resolved}\`, ` +
-        `which is not under \`${root}\`.`,
+        `which is not under \`${real.join("` or `")}\`.`,
     );
   }
   return resolved;
 }
 
-/** Is `candidate` the directory `root`, or something under it? */
-export function isUnderRoot(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
+/** Is `candidate` one of the directories `roots`, or something under one? */
+export function isUnderRoot(candidate: string, roots: string | readonly string[]): boolean {
+  return [roots]
+    .flat()
+    .some((root) => candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`));
 }
 
 const PATH_MAX = 4096;
