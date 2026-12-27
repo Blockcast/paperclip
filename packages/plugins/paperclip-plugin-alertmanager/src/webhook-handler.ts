@@ -2604,27 +2604,28 @@ async function wakeParkedRow(
   const rose = row.priority !== undefined && ISSUE_PRIORITIES.indexOf(priority) < ISSUE_PRIORITIES.indexOf(row.priority);
   if (!rose && !returned) return;
   const alertname = alert.labels.alertname ?? "UnnamedAlert";
-  const what = rose
-    ? `A \`${alert.labels.severity ?? "unknown"}\` instance of \`${alertname}\` (\`${alert.fingerprint}\`) is firing on this parked issue; priority raised from \`${row.priority}\` to \`${priority}\`.`
-    : `\`${alertname}\` (\`${alert.fingerprint}\`) is firing again after this parked issue had closed.`;
   const fencing = firingFence(companyId, aggregateKey, firingToken);
   // Each step fails alone: a refused priority write or comment must not cost
   // the owner the wake.
-  const attempt = async (step: string, run: () => Promise<unknown>) => {
+  const attempt = async (step: string, run: () => Promise<unknown>): Promise<boolean> => {
     try {
       await run();
+      return true;
     } catch (err) {
       ctx.logger.warn(`paperclip-plugin-alertmanager: ${step} for parked issue ${row.id} failed: ${String(err)}`);
+      return false;
     }
   };
-  if (rose) {
-    await attempt("priority raise", () => ctx.issues.update(row.id, { priority }, companyId, undefined, { fencing }));
-  }
+  const raised =
+    rose && (await attempt("priority raise", () => ctx.issues.update(row.id, { priority }, companyId, undefined, { fencing })));
+  const what = rose
+    ? `A \`${alert.labels.severity ?? "unknown"}\` instance of \`${alertname}\` (\`${alert.fingerprint}\`) is firing on this parked issue${raised ? `; priority raised from \`${row.priority}\` to \`${priority}\`` : ""}.`
+    : `\`${alertname}\` (\`${alert.fingerprint}\`) is firing again after this parked issue had closed.`;
   await attempt("comment", () =>
     ctx.issues.createComment(row.id, `${what} The park still holds the escalation ladder.`, companyId, { fencing }),
   );
-  // A displaced delivery fails here, and its successor sends the wake.
-  await assertFiringGeneration(ctx, companyId, aggregateKey, firingToken);
+  // No ownership check here: a retry may no longer see the change (member joined,
+  // priority raised, row reopened), so even a displaced delivery sends the wake.
   await attempt("wake", async () => {
     const wake = await ctx.issues.requestWakeup(row.id, companyId, {
       reason: "alert_broke_park",
