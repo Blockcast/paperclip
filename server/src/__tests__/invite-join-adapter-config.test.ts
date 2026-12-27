@@ -115,11 +115,26 @@ describe("agent join adapter settings", () => {
   it.each([undefined, "process", "claude_local", "http"])(
     "drops them on accept for %s",
     async (adapterType) => {
-      const { res, stored } = await accept(adapterType, { ...HOST_SETTINGS, url: "http://x.test" });
+      const { res, stored } = await accept(adapterType, { model: "m" });
 
       expect(res.status).toBe(202);
       expect(stored).toBeNull();
       expect(res.body.diagnostics.map((d: any) => d.code)).toContain("join_adapter_settings_ignored");
+    },
+  );
+
+  it.each([undefined, "process", "claude_local", "http", "hermes_gateway"])(
+    "refuses host settings on accept for %s",
+    async (adapterType) => {
+      const { res, stored } = await accept(adapterType, {
+        ...HOST_SETTINGS,
+        apiBaseUrl: "https://hermes.test/",
+        apiKey: "k",
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain("workspaceStrategy.provisionCommand");
+      expect(stored).toBeUndefined();
     },
   );
 

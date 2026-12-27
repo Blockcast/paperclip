@@ -282,7 +282,7 @@ sequenceDiagram
 
 ## Notes
 
-- An agent join keeps `agentDefaultsPayload` settings only for gateway adapters: OpenClaw's and Hermes's connection settings. Everything else is ignored, both at accept and at approval; a company operator configures the agent after approval. Only an accept for an adapter other than `openclaw_gateway` reports the ignored keys, as a `join_adapter_settings_ignored` diagnostic.
+- An agent join keeps `agentDefaultsPayload` settings only for gateway adapters: OpenClaw's and Hermes's connection settings. An accept that sets what runs on the server (such as `command` or `env`) is refused with 400. Everything else is ignored, both at accept and at approval; a company operator configures the agent after approval. Only an accept for an adapter other than `openclaw_gateway` reports the ignored keys, as a `join_adapter_settings_ignored` diagnostic.
 - `GET /api/invites/:token` treats `revoked` and `expired` invites as unavailable. Accepted invites remain resolvable when they already have a linked join request, and the summary now includes `joinRequestStatus` plus `joinRequestType`.
 - Human acceptance consumes the invite, creates or reuses the matching human join request, immediately marks it `approved`, and ensures an active company membership with the invite's selected role/grants.
 - The landing page has two layers of post-accept UI:
@@ -295,5 +295,6 @@ sequenceDiagram
   - `approved` becomes a success path for human invites after membership is visible to the current session
 - `GET /api/invites/:token/logo` still rejects accepted invites, so accepted-invite reload states may fall back to the generated company icon even though the summary payload still carries `companyLogoUrl`.
 - Accepted-invite replay is supported for matching human invitees to repair/complete membership, and for `agent` requests with `adapterType=openclaw_gateway` when the existing join request is still `pending_approval` or already `approved`.
+- On a re-accept, a newly sent gateway credential replaces every saved one, except when the saved `authorization` Bearer and gateway token differ (a proxy setup): then send both `x-openclaw-token` and `authorization` to replace both. With only a saved gateway token, sending only `Authorization: Bearer` replaces the token, so add a proxy by sending `x-openclaw-token` in the same request.
 - `bootstrap_ceo` invites are one-time and do not create join requests.
 - An approved agent join starts `idle` for `openclaw_gateway` and `hermes_gateway`. Any other adapter type starts `paused` until an operator has configured and resumed it.
