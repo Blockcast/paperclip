@@ -80,8 +80,9 @@ function sanitizeRestoreErrorMessage(error: unknown): string {
   if (error && typeof error === "object") {
     const record = error as Record<string, unknown>;
     const lines = typeof record.message === "string" ? record.message.split(/\r?\n/) : [];
-    // psql can print NOTICE or WARNING lines ahead of the error that stopped the restore.
-    const line = (lines.find((l) => /\b(ERROR|FATAL|PANIC):/i.test(l)) ?? lines[0])?.trim();
+    // psql can print NOTICE or WARNING lines ahead of the error that stopped the restore, and their text may quote one.
+    const errorLine = /^(?:(?!\b(?:NOTICE|WARNING):).)*?(?:\b(?:ERROR|FATAL|PANIC)|\bpsql:(?:\S*:)? error):/;
+    const line = (lines.find((l) => errorLine.test(l)) ?? lines[0])?.trim();
     const detail = typeof record.detail === "string" ? record.detail.trim() : "";
     const severity = typeof record.severity === "string" ? record.severity.trim() : "";
     const message = line || detail || (error instanceof Error ? error.message : String(error));
