@@ -1718,17 +1718,26 @@ describe("execute: job creation", () => {
 
   // The server retries "service unavailable" as a new run, and a gateway timeout under the same run.
   const jobRead = (code: number) => () => Promise.reject(new ApiException(code, "Read", {}, {}));
-  const ownJob = () => Promise.resolve({ metadata: { labels: { "paperclip.io/run-id": "run-test-001" } } });
-  const otherRunJob = () => Promise.resolve({ metadata: { labels: { "paperclip.io/run-id": "run-other" } } });
+  // Echoes the annotations of the create just sent, as the server would for the Job it stored.
+  const ownJob = () =>
+    Promise.resolve({ metadata: { annotations: mockBatchCreateJob.mock.calls.at(-1)?.[0].body.metadata.annotations } });
+  const earlierAttemptJob = () =>
+    Promise.resolve({
+      metadata: {
+        labels: { "paperclip.io/run-id": "run-test-001" },
+        annotations: { "paperclip.io/create-attempt": "earlier" },
+      },
+    });
   const withheld = "may already have a Job (see the run log)";
   const upstream = 'Body: "Service Unavailable"\nHeaders: {}';
   it.each([
     [503, "is this run's", ownJob, withheld, 1, 1],
     [504, "is this run's", ownJob, "(see the run log) (gateway timeout)", 1, 1],
-    [503, "belongs to another run", otherRunJob, withheld, 0, 0],
+    [503, "is an earlier attempt's", earlierAttemptJob, withheld, 0, 0],
     [503, "cannot be read", jobRead(500), withheld, 0, 0],
     [503, "is gone", jobRead(404), upstream, 0, 1],
     [504, "cannot be read", jobRead(500), "(see the run log) (gateway timeout)", 0, 0],
+    [504, "is not there yet", jobRead(404), "(see the run log) (gateway timeout)", 0, 0],
   ])("handles a Job create %i when the Job %s", async (status, _state, readJob, ending, jobDeletes, deletes) => {
     const text = status === 503 ? "Service Unavailable" : "gateway timeout";
     mockBatchCreateJob.mockRejectedValue(new ApiException(status, "Failed", text, {}));
@@ -1753,6 +1762,41 @@ describe("execute: job creation", () => {
       await pending;
 
       expect(mockCoreDeletePod).toHaveBeenCalled();
+      expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+      expect(ctx.onLog).toHaveBeenCalledWith(
+        "stderr",
+        expect.stringContaining("could not be torn down; keeping the run Secrets"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not take a 404 as absence when the create's connection dropped", async () => {
+    mockBatchCreateJob.mockRejectedValue(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }));
+
+    const result = await execute(envSecretCtx());
+
+    expect(result.errorMessage?.endsWith(withheld)).toBe(true);
+    expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the Job delete fails", () => mockBatchDeleteJob.mockRejectedValue(new Error("forbidden"))],
+    ["the Job delete never answers", () => mockBatchDeleteJob.mockReturnValue(new Promise(() => {}))],
+  ])("keeps the Secrets of a landed Job when %s", async (_case, arm) => {
+    vi.useFakeTimers();
+    try {
+      mockBatchCreateJob.mockRejectedValue(new ApiException(503, "Failed", "Service Unavailable", {}));
+      mockBatchReadJob.mockImplementation(ownJob);
+      arm();
+      const ctx = envSecretCtx();
+
+      const pending = execute(ctx);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await pending;
+
+      expect(mockBatchDeleteJob).toHaveBeenCalled();
       expect(mockCoreDeleteSecret).not.toHaveBeenCalled();
       expect(ctx.onLog).toHaveBeenCalledWith(
         "stderr",
@@ -4411,7 +4455,7 @@ describe("cleanupJob pod-log reaping", () => {
     );
     const onLog = vi.fn();
 
-    await cleanupJob("ns", "job-gone", onLog, undefined, podLogPath);
+    await expect(cleanupJob("ns", "job-gone", onLog, undefined, podLogPath)).resolves.toBe(true);
 
     expect(await exists(podLogPath)).toBe(false);
     // The Job-delete failure is still reported — the fix decouples the two
@@ -4524,7 +4568,7 @@ describe("cleanupJob pod-log reaping", () => {
 
     await expect(
       cleanupJob("ns", "job-logsink", onLog, undefined, podLogPath),
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
     // The unlink still ran: a rejecting log sink must not cost us the file.
     expect(await exists(podLogPath)).toBe(false);
   });
