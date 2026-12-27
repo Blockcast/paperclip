@@ -10543,6 +10543,36 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
     }
   }, 30_000);
 
+  it("contends with a claimant whose record is heads/<live branch> (BLO-67305)", async () => {
+    const expectedBranch = "PAP-476-recorded";
+    const actualBranch = "PAP-476-live";
+    const { repoRoot, worktreePath } = await createDirtyMismatchRepo({ expectedBranch, actualBranch });
+    const ids = await seedDirtyQuarantineRecords({
+      repoRoot,
+      worktreePath,
+      expectedBranch,
+      actualBranch,
+      sourceIdentifier: "PAP-476",
+      claimant: "idle",
+    });
+    // Only the branch name can match: the claimant sits at another path.
+    await db
+      .update(executionWorkspaces)
+      .set({ branchName: `heads/${actualBranch}`, cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
+      .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
+    const find = () => executionWorkspaceService(db).findGitWorktreeContention({
+      companyId: ids.companyId,
+      worktreePath,
+      liveBranchName: actualBranch,
+      excludingExecutionWorkspaceId: ids.sourceWorkspaceId,
+      excludingSourceIssueId: ids.sourceIssueId,
+    });
+
+    await expect(find()).resolves.toMatchObject({ claimedByWorkspaceId: ids.claimant!.workspaceId });
+    await runGit(repoRoot, ["branch", `heads/${actualBranch}`, actualBranch]);
+    await expect(find()).resolves.toBeNull();
+  }, 30_000);
+
   it("still contends on an idle orphan claimant with no source issue (BLO-45629)", async () => {
     const expectedBranch = "PAP-471-recorded";
     const actualBranch = "PAP-471-live";

@@ -608,6 +608,11 @@ async function inspectGitCloseReadiness(workspace: ExecutionWorkspace): Promise<
   }
 
   let branchName = workspace.branchName;
+  if (repoRoot && branchName) {
+    const recorded = branchName;
+    const { resolveRecordedBranchName } = await import("./workspace-runtime.js");
+    branchName = await resolveRecordedBranchName(repoRoot, recorded).catch(() => recorded);
+  }
   if (repoRoot && !branchName) {
     try {
       // `--abbrev-ref` prints `heads/<name>` when a tag shares the branch name.
@@ -1290,7 +1295,9 @@ export function executionWorkspaceService(db: Db) {
         eq(executionWorkspaces.cwd, input.worktreePath),
       ];
       if (input.liveBranchName) {
-        pathOrBranchConditions.push(eq(executionWorkspaces.branchName, input.liveBranchName));
+        pathOrBranchConditions.push(
+          inArray(executionWorkspaces.branchName, [input.liveBranchName, `heads/${input.liveBranchName}`]),
+        );
       }
 
       const candidates = await db
@@ -1333,7 +1340,10 @@ export function executionWorkspaceService(db: Db) {
       for (const candidate of candidates) {
         const candidatePath = readNullableString(candidate.providerRef) ?? readNullableString(candidate.cwd);
         const matchesPath = candidatePath ? path.resolve(candidatePath) === resolvedWorktreePath : false;
-        const matchesBranch = Boolean(input.liveBranchName && candidate.branchName === input.liveBranchName);
+        const recorded = candidate.branchName;
+        const { resolveRecordedBranchName } = await import("./workspace-runtime.js");
+        const matchesBranch = Boolean(input.liveBranchName && recorded)
+          && await resolveRecordedBranchName(input.worktreePath, recorded!).catch(() => recorded) === input.liveBranchName;
         if (!matchesPath && !matchesBranch) continue;
 
         const linkedIssueConditions = [eq(issues.executionWorkspaceId, candidate.id)];
@@ -1659,7 +1669,7 @@ export function executionWorkspaceService(db: Db) {
           kind: "git_branch_delete",
           label: "Delete runtime-created branch",
           description: "Paperclip will try to delete the runtime-created branch after removing the worktree.",
-          command: `git branch -d ${executionWorkspace.branchName}`,
+          command: `git branch -d ${git.branchName}`,
         });
       }
 

@@ -625,6 +625,69 @@ describe("concurrent runs sharing one worktree registry (BLO-19607)", () => {
   });
 });
 
+describe("records saved as heads/<name> (BLO-67305)", () => {
+  const agent = { id: "agent-1", name: "Codex Coder", companyId: "company-1" };
+
+  it("restores <name>, not a new heads/<name> branch, after <name> was deleted", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "restored");
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/gone",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/gone");
+  }, 60_000);
+
+  it("removes the worktree locked under the legacy name and deletes branch <name>", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(path.dirname(repo), "legacy");
+    git(["worktree", "add", "-q", "-b", "legacy", worktreePath, "main"], repo);
+    git(["worktree", "lock", "--reason", "paperclip-owned branch=heads/legacy workspace=- run=-", worktreePath], repo);
+
+    await cleanupExecutionWorkspaceArtifacts({
+      workspace: {
+        id: "workspace-legacy",
+        cwd: worktreePath,
+        providerType: "git_worktree",
+        providerRef: worktreePath,
+        branchName: "heads/legacy",
+        repoUrl: null,
+        baseRef: "main",
+        projectId: "p",
+        projectWorkspaceId: "w",
+        sourceIssueId: null,
+        metadata: { createdByRuntime: true },
+      },
+      projectWorkspace: { cwd: repo, cleanupCommand: null },
+    });
+
+    expect(registeredWorktreePaths(repo)).not.toContain(normalizePathSync(worktreePath));
+    expect(git(["branch", "--list", "legacy"], repo)).toBe("");
+  }, 60_000);
+
+  it("does not let <name> claim a lock held by a real heads/<name> branch", () => {
+    const lock = { locked: true, lockReason: "paperclip-owned branch=heads/x workspace=- run=-" };
+    const expected = { branchName: "x", executionWorkspaceId: "ws-a", runId: null };
+
+    expect(classifyWorktreeOwnership({ ...lock, branch: "refs/heads/x" }, expected).kind).toBe("owned");
+    expect(classifyWorktreeOwnership({ ...lock, branch: "refs/heads/heads/x" }, expected).kind).toBe("owned_by_other");
+  });
+});
+
 describe("worktree ownership tokens", () => {
   it("round-trips through a git lock reason", () => {
     const token = { branchName: "blo-19607-fix", executionWorkspaceId: "ws-1", runId: "run-1" };

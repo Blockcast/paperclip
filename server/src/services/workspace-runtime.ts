@@ -1508,11 +1508,9 @@ async function readHeadBranch(cwd: string, onError: (error: unknown) => null = (
 export async function resolveRecordedBranchName(repoRoot: string, recorded: string): Promise<string> {
   if (!recorded.startsWith("heads/")) return recorded;
   const recordedRef = `refs/heads/${recorded}`;
-  const strippedRef = `refs/heads/${recorded.slice("heads/".length)}`;
-  // A failed lookup throws: read as "no refs" it would rename a legacy record into a new `heads/x` branch.
-  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef, strippedRef], repoRoot);
-  const refs = listed.split("\n");
-  return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
+  // A failed lookup throws: read as "no refs" it would rename a real `heads/x` branch.
+  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef], repoRoot);
+  return listed.split("\n").includes(recordedRef) ? recorded : recorded.slice("heads/".length);
 }
 
 function formatShortSha(value: string | null | undefined) {
@@ -7099,6 +7097,12 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
       input.projectWorkspace?.cwd ?? null,
     )
     : null;
+  // A failed lookup keeps the record as stored; `branch -d` on a name that does not exist only warns.
+  if (repoRoot && input.workspace.branchName) {
+    const recorded = input.workspace.branchName;
+    const branchName = await resolveRecordedBranchName(repoRoot, recorded).catch(() => recorded);
+    input = { ...input, workspace: { ...input.workspace, branchName } };
+  }
   const cleanupEnv = buildExecutionWorkspaceCleanupEnv({
     workspace: input.workspace,
     projectWorkspaceCwd: input.projectWorkspace?.cwd ?? null,
