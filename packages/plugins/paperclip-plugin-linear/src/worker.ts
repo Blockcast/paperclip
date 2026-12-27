@@ -884,12 +884,11 @@ async function updateExistingPaperclipIssueFromLinear(
   if (params.description !== undefined) patch.description = params.description;
   if (params.projectId && issue.projectId !== params.projectId) {
     const linearProjectId = params.linearIssue.project?.id;
-    const projectLink = issue.projectId && linearProjectId
-      ? await sync.getProjectLinkByLinear(ctx, linearProjectId)
-      : null;
-    // Under a link to another project (another company's, or deleted), params.projectId is only a
-    // fallback: don't move a filed issue to it.
-    if (!projectLink || projectLink.paperclipProjectId === params.projectId) patch.projectId = params.projectId;
+    // defaultProjectId only files an unfiled issue, unless the Linear project is linked to it.
+    const isFallback = params.projectId === (await ctx.config.get()).defaultProjectId
+      && !(linearProjectId
+        && (await sync.getProjectLinkByLinear(ctx, linearProjectId))?.paperclipProjectId === params.projectId);
+    if (!issue.projectId || !isFallback) patch.projectId = params.projectId;
   }
   if (params.labelIds.length > 0) patch.labelIds = params.labelIds;
   if (!issue.assigneeUserId && !issue.assigneeAgentId && params.assigneeUserId) {
@@ -1486,7 +1485,16 @@ const plugin = definePlugin({
           for (const lm of linearMilestones) {
             // Skip if already linked
             const existing = await sync.getMilestoneLinkByLinear(ctx, lm.id);
-            if (existing) { reconciled++; continue; }
+            if (existing) {
+              // A milestone outlives its deleted project, so its link must be replaced.
+              const stale = entry.value.syncDirection !== "paperclip-to-linear"
+                && existing.paperclipCompanyId === companyId
+                && existing.paperclipProjectId
+                && existing.paperclipProjectId !== entry.value.paperclipProjectId
+                && !(await ctx.projects.get(existing.paperclipProjectId, companyId));
+              if (!stale) { reconciled++; continue; }
+              await sync.removeMilestoneLink(ctx, existing.paperclipMilestoneId);
+            }
 
             // Before creating a new PC milestone, check if one with the same
             // name already exists in this project (e.g. created by title backfill).
@@ -4144,6 +4152,8 @@ async function handleWebhookEvent(
     const linearProjectId = data.id as string;
 
     if (action === "create") {
+      // Goal sync owns this project: it has no project link and is not a Paperclip project.
+      if (data.name === GOALS_LINEAR_PROJECT_NAME) return;
       const companyId = await getCompanyId(ctx);
       if (!companyId) return;
       const existing = await sync.getProjectLinkByLinear(ctx, linearProjectId);
@@ -4202,7 +4212,7 @@ async function handleWebhookEvent(
 
     } else if (action === "update") {
       const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
-      if (!link) return;
+      if (!link || link.paperclipCompanyId !== await getCompanyId(ctx)) return;
 
       await sync.syncProjectFromLinear(ctx, link, {
         id: linearProjectId,
@@ -4214,6 +4224,7 @@ async function handleWebhookEvent(
     } else if (action === "remove") {
       const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
       if (!link || link.syncDirection === "paperclip-to-linear") return;
+      if (link.paperclipCompanyId !== await getCompanyId(ctx)) return;
 
       await (ctx.projects as any).update(link.paperclipProjectId, { status: "cancelled" } as any, link.paperclipCompanyId);
       ctx.logger.info(`Webhook archived project (deleted in Linear): ${link.linearProjectName}`);
