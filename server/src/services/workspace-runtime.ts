@@ -6464,6 +6464,14 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     ) {
       throw error;
     }
+    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
+    const remoteRefs = await runGit(["for-each-ref", "--format=%(refname)", `refs/remotes/*/${branchName}`], repoRoot);
+    if (remoteRefs) {
+      throw new Error(
+        `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.split("\n").join(", ")}. ` +
+          `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
+      );
+    }
     const stored = input.workspace.baseRef;
     const recorded = stored && stored !== "HEAD" ? stored : null;
     let baseRef = recorded;
