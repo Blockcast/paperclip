@@ -489,6 +489,8 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     ["cut to its tail", "i=0; while [ $i -lt 22 ]; do printf '€%.0s' $(seq 1000) >&2; i=$((i+1)); done"],
     ["split across chunks", "printf '\\342' >&2; sleep 0.2; printf '\\202\\254' >&2"],
     ["written after the process exits", "(sleep 0.3; printf '\\342\\202\\254' >&2) >/dev/null &"],
+    // Outlives the test timeout unless the parent stops waiting for stderr.
+    ["with a process left holding it", "printf '\\342\\202\\254' >&2; sleep 90 >/dev/null &"],
   ])(
     "keeps multibyte characters whole in pg_dump stderr %s",
     async (_name, emit) => {

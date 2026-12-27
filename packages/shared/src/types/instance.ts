@@ -55,7 +55,7 @@ export interface InstanceGeneralSettings {
    * it with `exec >>/path/to/hook.log 2>&1;` (the activity record then shows no
    * output), and limit its own runtime. Where the server is the container's main
    * process, it ends with the container. The result is taken when the shell exits:
-   * run what recovery depends on in the foreground, or end the command with `wait`.
+   * run what recovery depends on in the foreground.
    */
   quotaExhaustedCmd: string | null;
   /**
@@ -64,7 +64,7 @@ export interface InstanceGeneralSettings {
    * `ccrotate snap --force; ccrotate next --yes` to refresh and rotate creds.
    * Synchronous — the run waits for the shell to exit (timeout 30s) before
    * proceeding, not for work it leaves in the background: run what the run
-   * depends on in the foreground, or end the command with `wait`. Background
+   * depends on in the foreground. Background
    * work still holding stdout/stderr at the timeout is killed. Set to null to disable.
    */
   preRunCmd: string | null;
