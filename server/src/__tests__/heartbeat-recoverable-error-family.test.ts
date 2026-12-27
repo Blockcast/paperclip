@@ -291,6 +291,10 @@ describe("BLO-35668: skill_materialization_pending retries wherever adapter_fail
     expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has(code)).toBe(true);
   });
 
+  it("routes oom_killed infra-class, like the job_failed it relabels (BLO-68235)", () => {
+    expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("oom_killed")).toBe(true);
+  });
+
   // Ambiguous by code alone; see the note in the set before changing this.
   it("does not route the catch-all k8s_job_create_failed infra-class (BLO-65793)", () => {
     expect(ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has("k8s_job_create_failed")).toBe(false);

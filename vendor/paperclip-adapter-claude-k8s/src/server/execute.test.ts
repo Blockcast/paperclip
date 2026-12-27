@@ -1668,6 +1668,46 @@ describe("execute: job creation", () => {
     mkdirSpy = vi.spyOn(fsPromises, "mkdir").mockResolvedValue(undefined);
   });
 
+  // BLO-68235: cleanup deletes the pod, so the cause must be read before it.
+  it.each([
+    ["OOMKilled", "oom_killed"],
+    ["Error", "claude_truncated"],
+  ])("reports a truncated run's %s termination though cleanup deletes the pod", async (reason, errorCode) => {
+    mockCoreListPods.mockResolvedValue({
+      items: [{
+        metadata: { name: "pod-dead", ownerReferences: [jobOwnerRef("job-uid-1")] },
+        status: {
+          phase: "Running",
+          initContainerStatuses: [],
+          containerStatuses: [{ name: "claude", state: { terminated: { exitCode: 137, reason } } }],
+        },
+      }],
+    });
+    mockBatchReadJob.mockResolvedValue({
+      metadata: { uid: "job-uid-1" },
+      status: { conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }] },
+    });
+    const transcript = [
+      { type: "system", subtype: "init", model: "m", session_id: "s" },
+      { type: "assistant", session_id: "s", message: { role: "assistant", content: [{ type: "text", text: "hi" }], usage: { output_tokens: 1 } } },
+    ].map((e) => JSON.stringify(e)).join("\n");
+    const { POD_LOG_STREAM_MARKER } = await import("./job-manifest.js");
+    mockLogFn.mockImplementation(async (_ns: string, _pod: string, _container: string, sink: NodeJS.WritableStream) => {
+      sink.end(transcript.split("\n").map((l) => `2026-01-01T00:00:00Z ${POD_LOG_STREAM_MARKER}${l}\n`).join(""));
+      return new AbortController();
+    });
+
+    // A claim the server does not hold puts the run on the streamed log path.
+    const result = await execute(makeCtx({ config: { workspaceVolumeClaim: "operator-claim" } } as Partial<AdapterExecutionContext>));
+
+    expect(mockCoreDeletePod).toHaveBeenCalled();
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.exitCode).toBe(137);
+    expect(result.errorMessage).toContain("truncated mid-stream");
+    expect(result.errorMessage).toContain(`reason=${reason}`);
+    expect(result.errorMessage).not.toContain("pod is gone");
+  }, 20_000);
+
   it("returns k8s_job_create_failed when createNamespacedJob throws", async () => {
     mockBatchCreateJob.mockRejectedValue(new Error("quota exceeded"));
     const result = await execute(makeCtx());

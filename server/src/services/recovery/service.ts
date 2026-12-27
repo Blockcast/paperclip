@@ -1232,7 +1232,8 @@ export function isInfraClassStrandedFailure(latestRun: LatestIssueRun): boolean 
   // discuss this exact failure shape in issue threads and logs, so the text is
   // reachable, and the run that quotes it is precisely the one being classified.
   const terminationSummary = (latestRun.error ?? "").split(/,\s*message=/i)[0];
-  return /pod is gone|pod was removed|exit code 137\b|reason=OOMKilled/i.test(terminationSummary);
+  // BLO-68235: an eviction or drain now reports its real exit, often 143 (SIGTERM).
+  return /pod is gone|pod was removed|exit code (137|143)\b|reason=OOMKilled/i.test(terminationSummary);
 }
 
 function resolveStrandedRecoveryCause(
