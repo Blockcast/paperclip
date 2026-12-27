@@ -3,7 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupExecutionWorkspaceArtifacts, ensurePersistedExecutionWorkspaceAvailable } from "../services/workspace-runtime.ts";
+import {
+  cleanupExecutionWorkspaceArtifacts,
+  ensurePersistedExecutionWorkspaceAvailable,
+  realizeExecutionWorkspace,
+} from "../services/workspace-runtime.ts";
 import {
   authorizeOwnedGitWorktreeCleanup,
   classifyWorktreeOwnership,
@@ -728,5 +732,42 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
+  }, 60_000);
+});
+
+describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", () => {
+  function setup(remotes: string[]) {
+    const repo = createRepo();
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    for (const remote of remotes) {
+      git(["remote", "add", remote, repo], repo);
+      git(["update-ref", `refs/remotes/${remote}/pushed`, pushed], repo);
+    }
+    const realize = () =>
+      realizeExecutionWorkspace({
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+        config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "pushed" } },
+        issue: null,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      });
+    return { repo, pushed, realize };
+  }
+
+  it("checks out the commits of the one remote that carries it", async () => {
+    const { pushed, realize } = setup(["fork/b"]);
+
+    const workspace = await realize();
+
+    expect(git(["rev-parse", "HEAD"], workspace.cwd)).toBe(pushed);
+    expect(git(["rev-parse", "--abbrev-ref", "HEAD@{upstream}"], workspace.cwd)).toBe("fork/b/pushed");
+  }, 60_000);
+
+  it("fails naming both refs when two remotes carry it", async () => {
+    const { repo, realize } = setup(["a", "fork/b"]);
+
+    await expect(realize()).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/fork/b/pushed");
+
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
+    expect(git(["worktree", "list"], repo).split("\n")).toHaveLength(1);
   }, 60_000);
 });
