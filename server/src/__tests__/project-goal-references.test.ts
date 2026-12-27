@@ -125,6 +125,15 @@ describeEmbeddedPostgres("project and goal references", () => {
     await host().projects.update({ companyId: own.companyId, projectId, patch: { archivedAt } });
     const [row] = await db.select().from(projects).where(eq(projects.id, projectId));
     expect(row!.archivedAt?.toISOString()).toBe(archivedAt);
+
+    for (const bad of ["1", "yesterday", 1]) {
+      await expect(
+        host().projects.update({ companyId: own.companyId, projectId, patch: { archivedAt: bad } }),
+      ).rejects.toThrow("Invalid");
+    }
+    await host().projects.update({ companyId: own.companyId, projectId, patch: { archivedAt: null } });
+    const [restored] = await db.select().from(projects).where(eq(projects.id, projectId));
+    expect(restored!.archivedAt).toBeNull();
   });
 
   it("checks goal references on plugin and HTTP create and update", async () => {
