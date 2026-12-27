@@ -211,7 +211,28 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     expect(issue).toMatchObject({ title: "edited", startedAt: earlier });
   });
 
-  it("fails the delivery when a run cannot be stopped, so Linear's retry stops it", async () => {
+  it.each([
+    { before: "done", restarts: true },
+    { before: "todo", restarts: true },
+    { before: "in_review", restarts: false },
+    { before: "blocked", restarts: false },
+  ])("restarts the start time of a $before issue only when it was reopened ($restarts)", async ({ before, restarts }) => {
+    const { id, linearId } = await seedLinked({ status: before });
+    await db.update(issues).set({ startedAt: earlier }).where(eq(issues.id, id));
+    const deliveredAt = Date.now();
+
+    await deliver("update", { id: linearId, state: { type: "started" } });
+
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    if (restarts) expect(issue!.startedAt!.getTime()).toBeGreaterThanOrEqual(deliveredAt);
+    else expect(issue!.startedAt).toEqual(earlier);
+  });
+
+  it.each([
+    { holds: "context" },
+    { holds: "executionRunId" },
+    { holds: "checkoutRunId" },
+  ] as const)("fails the delivery when a run held by $holds cannot be stopped, so Linear's retry stops it", async ({ holds }) => {
     const agentId = randomUUID();
     await db.insert(agents).values({
       id: agentId,
@@ -225,14 +246,17 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     });
     const runId = randomUUID();
     const { id, linearId } = await seedLinked({ status: "in_progress" });
+    // A lock holder can have been woken for another issue.
+    const contextIssueId = holds === "context" ? id : (await seedLinked({ status: "in_progress" })).id;
     await db.insert(heartbeatRuns).values({
       id: runId,
       companyId,
       agentId,
       status: "running",
       invocationSource: "assignment",
-      contextSnapshot: { issueId: id },
+      contextSnapshot: { issueId: contextIssueId },
     });
+    if (holds !== "context") await db.update(issues).set({ [holds]: runId }).where(eq(issues.id, id));
     await db.execute(sql.raw(`
       create function refuse_cancel() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
       create trigger refuse_cancel before update of status on heartbeat_runs
@@ -250,5 +274,7 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
 
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
     expect(run!.status).toBe("cancelled");
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    expect(issue).toMatchObject({ checkoutRunId: null, executionRunId: null });
   });
 });

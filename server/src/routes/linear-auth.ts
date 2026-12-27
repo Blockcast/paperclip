@@ -11,7 +11,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks, agentWakeupRequests, heartbeatRuns } from "@paperclipai/db";
-import { eq, and, gt, inArray, lt, or, sql } from "drizzle-orm";
+import { eq, and, gt, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logger } from "../middleware/logger.js";
@@ -263,7 +263,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
 
-  async function stopRunsForDeletedIssue(companyId: string, issueId: string, executionRunId: string | null) {
+  async function stopRunsForDeletedIssue(companyId: string, issueId: string, lockRunIds: string[]) {
     const reason = "Cancelled because the issue was deleted in Linear";
     // A deferred wake would otherwise be promoted when the running run is cancelled.
     await db.update(agentWakeupRequests)
@@ -277,10 +277,8 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     const running = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, companyId),
       eq(heartbeatRuns.status, "running"),
-      or(
-        eq(heartbeatRuns.contextIssueId, issueId),
-        executionRunId ? eq(heartbeatRuns.id, executionRunId) : undefined,
-      ),
+      // A lock holder is stopped even if it was woken for another issue, as cancelling from the API does.
+      or(eq(heartbeatRuns.contextIssueId, issueId), inArray(heartbeatRuns.id, lockRunIds)),
     ));
     if (running.length === 0) return;
     const heartbeat = heartbeatService(db, { pluginWorkerManager: config.pluginWorkerManager });
@@ -1472,7 +1470,6 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Linear's time of the change. A retried delivery can arrive after newer ones.
       const eventAt = Date.parse(String(payload.createdAt));
       let publishActivity: (() => Promise<void>) | undefined;
-      let lockedRunId: string | null = null;
       // Resolved here: a second pooled connection taken inside the transaction can exhaust the pool.
       // A failure is held, so it only fails a removal that turns out to need the lookup.
       const linearToken = type === "Issue" && action === "remove"
@@ -1566,8 +1563,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               })
               .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
             Object.assign(patch, closeTimes(patch.status, current));
-            // Every delivery repeats the state, so only the first start counts.
-            if (patch.status === "in_progress" && !current?.startedAt) patch.startedAt = new Date();
+            // Every delivery repeats the state, so only a first start or a reopen sets the time.
+            if (
+              patch.status === "in_progress" &&
+              (!current?.startedAt || ["backlog", "todo", "done", "cancelled"].includes(current.status))
+            ) patch.startedAt = new Date();
           }
 
           if (Object.keys(patch).length > 0) {
@@ -1611,20 +1611,14 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               status: issuesTable.status,
               completedAt: issuesTable.completedAt,
               cancelledAt: issuesTable.cancelledAt,
-              executionRunId: issuesTable.executionRunId,
             })
             .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
           const companyIdForDelete = removed?.companyId;
-          lockedRunId = removed?.executionRunId ?? null;
 
           await tx.update(issuesTable)
             .set({
               status: "cancelled",
               ...closeTimes("cancelled", removed),
-              checkoutRunId: null,
-              executionRunId: null,
-              executionAgentNameKey: null,
-              executionLockedAt: null,
               hiddenAt: new Date(),
               updatedAt: new Date(),
             })
@@ -1649,10 +1643,21 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // After the commit, because cancelRun writes the issue on its own connection. Outside the
       // claim, so Linear's retry of a failed stop still stops the runs.
       if (type === "Issue" && action === "remove") {
-        const [gone] = await db.select({ status: issuesTable.status, hiddenAt: issuesTable.hiddenAt })
-          .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1);
-        if (gone?.status === "cancelled" && gone.hiddenAt) {
-          await stopRunsForDeletedIssue(companyId, paperclipIssueId, lockedRunId);
+        const stillRemoved = and(
+          eq(issuesTable.id, paperclipIssueId),
+          eq(issuesTable.status, "cancelled"),
+          isNotNull(issuesTable.hiddenAt),
+        );
+        const [gone] = await db
+          .select({ checkoutRunId: issuesTable.checkoutRunId, executionRunId: issuesTable.executionRunId })
+          .from(issuesTable).where(stillRemoved).limit(1);
+        if (gone) {
+          const lockRunIds = [gone.checkoutRunId, gone.executionRunId].filter((id) => id !== null);
+          await stopRunsForDeletedIssue(companyId, paperclipIssueId, lockRunIds);
+          // Released only now, so a retry of a failed stop can still find the run holding the lock.
+          await db.update(issuesTable)
+            .set({ checkoutRunId: null, executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
+            .where(stillRemoved);
         }
       }
 
