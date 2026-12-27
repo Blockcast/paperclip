@@ -54,6 +54,7 @@ import {
   interpolateRoutineTemplate,
   isUuidLike,
   isValidRoutineDateString,
+  isPluginOperationIssueOriginKind,
   pluginOperationIssueOriginKind,
   stringifyRoutineVariableValue,
   syncRoutineVariablesWithTemplate,
@@ -4393,6 +4394,7 @@ export function routineService(
       const issue = await db
         .select({
           id: issues.id,
+          companyId: issues.companyId,
           status: issues.status,
           originKind: issues.originKind,
           originRunId: issues.originRunId,
@@ -4400,7 +4402,17 @@ export function routineService(
         .from(issues)
         .where(eq(issues.id, issueId))
         .then((rows) => rows[0] ?? null);
-      if (!issue || issue.originKind !== "routine_execution" || !issue.originRunId) return null;
+      if (!issue?.originRunId) return null;
+      if (isPluginOperationIssueOriginKind(issue.originKind)) {
+        // A plugin writes originRunId (free text) on its own issues: finalize only a run that links back.
+        const linked = await db
+          .select({ id: routineRuns.id })
+          .from(routineRuns)
+          .where(and(eq(routineRuns.companyId, issue.companyId), eq(routineRuns.linkedIssueId, issue.id)));
+        if (!linked.some((run) => run.id === issue.originRunId)) return null;
+      } else if (issue.originKind !== "routine_execution") {
+        return null;
+      }
       // PEN-5281: both arms must write `failureReason` explicitly and then
       // correct the trigger. `finalizeRun` is a bare `.set(patch)`, so a key it
       // is not handed keeps its old value -- a fire whose dispatch aborted
