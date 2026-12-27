@@ -2150,6 +2150,59 @@ Duplicate headings receive stable suffixes.
     expect(run.bundle.markdown).toContain(prose);
   });
 
+  it("suppresses secret-like issue titles and descriptions in bundles, snapshots, and pages", async () => {
+    const harness = createTestHarness({ manifest });
+    const material = "c3ludGhldGljLWlzc3VlLWtleQ".repeat(2);
+    const tokenBody = "t".repeat(30);
+    const root = paperclipIssue({
+      id: "77777777-7777-4777-8777-777777777801",
+      identifier: "PAP-4005",
+      title: `Rotate ghp_${tokenBody}`,
+      // Cut before its END line, so only the suppression can remove it.
+      description: `Decision: rotate this.\n\n-----BEGIN ${["PRIVATE", "KEY-----"].join(" ")}\n${material}`,
+      status: "in_progress",
+      projectId: "77777777-7777-4777-8777-777777777777",
+      updatedAt: new Date("2026-05-04T10:00:00Z"),
+    });
+    const clean = "Child issue has a decision.\n\n  Indented implementation notes.";
+    const child = paperclipIssue({
+      id: "77777777-7777-4777-8777-777777777802",
+      identifier: "PAP-4006",
+      title: "Clean child",
+      parentId: root.id,
+      projectId: root.projectId,
+      description: clean,
+      updatedAt: new Date("2026-05-04T11:00:00Z"),
+    });
+    harness.seed({ issues: [root, child] });
+    harness.ctx.localFolders.readText = async () => {
+      throw new Error("missing");
+    };
+    await plugin.definition.setup(harness.ctx);
+    const scope = { companyId: COMPANY_ID, rootIssueId: root.id, maxCharacters: 20000 };
+
+    const run = await harness.performAction<{
+      bundle: { markdown: string; warnings: string[]; sourceRefs: Array<Record<string, unknown>> };
+    }>("create-paperclip-distillation-run", scope);
+    const page = await harness.performAction<{ patches: unknown[] }>("distill-paperclip-project-page", scope);
+
+    expect(run.bundle.markdown).toContain(clean);
+    expect(run.bundle.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("Suppressed title content"),
+      expect.stringContaining("Suppressed description content"),
+    ]));
+    expect(run.bundle.sourceRefs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ issueIdentifier: "PAP-4005", redactionStatus: "suppressed_sensitive_content" }),
+    ]));
+    expect(page.patches.length).toBeGreaterThan(0);
+    const snapshots = harness.dbExecutes.filter((execute) => execute.sql.includes("paperclip_source_snapshots"));
+    expect(snapshots).toHaveLength(2);
+    for (const surface of [run.bundle, page.patches, harness.dbExecutes]) {
+      expect(JSON.stringify(surface)).not.toContain(material);
+      expect(JSON.stringify(surface)).not.toContain(tokenBody);
+    }
+  });
+
   it("creates source snapshots and only advances cursors after successful distillation outcomes", async () => {
     const harness = createTestHarness({ manifest });
     const issue = paperclipIssue({
