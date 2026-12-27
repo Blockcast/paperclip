@@ -589,8 +589,9 @@ ladder stays held, when:
 
 - a new instance, or one that had resolved, fires at a higher priority than the
   row's (the row's priority is raised); or
-- the alert returns to a row that had closed, after staying resolved for longer
-  than one escalation interval (a quicker flap stays quiet).
+- the alert returns to a row that had closed more than one escalation interval
+  ago (a quicker flap stays quiet). Moving to a different live row, or a
+  hand-closed row whose alert never resolved, does not count.
 
 Nothing else wakes the owner, so an owner who parks and goes quiet holds a
 firing alert until the park lapses.
