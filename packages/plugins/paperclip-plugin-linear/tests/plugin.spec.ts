@@ -3775,13 +3775,16 @@ describe("paperclip-plugin-linear", () => {
         expect(syncModule.createLink).not.toHaveBeenCalled();
       });
 
-      it("a re-run import replaces the link of a deleted project", async () => {
+      it.each([
+        ["bidirectional", "bidirectional"],
+        ["linear-to-paperclip", "paperclip-to-linear"],
+      ])("a re-run import replaces a deleted project's %s link", async (linkDirection, setting) => {
         await connect();
-        setDirection("bidirectional");
+        setDirection(setting);
         const { listProjects } = await import("../src/linear.js");
         vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Gone", state: "planned" } as never]);
         syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1" });
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1", syncDirection: linkDirection });
         const createProject = vi.fn().mockResolvedValue({ id: "pc-new" });
         (harness.ctx.projects as any).create = createProject;
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
@@ -3792,7 +3795,7 @@ describe("paperclip-plugin-linear", () => {
         expect(createProject).toHaveBeenCalledOnce();
         expect(syncModule.createProjectLink).toHaveBeenCalledWith(
           expect.anything(),
-          expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1" }),
+          expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1", syncDirection: linkDirection }),
         );
       });
 
@@ -3822,7 +3825,7 @@ describe("paperclip-plugin-linear", () => {
 
       it.each([
         ["keeps the project of a filed issue", "comp-2", "proj-x", undefined],
-        ["gives an unfiled issue the default project", "comp-2", undefined, "proj-default"],
+        ["gives an unfiled issue the same-named project", "comp-2", undefined, "proj-same-name"],
         ["keeps the project of a filed issue when the linked one is deleted", "comp-1", "proj-x", undefined],
         ["keeps the project of a filed issue when the Linear project is unlinked", null, "proj-x", undefined],
       ])("a relink under an unusable project link %s", async (_name, linkCompany, filedIn, moved) => {
@@ -3839,7 +3842,11 @@ describe("paperclip-plugin-linear", () => {
         syncModule.getProjectLinkByLinear.mockResolvedValue(linkCompany
           ? { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: linkCompany }
           : null);
-        harness.seed({ projects: [{ id: "proj-default", companyId: "comp-1", name: "Default" } as never] });
+        harness.seed({ projects: [
+          { id: "proj-default", companyId: "comp-1", name: "Default" } as never,
+          // Under another company's link a same-named project is only a fallback too.
+          ...(linkCompany === "comp-2" ? [{ id: "proj-same-name", companyId: "comp-1", name: "Theirs" } as never] : []),
+        ] });
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const update = vi.spyOn(harness.ctx.issues, "update");
 
@@ -3924,13 +3931,16 @@ describe("paperclip-plugin-linear", () => {
         expect(create.mock.calls[0]![0].projectId).toBe(expected);
       });
 
-      it("project sync replaces the link of a deleted project", async () => {
+      it.each([
+        ["bidirectional", "bidirectional"],
+        ["linear-to-paperclip", "paperclip-to-linear"],
+      ])("project sync replaces a deleted project's %s link", async (linkDirection, setting) => {
         await connect();
-        setDirection("bidirectional");
+        setDirection(setting);
         const { listProjects } = await import("../src/linear.js");
         vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Gone", state: "planned" } as never]);
         syncModule.getProjectLinkByLinear.mockResolvedValue(
-          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1" });
+          { linearProjectId: "lin-proj-1", paperclipProjectId: "proj-dead", paperclipCompanyId: "comp-1", syncDirection: linkDirection });
         (harness.ctx.projects as any).create = vi.fn().mockResolvedValue({ id: "pc-new" });
         (harness.ctx.projects as any).update = vi.fn();
 
@@ -3940,8 +3950,51 @@ describe("paperclip-plugin-linear", () => {
         expect(syncModule.removeProjectLink).toHaveBeenCalledWith(expect.anything(), "proj-dead");
         expect(syncModule.createProjectLink).toHaveBeenCalledWith(
           expect.anything(),
-          expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1" }),
+          expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1", syncDirection: linkDirection }),
         );
+      });
+
+      it.each([
+        ["a re-run import", ACTION_KEYS.triggerImport],
+        ["project sync", ACTION_KEYS.triggerSync],
+      ])("%s keeps the paperclip-to-linear link of a deleted project", async (_name, action) => {
+        await connect();
+        setDirection("bidirectional");
+        const { listProjects } = await import("../src/linear.js");
+        vi.mocked(listProjects).mockResolvedValueOnce([{ id: "lin-proj-1", name: "Gone", state: "planned" } as never]);
+        syncModule.getProjectLinkByLinear.mockResolvedValue({
+          linearProjectId: "lin-proj-1",
+          paperclipProjectId: "proj-dead",
+          paperclipCompanyId: "comp-1",
+          syncDirection: "paperclip-to-linear",
+        });
+        const createProject = vi.fn().mockResolvedValue({ id: "pc-new" });
+        (harness.ctx.projects as any).create = createProject;
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+
+        await harness.performAction(action, { companyId: "comp-1" }, asUser);
+
+        expect(createProject).not.toHaveBeenCalled();
+        expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
+        expect(syncModule.createProjectLink).not.toHaveBeenCalled();
+      });
+
+      it("a failed project lookup fails only its own issue in a re-run import", async () => {
+        await connect();
+        harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", defaultProjectId: "Not A Uuid" });
+        const { listOpenIssues } = await import("../src/linear.js");
+        vi.mocked(listOpenIssues).mockResolvedValueOnce({
+          issues: [openIssue("lin-a", "First"), openIssue("lin-b", "Second")],
+          hasNextPage: false,
+          endCursor: null,
+        });
+        vi.spyOn(harness.ctx.projects, "get").mockRejectedValueOnce(new Error("invalid input syntax for type uuid"));
+        (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        const create = vi.spyOn(harness.ctx.issues, "create");
+
+        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
+
+        expect(create.mock.calls.map((call) => call[0].title)).toEqual(["Second"]);
       });
 
       it("importIssue does not create an issue", async () => {
