@@ -133,7 +133,10 @@ export interface PluginWebhookInput {
   endpointKey: string;
   /** Inbound request headers. */
   headers: Record<string, string | string[]>;
-  /** Raw request body as a UTF-8 string. */
+  /**
+   * Raw request body as a UTF-8 string. Webhook bodies must be UTF-8: invalid byte
+   * sequences arrive as U+FFFD, so binary bodies are not delivered intact.
+   */
   rawBody: string;
   /** Parsed JSON body (if applicable and parseable). */
   parsedBody?: unknown;
