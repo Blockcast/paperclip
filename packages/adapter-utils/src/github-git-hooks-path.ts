@@ -6,17 +6,17 @@
  *
  *   1. the Helm seed that WRITES the hook  (`statefulset.yaml`, `GIT_HOOKS_DIR`)
  *   2. the egress runtime that LOOKS for it (`github-git-egress-runtime.ts`)
- *   3. the Job manifest that MOUNTS it      (`job-manifest.ts`, `ROOT_TOOLCHAIN_SUBPATHS`)
+ *   3. the Job manifest that MOUNTED it     (`job-manifest.ts`, `ROOT_TOOLCHAIN_SUBPATHS`, now empty)
  *   4. the preflight that ASSERTS it        (`runtime-pin.ts`, both adapters)
  *
  * There are now TWO paths here, and which consumer reads which is the whole
  * point of keeping them in one file. 1 and 3 are the SEEDED copy on the data
  * volume (`DEFAULT_HOOKS_DIR` / `hooksDirForDataMount`). 2 and 4 are the BAKED
  * copy in the agent image (`BAKED_HOOKS_DIR`), as of PEN-4932: the runtime
- * reads the image, not the volume. The seeded copy is still written and still
- * mounted — it is what the preflight reports as a diagnostic when the image
- * copy is missing, and it is deleted in the step that drops
- * `ROOT_TOOLCHAIN_SUBPATHS`, not in this one.
+ * reads the image, not the volume. The seeded copy is still written, but
+ * `ROOT_TOOLCHAIN_SUBPATHS` is empty, so a narrowed Job pod no longer mounts
+ * it. Only a broad data mount still exposes it, and there the preflight reports
+ * it as a diagnostic when the image copy is missing.
  *
  * PEN-4518 is what a disagreement between them costs. BLO-32734 phase 2b gave
  * narrowed Job pods an emptyDir over the PVC root and re-exposed an allowlist

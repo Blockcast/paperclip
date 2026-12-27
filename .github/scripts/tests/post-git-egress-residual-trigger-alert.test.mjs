@@ -39,7 +39,7 @@ test("anything that is not exactly '1' is treated as unreadable, never as fired"
 test("the fired alert carries the gate leg, which is the remedy selector", () => {
   const alert = buildAlert({ ...base, exitCode: "1" });
   assert.match(alert.annotations.description, /foreign_claim, isolation_disabled/);
-  assert.match(alert.annotations.description, /ENDS THE RESIDUAL ACCEPTANCE EARLY/);
+  assert.match(alert.annotations.description, /NOTHING ACCEPTS THIS BYPASS/);
   assert.match(alert.annotations.summary, /trigger 2 FIRED/);
 });
 

@@ -3,9 +3,10 @@
 #
 # WHY THIS EXISTS
 #
-# `docs/security/PEN-3183-git-egress-enforcement-boundary-decision.md` accepts a
-# residual until 2027-01-31 "unless a trigger fires early". Until this workflow,
-# NOTHING watched for one — and a trigger that fires unnoticed is the same as a
+# `docs/security/PEN-3183-git-egress-enforcement-boundary-decision.md` records a
+# residual and the §7.2 triggers for it. Its acceptance ended on 2026-10-29
+# (trigger 4); it had been dated, "unless a trigger fires early". Until this
+# workflow, NOTHING watched for one — and a trigger that fires unnoticed is the same as a
 # trigger that never fires. §2.1 of that doc already named the signal and asked
 # for exactly this: the `paperclip.io/data-mount-scope` annotation "is a cheap
 # alerting target and should be one".
@@ -62,8 +63,8 @@
 #
 # ON THE OWNER OF THE PAGE. The Security Engineer owns both alertnames
 # (GitEgressResidualTriggerFired, GitEgressResidualTriggerCheckUnreadable), as the
-# owner of the PEN-3183 decision record. A fired trigger ENDS the residual
-# acceptance early regardless of the calendar date and is raised to the CTO; it is
+# owner of the PEN-3183 decision record. A fired trigger is raised to the CTO (the
+# residual acceptance already ended on 2026-10-29); it is
 # not folded into the PEN-4933 broker rollout. This ownership is restated in §7.2
 # of the decision doc so it survives this file.
 #
