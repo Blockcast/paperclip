@@ -1620,6 +1620,29 @@ describe("merge commits (BLO-46233)", () => {
     });
   }, 60_000);
 
+  // Real git: a NUL in the subject, and an `encoding` header only `git log` converts (`+AGc-` is UTF-7 for `g`).
+  // git converts the whole object, so a `+0000` timezone would stop the conversion.
+  for (const [label, header, subject] of [
+    ["a NUL in the subject", "", () => `${vendorKey().slice(0, 12)}\0${vendorKey().slice(12)}`],
+    ["a message in another encoding", "encoding UTF-7\n", () => `+AGc-${vendorKey().slice(1)}`],
+  ] as const) {
+    it(`refuses ${label} without reprinting it`, () => {
+      withMergedBranch((git, dir) => {
+        const tree = git("rev-parse", "HEAD^{tree}").trim();
+        writeFileSync(
+          join(dir, "raw"),
+          `tree ${tree}\nauthor T <t@example.invalid> 1700000000 -0000\n` +
+            `committer T <t@example.invalid> 1700000000 -0000\n${header}\nwip ${subject()}\n`,
+        );
+        const sha = git("hash-object", "-t", "commit", "-w", "--literally", "raw").trim();
+        const reader: GitReader = (args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv }).stdout;
+        const [finding] = scanCommit(sha, reader);
+        expect(finding?.classes).toEqual(["vendor-key"]);
+        expect(finding!.subject).not.toContain(vendorKey().slice(1, 12));
+      });
+    }, 60_000);
+  }
+
   // Real git: the scan has to survive how git cuts a UTF-16 file into patch lines.
   for (const [label, bytes] of [
     ["a UTF-16 file", () => Buffer.from(`\ufeffnote\n${vendorKey()}\n`, "utf16le")],
