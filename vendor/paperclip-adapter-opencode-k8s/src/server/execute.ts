@@ -19,7 +19,12 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRunIsolationDescriptor, sanitizeLabelValue } from "./job-manifest.js";
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
-import { createRunSecret, jobIsGone, maybeSweepOrphanedRunSecrets } from "./secret-sweep.js";
+import {
+  createRunSecret,
+  jobIsGone,
+  maybeSweepOrphanedRunSecrets,
+  withK8sConcurrencyGuardTimeout,
+} from "./secret-sweep.js";
 import type * as k8s from "@kubernetes/client-node";
 
 const POLL_INTERVAL_MS = 2000;
@@ -30,26 +35,9 @@ const gzipAsync = promisify(gzip);
 // brief apiserver blips without aborting a healthy run (BLO-10448).
 const MAX_CONSECUTIVE_READ_ERRORS = 5;
 const KEEPALIVE_INTERVAL_MS = 15_000;
-const K8S_CONCURRENCY_GUARD_TIMEOUT_MS = 15_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
 const DEFAULT_COMPACT_THRESHOLD = 90_000;
 const COMPACT_WINDOW_FRACTION = 0.5;
-
-async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): Promise<T> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
-      reject(new Error(
-        `Kubernetes Job concurrency guard timed out after ${K8S_CONCURRENCY_GUARD_TIMEOUT_MS / 1000}s`,
-      ));
-    }, K8S_CONCURRENCY_GUARD_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([operation, deadline]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
-}
 
 export const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; tokens: number }> = [
   // GPT-6 Astra / Sol / Luna and GPT-6.1 Sol all advertise a 1.05M context
@@ -1958,8 +1946,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
-    // Bounded: this holds the creation mutex, and the API server may be the thing that is failing.
-    const gone = await withK8sConcurrencyGuardTimeout(jobIsGone(batchApi, jobName, namespace)).catch(() => false);
+    const gone = await jobIsGone(batchApi, jobName, namespace);
     if (gone) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {

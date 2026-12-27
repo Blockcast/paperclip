@@ -31,9 +31,29 @@ const unless404 = <T>(fallback: T) => (err: unknown): T => {
   throw err;
 };
 
-// Throws on anything but a success or a 404.
+const K8S_CONCURRENCY_GUARD_TIMEOUT_MS = 15_000;
+
+// The hung call is abandoned, not cancelled.
+export async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      reject(new Error(
+        `Kubernetes Job concurrency guard timed out after ${K8S_CONCURRENCY_GUARD_TIMEOUT_MS / 1000}s`,
+      ));
+    }, K8S_CONCURRENCY_GUARD_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([operation, deadline]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+// Throws on a timeout, and on anything but a success or a 404. Bounded: callers hold the creation mutex.
 const jobExists = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
-  batchApi.readNamespacedJob({ name: jobName, namespace }).then(() => true, unless404(false));
+  withK8sConcurrencyGuardTimeout(batchApi.readNamespacedJob({ name: jobName, namespace }))
+    .then(() => true, unless404(false));
 
 // Only a 404 proves the Job is gone.
 export const jobIsGone = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
