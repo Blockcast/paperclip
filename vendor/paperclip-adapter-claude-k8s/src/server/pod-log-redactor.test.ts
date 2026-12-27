@@ -133,6 +133,8 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
       'TOKEN="it\'s-synthetic-value-1"',
       "Authorization: Bearer 'two synthetic-value-1' end",
       'run --token="a\\"synthetic-value-1" end',
+      'echo "set TOKEN=" && login --password "$synthetic-value-1"',
+      'CREDENTIALS=\'{"id":"synthetic-value-1"}\'',
     ].flatMap((input) => [input, JSON.stringify([input])]),
     ...["TOKEN=", "TOKEN=\\", "run --token "].flatMap((name) => {
       const once = JSON.stringify([name, "next"]);

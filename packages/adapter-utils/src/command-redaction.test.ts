@@ -290,6 +290,21 @@ describe("redactCommandText on quoted values and string boundaries (BLO-67904)",
     },
   );
 
+  it.each(['"', "'"])("leaves a following value to its own rule after an empty one in %j", (quote) => {
+    const input = `echo "set TOKEN=${quote} && login --password ${quote}$${value}${quote}`;
+    expect(redactCommandText(input)).not.toContain(value);
+  });
+
+  it("masks a quoted JSON document", () => {
+    expect(redactCommandText(`CREDENTIALS='{"id":"${value}"}'`)).toBe(`CREDENTIALS='${masked}'`);
+  });
+
+  it("stays linear on a long run of spaces after a flag", () => {
+    const started = performance.now();
+    redactCommandText(`--token${" ".repeat(100_000)}`);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it("stays linear on unclosed quotes", () => {
     for (const input of [`TOKEN="${"\\a".repeat(200_000)}`, 'TOKEN=\\" '.repeat(40_000)]) {
       const started = performance.now();
