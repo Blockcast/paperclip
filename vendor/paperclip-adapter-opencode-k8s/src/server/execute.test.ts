@@ -1414,7 +1414,7 @@ describe("execute — per-run Secret lifecycle", () => {
     coreApi.createNamespacedSecret.mockRejectedValueOnce(Object.assign(new Error("exists"), { code: 409 }));
     coreApi.readNamespacedSecret.mockResolvedValue({ metadata: { labels, resourceVersion: "7" } });
     const batchApi = makeBatchApi();
-    batchApi.readNamespacedJob.mockRejectedValueOnce(Object.assign(new Error("not found"), { code: 404 }));
+    batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
 
@@ -1426,6 +1426,9 @@ describe("execute — per-run Secret lifecycle", () => {
       namespace: NAMESPACE,
       body: { preconditions: { resourceVersion: "7" } },
     });
+    expect(
+      coreApi.createNamespacedSecret.mock.calls.filter(([{ body }]) => body.metadata?.name === `${JOB_NAME}-env`),
+    ).toHaveLength(2);
     expect(batchApi.createNamespacedJob).toHaveBeenCalledTimes(1);
     if (jobFails) {
       expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request.name)).toEqual(
@@ -1456,16 +1459,44 @@ describe("execute — per-run Secret lifecycle", () => {
     mockManifestWithSecrets();
     const batchApi = makeBatchApi();
     batchApi.createNamespacedJob.mockRejectedValue(new Error("quota exceeded"));
+    batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
     const coreApi = makeCoreApi();
+    coreApi.createNamespacedSecret.mockImplementation(async ({ body }) => ({
+      metadata: { uid: `${body.metadata?.name}-uid` },
+    }));
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
 
     const result = await execute(makeCtx());
 
     expect(result.errorCode).toBe("k8s_job_create_failed");
-    expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request.name)).toEqual(
-      expect.arrayContaining([`${JOB_NAME}-env`, `${JOB_NAME}-mcp`]),
+    expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request)).toEqual(
+      [`${JOB_NAME}-env`, `${JOB_NAME}-mcp`].map((name) => ({
+        name,
+        namespace: NAMESPACE,
+        body: { preconditions: { uid: `${name}-uid` } },
+      })),
     );
+  });
+
+  // No status or a 5xx says nothing about whether the create landed; 409 says a Job has the name.
+  it.each([
+    ["the Job exists", undefined, () => Promise.resolve({})],
+    ["the Job exists", 504, () => Promise.resolve({})],
+    ["the name is taken", 409, () => Promise.resolve({})],
+    ["the Job cannot be read", 500, () => Promise.reject(Object.assign(new Error("unavailable"), { code: 503 }))],
+  ])("keeps the Secrets when Job creation errors and %s (HTTP %s)", async (_why, status, readJob) => {
+    mockManifestWithSecrets();
+    const batchApi = makeBatchApi();
+    batchApi.createNamespacedJob.mockRejectedValue(Object.assign(new Error("timeout"), { code: status }));
+    batchApi.readNamespacedJob.mockImplementation(readJob);
+    const coreApi = makeCoreApi();
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+
+    expect((await execute(makeCtx())).errorCode).toBe("k8s_job_create_failed");
+    expect(batchApi.readNamespacedJob).toHaveBeenCalledWith({ name: JOB_NAME, namespace: NAMESPACE });
+    expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
   });
 
   it("deletes every prepared Secret when launch acknowledgement fails", async () => {
@@ -2214,6 +2245,7 @@ describe("execute — large-prompt Secret path", () => {
     mockLargePrompt();
     const batchApi = makeBatchApi();
     batchApi.createNamespacedJob.mockRejectedValue(new Error("quota exceeded"));
+    batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
     const coreApi = makeCoreApi();
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
