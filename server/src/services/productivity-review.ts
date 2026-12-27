@@ -4990,8 +4990,10 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     // direction. That ordering (comment first, killed later) is the modal shape
     // on this fleet, because the run-comment protocol has agents post before
     // continuing to work. A run that spoke is not an exclusion; it is evidence.
-    // BLO-68235: `oom_killed` routes infra-class but still counts here, since the
-    // agent's own commands can be what exhausts the container.
+    // BLO-68235: `oom_killed` routes infra-class but is not excluded here, since the
+    // agent's own commands can be what exhausts the container. Limit: a truncated run
+    // records no usage, so one with a small log is already never-executed above and
+    // counts toward the runtime-failure streak instead.
     const isInfraKilledSilentRun = (run: (typeof commentCapableRuns)[number]) =>
       isInfraClassErrorCodeRun(run) && run.errorCode !== "oom_killed" && !commentRunIds.has(run.id);
     const infraClassKilledRunCount = commentCapableRuns.filter(isInfraKilledSilentRun).length;
@@ -6095,7 +6097,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       // one never got an adapter, this one executed a turn and had it killed —
       // so the two counts do sum, unlike the never-invoked/non-executing pair
       // below.
-      `- Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — \`errorCode\` in the shared infra-class set, BLO-36535): ${evidence.infraClassKilledRunCount}`,
+      `- Infra-killed runs excluded (terminal, executed a turn then died of an infrastructure fault — \`errorCode\` in the shared infra-class set except \`oom_killed\`, BLO-36535): ${evidence.infraClassKilledRunCount}`,
       `- External-wait yields excluded (terminal, executed a turn then handed the execution slot back after arming a monitor — \`external_wait_yield\`, PEN-6528): ${evidence.externalWaitYieldRunCount}`,
       // BLO-29535 (Ally suggestion on a38c12fe2): "eligible for the streak
       // walk", NOT "counted toward the streak". This count is taken over every
@@ -6273,7 +6275,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       `- No-comment streak: ${evidence.noCommentStreak}`,
       `- Runtime-failure streak: ${evidence.runtimeFailureStreak}`,
       `- Never-invoked runs excluded (no adapter created): ${evidence.neverInvokedRunCount}`,
-      `- Infra-killed runs excluded (executed a turn, then killed by infrastructure): ${evidence.infraClassKilledRunCount}`,
+      `- Infra-killed runs excluded (executed a turn, then killed by infrastructure; \`oom_killed\` not excluded): ${evidence.infraClassKilledRunCount}`,
       `- External-wait yields excluded (parked on an external wait by design): ${evidence.externalWaitYieldRunCount}`,
       // BLO-29535: same wording fix as the description's evidence block — this
       // count is every streak-eligible exempt run, not the streak prefix, and

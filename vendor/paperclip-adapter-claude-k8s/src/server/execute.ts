@@ -2252,7 +2252,8 @@ async function getPodLookupWithRetry(
       // A failed re-read must not discard the run's captured output; a failed first read still throws.
       if (i === 0) throw err;
       await onLog("stderr", `[paperclip] pod re-query failed (${err instanceof Error ? err.message : String(err)})\n`).catch(() => {});
-      return last;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs));
+      continue;
     }
     if (last.state) return last;
     if (last.podMissing) return last;
