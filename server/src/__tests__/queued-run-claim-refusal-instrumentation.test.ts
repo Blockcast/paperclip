@@ -299,7 +299,7 @@ describe("claimQueuedRun refusal arms", () => {
     // would have swallowed almost the entire population this PR exists to
     // separate, on exactly the seats it was filed about. Task-held is fork (a),
     // a row that left the queue is an ordinary CAS loss, and an exhausted pool
-    // is fork (b) with the GLOBAL pool as the constraint.
+    // is fork (b) with the agent's slot pool as the constraint.
     const reported = new Set(readReportedArms(claimSource));
     expect(reported.has("external_lifecycle_pr_review_task_held")).toBe(true);
     expect(reported.has("external_lifecycle_slots_exhausted")).toBe(true);
