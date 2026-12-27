@@ -12,11 +12,10 @@ heredoc in `deploy/helm/paperclip/templates/statefulset.yaml`, onto the shared
 `paperclip-data` PVC, and every agent pod reached it through a `subPath` mount
 (`ROOT_TOOLCHAIN_SUBPATHS`). That arrangement has two costs this directory retires.
 
-**It is the last cross-agent mount.** PEN-4932 is removing the shared RWX volume so
-that one hung `NodeUnstageVolume` can no longer brick a whole node's agents. Every
-other toolchain entry is already baked or dead; `.local/share/paperclip-git-hooks` is
-the only one left, so it is the only thing still holding the shared handle open for
-that purpose.
+**It was the last cross-agent mount.** PEN-4932 set out to remove the shared RWX
+volume so that one hung `NodeUnstageVolume` could no longer brick a whole node's
+agents. `.local/share/paperclip-git-hooks` was the last toolchain entry still mounted
+from it.
 
 **On the PVC it is agent-writable, and cannot be otherwise.** The chart's seed says so
 itself: it runs `runAsUser: 1000` against an `fsGroup: 1000` volume, so "the chart has

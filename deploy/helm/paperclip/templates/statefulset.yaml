@@ -370,14 +370,12 @@ spec:
               # guard REFUSES a publish carrying credential-shaped material and names
               # the commit to amend. The `git` wrapper — now the root-owned image copy
               # at {{ include "paperclip.imageWrapperBinDir" . }} — injects
-              # core.hooksPath pointing HERE and rejects --no-verify. So this file must
-              # keep being seeded onto the shared PVC where every agent pod reaches it:
-              # delete it with the wrappers and the image `git` injects a hooksPath
-              # holding no hook, leaving the publish guard a choke point nothing
-              # traverses — PEN-3156 would be decorative again.
+              # core.hooksPath and rejects --no-verify. Since PEN-4932 it points at
+              # the image's root-owned copy, not this one. Nothing runs this seeded
+              # copy; dropping the seed is a separate step.
               #
               # The chown is ownership, not a security boundary: this container is
-              # runAsUser 1000 and the PVC is fsGroup 1000, so the hook is agent-writable
+              # runAsUser 1000 and the PVC is fsGroup 1000, so this copy is agent-writable
               # regardless and the chart has no root to make it otherwise. The guard's
               # threat model is accidental disclosure — see the header of
               # packages/adapter-utils/src/github-git-egress-runtime.ts.
