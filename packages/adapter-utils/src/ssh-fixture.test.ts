@@ -192,6 +192,23 @@ describe("ssh env-lab fixture", () => {
     expect(await readlink(`${dir}.lock`)).toBe(String(process.pid));
   });
 
+  it.skipIf(process.platform === "win32")("leaves a reclaim link that replaced its own", async () => {
+    const dir = await fakeSshDir("exit 0");
+    await symlink("999999999", `${dir}.lock`);
+    onTestFinished(() => Promise.all([rm(`${dir}.lock`, { force: true }), rm(`${dir}.lock.reclaim`, { force: true })]).then(() => {}));
+    // A person removes the held link and another process's start takes it.
+    const kill = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      unlinkSync(`${dir}.lock.reclaim`);
+      symlinkSync("999999999", `${dir}.lock.reclaim`);
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    onTestFinished(() => kill.mockRestore());
+
+    await startSshEnvLabFixture({ statePath: path.join(dir, "state.json") });
+
+    expect(await readlink(`${dir}.lock.reclaim`)).toBe("999999999");
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
   it("starts an isolated sshd fixture and executes commands through it", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-fixture-"));
     cleanupDirs.push(rootDir);
