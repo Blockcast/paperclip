@@ -36,8 +36,7 @@ case "$mode" in
     # mistyped --exclude glob or a COPY of the wrong stage produces. The
     # consumer does not degrade on it — runGitEgressRuntime REFUSES a publish
     # when it finds no executable pre-push where it looks, so an empty
-    # directory stops every push in the fleet once stage 3b-ii repoints the
-    # runtime at this path.
+    # directory stops every push in the fleet.
     test -f "$hooks/pre-push" ||
       { echo "PEN-4932: $hooks/pre-push did not reach the agent image" >&2; exit 1; }
     for entry in "$hooks"/*; do

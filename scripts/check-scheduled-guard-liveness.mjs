@@ -406,8 +406,8 @@ export const WATCHED_GUARDS = [
 
   // PEN-4988. Hourly (cron "58 * * * *") on `arc-paperclip-light`. Watches §7.2
   // trigger 2 of the PEN-3183 git-egress boundary decision: an agent Job
-  // rendering a broad read-write data mount, which re-opens bypass 3 and ENDS
-  // that decision's residual acceptance early.
+  // rendering a broad read-write data mount, which ENDS that decision's
+  // residual acceptance early.
   //
   // Watching THIS one matters more than for most guards, and the reason is the
   // row that filed it. The §7.2 triggers sat unwatched entirely while the

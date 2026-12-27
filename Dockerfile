@@ -720,13 +720,10 @@ COPY --chmod=0755 --exclude=*.md docker/github-wrappers/ /usr/local/libexec/pape
 # `core.hooksPath`, not by name off PATH, and putting a file called `pre-push`
 # on PATH would be an accident waiting to be typed.
 #
-# NOTHING READS THIS YET, deliberately. The runtime still resolves the hook on
-# the PVC (`DEFAULT_HOOKS_DIR`), so this layer is inert and an agent on an older
-# image is unaffected. Repointing is a separate step because the failure mode is
-# asymmetric: `runGitEgressRuntime` REFUSES a publish when it finds no executable
-# `pre-push` where it looks, so a repoint landing before images carry this file
-# would refuse every push in the fleet rather than publish unscanned. See
-# docker/github-hooks/README.md for the ordering.
+# The runtime runs THIS copy (`BAKED_HOOKS_DIR`), not the one seeded on the PVC.
+# `runGitEgressRuntime` REFUSES a publish when it finds no executable `pre-push`
+# here, so an image that drops this layer stops every push in the fleet rather
+# than publishing unscanned. See docker/github-hooks/README.md.
 COPY --chmod=0755 --exclude=*.md docker/github-hooks/ /usr/local/libexec/paperclip/hooks/
 # PEN-4932. The COPY above is pinned by text in the chart's test suite, but a
 # text assertion about a Dockerfile is not an assertion about the image it
@@ -735,7 +732,7 @@ COPY --chmod=0755 --exclude=*.md docker/github-hooks/ /usr/local/libexec/papercl
 # consumer fails: `runGitEgressRuntime` REFUSES a publish when it finds no
 # EXECUTABLE pre-push where it looks, so an image that ships this directory
 # empty — or ships the launcher unreadable to uid 1000 — does not degrade, it
-# stops every push in the fleet once stage 3b-ii repoints the runtime here.
+# stops every push in the fleet.
 #
 # `-perm -0005`, not `test -x`: this RUN is root, and for root `test -x` is true
 # of a 0700 file that uid 1000 could neither read nor run. The agent executes
