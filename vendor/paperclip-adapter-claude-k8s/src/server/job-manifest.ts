@@ -5331,9 +5331,9 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   // `ROOT_TOOLCHAIN_SUBPATHS`.
   //
   // The throw stays, on its OTHER leg, which was always independent: the
-  // broker's `workspaceRoot` is `dataMountPath`, so this condition decides
-  // whether a request's `cwd` is confined to the trees mounted for this run or
-  // may be any agent's. Under the broad fallback the whole volume is mounted rw, which
+  // broker's `workspaceRoot` is `dataMountPath` and it accepts any `cwd` under
+  // it, so it needs the scoped mount (isolation enabled and a data claim). On a
+  // shared claim mounted broad, a request could use other agents' files, which
   // turns the broker from a boundary into a longer path to the same token. Do
   // not relax this because the hook argument moved.
   //
@@ -5347,8 +5347,9 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     throw new Error(
       `claude_k8s: refusing to build Job manifest — enableGitHubPublishBroker is set, but the data volume ` +
         `would be mounted broad read-write (reason: ${broadDataMountReason}). The broker holds the push ` +
-        `credential and accepts any working directory under the data mount, so under a broad mount a ` +
-        `request could use any agent's files on the volume, not only the trees mounted for this run. ` +
+        `credential and accepts any working directory under the data mount, so it needs the scoped mount ` +
+        `(isolation enabled and a data claim); on a shared claim mounted broad, a request could use other ` +
+        `agents' files. ` +
         `Fix the data mount scope (see BLO-32734) or leave the broker disabled; do not ship it broad.`,
     );
   }

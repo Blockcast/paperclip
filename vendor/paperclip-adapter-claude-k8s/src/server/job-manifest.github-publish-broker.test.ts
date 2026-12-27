@@ -281,9 +281,9 @@ describe("GitHub publish broker boundary (PEN-4933 / PEN-3183 D1)", () => {
   });
 
   it("REFUSES to render the broker when the data volume would be mounted broad rw", () => {
-    // Under the broad fallback the whole PVC is mounted rw, and the broker's
-    // `workspaceRoot` is that mount, so a request's `cwd` could be any agent's
-    // directory, not only one mounted for this run — and §7.2 already names
+    // The broker's `workspaceRoot` is the data mount, so it needs the scoped
+    // mount: on a shared claim mounted broad rw, a request's `cwd` could be
+    // another agent's directory — and §7.2 already names
     // `data-mount-scope: broad:*` as a trigger that ENDS the residual
     // acceptance. Refusing to build is the only outcome that neither ships a
     // boundary that does not hold nor silently leaves the token where it was.
