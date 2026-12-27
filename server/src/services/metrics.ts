@@ -5898,7 +5898,7 @@ export function normalizeDispatchDeclineReason(reason: string | null | undefined
  *     take. Those are the gauge over-reporting, which is fork (a).
  *   - `claim_cas_lost` means the row WAS claimable and the pass lost a race for
  *     it; `external_lifecycle_slots_exhausted` means it was claimable and the
- *     GLOBAL pool, not this seat's ceiling, refused it. Those are fork (b).
+ *     agent's slot pool, not this seat's ceiling, refused it. Those are fork (b).
  *   - The duplicate-dispatch arms are NEITHER. The row leaves the queue on that
  *     path, so the gauge stops aging it and the pass did not pass over
  *     claimable work — it declined a duplicate. Counting them as fork (a)
@@ -7111,7 +7111,7 @@ function ensureRegistry(): {
         + "run id is on the structured log line, not a label, to keep cardinality bounded. "
         + "CAVEAT on absence: a candidate the dispatch loop never offered to the claim "
         + "path records NO arm. The two pre-claim skips are named above, but a pass that "
-        + "stopped early (pod shutdown) leaves its untried candidates silent — read "
+        + "stopped early (pod shutdown, or a full slot pool) leaves its untried candidates silent — read "
         + "candidatesNotAttempted and stoppedEarly on the no_claimable_run log line "
         + "before reading an absent refusal as 'the dispatcher never reached it'.",
       labelNames: ["agent_id", "arm"],
