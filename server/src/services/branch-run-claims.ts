@@ -15,13 +15,14 @@ import { logger } from "../middleware/logger.js";
 // independent of which issue a run is checked out on.
 //
 // ⚠️ PEN-4764 — KNOWN GAP, MEASURED: this module only protects a branch the
-// CONTROL PLANE knows about. Both `acquireBranchRunClaim` call sites that
-// ESTABLISH a claim are gated on an execution-workspace branch name
-// (`reusableExistingExecutionWorkspace.branchName` pre-realization, then
-// `branchNameForInitialPersistence` at the re-key step). There is a third
-// call — the renewal timer — but it only extends a claim one of those two
-// already took, because it is gated on `activeBranchClaimKey`, which nothing
-// else sets; a run that arms neither establishing site renews nothing. A run
+// CONTROL PLANE knows about. Every place that ESTABLISHES a claim is gated on
+// an execution-workspace branch name
+// (`reusableExistingExecutionWorkspace.branchName` pre-realization, the
+// computed branch while `realizeExecutionWorkspace` creates a git worktree,
+// then `branchNameForInitialPersistence` at the re-key step). The renewal
+// timer only extends a claim one of those already took, because it is gated on
+// `activeBranchClaimKey`, which nothing else sets; a run that arms none of them
+// renews nothing. A run
 // whose issue has no execution workspace at all — `executionWorkspaceId:
 // null`, the repo-less ephemeral-workspace shape that is every K8s run of a
 // concurrency-enabled agent on `project_primary` — has no branch to key on at
@@ -239,7 +240,12 @@ export async function acquireBranchRunClaim(
         if (existing.heartbeatRunId === input.runId) {
           return tx
             .update(branchRunClaims)
-            .set({ expiresAt, lastRenewedAt: now, updatedAt: now })
+            .set({
+              executionWorkspaceId: input.executionWorkspaceId ?? existing.executionWorkspaceId,
+              expiresAt,
+              lastRenewedAt: now,
+              updatedAt: now,
+            })
             .where(eq(branchRunClaims.id, existing.id))
             .returning()
             .then((rows) => rows[0]!);

@@ -40228,7 +40228,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     ) => {
       if (!issueRef) return;
       const branchKey = computeBranchClaimKey({ repoUrl, branchName });
-      if (branchKey === activeBranchClaimKey) return;
+      // A fresh workspace is claimed before its row exists, so the same key comes back to record the id.
+      if (branchKey === activeBranchClaimKey && !executionWorkspaceId) return;
       await acquireBranchRunClaim(db, {
         companyId: agent.companyId,
         branchKey,
@@ -40237,7 +40238,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         runId: run.id,
         agentId: agent.id,
       });
-      if (activeBranchClaimKey) {
+      if (activeBranchClaimKey && activeBranchClaimKey !== branchKey) {
         await releaseBranchRunClaimForKey(db, {
           runId: run.id,
           branchKey: activeBranchClaimKey,
