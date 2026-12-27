@@ -16550,6 +16550,29 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       readNonEmptyString(target.key) === "plan";
   }
 
+  // BLO-67760: a plan card rejected under `wake_assignee_on_accept` or `none` queues no wake, so
+  // nothing merges into an already queued acceptance. The run has to read the decision itself.
+  async function isLatestPlanDecisionRejected(companyId: string, issueId: string) {
+    const latest = await db
+      .select({ status: issueThreadInteractions.status })
+      .from(issueThreadInteractions)
+      .where(
+        and(
+          eq(issueThreadInteractions.companyId, companyId),
+          eq(issueThreadInteractions.issueId, issueId),
+          eq(issueThreadInteractions.kind, "request_confirmation"),
+          inArray(issueThreadInteractions.status, ["accepted", "rejected"]),
+          sql`${issueThreadInteractions.payload} -> 'target' ->> 'type' = 'issue_document'`,
+          sql`${issueThreadInteractions.payload} -> 'target' ->> 'key' = 'plan'`,
+          sql`${issueThreadInteractions.payload} -> 'target' ->> 'issueId' = ${issueId}`,
+        ),
+      )
+      .orderBy(desc(issueThreadInteractions.resolvedAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    return latest?.status === "rejected";
+  }
+
   async function getAcceptedPlanApprovalInteractionForRun(
     run: typeof heartbeatRuns.$inferSelect,
     issueId: string | null,
@@ -39097,7 +39120,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           .where(and(eq(projects.id, executionProjectId), eq(projects.companyId, agent.companyId)))
           .then((rows) => rows[0] ?? null)
       : null;
-    const acceptedPlanContinuationWake = issueContext
+    let acceptedPlanContinuationWake = issueContext
       ? readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation"
         || (
           issueContext.workMode === "planning"
@@ -39105,6 +39128,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           && readNonEmptyString(context.interactionStatus) === "accepted"
         )
       : false;
+    if (acceptedPlanContinuationWake && issueId && await isLatestPlanDecisionRejected(agent.companyId, issueId)) {
+      acceptedPlanContinuationWake = false;
+      delete context.workspaceRefreshReason;
+      // An accepted confirmation on a planning issue reads as a plan acceptance on its own.
+      if (
+        readNonEmptyString(context.interactionKind) === "request_confirmation" &&
+        readNonEmptyString(context.interactionStatus) === "accepted"
+      ) {
+        clearInteractionContinuationWakeContext(context);
+      }
+    }
     const acceptedPlanWakeRoutingDecision = issueContext
       ? await resolveAcceptedPlanWakeRoutingDecision({
           db,
