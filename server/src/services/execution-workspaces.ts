@@ -1307,6 +1307,7 @@ export function executionWorkspaceService(db: Db) {
           cwd: executionWorkspaces.cwd,
           providerRef: executionWorkspaces.providerRef,
           branchName: executionWorkspaces.branchName,
+          strategyType: executionWorkspaces.strategyType,
           sourceIssueId: executionWorkspaces.sourceIssueId,
           sourceIssueIdentifier: issues.identifier,
         })
@@ -1345,12 +1346,13 @@ export function executionWorkspaceService(db: Db) {
         const { resolveRecordedBranchName, WORKTREE_RECLAIM_GIT_TIMEOUT_MS } = await import("./workspace-runtime.js");
         const resolveIn = (repo: string) => resolveRecordedBranchName(repo, recorded!, WORKTREE_RECLAIM_GIT_TIMEOUT_MS);
         const eitherSpelling = () => [recorded!, recorded!.replace(/^heads\//, "")].includes(input.liveBranchName!);
-        // A directory that lost its `.git` would be answered by whatever repo encloses it.
-        const lostGit = Boolean(candidatePath && existsSync(candidatePath) && !existsSync(path.join(candidatePath, ".git")));
+        // A worktree that lost its `.git` would be answered by whatever repo encloses it.
+        const lostGit = () => candidate.strategyType === "git_worktree" && recorded!.startsWith("heads/")
+          && Boolean(candidatePath && existsSync(candidatePath) && !existsSync(path.join(candidatePath, ".git")));
         const matchesBranch = Boolean(input.liveBranchName && recorded)
           // Ask the claimant's own checkout first: another repo's `heads/x` may be a real branch there.
           // Fails closed: with no checkout to trust or read, either spelling contends.
-          && (lostGit ? eitherSpelling() : await resolveIn(candidatePath ?? input.worktreePath)
+          && (lostGit() ? eitherSpelling() : await resolveIn(candidatePath ?? input.worktreePath)
             .catch(() => resolveIn(input.worktreePath))
             .then((name) => name === input.liveBranchName)
             .catch(eitherSpelling));

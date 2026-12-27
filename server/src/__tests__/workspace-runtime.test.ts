@@ -1078,6 +1078,29 @@ describe("realizeExecutionWorkspace", () => {
     });
   }
 
+  it.each([
+    { remote: true, restores: "the sole remote branch" },
+    { remote: false, restores: "a branch cut from the base ref" },
+  ])("restores $restores, not a same-named tag, when the local branch is gone", async ({ remote }) => {
+    const { repoRoot } = await createClonedRepoWithRemote("master");
+    const base = await readGit(repoRoot, ["rev-parse", "HEAD"]);
+    await runGit(repoRoot, ["checkout", "-b", "work"]);
+    await runGit(repoRoot, ["commit", "--allow-empty", "-m", "Pushed work"]);
+    const pushed = await readGit(repoRoot, ["rev-parse", "HEAD"]);
+    if (remote) await runGit(repoRoot, ["push", "origin", "work"]);
+    await runGit(repoRoot, ["checkout", "master"]);
+    await runGit(repoRoot, ["commit", "--allow-empty", "-m", "Tagged"]);
+    await runGit(repoRoot, ["tag", "work"]);
+    await runGit(repoRoot, ["reset", "--hard", base]);
+    await runGit(repoRoot, ["branch", "-D", "work"]);
+    const cwd = path.join(repoRoot, ".paperclip", "worktrees", "work");
+
+    await restoreRecordedBase(repoRoot, { cwd, branchName: "heads/work" }, { baseRef: "master" });
+
+    await expect(readGit(cwd, ["symbolic-ref", "HEAD"])).resolves.toBe("refs/heads/work");
+    await expect(readGit(cwd, ["rev-parse", "HEAD"])).resolves.toBe(remote ? pushed : base);
+  });
+
   it("warns and counts when no default branch is left and the base falls back to HEAD (BLO-64339)", async () => {
     const { repoRoot, remotePath } = await createClonedRepoWithRemote("develop");
     // Leave no branch upstream: createTempRepo also keeps git's initial branch.
@@ -10589,9 +10612,15 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       .set({ cwd: lostGit, providerRef: lostGit })
       .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
     await expect(find()).resolves.toMatchObject({ claimedByWorkspaceId: ids.claimant!.workspaceId });
+    // Outside `git_worktree`, a directory without `.git` is a subdirectory of its checkout.
     await db
       .update(executionWorkspaces)
-      .set({ cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
+      .set({ strategyType: "project_primary" })
+      .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
+    await expect(find()).resolves.toBeNull();
+    await db
+      .update(executionWorkspaces)
+      .set({ strategyType: "git_worktree", cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })
       .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
 
     await runGit(repoRoot, ["branch", `heads/${actualBranch}`, actualBranch]);

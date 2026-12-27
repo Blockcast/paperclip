@@ -6621,11 +6621,24 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   let recreatedBaseRefSha: string | null = null;
   // Set when the base is chosen here: the ref the row holds from now on.
   let redetectedBaseRef: string | null = null;
+  // With no local branch, `worktree add` would check a same-named tag out detached, so name the ref meant.
+  const sameName = (await runGit(
+    ["for-each-ref", "--format=%(refname)", `refs/heads/${branchName}`, `refs/tags/${branchName}`, `refs/remotes/*/${branchName}`],
+    repoRoot,
+  )).split("\n");
+  let reattachArgs = ["worktree", "add", createdPath, branchName];
+  if (!sameName.includes(`refs/heads/${branchName}`) && sameName.includes(`refs/tags/${branchName}`)) {
+    const [holder, ...others] = sameName.filter((ref) => ref.startsWith("refs/remotes/"));
+    // Without a sole remote branch, the missing full ref fails as "invalid reference" and is recreated below.
+    reattachArgs = holder && others.length === 0
+      ? ["worktree", "add", "-b", branchName, createdPath, holder]
+      : ["worktree", "add", createdPath, `refs/heads/${branchName}`];
+  }
   try {
     await assertWorktreePathUnchanged(ownerRepoRoot, createdPath);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
-      args: ["worktree", "add", createdPath, branchName],
+      args: reattachArgs,
       cwd: repoRoot,
       metadata: {
         repoRoot,
