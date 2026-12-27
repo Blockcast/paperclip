@@ -573,26 +573,27 @@ what the ladder DID with it.
 
 ⚠️ **`unattended_*` still does not mean nobody is attending, and the window
 matters.** The test is now `hasArmedMonitor || hasLiveBlocker || hasLivePark`,
-and the park term is **bounded**: a park holds a rung for at most
-`MAX_PARK_DEFERRAL_RUNGS` intervals from `parkedAt` — 3h for a `critical` or
-`page`, 24h for a `warning` at the default deadlines — after which the ladder
-proceeds over a live park. A parked row can therefore still read `unattended_*`,
-now meaning *"parked for longer than the ladder will wait"*, which is a finding
-about the park rather than a miscalibration of the instrument. Rows are
-append-only and never rewritten, so **any window reaching before 2026-11-11 is a
-mixture**: some `unattended_*` rows in it were written by the two-term test,
-which could not see a park at all. `attended_park` cannot appear before the
-change, so the earliest one dates the boundary from the table itself. That
-caveat is returned **inside the summary response body**, not only here, because
-a qualification a reader has to go and find is precisely the failure PEN-2918
-measures.
+and a park holds until `parkedUntil` (BLO-68340; the host caps it at 90 days).
+Until that change it held for only 6 rung intervals from `parkedAt` — 3h for a
+`critical`, 24h for a `warning` — so older `unattended_*` rows include parked
+rows that had outlasted the bound. Rows are append-only and never rewritten, so
+**any window reaching before 2026-11-11 is a mixture** too: some `unattended_*`
+rows in it were written by the two-term test, which could not see a park at all.
+`attended_park` cannot appear before the change, so the earliest one dates the
+boundary from the table itself. That caveat is returned **inside the summary
+response body**, not only here, because a qualification a reader has to go and
+find is precisely the failure PEN-2918 measures.
 
-⚠️ **The bound leaves a residual, deliberately.** The host restamps `parkedAt`
-on every park write, so a re-park reopens the window — which is right, because a
-re-park is a run that woke, read the row and re-committed. The consequence is
-that an owner who re-parks indefinitely defers this ladder indefinitely. That is
-named rather than closed: closing it would mean treating a run's own repeated
-observation of a row as evidence of neglect.
+⚠️ **What breaks through a park.** The webhook wakes the owner once, and the
+ladder stays held, when:
+
+- a new instance, or one that had resolved, fires at a higher priority than the
+  row's (the row's priority is raised); or
+- the alert returns to a row that had closed, after staying resolved for longer
+  than one escalation interval (a quicker flap stays quiet).
+
+Nothing else wakes the owner, so an owner who parks and goes quiet holds a
+firing alert until the park lapses.
 
 ⛔ **Still true, and unchanged by these routes:** nothing polls them, nothing
 alerts on them, nothing pages, and no schedule or dashboard depends on them.

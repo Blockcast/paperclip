@@ -133,12 +133,8 @@ export const ATTENDANCE_TABLE = "alert_attendance_observations";
  * `attended_park` against `unattended_rung` PLUS `held_alert_clear`, never
  * against `unattended_rung` alone.
  *
- * Unlike its two siblings it is BOUNDED: a park holds the rung for
- * a fixed number of intervals from `parkedAt` and no longer, because a park can
- * run for days and an unbounded park term would be a permanent skip wearing a
- * deferral's name. See `hasLivePark` in `escalation.ts` for the bound and for
- * the residual it leaves (an owner who re-parks indefinitely defers
- * indefinitely, because the host restamps `parkedAt` on every park write).
+ * A park holds the rung until `parkedUntil` (BLO-68340); see `hasLivePark` in
+ * `escalation.ts` for what that trades away.
  */
 export type AttendanceDisposition =
   | "attended_monitor"

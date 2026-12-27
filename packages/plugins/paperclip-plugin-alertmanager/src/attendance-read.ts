@@ -75,12 +75,9 @@ import {
  * made the second question look answered.
  *
  * What is true now: the test is `hasArmedMonitor || hasLiveBlocker ||
- * hasLivePark`, and the park term is **bounded**. A park holds the rung for at
- * most `MAX_PARK_DEFERRAL_RUNGS` intervals from `parkedAt`; past that the
- * ladder proceeds over a live park and the determination is recorded
- * `unattended_*` again. So a parked row can still appear here as unattended —
- * now meaning "parked for longer than the ladder will wait", which is a
- * finding about the park rather than a miscalibration of the instrument.
+ * hasLivePark`, and a park holds until `parkedUntil` (BLO-68340). Before that,
+ * it held only for 6 rung intervals from `parkedAt`, so older `unattended_*`
+ * rows include parked rows that had outlasted that bound.
  *
  * ⚠️ **Rows are append-only and are never rewritten, so dispositions written
  * before 2026-11-11 were computed by the two-term ladder.** A window crossing
@@ -116,7 +113,7 @@ export const MAX_UNDELIVERED_LIMIT = 500;
  * message — so they add no channel and leak nothing.
  */
 export const SUMMARY_CAVEATS: readonly string[] = [
-  "unattended_* does not mean nobody is attending. Since 2026-11-11 (PEN-6486) the ladder's attendance test is an armed monitor, a live blockedBy edge, or a live deliberate park, and the park term is BOUNDED: a park holds a rung for a fixed number of intervals from parkedAt, after which the ladder proceeds and the row reads unattended again. Rows are never rewritten, so any window reaching before 2026-11-11 also contains unattended_* rows written by the earlier two-term test, which could not see a park at all; the first attended_park row in this table dates that boundary.",
+  "unattended_* does not mean nobody is attending. Since 2026-11-11 (PEN-6486) the ladder's attendance test is an armed monitor, a live blockedBy edge, or a live deliberate park. From 2026-11-11 until BLO-68340 deployed, the park held a rung only for a fixed number of intervals from parkedAt, so some unattended_* rows from that window are parked rows; since then a park holds until parkedUntil. Rows are never rewritten, so any window reaching before 2026-11-11 also contains unattended_* rows written by the earlier two-term test, which could not see a park at all; the first attended_park row in this table dates that boundary.",
   "enqueued means the host accepted the wake. It is not evidence that a run started, and it is never acknowledgement. Acknowledgement is recorded only from the attended_* dispositions.",
   "This table records attendance, never whether the work was executed. That is a different question with a different source.",
 ];

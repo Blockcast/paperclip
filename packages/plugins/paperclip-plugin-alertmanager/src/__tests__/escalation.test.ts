@@ -261,9 +261,7 @@ function sweepContext(
   // `Date | string` because the worker boundary is JSON-RPC, so production
   // sees the string form; tests exercise both.
   monitorNextCheckAt: Date | string | null = null,
-  // PEN-6486: the deliberate-park pair, projected onto the same list row. Both
-  // columns, because the guard needs BOTH — `parkedUntil` says the park is
-  // live, `parkedAt` dates it so the deferral can be bounded.
+  // PEN-6486: the deliberate-park pair, projected onto the same list row.
   park: { parkedUntil?: Date | string | null; parkedAt?: Date | string | null } = {},
 ) {
   const issue = {
@@ -651,8 +649,7 @@ describe("alert escalation", () => {
       nextEscalationAt: "2026-07-11T00:00:00Z", escalationAttempt: 1, escalationIntervalMs: 30 * 60_000,
     };
     const NOW = new Date("2026-07-11T01:00:00Z");
-    // 30-minute rungs x MAX_PARK_DEFERRAL_RUNGS (6) = a 3h bound from `parkedAt`.
-    const PARKED_AT = "2026-07-11T00:00:00.000Z";       // 1h ago: inside the bound
+    const PARKED_AT = "2026-07-11T00:00:00.000Z";
     const PARKED_UNTIL = "2026-07-16T10:00:00.000Z";    // days out, as the real one was
 
     // Both wire shapes, for the reason the monitor guard gives: the host
@@ -690,16 +687,24 @@ describe("alert escalation", () => {
       expect(writes.at(-1)?.[1].escalationComplete).not.toBe(true);
     });
 
-    // Negative controls. Without these the guard above is satisfied by a ladder
-    // that never advances for any reason, which is not what was built. The
-    // fourth is the BOUND — the one case where a live park deliberately does
-    // NOT hold the rung.
+    // BLO-68340: the park holds until `parkedUntil`, however long ago it was
+    // placed. Under the old 6-rung bound this 5h-old park (3h bound) escalated.
     it.each([
-      ["a lapsed park", "2026-07-11T00:30:00.000Z", PARKED_AT],
+      ["placed 5h ago", "2026-07-10T20:00:00.000Z"],
+      ["with no parkedAt", null],
+    ])("holds the rung for a live park %s", async (_label, at) => {
+      const { ctx, mocks } = sweepContext(due, "cto", buildFakeAlertmanagerStore(), null, { parkedUntil: PARKED_UNTIL, parkedAt: at });
+      await runAlertEscalationSweep(ctx, config(), NOW);
+      expect(mocks.issues.update).not.toHaveBeenCalled();
+      expect(mocks.issues.requestWakeup).not.toHaveBeenCalled();
+    });
+
+    // Negative controls. Without these the guard above is satisfied by a ladder
+    // that never advances for any reason.
+    it.each([
+      ["a lapsed park (resumes without anyone un-parking)", "2026-07-11T00:30:00.000Z", PARKED_AT],
       ["no park at all", null, null],
       ["an unparseable parkedUntil", "not-a-date", PARKED_AT],
-      ["a live park with no parkedAt to date it", PARKED_UNTIL, null],
-      ["a live park older than the deferral bound", PARKED_UNTIL, "2026-07-10T20:00:00.000Z"],
     ])("still advances the ladder with %s", async (_label, until, at) => {
       const { ctx, mocks } = sweepContext(due, "cto", buildFakeAlertmanagerStore(), null, { parkedUntil: until, parkedAt: at });
       await runAlertEscalationSweep(ctx, config(), NOW);
@@ -748,37 +753,12 @@ describe("alert escalation", () => {
       });
     });
 
-    it("reads both stamps directly, for both wire shapes", () => {
-      const now = new Date("2026-07-11T01:00:00Z");
-      const rung = 30 * 60_000;
-      const at = "2026-07-11T00:00:00.000Z";
-      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z", parkedAt: at }, now, rung)).toBe(true);
-      expect(hasLivePark({ parkedUntil: new Date("2026-07-11T02:00:00Z"), parkedAt: new Date(at) }, now, rung)).toBe(true);
-      // lapsed park
-      expect(hasLivePark({ parkedUntil: "2026-07-11T00:30:00.000Z", parkedAt: at }, now, rung)).toBe(false);
-      // absent / unparseable, both columns
-      expect(hasLivePark({ parkedUntil: null, parkedAt: at }, now, rung)).toBe(false);
-      expect(hasLivePark({}, now, rung)).toBe(false);
-      expect(hasLivePark({ parkedUntil: "garbage", parkedAt: at }, now, rung)).toBe(false);
-      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z", parkedAt: null }, now, rung)).toBe(false);
-      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z", parkedAt: "garbage" }, now, rung)).toBe(false);
-      // the bound: 6 rungs x 30min = 3h from `parkedAt`
-      expect(hasLivePark({ parkedUntil: "2026-07-16T00:00:00.000Z", parkedAt: "2026-07-10T22:00:01.000Z" }, now, rung)).toBe(true);
-      expect(hasLivePark({ parkedUntil: "2026-07-16T00:00:00.000Z", parkedAt: "2026-07-10T21:59:59.000Z" }, now, rung)).toBe(false);
-      // a nonsense rung interval fails toward NOT attendance
-      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z", parkedAt: at }, now, 0)).toBe(false);
-      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z", parkedAt: at }, now, Number.NaN)).toBe(false);
-    });
-
-    // The bound tracks SEVERITY, which is the whole reason it is counted in
-    // rungs rather than hours: a 4h-rung warning gets 24h of park, a 30min-rung
-    // critical gets 3h. An absolute hour count would be far too generous for
-    // one and far too mean for the other.
-    it("scales the bound with the rung interval", () => {
-      const now = new Date("2026-07-11T12:00:00Z");
-      const parked = { parkedUntil: "2026-07-20T00:00:00.000Z", parkedAt: "2026-07-11T00:00:00.000Z" }; // 12h old
-      expect(hasLivePark(parked, now, 240 * 60_000)).toBe(true);  // warning: 24h bound
-      expect(hasLivePark(parked, now, 30 * 60_000)).toBe(false);  // critical: 3h bound
+    it("reads parkedUntil for both wire shapes", () => {
+      expect(hasLivePark({ parkedUntil: "2026-07-11T02:00:00.000Z" }, NOW)).toBe(true);
+      expect(hasLivePark({ parkedUntil: new Date("2026-07-11T02:00:00Z") }, NOW)).toBe(true);
+      expect(hasLivePark({ parkedUntil: "2026-07-11T00:30:00.000Z" }, NOW)).toBe(false);
+      expect(hasLivePark({ parkedUntil: "garbage" }, NOW)).toBe(false);
+      expect(hasLivePark({}, NOW)).toBe(false);
     });
   });
 

@@ -2910,6 +2910,67 @@ describe("BLO-40764 — re-fire retrofits a configured owner onto an agent-null 
     expect(assigneePatches(mocks)).toEqual([]);
   });
 
+  // BLO-68340: a park holds the ladder until it lapses, so a severity rise has
+  // to reach the owner from the join itself. `baseAlert` is `critical`.
+  it.each([
+    ["wakes on a more severe instance joining a parked row", "2999-01-01T00:00:00Z", "medium", true],
+    ["CONTROL — same severity joining a parked row", "2999-01-01T00:00:00Z", "critical", false],
+    ["CONTROL — more severe instance, park lapsed", "2000-01-01T00:00:00Z", "medium", false],
+    ["CONTROL — more severe instance, no park", null, "medium", false],
+  ])("%s", async (_label, parkedUntil, priority, wakes) => {
+    const { ctx, mocks } = mkCtx();
+    const requestWakeup = vi.fn(async () => ({ queued: true }));
+    Object.assign(mocks.issues, { requestWakeup });
+    mocks.issues.list.mockImplementation(aggregateWinner({
+      id: "issue-winner",
+      status: "in_review",
+      assigneeAgentId: "agent-deliberate",
+      assigneeUserId: null,
+      ...{ priority, parkedUntil },
+    }));
+
+    await handleWebhook(
+      ctx,
+      baseConfig({ ownerMap: {} }),
+      true,
+      baseInput({ parsedBody: baseEnvelope({ alerts: [baseAlert({ fingerprint: "critical-member" })] }) }),
+    );
+
+    expect(requestWakeup).toHaveBeenCalledTimes(wakes ? 1 : 0);
+    const priorityPatches = mocks.issues.update.mock.calls
+      .map((call) => call[1] as Record<string, unknown>)
+      .filter((patch) => "priority" in patch);
+    expect(priorityPatches).toEqual(wakes ? [{ priority: "critical" }] : []);
+  });
+
+  // The same breakthroughs for a fingerprint that already has state.
+  it.each([
+    ["wakes when a resolved, more severe instance re-fires onto a parked row", "todo", "medium", 1, 1],
+    ["CONTROL — a more severe instance that never resolved stays parked", "todo", "medium", null, 0],
+    ["wakes when the alert reopens a parked row closed for hours", "cancelled", "critical", 300, 1],
+    ["CONTROL — a quick flap reopening a parked row stays quiet", "cancelled", "critical", 1, 0],
+  ])("%s", async (_label, status, priority, resolvedMinutesAgo, wakes) => {
+    const { ctx, mocks } = mkCtx();
+    const requestWakeup = vi.fn(async () => ({ queued: true }));
+    Object.assign(mocks.issues, { requestWakeup });
+    const resolvedAt = resolvedMinutesAgo === null
+      ? null
+      : new Date(Date.now() - resolvedMinutesAgo * 60_000).toISOString();
+    mocks.state.get.mockResolvedValueOnce({ ...refireState, resolvedAt, pluginClosedAt: resolvedAt });
+    mocks.issues.get.mockResolvedValue({
+      id: "issue-existing",
+      status,
+      priority,
+      parkedUntil: "2999-01-01T00:00:00Z",
+      assigneeAgentId: "agent-deliberate",
+      assigneeUserId: null,
+    });
+
+    await handleWebhook(ctx, baseConfig({ ownerMap: {} }), true, baseInput({ parsedBody: baseEnvelope() }));
+
+    expect(requestWakeup).toHaveBeenCalledTimes(wakes);
+  });
+
   it("CONTROL — a new fingerprint joining an already-owned aggregate row leaves its owner alone", async () => {
     const { ctx, mocks } = mkCtx();
     mocks.issues.list.mockImplementation(aggregateWinner({

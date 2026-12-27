@@ -38,13 +38,14 @@ import {
 } from "./owner-resolver.js";
 import type { CompanyAgentRoster } from "./owner-resolver.js";
 import { aggregateKeyForAlert } from "./aggregate-key.js";
-import { buildCoverCloseGuard, coverCloseHoldMinutes, escalationDeadlineMs, hasLiveBlocker, recordSourceResolvedAndCloseCovers, reopenOpenCoverMembership } from "./escalation.js";
+import { buildCoverCloseGuard, coverCloseHoldMinutes, escalationDeadlineMs, hasLiveBlocker, hasLivePark, recordSourceResolvedAndCloseCovers, reopenOpenCoverMembership } from "./escalation.js";
 import {
   ORIGIN_KIND,
   type AlertStateRecord,
   type AlertmanagerAlert,
   type AlertmanagerPluginConfig,
   type AlertmanagerWebhookPayload,
+  type PaperclipPriority,
 } from "./types.js";
 
 export class WebhookUnauthorizedError extends Error {
@@ -215,6 +216,8 @@ export function workerFenceIdentity(): { instanceId: string; slot: string } {
 type IssueReference = {
   id: string;
   status?: string | null;
+  priority?: PaperclipPriority;
+  parkedUntil?: Date | string | null;
   assigneeUserId?: string | null;
   assigneeAgentId?: string | null;
   /**
@@ -2580,6 +2583,45 @@ export function __firingReplayCacheForTests(
  * bump `lastFiredAt` and re-emit the firing event. On re-fire after a manual
  * close, re-open the existing issue (§8.3 option A).
  */
+/**
+ * BLO-68340: a live park holds the escalation ladder until it lapses, so the
+ * changes the owner must still hear about are woken here: a more severe
+ * instance on the row, or the alert returning after the row had closed. Raising
+ * the priority is also what stops the next instance at that severity re-waking.
+ */
+async function wakeParkedRow(
+  ctx: PluginContext,
+  config: AlertmanagerPluginConfig,
+  companyId: string,
+  row: IssueReference,
+  alert: AlertmanagerAlert,
+  returned: boolean,
+): Promise<void> {
+  if (!hasLivePark(row, new Date())) return;
+  const { priority } = resolveAlertPriority(alert, config.severityToPriority);
+  const rose = row.priority !== undefined && ISSUE_PRIORITIES.indexOf(priority) < ISSUE_PRIORITIES.indexOf(row.priority);
+  if (!rose && !returned) return;
+  const alertname = alert.labels.alertname ?? "UnnamedAlert";
+  const what = rose
+    ? `A \`${alert.labels.severity ?? "unknown"}\` instance of \`${alertname}\` (\`${alert.fingerprint}\`) is firing on this parked issue; priority raised from \`${row.priority}\` to \`${priority}\`.`
+    : `\`${alertname}\` (\`${alert.fingerprint}\`) is firing again after this parked issue had closed.`;
+  try {
+    if (rose) await ctx.issues.update(row.id, { priority }, companyId);
+    await ctx.issues.createComment(row.id, `${what} The park still holds the escalation ladder.`, companyId);
+    const wake = await ctx.issues.requestWakeup(row.id, companyId, {
+      reason: "alert_broke_park",
+      contextSource: "alertmanager-webhook",
+      idempotencyKey: `alert-broke-park:${row.id}:${alert.fingerprint}:${alert.startsAt}`,
+    });
+    // shortcut: one attempt, no retry; add one if refused wakes show up in the log.
+    if (wake?.queued === false) {
+      ctx.logger.warn(`paperclip-plugin-alertmanager: wake for parked issue ${row.id} was not queued`);
+    }
+  } catch (err) {
+    ctx.logger.warn(`paperclip-plugin-alertmanager: wake for parked issue ${row.id} failed: ${String(err)}`);
+  }
+}
+
 export async function handleFiring(
   ctx: PluginContext,
   config: AlertmanagerPluginConfig,
@@ -2840,6 +2882,8 @@ export async function handleFiring(
       // landed, and the next re-fire would reason from a fiction.
       let decision: RefireDecision = { kind: "issue_missing" };
       let decisionApplied = false;
+      // The row the alert moved to, when a re-open rebinds it.
+      let rebound: IssueReference | null = null;
       try {
         const issue = await ctx.issues.get(
           existing.paperclipIssueId,
@@ -2973,6 +3017,7 @@ export async function handleFiring(
 
           const reboundTo = await rebindOrReopen();
           if (reboundTo) tracked = rebindAlertState(existing, reboundTo);
+          rebound = reboundTo;
 
           if (decision.reason === "plugin_resolved") {
             if (!reboundTo) {
@@ -3048,6 +3093,21 @@ export async function handleFiring(
             alertname,
             severity,
           });
+        }
+        // Only for an instance that went away and came back: one that never
+        // resolved is state the owner already parked over. A row closed for less
+        // than one escalation interval is a flap, not a new episode.
+        const row = rebound ?? issue;
+        if (
+          !terminal &&
+          row &&
+          (decision.kind === "reopen" || (decision.kind === "refresh" && existing.resolvedAt))
+        ) {
+          const returned =
+            decision.kind === "reopen" &&
+            (!existing.resolvedAt ||
+              Date.now() - Date.parse(existing.resolvedAt) > (escalationDeadlineMs(alert, config) ?? Infinity));
+          await wakeParkedRow(ctx, config, companyId, row as IssueReference, alert, returned);
         }
         decisionApplied = true;
       } catch (err) {
@@ -3701,6 +3761,8 @@ export async function handleFiring(
   });
   // BLO-33168: a freshly created issue applied its decision by construction.
   firingApplied = true;
+
+  if (!created && !terminal) await wakeParkedRow(ctx, config, companyId, issue, alert, false);
 
   await ctx.events.emit(
     "alertmanager.alert.firing",
