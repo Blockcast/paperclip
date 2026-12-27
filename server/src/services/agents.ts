@@ -90,7 +90,16 @@ interface RevisionMetadata {
   rolledBackFromRevisionId?: string | null;
   /** Stored as `beforeConfig.pluginOverride`, built from the config as written. */
   pluginOverride?: (stored: Record<string, unknown>) => Record<string, unknown>;
+  /** Write the revision even when the config did not change. */
+  force?: boolean;
 }
+
+export const ADAPTER_OVERRIDE_APPLY_SOURCE = "plugin:adapter-override";
+/** Ends an override; the next apply starts a new record. */
+export const ADAPTER_OVERRIDE_CLEAR_SOURCE = "plugin:adapter-override:clear";
+
+/** What an override set, per key: a fingerprint of the value written, and the value it replaced. */
+export type AdapterOverrideRecord = Record<string, { applied: string; previous?: unknown }>;
 
 interface UpdateAgentOptions {
   recordRevision?: RevisionMetadata;
@@ -133,6 +142,14 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function jsonEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+// A masked string the row already holds at the same path is the author's own text, not a redaction.
+function wouldWriteMask(next: unknown, current: unknown): boolean {
+  if (typeof next === "string") return next !== current && containsRedactedMarker(next);
+  if (typeof next !== "object" || next === null) return false;
+  return Object.entries(next).some(([key, value]) =>
+    wouldWriteMask(value, (current as Record<string, unknown> | null | undefined)?.[key]));
 }
 
 function buildConfigSnapshot(
@@ -845,7 +862,9 @@ export function agentService(db: Db) {
       // If you are adding a config write path: pass `recordRevision`. If you
       // are reading this log to answer "who changed X and when", read that
       // section first — the answer may not be in this table.
-      const shouldRecordRevision = Boolean(options?.recordRevision) && hasConfigPatchFields(txPatch);
+      const forceRevision = options?.recordRevision?.force === true;
+      const shouldRecordRevision =
+        Boolean(options?.recordRevision) && (forceRevision || hasConfigPatchFields(txPatch));
       const beforeConfig = shouldRecordRevision ? buildConfigSnapshot(locked) : null;
       const updated = await tx
         .update(agents)
@@ -878,7 +897,7 @@ export function agentService(db: Db) {
         ) {
           changedKeys.push("adapterConfig");
         }
-        if (changedKeys.length > 0) {
+        if (changedKeys.length > 0 || forceRevision) {
           await tx.insert(agentConfigRevisions).values({
             companyId: normalizedUpdated.companyId,
             agentId: normalizedUpdated.id,
@@ -1383,6 +1402,22 @@ export function agentService(db: Db) {
         .where(eq(agentConfigRevisions.agentId, id))
         .orderBy(desc(agentConfigRevisions.createdAt)),
 
+    /** The newest override apply, unless a clear came after it. */
+    activeAdapterOverride: async (id: string) => {
+      const [latest] = await db
+        .select()
+        .from(agentConfigRevisions)
+        .where(and(
+          eq(agentConfigRevisions.agentId, id),
+          inArray(agentConfigRevisions.source, [ADAPTER_OVERRIDE_APPLY_SOURCE, ADAPTER_OVERRIDE_CLEAR_SOURCE]),
+        ))
+        .orderBy(desc(agentConfigRevisions.createdAt))
+        .limit(1);
+      if (latest?.source !== ADAPTER_OVERRIDE_APPLY_SOURCE) return null;
+      const record = (latest.beforeConfig as { pluginOverride?: AdapterOverrideRecord } | null)?.pluginOverride;
+      return { revision: latest, record: record ?? null };
+    },
+
     getConfigRevision: async (id: string, revisionId: string) =>
       db
         .select()
@@ -1401,7 +1436,12 @@ export function agentService(db: Db) {
         .where(and(eq(agentConfigRevisions.agentId, id), eq(agentConfigRevisions.id, revisionId)))
         .then((rows) => rows[0] ?? null);
       if (!revision) return null;
-      if (containsRedactedMarker(revision.afterConfig)) {
+      const current = await getById(id);
+      if (!current) return null;
+      // Only these three are redacted in a snapshot.
+      if ((["adapterConfig", "runtimeConfig", "metadata"] as const).some(
+        (field) => wouldWriteMask(revision.afterConfig[field], current[field]),
+      )) {
         throw unprocessable("Cannot roll back a revision that contains redacted secret values");
       }
 

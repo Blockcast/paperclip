@@ -95,6 +95,14 @@ POST /api/agents/{agentId}/resume
 
 Resumes heartbeats for a paused agent.
 
+## Retire an Unrecorded Adapter Override
+
+```
+POST /api/agents/{agentId}/adapter-override/retire
+```
+
+Board only. A plugin cannot clear an adapter override that was applied without a record of what it set. Remove its values by hand, then call this; the next override a plugin applies can be cleared again. It does not change the config. Returns `409` when there is no such override.
+
 ## Clear Agent Error
 
 ```

@@ -5,12 +5,15 @@ import { Badge } from "@/components/ui/badge";
 export function JoinRequestAgentSettings({
   request,
 }: {
-  request: Pick<JoinRequest, "requestType" | "adapterType" | "agentDefaultsPayload"> & {
+  request: Pick<JoinRequest, "requestType" | "adapterType" | "agentDefaultsPayload" | "capabilities"> & {
     runsOnServer?: boolean | null;
   };
 }) {
   if (request.requestType !== "agent") return null;
-  const settings = Object.entries(request.agentDefaultsPayload ?? {});
+  const settings = [
+    ...(request.capabilities ? [["capabilities", request.capabilities] as const] : []),
+    ...Object.entries(request.agentDefaultsPayload ?? {}),
+  ];
   // A missing flag (an older server) must not read as safe.
   const onServer = request.runsOnServer !== false;
 

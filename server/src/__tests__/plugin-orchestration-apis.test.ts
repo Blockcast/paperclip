@@ -1796,6 +1796,18 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(await config()).toEqual(later);
     });
 
+    it("keeps a later board value after a clear that found nothing to put back", async () => {
+      const { setConfig, config, override } = await overrideHarness({ command: "true", url: "https://old.example" });
+      await override({ url: "https://a.example" });
+      await setConfig({ command: "true", url: "https://old.example" });
+      await override(null);
+
+      const later = { command: "true", url: "https://a.example" };
+      await setConfig(later);
+      await override(null);
+      expect(await config()).toEqual(later);
+    });
+
     it("does not overwrite a key edited after the apply", async () => {
       const { setConfig, config, override } = await overrideHarness();
       await override({ url: "https://a.example", model: "m" });
@@ -1841,6 +1853,18 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
 
       await expect(override(null)).rejects.toThrow(/no record of what it set/);
       expect(await config()).toEqual({ command: "true", url: "https://b.example" });
+    });
+
+    it("rolls back to a revision whose own text mentions the mask", async () => {
+      const promptTemplate = "never print ***REDACTED*** values";
+      const { agentId, config } = await overrideHarness();
+      const svc = agentService(db);
+      await svc.update(agentId, { adapterConfig: { promptTemplate } }, { recordRevision: { source: "patch" } });
+      const revision = (await revisionsFor(agentId))[0]!;
+      await svc.update(agentId, { adapterConfig: { promptTemplate, model: "m" } });
+
+      await svc.rollbackConfigRevision(agentId, revision.id, {});
+      expect(await config()).toEqual({ promptTemplate });
     });
 
     it("does not write a mask inside a URL back, on clear or on revision rollback", async () => {

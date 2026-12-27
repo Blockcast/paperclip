@@ -166,3 +166,23 @@ describe("createTestHarness issue interactions", () => {
     });
   });
 });
+
+describe("createTestHarness adapter override", () => {
+  it("clears only what the override set, and refuses a key edited since", async () => {
+    const harness = createTestHarness({ manifest: { ...manifest, capabilities: ["agents.adapter.write"] } });
+    harness.seed({ agents: [{ id: "a1", companyId: "c1", adapterConfig: { command: "true" } } as never] });
+    const override = (overrides: Record<string, unknown> | null) =>
+      harness.ctx.agents.updateAdapterOverrides("a1", "c1", overrides);
+
+    await override({ url: "https://a.example" });
+    expect((await override(null)).adapterConfig).toEqual({ command: "true" });
+
+    await override({ url: "https://a.example" });
+    await override({ url: "https://b.example" });
+    expect((await override(null)).adapterConfig).toEqual({ command: "true" });
+
+    const applied = await override({ url: "https://a.example" });
+    applied.adapterConfig.url = "https://board.example";
+    await expect(override(null)).rejects.toThrow(/Edited after the override was applied: url/);
+  });
+});

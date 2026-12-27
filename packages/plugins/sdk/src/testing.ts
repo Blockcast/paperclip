@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   PaperclipPluginManifestV1,
@@ -526,6 +527,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const issueInteractions = new Map<string, IssueThreadInteraction[]>();
   const issueDocuments = new Map<string, IssueDocument>();
   const agents = new Map<string, Agent>();
+  // Per agent and key: what the adapter override set, and what it replaced.
+  const adapterOverrides = new Map<string, Map<string, { applied: unknown; previous: unknown }>>();
   /** Mirrors host-side `agents.invoke` delivery dedup: idempotencyKey -> runId. */
   const invokeRunsByIdempotencyKey = new Map<string, string>();
   const goals = new Map<string, Goal>();
@@ -2289,11 +2292,36 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         const cid = requireCompanyId(companyId);
         const agent = agents.get(agentId);
         if (!isInCompany(agent, cid)) throw new Error(`Agent not found: ${agentId}`);
-        const updated: Agent = {
-          ...agent!,
-          adapterConfig: overrides === null ? {} : { ...agent!.adapterConfig, ...overrides },
-          updatedAt: new Date(),
-        };
+        const config: Record<string, unknown> = { ...agent!.adapterConfig };
+        const record = new Map(adapterOverrides.get(agentId));
+        if (overrides === null) {
+          const edited: string[] = [];
+          for (const [key, { applied, previous }] of record) {
+            if (isDeepStrictEqual(config[key], previous)) continue;
+            if (!isDeepStrictEqual(config[key], applied)) edited.push(key);
+            else if (previous === undefined) delete config[key];
+            else config[key] = previous;
+          }
+          if (edited.length > 0) {
+            throw new Error(
+              `Adapter override not cleared; nothing was changed. Edited after the override was applied: ${edited.join(", ")}. Ask a board user.`,
+            );
+          }
+          adapterOverrides.delete(agentId);
+        } else {
+          // A key edited since the last apply is no longer the override's.
+          for (const [key, { applied }] of record) {
+            if (!isDeepStrictEqual(config[key], applied)) record.delete(key);
+          }
+          for (const [key, value] of Object.entries(overrides)) {
+            const kept = record.get(key);
+            if (!kept && isDeepStrictEqual(config[key], value)) continue;
+            record.set(key, { applied: value, previous: kept ? kept.previous : config[key] });
+            config[key] = value;
+          }
+          adapterOverrides.set(agentId, record);
+        }
+        const updated: Agent = { ...agent!, adapterConfig: config, updatedAt: new Date() };
         agents.set(agentId, updated);
         return updated;
       },

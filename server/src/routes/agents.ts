@@ -81,7 +81,11 @@ import {
   collectRemovedCommandPaths,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
-import { liftsAgentPause, normalizeSnapshotBudgetCents } from "../services/agents.js";
+import {
+  ADAPTER_OVERRIDE_CLEAR_SOURCE,
+  liftsAgentPause,
+  normalizeSnapshotBudgetCents,
+} from "../services/agents.js";
 import { environmentService } from "../services/environments.js";
 import { resolveEnvironmentExecutionTarget } from "../services/environment-execution-target.js";
 import { environmentRuntimeService } from "../services/environment-runtime.js";
@@ -3807,6 +3811,43 @@ export function agentRoutes(
       revision,
       await resolveWorkspaceRuntimeViewer(access, req, agent.companyId),
     ));
+  });
+
+  // The way out for an override applied with no record, which a plugin can never clear.
+  router.post("/agents/:id/adapter-override/retire", async (req, res) => {
+    assertBoard(req);
+    const id = req.params.id as string;
+    const existing = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
+    if (!existing) return;
+    await assertCanUpdateAgent(req, existing);
+
+    const active = await svc.activeAdapterOverride(id);
+    if (!active || active.record) {
+      res.status(409).json({ error: "There is no unrecorded adapter override to retire" });
+      return;
+    }
+    const actor = getActorInfo(req);
+    await svc.update(id, {}, {
+      unchangedSince: existing,
+      recordRevision: {
+        createdByUserId: actor.actorId,
+        source: ADAPTER_OVERRIDE_CLEAR_SOURCE,
+        rolledBackFromRevisionId: active.revision.id,
+        force: true,
+      },
+    });
+    await logActivity(db, {
+      companyId: existing.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      action: "agent.adapter_override.retired",
+      entityType: "agent",
+      entityId: id,
+      details: { revisionId: active.revision.id },
+    });
+    res.json({ ok: true });
   });
 
   router.post("/agents/:id/config-revisions/:revisionId/rollback", async (req, res) => {
