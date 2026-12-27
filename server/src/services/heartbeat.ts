@@ -41894,7 +41894,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const reattachRefusal = () =>
         adapterResult?.errorCode &&
         // BLO-66402: a non-409 Job-create error too. Not in the set, which is also the retry gate.
-        (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
+        // An unloaded adapter plugin yields a stand-in result: the adapter never ran.
+        (adapterResolutionMissed ||
+          K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
           adapterResult.errorCode === "k8s_job_create_failed") &&
         externalRuntimeReservation?.state === "launched" &&
         externalRuntimeReservation.jobName &&
@@ -42310,7 +42312,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (branchClaimRenewalTimer) {
           clearInterval(branchClaimRenewalTimer);
         }
-        adapterReturned = adapterResult !== undefined;
+        // A refusal adopted nothing, so a later error here is still a setup error.
+        adapterReturned = adapterResult !== undefined && !reattachRefusal();
         // A live Job from the original launch still authenticates with this run's tokens.
         if (!reattachRefusal() && !(reattachingJob && !adapterReturned)) await revokeRunGatewayTokens();
       }

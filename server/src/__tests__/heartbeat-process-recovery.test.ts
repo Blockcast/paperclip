@@ -2382,6 +2382,31 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode });
   });
 
+  it("keeps a reattached run running when a step after a refusal fails", async () => {
+    const runId = await seedLiveReattach("active");
+    refuseOnce("k8s_env_secret_create_failed");
+    mockReadAgentJobRunStatusByName.mockRejectedValueOnce(new Error("later step failed"));
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it("keeps a reattached run running while its adapter plugin is not loaded", async () => {
+    const runId = await seedLiveReattach("active");
+    const { getServerAdapter } = await import("../adapters/index.ts");
+    const loaded = vi.mocked(getServerAdapter).getMockImplementation()!;
+    onTestFinished(() => void vi.mocked(getServerAdapter).mockImplementation(loaded));
+    vi.mocked(getServerAdapter).mockImplementation(
+      () => ({ type: "process", supportsLocalAgentJwt: false, execute: mockAdapterExecute }) as never,
+    );
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
+  });
+
   it("keeps a reattached run running when its worktree claim is refused", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reattach-claim-log-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
