@@ -177,7 +177,7 @@ function runCommand(command: string, env: Record<string, string>): Promise<RunRe
         timedOut = false;
         logger.warn(
           { agentId: env.PAPERCLIP_AGENT_ID, runId: env.PAPERCLIP_RUN_ID, timeoutMs: HOOK_TIMEOUT_MS },
-          "quota hook background work killed at the timeout",
+          "quota hook background work may have been killed at the timeout",
         );
       }
       resolve({

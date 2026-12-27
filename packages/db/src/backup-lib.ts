@@ -71,6 +71,7 @@ const DEFAULT_BACKUP_WRITE_BUFFER_BYTES = 1024 * 1024;
 const BACKUP_DATA_CURSOR_ROWS = 100;
 const BACKUP_CLI_STDERR_BYTES = 64 * 1024;
 const BACKUP_CLI_PIPE_GRACE_MS = 5_000;
+const BACKUP_CLI_IDLE_TICKS = 5;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -317,10 +318,16 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
     // `close`, not `exit`, so both pipes are fully read. The graces cut off a leftover process that keeps one open.
     child.once("exit", () => {
       setTimeout(() => child.stderr?.destroy(), BACKUP_CLI_PIPE_GRACE_MS).unref();
-      // Restarts on every chunk, so output still being drained is not cut off.
+      // Counts silent ticks, not elapsed time: a blocked event loop costs one tick, so pending output is still read.
       // shortcut: a write stalled for the whole grace also fails the dump; lengthen it if that happens.
-      const idle = setTimeout(() => child.stdout?.destroy(), BACKUP_CLI_PIPE_GRACE_MS).unref();
-      child.stdout?.on("data", () => idle.refresh());
+      let silentTicks = 0;
+      const idle = setInterval(() => {
+        if (++silentTicks === BACKUP_CLI_IDLE_TICKS) child.stdout?.destroy();
+      }, BACKUP_CLI_PIPE_GRACE_MS / BACKUP_CLI_IDLE_TICKS).unref();
+      child.stdout?.on("data", () => {
+        silentTicks = 0;
+      });
+      child.once("close", () => clearInterval(idle));
     });
     child.once("close", (code, signal) => resolve({ code, signal }));
   });
@@ -1018,7 +1025,8 @@ export async function runDatabaseRestore(opts: RunDatabaseRestoreOptions): Promi
     return;
   } catch (error) {
     psqlRestoreError = error;
-    if (!(await hasStatementBreakpoints(opts.backupFile))) {
+    // An unreadable backup must not replace psql's error.
+    if (!(await hasStatementBreakpoints(opts.backupFile).catch(() => false))) {
       throw new Error(
         `Failed to restore ${basename(opts.backupFile)} with psql: ${sanitizeRestoreErrorMessage(error)}`,
       );
