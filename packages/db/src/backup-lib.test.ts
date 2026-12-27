@@ -99,16 +99,19 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
     });
   });
 
-  it("reports the SQL error when psql prints a notice before it", async () => {
-    const stderr = ["NOTICE:  nothing to drop", "ERROR:  no such relation"]
-      .map((line) => `echo 'psql:<stdin>:1: ${line}' >&2`)
+  it.each([
+    ["a server error", "ERROR:  no such relation"],
+    ["psql's own error", "psql:<stdin>:2: error: invalid command"],
+  ])("reports %s when notices that mention errors come first", async (_name, errorLine) => {
+    const stderr = ["NOTICE:  retrying after error: timeout", "WARNING:  saw ERROR: earlier", errorLine]
+      .map((line) => `echo '${line}' >&2`)
       .join("\n");
     await withFakeBinary("PAPERCLIP_PSQL_PATH", `cat >/dev/null\n${stderr}\nexit 3`, async (dir) => {
       const backupFile = path.join(dir, "notice.sql");
       fs.writeFileSync(backupFile, "SELECT 1;\n");
 
       await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
-        "with psql: psql:<stdin>:1: ERROR:  no such relation",
+        `with psql: ${errorLine}`,
       );
     });
   });
