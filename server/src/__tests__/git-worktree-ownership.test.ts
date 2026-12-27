@@ -691,4 +691,42 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
   }, 60_000);
+
+  it("fails closed when nested refs overrun the capture", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "nested-refs");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    for (const remote of ["a", "b", "z"]) {
+      git(["remote", "add", remote, repo], repo);
+    }
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    git(["update-ref", "refs/remotes/b/pushed", pushed], repo);
+    // Over 256 KiB of ref names nested under z/pushed: a tail-truncated listing would lose a/pushed and b/pushed.
+    fs.appendFileSync(
+      path.join(repo, ".git", "packed-refs"),
+      Array.from({ length: 1500 }, (_, i) => `${pushed} refs/remotes/z/pushed/${"x".repeat(200)}${i}\n`).join(""),
+    );
+
+    await expect(
+      ensurePersistedExecutionWorkspaceAvailable({
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd: worktreePath,
+          providerRef: worktreePath,
+          projectId: "p",
+          projectWorkspaceId: "w",
+          repoUrl: null,
+          baseRef: "main",
+          branchName: "pushed",
+        },
+        issue: null,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      }),
+    ).rejects.toThrow("byte capture");
+
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
+    expect(fs.existsSync(worktreePath)).toBe(false);
+  }, 60_000);
 });
