@@ -38265,7 +38265,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // line so an absent refusal can be told apart from a refusal that was
       // never attempted (PEN-5316 review follow-up).
       let candidatesConsidered = 0;
-      let passStoppedEarly: "slots_filled" | "dispatch_stopped" | null = null;
+      let passStoppedEarly: "slots_filled" | "slot_pool_full" | "dispatch_stopped" | null = null;
       // PEN-5316 (review follow-up): the dispatch loop screens candidates
       // BEFORE `claimQueuedRun` ever sees them, and those skips reported
       // nothing. That silence was not neutral — the reading rule treated an
@@ -38504,6 +38504,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           if (!claimed) {
             if (await scheduleEmergencyContinuationForStillQueuedRun(queuedRun)) {
               scheduledEmergencyContinuationAfterRefusal = true;
+              break;
+            }
+            // BLO-68109: the slot pool is per agent, so no later candidate can claim either.
+            // Unreleased reservations of finished runs fill it while `availableSlots` reads > 0.
+            if (claimRefusals.slice(refusalsBeforeClaim).some(
+              (refusal) => refusal.arm === "external_lifecycle_slots_exhausted",
+            )) {
+              passStoppedEarly = "slot_pool_full";
               break;
             }
             continue;
