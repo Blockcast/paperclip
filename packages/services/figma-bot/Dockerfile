@@ -17,10 +17,13 @@ FROM ${WEBFLOW_BOT_IMAGE}
 # retired and seldom rebuilt, and nothing in it runs `apt-get upgrade`, so
 # its jammy OS packages (gnupg, git, openssl, apt, libtiff5, libbrotli1, ...)
 # keep Harbor findings that already have fixes upstream (BLO-54878).
-# shortcut: BuildKit caches this layer by instruction text, so only the first
-# build after an edit refreshes it. Add a cache-busting ARG if it needs to be refreshed on every build.
+# shortcut: BuildKit caches this layer, so it only refreshes when this text
+# changes. Bump APT_REFRESH to pull newer jammy fixes; automate it if Harbor
+# findings with a fixed version keep coming back.
 ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq \
+ARG APT_REFRESH=2026-12-27
+RUN echo "apt refresh ${APT_REFRESH}" \
+ && apt-get update -qq \
  && apt-get upgrade -y -qq \
  && rm -rf /var/lib/apt/lists/*
 
