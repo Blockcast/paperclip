@@ -10581,6 +10581,14 @@ describeEmbeddedPostgres("workspace dirty quarantine branch repair", () => {
       .set({ cwd: otherRepo, providerRef: otherRepo })
       .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
     await expect(find()).resolves.toBeNull();
+    // A claimant directory that lost its `.git` must not be answered by the repo enclosing it.
+    const lostGit = path.join(otherRepo, "lost-git");
+    await fs.mkdir(lostGit);
+    await db
+      .update(executionWorkspaces)
+      .set({ cwd: lostGit, providerRef: lostGit })
+      .where(eq(executionWorkspaces.id, ids.claimant!.workspaceId));
+    await expect(find()).resolves.toMatchObject({ claimedByWorkspaceId: ids.claimant!.workspaceId });
     await db
       .update(executionWorkspaces)
       .set({ cwd: "/tmp/elsewhere", providerRef: "/tmp/elsewhere" })

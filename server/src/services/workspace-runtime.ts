@@ -1522,13 +1522,15 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   // A real `heads/x` may survive only on a remote; keeping the name lets a restore check out its pushed history.
   const remoteRef = refs.find((ref) => ref.startsWith("refs/remotes/"));
   if (!remoteRef) return stripped;
-  // A remote `x` that already contains it loses nothing by winning.
-  const holder = await runGit(
-    ["for-each-ref", "--count=1", `--contains=${remoteRef}`, "--format=%(refname)", `refs/remotes/*/${stripped}`],
+  // A remote `x` wins only if a restore checks it out (one remote has it) and it already contains `heads/x`.
+  const [holder, ...others] = (await runGit(
+    ["for-each-ref", "--format=%(refname)", `refs/remotes/*/${stripped}`],
     repoRoot,
     { timeoutMs },
-  );
-  return holder ? stripped : recorded;
+  )).split("\n");
+  if (!holder || others.length > 0) return recorded;
+  const missing = await runGit(["rev-list", "--count", `${holder}..${remoteRef}`], repoRoot, { timeoutMs });
+  return missing === "0" ? stripped : recorded;
 }
 
 function formatShortSha(value: string | null | undefined) {

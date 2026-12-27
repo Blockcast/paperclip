@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -1343,13 +1344,16 @@ export function executionWorkspaceService(db: Db) {
         const recorded = candidate.branchName;
         const { resolveRecordedBranchName, WORKTREE_RECLAIM_GIT_TIMEOUT_MS } = await import("./workspace-runtime.js");
         const resolveIn = (repo: string) => resolveRecordedBranchName(repo, recorded!, WORKTREE_RECLAIM_GIT_TIMEOUT_MS);
+        const eitherSpelling = () => [recorded!, recorded!.replace(/^heads\//, "")].includes(input.liveBranchName!);
+        // A directory that lost its `.git` would be answered by whatever repo encloses it.
+        const lostGit = Boolean(candidatePath && existsSync(candidatePath) && !existsSync(path.join(candidatePath, ".git")));
         const matchesBranch = Boolean(input.liveBranchName && recorded)
           // Ask the claimant's own checkout first: another repo's `heads/x` may be a real branch there.
-          && await resolveIn(candidatePath ?? input.worktreePath)
+          // Fails closed: with no checkout to trust or read, either spelling contends.
+          && (lostGit ? eitherSpelling() : await resolveIn(candidatePath ?? input.worktreePath)
             .catch(() => resolveIn(input.worktreePath))
             .then((name) => name === input.liveBranchName)
-            // Fails closed: when no repo can be read, either spelling contends.
-            .catch(() => [recorded!, recorded!.replace(/^heads\//, "")].includes(input.liveBranchName!));
+            .catch(eitherSpelling));
         if (!matchesPath && !matchesBranch) continue;
 
         const linkedIssueConditions = [eq(issues.executionWorkspaceId, candidate.id)];

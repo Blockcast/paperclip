@@ -697,6 +697,9 @@ describe("records saved as heads/<name> (BLO-67305)", () => {
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
     git(["update-ref", "refs/remotes/origin/both", commit(older)], repo);
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("both");
+    // With two remotes holding `both`, a restore could not check it out.
+    git(["update-ref", "refs/remotes/fork/both", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
   });
 
   it("restores a missing detached worktree locked under the legacy name", async () => {
