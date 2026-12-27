@@ -394,7 +394,7 @@ describe("file-argument confinement", () => {
   it.each([
     // 1.6 million shallow lookups unbounded.
     { paths: "many", argument: `/tmp/${"a/../".repeat(800)}`, count: 2_000, most: 1_000_000 },
-    // Only 500,000, but each walks a deep directory.
+    // About 1,000,000 unbounded (two spellings each), and each walks a deep directory.
     { paths: "deep", argument: `/tmp/${"a/".repeat(2_000)}`, count: 250, most: 100_000 },
   ])("bounds the filesystem lookups of a request within the candidate cap: $paths", ({ argument, count, most }) => {
     const notALink = Object.assign(new Error("EINVAL"), { code: "EINVAL" });

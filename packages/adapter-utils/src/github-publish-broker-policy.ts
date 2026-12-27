@@ -516,7 +516,8 @@ const PATH_MAX = 4096;
 // prefixes each; a `-<letters>` token has a form per letter, so with many `#` it can exceed this and is refused.
 const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
 // A candidate costs a lookup per path component, again through every link, and a deep lookup costs more, so
-// the cap above bounds neither. A lookup costs 1, plus 1 for every 32 directories it walks.
+// the cap above bounds neither. A lookup costs 1, plus 1 for every 32 directories it walks. A relative
+// path is also charged for walking `cwd`, so from a deep `cwd` fewer candidates fit than the cap above.
 const MAX_PATH_LOOKUP_COST = 32 * MAX_PATH_CANDIDATES;
 
 /**
