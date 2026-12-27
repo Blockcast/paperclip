@@ -81,8 +81,10 @@ rewrite the hook under any data mount scope.
 
 That holds only on agent images that carry the PEN-4932 repoint. The Job runs
 `config.image || selfPod.image`, so an `adapterConfig.image` can pin an older image. Such an image
-looks for the PVC copy described below. A broad mount exposes that copy, and uid 1000 can rewrite it
-there; a narrowed Job does not mount it.
+looks for the PVC copy described below, at a path uid 1000 controls on either mount scope. A broad
+mount exposes that copy, and uid 1000 can rewrite it there. A narrowed `claude_k8s` Job does not
+mount the copy, but the path is then in the writable `root-overlay` `emptyDir`, where uid 1000 can
+supply its own hook. §7.2 trigger 2 does not fire for that case.
 
 When this record was written, the runtime ran the copy the Helm chart seeds on the PVC, which uid
 1000 owns. Only a `readOnly: true` mount made it unwritable, and only under `narrowWritableSurface`,
