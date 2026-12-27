@@ -2513,7 +2513,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(fire).toMatchObject({ status: "completed", failureReason: null });
   });
 
-  it("supersedes a predecessor whose originRunId is not a routine run id", async () => {
+  it.each([
+    { label: "is not a routine run id", rewrite: () => "not-a-uuid", fireStatus: "issue_created" },
+    { label: "is a padded routine run id", rewrite: (id: string) => `  ${id}\n`, fireStatus: "failed" },
+  ])("supersedes a predecessor whose originRunId $label", async ({ rewrite, fireStatus }) => {
     const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
     const wedged = await seedGatingExecutionIssue({
       companyId,
@@ -2526,14 +2529,17 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       updatedAt: new Date("2026-03-20T12:01:00.000Z"),
       bindExecutionRun: true,
     });
-    // `originRunId` is free text: casting this to uuid would abort the dispatch transaction.
-    await db.update(issues).set({ originRunId: "not-a-uuid" }).where(eq(issues.id, wedged.issue.id));
+    // `originRunId` is free text: casting either value to uuid as stored would abort the dispatch transaction.
+    const fireRunId = wedged.issue.originRunId!;
+    await db.update(issues).set({ originRunId: rewrite(fireRunId) }).where(eq(issues.id, wedged.issue.id));
 
     const run = await svc.runRoutine(routine.id, { source: "schedule" });
 
     expect(run.status).toBe("issue_created");
     const [predecessor] = await db.select().from(issues).where(eq(issues.id, wedged.issue.id));
     expect(predecessor.status).toBe("cancelled");
+    const [fire] = await db.select().from(routineRuns).where(eq(routineRuns.id, fireRunId));
+    expect(fire.status).toBe(fireStatus);
   });
 
   // The dangerous path for the supersede: `always_enqueue` leaves
