@@ -291,7 +291,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-invite-replay-");
     db = createDb(tempDb.connectionString);
-  }, 60_000);
+  });
   afterAll(async () => {
     await tempDb?.cleanup();
   });
