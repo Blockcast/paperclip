@@ -34,6 +34,7 @@ import {
   thematicBreakPlugin,
   type RealmPlugin,
 } from "@mdxeditor/editor";
+import { $getRoot, getNearestEditorFromDOMNode } from "lexical";
 import {
   buildAgentMentionHref,
   buildIssueReferenceHref,
@@ -156,33 +157,33 @@ const BEFORE_INDENTED_LINE = /^[^\n]*\n(?:[> \t]*\n)*(?:> ?)*[ \t]{2,}\S/;
 const INSIDE_TEXT_LINE = /^[ \t]*\S[^\n]*\n[> \t]*[^>\s]/;
 
 /**
- * The marker splits bold, italic and struck text (`**a**|**b**`). Joins the halves again, without the marks between them.
- * shortcut: italic that ends inside a bold word is exported as `_`, which does not count inside a word (`**a _b_c**`).
- * If that comes up, take the text of the block from the editor instead.
+ * What comes before and after markdown that takes the place of the marker. Where a cut would take the following lines
+ * out of their list, and so turn them into code or into one paragraph, it goes after that block. `before` is null then:
+ * the marker splits bold, italic and linked text, and only the editor can write the halves as one again.
  */
-function joinAtMarker(head: string, tail: string): string {
-  const [, backslashes = "", stars = ""] = /(\\*)(\*{1,3})$/.exec(head.slice(-9)) ?? [];
-  // One star is italic, two are bold, three are both, so `&` leaves the marks that the halves share.
-  const shared =
-    head.endsWith("~~") && tail.startsWith("~~")
-      ? 2
-      : (stars.length - (backslashes.length % 2)) & (/^\*{1,3}/.exec(tail)?.[0].length ?? 0);
-  return shared ? joinAtMarker(head.slice(0, -shared), tail.slice(shared)) : head + tail;
+function splitAtRefusedMarkdownMarker(source: string): { before: string | null; after: string } {
+  const [head, tail] = source.split(REFUSED_MARKDOWN_MARKER);
+  if (!BEFORE_INDENTED_LINE.test(tail) && !INSIDE_TEXT_LINE.test(tail)) return { before: head, after: tail };
+  const nextBlock = tail.search(/\n[ \t]*\n(?=\S)/);
+  return { before: null, after: nextBlock < 0 ? "" : tail.slice(nextBlock) };
 }
 
-/**
- * Puts `markdown` where the marker is, as blocks of its own. Where a cut would take the following lines out of their
- * list, and so turn them into code or into one paragraph, the text goes after that block.
- */
-function replaceRefusedMarkdownMarker(source: string, markdown: string): { value: string; caret: number } {
-  const [head, tail] = source.split(REFUSED_MARKDOWN_MARKER);
-  const nextBlock = tail.search(/\n[ \t]*\n(?=\S)/);
-  const blockEnd = nextBlock < 0 ? tail.length : nextBlock;
-  const cut = BEFORE_INDENTED_LINE.test(tail) || INSIDE_TEXT_LINE.test(tail) ? blockEnd : 0;
-  const before = joinAtMarker(head, tail.slice(0, cut)).trimEnd();
-  const after = tail.slice(cut).trimStart();
-  const upToCaret = `${before && `${before}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
-  return { value: `${upToCaret}${after && `\n\n${after}`}`, caret: upToCaret.length };
+/** Lexical joins the text on both sides of the marker, and the editor reports the result as a change. */
+function removeRefusedMarkdownMarker(editable: Element | null | undefined) {
+  getNearestEditorFromDOMNode(editable ?? null)?.update(() => {
+    for (const node of $getRoot().getAllTextNodes()) {
+      const text = node.getTextContent();
+      if (text.includes(REFUSED_MARKDOWN_MARKER)) node.setTextContent(text.replace(REFUSED_MARKDOWN_MARKER, ""));
+    }
+  });
+}
+
+/** Puts `markdown` between the two as blocks of its own. */
+function placeRefusedMarkdown(before: string, markdown: string, after: string): { value: string; caret: number } {
+  const start = before.trimEnd();
+  const rest = after.trimStart();
+  const upToCaret = `${start && `${start}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
+  return { value: `${upToCaret}${rest && `\n\n${rest}`}`, caret: upToCaret.length };
 }
 
 function escapeRegExp(value: string): string {
@@ -696,6 +697,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const dragDepthRef = useRef(0);
   /** The markdown last inserted in the rich editor. Its parse error names it as the source. */
   const insertedMarkdownRef = useRef<string | null>(null);
+  /** The text after a refused insert, while the marker is being taken out of the block before it. */
+  const afterRefusedRef = useRef<string | null>(null);
 
   // Stable ref for imageUploadHandler so plugins don't recreate on every render
   const imageUploadHandlerRef = useRef(imageUploadHandler);
@@ -1382,9 +1385,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
           onChange={(next) => {
             if (readOnly) return;
             const refused = insertedMarkdownRef.current;
-            if (refused !== null && next.includes(REFUSED_MARKDOWN_MARKER)) {
+            const pendingAfter = afterRefusedRef.current;
+            if (refused !== null && (pendingAfter !== null || next.includes(REFUSED_MARKDOWN_MARKER))) {
+              const { before, after } = pendingAfter === null
+                ? splitAtRefusedMarkdownMarker(next)
+                : { before: next.slice(0, next.length - pendingAfter.length), after: pendingAfter };
+              if (before === null) {
+                afterRefusedRef.current = after;
+                removeRefusedMarkdownMarker(containerRef.current?.querySelector('[contenteditable="true"]'));
+                return;
+              }
               insertedMarkdownRef.current = null;
-              const { value: source, caret } = replaceRefusedMarkdownMarker(next, refused);
+              afterRefusedRef.current = null;
+              const { value: source, caret } = placeRefusedMarkdown(before, refused, after);
               latestValueRef.current = source;
               onChange(source);
               setRichEditorError("Inserted markdown is not supported");
