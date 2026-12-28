@@ -644,6 +644,27 @@ async function unlinkIssueByRef(ctx: PluginContext, issueRef: string, companyId:
   return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || hostRemoved;
 }
 
+/** Drop the entries a new link replaces. Runs after createLink, so a failed write keeps the old link. */
+async function removeReplacedLinks(ctx: PluginContext, link: sync.IssueLink, previous: sync.IssueLink[]): Promise<void> {
+  for (const old of previous) {
+    if (old.paperclipIssueId !== link.paperclipIssueId) await sync.removeLink(ctx, old.paperclipIssueId);
+    else if (old.linearIssueId !== link.linearIssueId) await sync.removeReverseLink(ctx, old.linearIssueId, old.paperclipIssueId);
+  }
+}
+
+/** On a linear-provider company the new issue takes Linear's identifier, so one already holding it blocks the create. */
+async function createImportedIssue(ctx: PluginContext, input: Parameters<PluginContext["issues"]["create"]>[0]): Promise<Issue> {
+  try {
+    return await ctx.issues.create(input);
+  } catch (err) {
+    const identifier = input.linkedLinearIssue!.identifier;
+    const holder = await ctx.issues.get(identifier, input.companyId);
+    if (!holder) throw err;
+    ctx.logger.warn(`Import of ${identifier} could not create an issue: ${err}`);
+    throw new Error(`${identifier} is already used by Paperclip issue ${holder.id}. Use Link to pair them.`);
+  }
+}
+
 function getEventCompanyId(event: PluginEvent, payload?: Record<string, unknown>): string | null {
   const value = payload?.companyId ?? event.companyId;
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -991,7 +1012,8 @@ async function createPluginLinkForExistingPaperclipIssue(
   companyId: string,
   linearIssue: linear.LinearIssue,
 ): Promise<void> {
-  await sync.createLink(ctx, {
+  const previous = await findIssueLinks(ctx, issue.id, issue);
+  const link = await sync.createLink(ctx, {
     paperclipIssueId: issue.id,
     paperclipCompanyId: companyId,
     linearIssueId: linearIssue.id,
@@ -999,8 +1021,10 @@ async function createPluginLinkForExistingPaperclipIssue(
     linearUrl: linearIssue.url,
     linearStateType: linearIssue.state.type,
     // A surviving forward link keeps its direction through a relink.
-    syncDirection: (await findIssueLink(ctx, issue))?.syncDirection,
+    syncDirection: previous[0]?.syncDirection,
   });
+  // An older identifier-keyed entry would make periodic sync run this link twice.
+  await removeReplacedLinks(ctx, link, previous.filter((old) => old.linearIssueId === linearIssue.id));
   // A relink can leave the issue's origin unchanged, so backfill-backlinks would never see it.
   try {
     // Re-read: the caller may have renamed the issue from Linear after fetching it.
@@ -1664,7 +1688,7 @@ const plugin = definePlugin({
                 continue;
               }
               await ctx.issues.update(
-                issueLink.paperclipIssueId,
+                pcIssue.id,
                 { milestoneId: entry.value.paperclipMilestoneId } as Parameters<typeof ctx.issues.update>[1],
                 companyId,
               );
@@ -1849,7 +1873,8 @@ const plugin = definePlugin({
       const paperclipIssue = await ctx.issues.get(paperclipIssueId, owner);
       if (!paperclipIssue) return { ok: false, error: "Paperclip issue not found" };
 
-      const [existing] = await findIssueLinks(ctx, paperclipIssueId, paperclipIssue);
+      const previous = await findIssueLinks(ctx, paperclipIssueId, paperclipIssue);
+      const [existing] = previous;
       if (existing && !replaceExisting) {
         return {
           ok: false,
@@ -1865,9 +1890,6 @@ const plugin = definePlugin({
       );
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
-      // Before createLink: removeLink also deletes the Linear reverse key.
-      if (existing) await removeLinkByIssueRef(ctx, paperclipIssueId, owner);
-
       const config = await ctx.config.get();
       const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
       const link = await sync.createLink(ctx, {
@@ -1877,9 +1899,11 @@ const plugin = definePlugin({
         linearIdentifier: linearIssue.identifier,
         linearUrl: linearIssue.url,
         linearStateType: linearIssue.state.type,
-        syncDirection,
+        // Re-linking the same Linear issue keeps its direction.
+        syncDirection: previous.find((old) => old.linearIssueId === linearIssue.id)?.syncDirection ?? syncDirection,
         replaceExisting,
       });
+      await removeReplacedLinks(ctx, link, previous);
 
       try {
         await writePaperclipBackLink(
@@ -2062,7 +2086,7 @@ const plugin = definePlugin({
         return { ok: false, error: "Sync Direction is paperclip-to-linear, so no issue is created from Linear" };
       }
 
-      const created = await ctx.issues.create({
+      const created = await createImportedIssue(ctx, {
         companyId,
         title: linearIssue.title,
         description,
@@ -2587,7 +2611,13 @@ const plugin = definePlugin({
           const existingByPaperclip = issueLinks.find((l) => l.linearIssueId !== linearIssue!.id) ?? issueLinks[0] ?? null;
           const existingByLinear = await sync.getLinkByLinear(ctx, linearIssue.id);
           const paperclipConflict = existingByPaperclip && existingByPaperclip.linearIssueId !== linearIssue.id;
-          const linearConflict = existingByLinear && !issueLinks.some((l) => l.paperclipIssueId === existingByLinear.paperclipIssueId);
+          // A host row left by an earlier unlink has no plugin link.
+          const hostHolder = await ctx.issues.getByLinearIssueId({ linearIssueId: linearIssue.id, companyId });
+          const hostHolderId = hostHolder && hostHolder.id !== issue.id ? hostHolder.id : null;
+          const stateHolderId = existingByLinear && !issueLinks.some((l) => l.paperclipIssueId === existingByLinear.paperclipIssueId)
+            ? existingByLinear.paperclipIssueId
+            : null;
+          const linearConflict = Boolean(hostHolderId || stateHolderId);
           if ((paperclipConflict || linearConflict) && !replaceExisting) {
             return {
               content: "Error: conflicting issue binding exists",
@@ -2595,33 +2625,50 @@ const plugin = definePlugin({
                 ok: false,
                 error: "Conflicting issue binding exists. Pass replaceExisting=true to repair it.",
                 existingByPaperclip,
-                existingByLinear,
+                existingByLinear: existingByLinear ?? (hostHolderId ? { paperclipIssueId: hostHolderId } : null),
               },
             };
           }
 
-          if (replaceExisting) {
-            await removeLinkByIssueRef(ctx, paperclipIssueId!, companyId);
-            // The other issue's host row would reject the new link.
-            if (linearConflict) await unlinkIssueByRef(ctx, existingByLinear.paperclipIssueId, companyId);
+          // The other issue's host row would reject the new link.
+          const movedHostRow = hostHolderId
+            ? await ctx.issues.unlinkLinearIssue({ issueId: hostHolderId, companyId })
+            : false;
+          try {
+            issueLink = await sync.createLink(ctx, {
+              paperclipIssueId: issue.id,
+              paperclipCompanyId: companyId,
+              linearIssueId: linearIssue.id,
+              linearIdentifier: linearIssue.identifier,
+              linearUrl: linearIssue.url,
+              linearStateType: linearIssue.state.type,
+              // Re-binding the same Linear issue keeps its direction unless the caller names one.
+              syncDirection: syncDirection
+                ? effectiveSyncDirection
+                : issueLinks.find((l) => l.linearIssueId === linearIssue!.id)?.syncDirection ?? effectiveSyncDirection,
+              replaceExisting,
+            });
+          } catch (err) {
+            if (movedHostRow) {
+              await ctx.issues.linkLinearIssue!({
+                issueId: hostHolderId!,
+                companyId,
+                linearIssueId: linearIssue.id,
+                linearIdentifier: linearIssue.identifier,
+              }).catch((restoreErr) => {
+                ctx.logger.error(`Could not restore the ${linearIssue!.identifier} link on issue ${hostHolderId}: ${restoreErr}`);
+              });
+            }
+            throw err;
           }
-
-          issueLink = await sync.createLink(ctx, {
-            paperclipIssueId: issue.id,
-            paperclipCompanyId: companyId,
-            linearIssueId: linearIssue.id,
-            linearIdentifier: linearIssue.identifier,
-            linearUrl: linearIssue.url,
-            linearStateType: linearIssue.state.type,
-            // Re-binding the same Linear issue keeps its direction unless the caller names one.
-            syncDirection: syncDirection
-              ? effectiveSyncDirection
-              : issueLinks.find((l) => l.linearIssueId === linearIssue!.id)?.syncDirection ?? effectiveSyncDirection,
-            replaceExisting,
-          });
-          // An older identifier-keyed entry would make periodic sync run this link twice.
-          for (const link of issueLinks) {
-            if (link.paperclipIssueId !== issue.id) await sync.removeLink(ctx, link.paperclipIssueId);
+          await removeReplacedLinks(ctx, issueLink, issueLinks);
+          // The other issue loses only this Linear issue.
+          for (const holderId of [hostHolderId, stateHolderId]) {
+            if (!holderId) continue;
+            const holderLinks = await findIssueLinks(ctx, holderId, await ctx.issues.get(holderId, companyId));
+            for (const old of holderLinks) {
+              if (old.linearIssueId === linearIssue.id) await sync.removeLink(ctx, old.paperclipIssueId);
+            }
           }
 
           try {
@@ -3566,7 +3613,7 @@ async function handleWebhookEvent(
   // --- Issue events ---
   if (type === "Issue") {
     if (action === "update") {
-      const link = await sync.getLinkByLinear(ctx, linearIssueId);
+      const link = await sync.getSyncLinkByLinear(ctx, linearIssueId);
       if (!link) return;
       if (!(await claimIssueEvent(ctx, linearIssueId, eventAt))) {
         ctx.logger.info(`Webhook skipped issue update older than one applied: ${link.linearIdentifier}`);
@@ -3922,7 +3969,7 @@ async function handleWebhookEvent(
 
     } else if (action === "remove") {
       // Issue deleted in Linear → cancel in Paperclip
-      const link = await sync.getLinkByLinear(ctx, linearIssueId);
+      const link = await sync.getSyncLinkByLinear(ctx, linearIssueId);
       if (!link || link.syncDirection === "paperclip-to-linear") return;
       // Recorded so an older update cannot follow the removal; the removal itself always applies.
       await claimIssueEvent(ctx, linearIssueId, eventAt);
@@ -3941,7 +3988,7 @@ async function handleWebhookEvent(
     const issueLinearId = issueData?.id as string | undefined;
     if (!issueLinearId) return;
 
-    const link = await sync.getLinkByLinear(ctx, issueLinearId);
+    const link = await sync.getSyncLinkByLinear(ctx, issueLinearId);
     if (!link || link.syncDirection === "paperclip-to-linear") return;
 
     const commentBody = data.body as string;
@@ -4442,7 +4489,7 @@ async function handleWebhookEvent(
     const linearIssueId = (issueRef?.id as string | undefined) ?? (data.issueId as string | undefined);
     if (!linearIssueId) return;
 
-    const link = await sync.getLinkByLinear(ctx, linearIssueId);
+    const link = await sync.getSyncLinkByLinear(ctx, linearIssueId);
     if (!link || link.syncDirection === "paperclip-to-linear") return;
 
     const title = (data.title as string) ?? "Attachment";
@@ -4797,7 +4844,7 @@ async function runImport(ctx: PluginContext): Promise<{
           continue;
         }
 
-        const created = await ctx.issues.create({
+        const created = await createImportedIssue(ctx, {
           companyId,
           title: linearIssue.title,
           description,
@@ -5430,7 +5477,7 @@ async function runFullSync(ctx: PluginContext, requestedCompanyId?: string | nul
         }
 
         try {
-          await sync.syncFromLinear(ctx, link, linearIssue);
+          await sync.syncFromLinear(ctx, await sync.rekeyLink(ctx, link), linearIssue);
           synced++;
         } catch (err) {
           if (sync.isPaperclipIssueNotFoundError(err)) {

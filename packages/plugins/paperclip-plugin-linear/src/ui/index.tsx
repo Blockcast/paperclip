@@ -1178,7 +1178,13 @@ export function LinearIssueTab({ context }: PluginDetailTabProps) {
         setFeedback({ kind: "err", text: result?.error ?? "Link failed" });
       }
     } catch (err) {
-      setFeedback({ kind: "err", text: errorMessage(err, "Link failed") });
+      const text = errorMessage(err, "Link failed");
+      // An earlier unlink can leave a host link this tab cannot show.
+      if (!replaceExisting && !linkData.data?.linked && /link conflict|already linked/i.test(text)
+        && window.confirm("This issue or Linear issue already has a link. Replace this issue's link?")) {
+        return await handleLink(true);
+      }
+      setFeedback({ kind: "err", text });
     } finally {
       setBusy(false);
     }

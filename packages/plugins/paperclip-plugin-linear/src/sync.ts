@@ -242,11 +242,38 @@ export async function removeLink(
     stateKey: linkStateKey(paperclipIssueId),
   });
 
-  // Another issue may hold this Linear issue by now; its reverse key must survive.
-  const reverseKey = { scopeKind: "instance" as const, stateKey: linearStateKey(link.linearIssueId) };
-  if (String(await ctx.state.get(reverseKey)) === paperclipIssueId) await ctx.state.delete(reverseKey);
+  await removeReverseLink(ctx, link.linearIssueId, paperclipIssueId);
 
   return true;
+}
+
+/** Another entry may hold this Linear issue by now; its reverse key must survive. */
+export async function removeReverseLink(ctx: PluginContext, linearIssueId: string, paperclipIssueId: string): Promise<void> {
+  const reverseKey = { scopeKind: "instance" as const, stateKey: linearStateKey(linearIssueId) };
+  if (String(await ctx.state.get(reverseKey)) === paperclipIssueId) await ctx.state.delete(reverseKey);
+}
+
+/** Host writes need the issue UUID: move an older identifier-keyed entry to it. */
+export async function rekeyLink(ctx: PluginContext, link: IssueLink): Promise<IssueLink> {
+  if (!/^[a-z][a-z0-9]*-\d+$/i.test(link.paperclipIssueId)) return link;
+  const issue = await ctx.issues.get(link.paperclipIssueId, link.paperclipCompanyId);
+  if (!issue || issue.id === link.paperclipIssueId) return link;
+
+  const current = await getLink(ctx, issue.id);
+  // The issue has since been linked elsewhere; don't overwrite that link.
+  if (current && current.linearIssueId !== link.linearIssueId) return link;
+
+  const moved = current ?? { ...link, paperclipIssueId: issue.id };
+  await ctx.state.set({ scopeKind: "instance", stateKey: linkStateKey(issue.id) }, moved);
+  await repairReverseLink(ctx, moved);
+  await removeLink(ctx, link.paperclipIssueId);
+  return moved;
+}
+
+/** getLinkByLinear for inbound writes. */
+export async function getSyncLinkByLinear(ctx: PluginContext, linearIssueId: string): Promise<IssueLink | null> {
+  const link = await getLinkByLinear(ctx, linearIssueId);
+  return link && rekeyLink(ctx, link);
 }
 
 async function updateLink(ctx: PluginContext, link: IssueLink): Promise<void> {
