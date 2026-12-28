@@ -12796,6 +12796,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       kind?: string;
       cause?: string;
       actionCreatedAt?: Date;
+      holdsJob?: boolean;
     }) {
       const seeded = await seedCompany();
       const { companyId, managerId, coderId, sourceIssueId, prefix } = seeded;
@@ -12888,7 +12889,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
           previousOwnerAgentId: coderId,
           returnOwnerAgentId: coderId,
           fingerprint: `source_scoped_recovery:${companyId}:${sourceIssueId}:drain`,
-          evidence: {},
+          evidence: overrides?.holdsJob ? { jobHolderAgentIds: [coderId] } : {},
           nextAction: "wake_owner",
           // Backdated past the run-evidence window, which is what the real population
           // looks like — the drain exists for rows that have been mis-owned for weeks.
@@ -12925,6 +12926,17 @@ describeEmbeddedPostgres("issue recovery actions", () => {
           eq(issueRecoveryActions.status, "resolved"),
         ));
       expect(resolved).toMatchObject({ status: "resolved", outcome: "handed_back" });
+    });
+
+    it("does not hand back to a return owner whose k8s Job may still exist", async () => {
+      const { companyId, managerId, sourceIssueId } = await seedMisownedBlockedRow({ holdsJob: true });
+      const recovery = recoveryService(db, { enqueueWakeup: vi.fn(async () => null) } as any);
+
+      const result = await recovery.reconcileStrandedRecoveryHandBacks({ companyId, now: NOW });
+
+      expect(result).toMatchObject({ checked: 1, handedBack: 0, jobMayExistSkipped: 1 });
+      const [issue] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
+      expect(issue!.assigneeAgentId).toBe(managerId);
     });
 
     // Ally review on #1549: the candidate query previously filtered only on

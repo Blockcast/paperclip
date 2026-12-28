@@ -3849,4 +3849,85 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments.filter((comment) => comment.body.includes(runId))).toHaveLength(1);
   }, 120_000);
+
+  it.each(["active", "paused"])("keeps later escalations off the agent holding the Job until it is handed the issue back: agents %s", async (agentStatus) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const managerId = randomUUID();
+    const ceoId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Held Job Co",
+      issuePrefix: "HJC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values(
+      [[managerId, "cto", null], [agentId, "engineer", managerId], [ceoId, "ceo", null]].map(([id, role, reportsTo]) => ({
+        id: id!,
+        reportsTo,
+        companyId,
+        name: role!,
+        role: role!,
+        status: agentStatus,
+        adapterType: "claude_k8s",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      })),
+    );
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Held Job",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+    });
+    const recovery = recoveryService(db, { enqueueWakeup: vi.fn().mockResolvedValue({ id: randomUUID() }) });
+    const readIssue = () => db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
+    const escalate = async (runAgentId: string, errorCode: string, error: string) => {
+      const [latestRun] = await db.insert(heartbeatRuns).values({
+        id: randomUUID(),
+        companyId,
+        agentId: runAgentId,
+        invocationSource: "assignment",
+        status: "failed",
+        errorCode,
+        error,
+        contextSnapshot: { issueId },
+      }).returning();
+      await recovery.escalateStrandedAssignedIssue({
+        issue: await readIssue(),
+        previousStatus: "in_progress",
+        latestRun: latestRun!,
+      });
+    };
+
+    await escalate(agentId, "k8s_job_create_failed", jobMayExistMessage);
+    if (agentStatus === "paused") {
+      // No one can own recovery, so the row stays on the holder and must not become dispatchable.
+      await escalate(managerId, "process_lost", "boom");
+      expect(await readIssue()).toMatchObject({ status: "blocked", assigneeAgentId: agentId });
+      return;
+    }
+    expect((await readIssue()).assigneeAgentId).toBe(managerId);
+    // The takeover owner's own run is then lost, which would normally route back to the return owner.
+    await escalate(managerId, "process_lost", "boom");
+    await escalate(managerId, "process_lost", "boom again");
+    expect((await readIssue()).assigneeAgentId).toBe(managerId);
+
+    // Someone who checked the Job hands the issue back, so recovery may wake that agent again.
+    await db.update(issues).set({ assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+    await escalate(agentId, "process_lost", "boom");
+    expect((await readIssue()).assigneeAgentId).toBe(agentId);
+
+    // A second ambiguous create, by the takeover owner, must not erase the first agent's marker.
+    await escalate(agentId, "k8s_job_create_failed", jobMayExistMessage);
+    await escalate(managerId, "k8s_job_create_failed", jobMayExistMessage);
+    await escalate(ceoId, "process_lost", "boom");
+    expect((await readIssue()).assigneeAgentId).toBe(ceoId);
+  }, 120_000);
 });

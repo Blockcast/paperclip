@@ -2154,6 +2154,12 @@ export function isK8sJobCreateThatMayHaveLanded(
   );
 }
 
+// Recovery-action evidence: agents whose failed create may have left a Job their next run would delete.
+function readJobHolderAgentIds(evidence: unknown): string[] {
+  const value = parseObject(evidence).jobHolderAgentIds;
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+}
+
 export function classifyContinuationFailure(latestRun: LatestIssueRun): ContinuationRetryClassification {
   const errorCode = readNonEmptyString(latestRun?.errorCode);
   if (
@@ -6183,7 +6189,7 @@ export function recoveryService(
     issue: typeof issues.$inferSelect,
     preferredOwnerAgentId?: string | null,
     dbOrTx: Db | DbTransaction = db,
-    excludeAgentId?: string | null,
+    excludeAgentIds: readonly string[] = [],
   ) {
     const candidateIds: string[] = [];
     if (preferredOwnerAgentId) candidateIds.push(preferredOwnerAgentId);
@@ -6205,7 +6211,7 @@ export function recoveryService(
     candidateIds.push(...roleCandidates.map((agent) => agent.id));
     if (issue.assigneeAgentId) candidateIds.push(issue.assigneeAgentId);
 
-    const seen = new Set<string>(excludeAgentId ? [excludeAgentId] : []);
+    const seen = new Set<string>(excludeAgentIds);
     for (const agentId of candidateIds) {
       if (seen.has(agentId)) continue;
       seen.add(agentId);
@@ -6243,6 +6249,7 @@ export function recoveryService(
     preferredOwnerAgentId?: string | null;
     existingReturnOwnerAgentId?: string | null;
     existingOwnerAgentId?: string | null;
+    jobHolderAgentIds: readonly string[];
   }, dbOrTx: Db | DbTransaction = db) {
     // `originalAgentId` intentionally keeps `latestRun.agentId` as the first candidate:
     // `provider_quota` retries need the agent who actually hit the quota, which can
@@ -6308,7 +6315,7 @@ export function recoveryService(
     // Waking the agent whose run may have left a Job would delete it, whichever arm named that agent.
     if (isK8sJobCreateThatMayHaveLanded(input.latestRun?.errorCode, input.latestRun?.error)) {
       return {
-        ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, originalAgentId),
+        ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
         returnOwnerAgentId,
         routingFallbackReason: "The failed run's Kubernetes Job may exist, so recovery skipped that run's agent.",
       };
@@ -6317,7 +6324,7 @@ export function recoveryService(
       const retryAgentId = await resolveInvokableRecoveryAgentId(input.issue, originalAgentId, dbOrTx);
       if (!retryAgentId) {
         return {
-          ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx),
+          ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
           returnOwnerAgentId: originalAgentId,
           routingFallbackReason: "The original assignee is not invokable; quota recovery fell through to the manager ladder.",
         };
@@ -6328,13 +6335,14 @@ export function recoveryService(
         routingFallbackReason: null,
       };
     }
-    if (routeToOriginal) {
+    const returnOwnerHoldsJob = returnOwnerAgentId !== null && input.jobHolderAgentIds.includes(returnOwnerAgentId);
+    if (routeToOriginal && !returnOwnerHoldsJob) {
       const ownerAgentId = await resolveInvokableRecoveryAgentId(input.issue, returnOwnerAgentId, dbOrTx);
       if (ownerAgentId) {
         return { ownerAgentId, returnOwnerAgentId, routingFallbackReason: null };
       }
       return {
-        ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx),
+        ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
         returnOwnerAgentId,
         routingFallbackReason: "The original assignee is not invokable; recovery fell through to the manager ladder.",
       };
@@ -6342,11 +6350,15 @@ export function recoveryService(
     return {
       ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(
         input.issue,
-        input.preferredOwnerAgentId,
+        // A transient failure retries the current assignee when the return owner holds a Job.
+        routeToOriginal ? input.issue.assigneeAgentId : input.preferredOwnerAgentId,
         dbOrTx,
+        input.jobHolderAgentIds,
       ),
       returnOwnerAgentId,
-      routingFallbackReason: null,
+      routingFallbackReason: routeToOriginal
+        ? "The return owner's Kubernetes Job may exist, so recovery did not wake that agent."
+        : null,
     };
   }
 
@@ -6508,7 +6520,18 @@ export function recoveryService(
     //   - `previousAttemptAt` further down, to compare against issue.lastActivityAt and
     //     suppress duplicate non-assignee wakes when nothing changed.
     const existingAction = await actionSvc.getActiveForIssue(input.issue.companyId, input.issue.id);
+    // Remembered until the action is resolved, or someone else hands the issue back to that agent.
+    const jobHolders = new Set(readJobHolderAgentIds(existingAction?.evidence));
+    const { assigneeAgentId } = input.issue;
+    if (assigneeAgentId && existingAction?.ownerAgentId != null && existingAction.ownerAgentId !== assigneeAgentId) {
+      jobHolders.delete(assigneeAgentId);
+    }
+    if (input.latestRun && isK8sJobCreateThatMayHaveLanded(input.latestRun.errorCode, input.latestRun.error)) {
+      jobHolders.add(input.latestRun.agentId);
+    }
+    const jobHolderAgentIds = [...jobHolders];
     const routing = await resolveStrandedRecoveryRouting({
+      jobHolderAgentIds,
       issue: input.issue,
       latestRun: input.latestRun,
       recoveryCause,
@@ -6591,6 +6614,7 @@ export function recoveryService(
         }),
         failureSummary: summarizeRunFailureForIssueComment(input.latestRun)?.trim() ?? null,
         routingFallbackReason: routing.routingFallbackReason,
+        ...(jobHolderAgentIds.length > 0 ? { jobHolderAgentIds } : {}),
       },
       nextAction: recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON
         ? "Choose and record a valid issue disposition without copying transcript content."
@@ -8673,10 +8697,14 @@ export function recoveryService(
       // call writing `blocked` — the two sweeps then traded the row every 15 minutes.
       // Passing the status in makes both halves test "will anyone be woken" instead of
       // "is an owner named".
-      const jobMayExist = isK8sJobCreateThatMayHaveLanded(
+      const createMayHaveLanded = isK8sJobCreateThatMayHaveLanded(
         latestRunForReceipt?.errorCode,
         latestRunForReceipt?.error,
       );
+      // The second arm keeps an ownerless row from going dispatchable on an agent holding a Job.
+      const assigneeAfter = action.ownerAgentId ?? fresh.assigneeAgentId;
+      const jobMayExist = createMayHaveLanded ||
+        (assigneeAfter !== null && readJobHolderAgentIds(action.evidence).includes(assigneeAfter));
       const { status: escalatedStatus, hasNoRecoveryPath } = resolveStrandedEscalationStatus({
         jobMayExist,
         currentStatus: fresh.status,
@@ -8753,7 +8781,7 @@ export function recoveryService(
       const sourceAssignee = fresh.assigneeAgentId ? await getAgent(fresh.assigneeAgentId, tx) : null;
       // The caller's comment may report a retry that never ran and says nothing about the Job.
       const jobCreateMarker = `Job create of run \`${latestRunForReceipt?.id}\``;
-      const comment = jobMayExist
+      const comment = createMayHaveLanded
         ? `Paperclip queued no follow-up run: the Kubernetes ${jobCreateMarker} ` +
           "failed, but the Job may exist. " +
           "A new run by the same agent would delete that Job as stale and repeat its work. " +
@@ -8840,13 +8868,13 @@ export function recoveryService(
         action.attemptCount === 1 ||
         recoveryCause === "workspace_validation_failed" ||
         recoveryCause === "configuration_incomplete" ||
-        jobMayExist ||
+        createMayHaveLanded ||
         announcesReassignment;
       if (shouldPostEscalationComment) {
         // An earlier comment counts only if it carries all of these. The Job warning is per run, so
         // neither a comment on this action nor an announcement of this owner swallows it.
         const requiredMarkers = [
-          ...(jobMayExist ? [jobCreateMarker] : []),
+          ...(createMayHaveLanded ? [jobCreateMarker] : []),
           ...(announcesReassignment ? [reassignmentMarker] : []),
         ];
         if (requiredMarkers.length === 0) requiredMarkers.push(`Recovery action: \`${action.id}\``);
@@ -14582,6 +14610,7 @@ export function recoveryService(
       checked: 0,
       handedBack: 0,
       userAssignedSkipped: 0,
+      jobMayExistSkipped: 0,
       budgetExhaustedSkipped: 0,
       windowExpiredSkipped: 0,
       cooldownSkipped: 0,
@@ -14696,6 +14725,7 @@ export function recoveryService(
         actionCause: issueRecoveryActions.cause,
         actionCreatedAt: issueRecoveryActions.createdAt,
         actionLastAttemptAt: issueRecoveryActions.lastAttemptAt,
+        actionEvidence: issueRecoveryActions.evidence,
         returnOwnerAgentId: issueRecoveryActions.returnOwnerAgentId,
         issueId: issues.id,
         identifier: issues.identifier,
@@ -14729,6 +14759,13 @@ export function recoveryService(
         if (candidate.assigneeUserId) {
           result.userAssignedSkipped += 1;
           noteResidual(candidate, "user_assigned", candidate.assigneeUserId);
+          continue;
+        }
+
+        // Handing back would let the return owner's next run delete the Job; an operator checks it first.
+        if (readJobHolderAgentIds(candidate.actionEvidence).includes(returnOwnerAgentId)) {
+          result.jobMayExistSkipped += 1;
+          noteResidual(candidate, "job_may_exist");
           continue;
         }
 
