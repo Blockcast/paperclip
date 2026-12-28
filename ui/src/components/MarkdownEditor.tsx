@@ -144,6 +144,18 @@ function prepareMarkdownForEditor(value: string): string {
   return convertHtmlImagesToMarkdown(normalizedLineEndings);
 }
 
+/** Stands at the caret for markdown that the rich editor refuses, until the text itself is in the raw source. */
+const REFUSED_MARKDOWN_MARKER = "\uE000paperclip-refused-markdown\uE000";
+
+/** Puts `markdown` where the marker is, as blocks of its own. */
+function replaceRefusedMarkdownMarker(source: string, markdown: string): { value: string; caret: number } {
+  const at = source.indexOf(REFUSED_MARKDOWN_MARKER);
+  const before = source.slice(0, at).trimEnd();
+  const after = source.slice(at + REFUSED_MARKDOWN_MARKER.length).replace(/^\s*\n/, "");
+  const upToCaret = `${before && `${before}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
+  return { value: `${upToCaret}${after && `\n\n${after}`}`, caret: upToCaret.length };
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -653,6 +665,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const [isDragOver, setIsDragOver] = useState(false);
   const [richEditorError, setRichEditorError] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
+  /** The markdown last inserted in the rich editor. Its parse error names it as the source. */
+  const insertedMarkdownRef = useRef<string | null>(null);
 
   // Stable ref for imageUploadHandler so plugins don't recreate on every render
   const imageUploadHandlerRef = useRef(imageUploadHandler);
@@ -719,6 +733,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const insertMarkdown = useCallback((markdown: string) => {
     if (readOnly) return;
     if (!richEditorError && ref.current) {
+      insertedMarkdownRef.current = markdown;
       ref.current.insertMarkdown(markdown);
       return;
     }
@@ -1140,6 +1155,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const handlePasteCapture = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
     const clipboard = event.clipboardData;
     if (readOnly || !clipboard || !ref.current) return;
+    // The link dialog's fields report their pastes here too. A table cell holds one line, so it gets the plain text.
+    const ownPaste = "input, textarea, .paperclip-mdxeditor-content td, .paperclip-mdxeditor-content th";
+    if (event.target instanceof Element && event.target.closest(ownPaste)) return;
     const types = new Set(Array.from(clipboard.types));
     if (types.has("Files") || types.has("text/html")) return;
     if (isSelectionInsideCodeLikeElement(containerRef.current)) return;
@@ -1150,8 +1168,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
     event.preventDefault();
     // Lexical's own paste handler ignores preventDefault() and would insert the raw text again.
     event.stopPropagation();
-    ref.current.insertMarkdown(normalizeMarkdown(rawText));
-  }, [readOnly]);
+    insertMarkdown(normalizeMarkdown(rawText));
+  }, [insertMarkdown, readOnly]);
 
   const handleRichEditorError = useCallback((error: unknown) => {
     setRichEditorError(richEditorErrorMessage(error));
@@ -1332,6 +1350,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
           readOnly={readOnly}
           onChange={(next) => {
             if (readOnly) return;
+            const refused = insertedMarkdownRef.current;
+            if (refused !== null && next.includes(REFUSED_MARKDOWN_MARKER)) {
+              insertedMarkdownRef.current = null;
+              const { value: source, caret } = replaceRefusedMarkdownMarker(next, refused);
+              latestValueRef.current = source;
+              onChange(source);
+              setRichEditorError("Inserted markdown is not supported");
+              requestAnimationFrame(() => {
+                fallbackTextareaRef.current?.focus();
+                fallbackTextareaRef.current?.setSelectionRange(caret, caret);
+              });
+              return;
+            }
             const echo = echoIgnoreMarkdownRef.current;
             if (echo !== null && next === echo) {
               echoIgnoreMarkdownRef.current = null;
@@ -1355,6 +1386,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
           }}
           onBlur={() => onBlur?.()}
           onError={(payload) => {
+            if (ref.current && payload.source === insertedMarkdownRef.current) {
+              ref.current.insertMarkdown(REFUSED_MARKDOWN_MARKER);
+              return;
+            }
             handleRichEditorError(payload.error);
           }}
           className={cn("paperclip-mdxeditor", !bordered && "paperclip-mdxeditor--borderless")}
