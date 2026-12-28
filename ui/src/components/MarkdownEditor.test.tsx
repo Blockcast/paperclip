@@ -633,7 +633,7 @@ describe("MarkdownEditor", () => {
     });
   });
 
-  it("does not open the mention menu in a read-only editor", async () => {
+  it("does not show the mention menu in a read-only editor", async () => {
     const root = createRoot(container);
     const project: MentionOption = {
       id: "project:project-123",
@@ -641,21 +641,32 @@ describe("MarkdownEditor", () => {
       name: "Paperclip App",
       projectId: "project-123",
     };
-    const menuAfterCaretMove = async (readOnly: boolean) => {
+    const menu = () => document.body.querySelector('[data-testid="mention-autocomplete-menu"]');
+    const render = async (readOnly: boolean) => {
       await act(async () => {
         root.render(<MarkdownEditor value="@Pap" onChange={() => {}} mentions={[project]} readOnly={readOnly} />);
       });
       await flushReact();
+    };
+    const moveCaret = async () => {
       window.getSelection()?.collapse(container.querySelector(".paperclip-mdxeditor-content")!.firstChild, 4);
       act(() => {
         document.dispatchEvent(new Event("selectionchange"));
       });
       await flushReact();
-      return document.body.querySelector('[data-testid="mention-autocomplete-menu"]');
     };
 
-    expect(await menuAfterCaretMove(true)).toBeNull();
-    expect(await menuAfterCaretMove(false)).not.toBeNull();
+    await render(true);
+    await moveCaret();
+    expect(menu()).toBeNull();
+
+    await render(false);
+    await moveCaret();
+    expect(menu()).not.toBeNull();
+
+    // A menu that is already open must close when the editor turns read-only.
+    await render(true);
+    expect(menu()).toBeNull();
 
     await act(async () => {
       root.unmount();
