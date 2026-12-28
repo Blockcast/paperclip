@@ -5,6 +5,10 @@ export function isUuidSecretRef(value: string): boolean {
   return UUID_RE.test(value);
 }
 
+// Every spelling Postgres parses as a uuid, so a stored ref that resolves today still does.
+const PG_UUID = "(?:[0-9a-f]{4}-?){7}[0-9a-f]{4}";
+export const PG_UUID_RE = new RegExp(`^(?:${PG_UUID}|\\{${PG_UUID}\\})$`, "i");
+
 export function collectSecretRefPaths(
   schema: Record<string, unknown> | null | undefined,
 ): Set<string> {

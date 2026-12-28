@@ -422,5 +422,15 @@ describe("CompanyEnvironments", () => {
     }, 100);
     expect(container.textContent).toContain("kubeconfig: unlisted secret");
     expect(container.textContent).not.toContain("pasted-value");
+
+    mockEnvironmentsApi.update.mockResolvedValue({ name: "Cluster" });
+    await act(async () => {
+      click(findAction(container, "Save environment"));
+    });
+    await waitForAssertion(() => expect(mockEnvironmentsApi.update).toHaveBeenCalledWith(
+      "env-k8s",
+      expect.objectContaining({ config: expect.objectContaining({ namespace: null }) }),
+      "company-1",
+    ), 100);
   });
 });

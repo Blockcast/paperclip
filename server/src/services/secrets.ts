@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, like, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, like, notLike, ne, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
 import {
   agents,
@@ -3114,6 +3114,7 @@ export function secretService(db: Db) {
 
     getById,
     getByName,
+    assertSecretInCompany,
     resolveSecretValue,
     resolveSecretVersion,
     resolveSecretValueForEphemeralAccess,
@@ -3708,6 +3709,10 @@ export function secretService(db: Db) {
                 eq(companySecretBindings.companyId, companyId),
                 eq(companySecretBindings.targetType, target.targetType),
                 eq(companySecretBindings.targetId, target.targetId),
+                // An environment's env.* bindings belong to syncEnvBindingsForTarget.
+                target.targetType === "environment"
+                  ? notLike(companySecretBindings.configPath, "env.%")
+                  : undefined,
               ),
             );
         }
