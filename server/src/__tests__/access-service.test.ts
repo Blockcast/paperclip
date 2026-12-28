@@ -194,6 +194,144 @@ describeEmbeddedPostgres("access service", () => {
     await expect(Promise.all([writing, archiving])).resolves.toBeDefined();
   });
 
+  // Starts `call` while `write` is uncommitted, and commits once the call is waiting on a lock or has finished.
+  async function duringUncommitted<T>(
+    write: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<unknown>,
+    call: () => Promise<T>,
+  ) {
+    let pending!: Promise<T>;
+    let finished = false;
+    let waited = false;
+    await db.transaction(async (tx) => {
+      await write(tx);
+      pending = call();
+      pending.then(() => (finished = true), () => (finished = true));
+      await expect
+        .poll(async () => {
+          const rows = await db.execute(
+            sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+          );
+          return finished || Array.from(rows).length > 0;
+        }, { timeout: 10_000 })
+        .toBe(true);
+      waited = !finished;
+    });
+    return { pending, waited };
+  }
+
+  async function createMember(companyId: string) {
+    return db
+      .insert(companyMemberships)
+      .values({ companyId, principalType: "user", principalId: `member-${randomUUID()}`, status: "active", membershipRole: "operator" })
+      .returning()
+      .then((rows) => rows[0]!);
+  }
+
+  const archiveWrite = (memberId: string) => (tx: Pick<typeof db, "update">) =>
+    tx.update(companyMemberships).set({ status: "archived" }).where(eq(companyMemberships.id, memberId));
+
+  const lockMemberships = (tx: Pick<typeof db, "select">, userId: string) =>
+    tx.select().from(companyMemberships).where(eq(companyMemberships.principalId, userId)).for("update");
+
+  const readState = async (member: { id: string; principalId: string }) => ({
+    status: (await db.select().from(companyMemberships).where(eq(companyMemberships.id, member.id)))[0]!.status,
+    grants: await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, member.principalId)),
+  });
+
+  it("company access keeps a membership that another writer inserted first", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `inserted-${randomUUID()}`;
+
+    const { pending } = await duringUncommitted(
+      (tx) =>
+        tx
+          .insert(companyMemberships)
+          .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "viewer" }),
+      () => accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId }),
+    );
+
+    expect(await pending).toMatchObject([{ companyId: company.id, status: "active", membershipRole: "viewer" }]);
+  });
+
+  it("company access sees an instance-admin role committed while it waits for the membership rows", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending } = await duringUncommitted(
+      async (tx) => {
+        await lockMemberships(tx, member.principalId);
+        await tx.insert(instanceUserRoles).values({ userId: member.principalId, role: "instance_admin" });
+      },
+      () => accessService(db).setUserCompanyAccess(member.principalId, [], { actorUserId: owner.principalId }),
+    );
+
+    await expect(pending).rejects.toThrow("Instance admins cannot be removed");
+    expect((await readState(member)).status).toBe("active");
+  });
+
+  it("instance-admin promotion waits for a writer holding the user's membership rows", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending, waited } = await duringUncommitted(
+      (tx) => lockMemberships(tx, member.principalId),
+      () => accessService(db).promoteInstanceAdmin(member.principalId),
+    );
+
+    expect(waited).toBe(true);
+    expect(await pending).toMatchObject({ userId: member.principalId, role: "instance_admin" });
+  });
+
+  it.each([
+    // The member listing omits archived members, so an accepted write still answers 404.
+    { grants: [], expected: 404 },
+    { grants: [{ permissionKey: "tasks:assign" }], expected: 409 },
+  ])("role-and-grants leaves a concurrent archive in place ($expected)", async ({ grants, expected }) => {
+    const { company } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "local_trusted",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+
+    const { pending } = await duringUncommitted(archiveWrite(member.id), () =>
+      request(app)
+        .patch(`/api/companies/${company.id}/members/${member.id}/role-and-grants`)
+        .send({ membershipRole: "admin", grants })
+        .then((res) => res.status),
+    );
+
+    expect(await pending).toBe(expected);
+    expect(await readState(member)).toEqual({ status: "archived", grants: [] });
+  });
+
+  it("a permissions update writes no grants for a member archived meanwhile", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending } = await duringUncommitted(archiveWrite(member.id), () =>
+      accessService(db).setMemberPermissions(company.id, member.id, [{ permissionKey: "tasks:assign" }], owner.principalId),
+    );
+
+    await expect(pending).rejects.toThrow("Archived members cannot be granted permissions");
+    expect(await readState(member)).toEqual({ status: "archived", grants: [] });
+  });
+
   it("company access removes a member using a single pool connection", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const userId = `removed-${randomUUID()}`;
