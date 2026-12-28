@@ -43541,7 +43541,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         error: message,
         errorCode: failureErrorCode,
         finishedAt: new Date(),
-        resultJson: mergeRunStopMetadataForAgent(agent, "failed", {
+        resultJson: mergeRunStopMetadataForAgent(agent, failedVerdict?.outcome ?? "failed", {
           errorCode: failureErrorCode,
           errorMessage: message,
           resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson
@@ -43731,7 +43731,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             errorCode: setupErrorCode,
             finishedAt: new Date(),
             ...(setupFailureAgent ? {
-              resultJson: mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
+              resultJson: mergeRunStopMetadataForAgent(setupFailureAgent, failedVerdict?.outcome ?? "failed", {
                 errorCode: setupErrorCode,
                 errorMessage: message,
                 resultJson: workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson
