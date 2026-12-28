@@ -2542,6 +2542,37 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(fire.status).toBe(fireStatus);
   });
 
+  // `originRunId` is free text: binding it to a uuid column as stored throws.
+  it.each([
+    { label: "is not a routine run id", rewrite: () => "not-a-uuid", coalescedInto: null, synced: "issue_created" },
+    { label: "is a padded routine run id", rewrite: (id: string) => `  ${id}\n`, coalescedInto: "fire", synced: "completed" },
+  ])("coalesces onto and syncs an execution issue whose originRunId $label", async ({ rewrite, coalescedInto, synced }) => {
+    const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
+    const held = await seedGatingExecutionIssue({
+      companyId,
+      agentId,
+      routine,
+      issueSvc,
+      runStatus: "running",
+      updatedAt: new Date(),
+      bindExecutionRun: true,
+    });
+    const fireRunId = held.issue.originRunId!;
+    await db.update(issues).set({ originRunId: rewrite(fireRunId) }).where(eq(issues.id, held.issue.id));
+
+    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    expect(run).toMatchObject({
+      status: "coalesced",
+      linkedIssueId: held.issue.id,
+      coalescedIntoRunId: coalescedInto && fireRunId,
+    });
+
+    await db.update(issues).set({ status: "done" }).where(eq(issues.id, held.issue.id));
+    await svc.syncRunStatusForIssue(held.issue.id);
+    const [fire] = await db.select().from(routineRuns).where(eq(routineRuns.id, fireRunId));
+    expect(fire.status).toBe(synced);
+  });
+
   // The dangerous path for the supersede: `always_enqueue` leaves
   // `gatesOnActiveIssue` false, so dispatch reaches the supersede with a live
   // `activeIssue` still in hand. The fire-age filter alone does NOT protect it

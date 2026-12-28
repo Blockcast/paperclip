@@ -940,6 +940,82 @@ function mapRoutineDescriptionDocument(row: {
   };
 }
 
+// `issues.originRunId` is free text (plugins write their own) and a uuid column rejects anything
+// else. `isUuidLike` trims before it matches, so bind the trimmed value: Postgres rejects a padded uuid.
+function routineRunIdFrom(originRunId: string | null) {
+  const id = originRunId?.trim();
+  return id && isUuidLike(id) ? id : null;
+}
+
+// PEN-5281: carry a run's late-arriving terminal status back onto its
+// trigger, so `lastResult` reports what the execution issue actually did
+// rather than whatever the dispatch attempt last wrote there.
+//
+// This writes `lastResult` and NOTHING else, deliberately. It is a correction
+// to a fire that is already recorded, not a new fire, so every "when did this
+// last run" column has to be left alone: `lastFiredAt`, `nextRunAt`,
+// `lastEnqueuedAt`, and -- the one that is easy to miss -- the ROUTINE row's
+// `lastTriggeredAt`. That is why this does not go through
+// `updateRoutineTouchedState`, which always writes `routines.lastTriggeredAt`
+// unconditionally (`:1443`). A newer fire on the same routine can come from a
+// path this trigger knows nothing about -- a manual or API run, which carries
+// `triggerId: null` but still advances `lastTriggeredAt`, or a second trigger
+// on the routine -- so routing a correction through that helper would rewind
+// the routine to an older fire and make a live routine read as if it had not
+// run since. That is this very defect, one table over (Ally review, #3276).
+//
+// The newest-fire test is the UPDATE's own predicate rather than a preceding
+// SELECT: check-then-act would still lose to a fire landing in between, and
+// this costs one round trip instead of two.
+async function syncTriggerResultForFinalizedRun(
+  executor: Db,
+  run: typeof routineRuns.$inferSelect,
+  status: string,
+) {
+  if (!run.triggerId) return;
+  await executor
+    .update(routineTriggers)
+    .set({ lastResult: nextResultText(status), updatedAt: new Date() })
+    .where(and(
+      eq(routineTriggers.id, run.triggerId),
+      or(
+        isNull(routineTriggers.lastFiredAt),
+        lte(routineTriggers.lastFiredAt, run.triggeredAt),
+      ),
+    ));
+}
+
+// For direct `issues` cancels, which bypass `syncRunStatusForIssue`. Call it in the cancel's transaction.
+export async function closeRoutineRunsForCancelledIssues(
+  executor: Db,
+  companyId: string,
+  originRunIds: (string | null)[],
+  now: Date,
+) {
+  const runIds = originRunIds.map(routineRunIdFrom).filter((id): id is string => id !== null);
+  if (runIds.length === 0) return;
+  const closed = await executor
+    .update(routineRuns)
+    .set({
+      status: "failed",
+      failureReason: "Execution issue moved to cancelled",
+      completedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(routineRuns.companyId, companyId),
+        inArray(routineRuns.id, runIds),
+        // Never rewrite an outcome the fire already recorded.
+        eq(routineRuns.status, "issue_created"),
+      ),
+    )
+    .returning();
+  for (const run of closed) {
+    await syncTriggerResultForFinalizedRun(executor, run, "cancelled");
+  }
+}
+
 export function routineService(
   db: Db,
   deps: {
@@ -2456,32 +2532,12 @@ export function routineService(
         originRunId: issues.originRunId,
       });
 
-    // The direct UPDATE above bypasses `syncRunStatusForIssue`, so close each fire's run here, atomically
-    // with the cancel. A non-uuid `originRunId` (plugins write their own) would abort the whole dispatch.
-    // `isUuidLike` trims before it matches, so bind the trimmed value: Postgres rejects a padded uuid.
-    const fireRunIds = stale.map((row) => row.originRunId?.trim()).filter((id): id is string => isUuidLike(id));
-    if (fireRunIds.length > 0) {
-      const closed = await input.executor
-        .update(routineRuns)
-        .set({
-          status: "failed",
-          failureReason: "Execution issue moved to cancelled",
-          completedAt: input.now,
-          updatedAt: input.now,
-        })
-        .where(
-          and(
-            eq(routineRuns.companyId, input.routine.companyId),
-            inArray(routineRuns.id, fireRunIds),
-            // Never rewrite an outcome the fire already recorded.
-            eq(routineRuns.status, "issue_created"),
-          ),
-        )
-        .returning();
-      for (const run of closed) {
-        await syncTriggerResultForFinalizedRun(run, "cancelled", input.executor);
-      }
-    }
+    await closeRoutineRunsForCancelledIssues(
+      input.executor,
+      input.routine.companyId,
+      stale.map((row) => row.originRunId),
+      input.now,
+    );
 
     return stale;
   }
@@ -2572,44 +2628,6 @@ export function routineService(
       .where(eq(routineRuns.id, runId))
       .returning()
       .then((rows) => rows[0] ?? null);
-  }
-
-  // PEN-5281: carry a run's late-arriving terminal status back onto its
-  // trigger, so `lastResult` reports what the execution issue actually did
-  // rather than whatever the dispatch attempt last wrote there.
-  //
-  // This writes `lastResult` and NOTHING else, deliberately. It is a correction
-  // to a fire that is already recorded, not a new fire, so every "when did this
-  // last run" column has to be left alone: `lastFiredAt`, `nextRunAt`,
-  // `lastEnqueuedAt`, and -- the one that is easy to miss -- the ROUTINE row's
-  // `lastTriggeredAt`. That is why this does not go through
-  // `updateRoutineTouchedState`, which always writes `routines.lastTriggeredAt`
-  // unconditionally (`:1443`). A newer fire on the same routine can come from a
-  // path this trigger knows nothing about -- a manual or API run, which carries
-  // `triggerId: null` but still advances `lastTriggeredAt`, or a second trigger
-  // on the routine -- so routing a correction through that helper would rewind
-  // the routine to an older fire and make a live routine read as if it had not
-  // run since. That is this very defect, one table over (Ally review, #3276).
-  //
-  // The newest-fire test is the UPDATE's own predicate rather than a preceding
-  // SELECT: check-then-act would still lose to a fire landing in between, and
-  // this costs one round trip instead of two.
-  async function syncTriggerResultForFinalizedRun(
-    run: typeof routineRuns.$inferSelect,
-    status: string,
-    executor: Db = db,
-  ) {
-    if (!run.triggerId) return;
-    await executor
-      .update(routineTriggers)
-      .set({ lastResult: nextResultText(status), updatedAt: new Date() })
-      .where(and(
-        eq(routineTriggers.id, run.triggerId),
-        or(
-          isNull(routineTriggers.lastFiredAt),
-          lte(routineTriggers.lastFiredAt, run.triggeredAt),
-        ),
-      ));
   }
 
   async function createWebhookSecret(
@@ -2990,7 +3008,7 @@ export function routineService(
           const updated = await finalizeRun(createdRun.id, {
             status,
             linkedIssueId: heldIssue.id,
-            coalescedIntoRunId: heldIssue.originRunId,
+            coalescedIntoRunId: routineRunIdFrom(heldIssue.originRunId),
             completedAt: triggeredAt,
           }, txDb);
           await updateRoutineTouchedState({
@@ -3115,7 +3133,7 @@ export function routineService(
           const updated = await finalizeRun(createdRun.id, {
             status,
             linkedIssueId: existingIssue.id,
-            coalescedIntoRunId: existingIssue.originRunId,
+            coalescedIntoRunId: routineRunIdFrom(existingIssue.originRunId),
             completedAt: triggeredAt,
           }, txDb);
           await updateRoutineTouchedState({
@@ -4403,6 +4421,7 @@ export function routineService(
         .where(eq(issues.id, issueId))
         .then((rows) => rows[0] ?? null);
       if (!issue?.originRunId) return null;
+      let runId = routineRunIdFrom(issue.originRunId);
       if (isPluginOperationIssueOriginKind(issue.originKind)) {
         // A plugin writes originRunId (free text) on its own issues: finalize only a run that links back.
         const linked = await db
@@ -4418,9 +4437,11 @@ export function routineService(
           )
           .limit(1);
         if (linked.length === 0) return null;
-      } else if (issue.originKind !== "routine_execution") {
+        runId = issue.originRunId; // matched routineRuns.id::text, so a uuid
+      } else if (issue.originKind !== "routine_execution" || !runId) {
         return null;
       }
+      if (!runId) return null;
       // PEN-5281: both arms must write `failureReason` explicitly and then
       // correct the trigger. `finalizeRun` is a bare `.set(patch)`, so a key it
       // is not handed keeps its old value -- a fire whose dispatch aborted
@@ -4441,12 +4462,12 @@ export function routineService(
             }
           : null;
       if (!outcome) return null;
-      const run = await finalizeRun(issue.originRunId, {
+      const run = await finalizeRun(runId, {
         status: outcome.runStatus,
         failureReason: outcome.failureReason,
         completedAt: new Date(),
       });
-      if (run) await syncTriggerResultForFinalizedRun(run, outcome.triggerResult);
+      if (run) await syncTriggerResultForFinalizedRun(db, run, outcome.triggerResult);
       return run;
     },
   };

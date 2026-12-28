@@ -46,7 +46,11 @@ import {
 } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
-import { buildRoutineRevisionSnapshot, routineService } from "./routines.js";
+import {
+  buildRoutineRevisionSnapshot,
+  closeRoutineRunsForCancelledIssues,
+  routineService,
+} from "./routines.js";
 import { secretService } from "./secrets.js";
 import type { IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { heartbeatService, PIPELINE_STAGE_EXIT_CANCELLATION_REASON } from "./heartbeat.js";
@@ -3312,6 +3316,7 @@ export function pipelineService(
         status: issues.status,
       });
     if (!cancelledIssue) return;
+    await closeRoutineRunsForCancelledIssues(tx as Db, input.companyId, [row.issueOriginRunId], now);
 
     const cancellationReason = PIPELINE_STAGE_EXIT_CANCELLATION_REASON;
     const cancelledRuns = await tx

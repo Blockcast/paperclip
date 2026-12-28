@@ -3304,6 +3304,8 @@ describeEmbeddedPostgres("pipelineService", () => {
     ));
 
     expect(issue).toMatchObject({ status: "cancelled", executionRunId: null, checkoutRunId: null });
+    const [fireRun] = await db.select().from(routineRuns).where(eq(routineRuns.id, issue!.originRunId!));
+    expect(fireRun).toMatchObject({ status: "failed", completedAt: expect.any(Date) });
     expect(link).toMatchObject({ retiredReason: "stage_exited" });
     expect(runs.map((run) => ({ id: run.id, status: run.status, errorCode: run.errorCode }))).toEqual(expect.arrayContaining([
       { id: runningRunId, status: "cancelled", errorCode: "pipeline_stage_exited" },

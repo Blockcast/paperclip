@@ -23,6 +23,7 @@ import {
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
+import { closeRoutineRunsForCancelledIssues } from "./routines.js";
 
 type IssueRow = typeof issues.$inferSelect;
 type HoldRow = typeof issueTreeHolds.$inferSelect;
@@ -1005,8 +1006,16 @@ export function issueTreeControlService(db: Db) {
           title: issues.title,
           status: issues.status,
           assigneeAgentId: issues.assigneeAgentId,
+          originKind: issues.originKind,
+          originRunId: issues.originRunId,
         });
 
+      await closeRoutineRunsForCancelledIssues(
+        tx as unknown as Db,
+        companyId,
+        rows.filter((issue) => issue.originKind === "routine_execution").map((issue) => issue.originRunId),
+        now,
+      );
       for (const issue of rows) {
         await finalizeSummarySlotsForTerminalIssue(tx, {
           ...issue,
