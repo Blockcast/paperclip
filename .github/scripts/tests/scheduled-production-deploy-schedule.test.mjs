@@ -1084,6 +1084,8 @@ function runRetryBlock({ fate, isDispatchSlot, refusedAgoSeconds, refusedAt, pre
   writeFileSync(json, JSON.stringify({ fate, run: { databaseId: 43571300881, refusedAt: at, precededByRecentDispatch: preceded, buildRetryable: retryable } }));
   const out = path.join(dir, 'out');
   writeFileSync(out, '');
+  const summary = path.join(dir, 'summary');
+  writeFileSync(summary, '');
   const script = `set -euo pipefail\n${code.slice(start, end)}\necho "RETRY=$RETRY_MIN_INTERVAL BC=$RETRY_BUILD_CANCELLED ORDINAL=$BUILDKIT_ORDINAL"\n`;
   const stdout = execFileSync('bash', ['-c', script], {
     cwd: path.resolve(path.dirname(workflowPath), '../..'),
@@ -1095,18 +1097,19 @@ function runRetryBlock({ fate, isDispatchSlot, refusedAgoSeconds, refusedAt, pre
       IS_DISPATCH_SLOT: isDispatchSlot,
       DEAD_DISPATCH_JSON_PATH: json,
       GITHUB_OUTPUT: out,
-      GITHUB_STEP_SUMMARY: path.join(dir, 'summary'),
+      GITHUB_STEP_SUMMARY: summary,
       GITHUB_RUN_ID: '1',
     },
     encoding: 'utf8',
   });
-  return { stdout, outputs: readText(out, 'utf8') };
+  return { stdout, outputs: readText(out, 'utf8'), summary: readText(summary, 'utf8') };
 }
 
 test('BLO-57061: a sampling slot re-dispatches once 6h have passed since the refusal, without kubectl', () => {
   const r = runRetryBlock({ fate: 'refused-min-interval', isDispatchSlot: 'false', refusedAgoSeconds: 6 * 3600 + 60 });
   assert.match(r.stdout, /RETRY=true/);
-  assert.match(r.stdout, /Retrying the dispatch: run 43571300881/);
+  assert.match(r.stdout, /Eligible to retry the dispatch: run 43571300881/);
+  assert.match(r.summary, /^### Eligible to retry[\s\S]*is eligible to re-dispatch \(BLO-57061\)/);
   assert.doesNotMatch(r.outputs, /outcome=/);
   assert.doesNotMatch(code.slice(code.indexOf('RETRY_MIN_INTERVAL=false')), /kubectl .*get pod paperclip-0/,
     'the dispatch job has no kubeconfig; the retry must not read the cluster');
@@ -1135,7 +1138,8 @@ test('BLO-57061: any other fate, or the daily slot, leaves the existing flow unt
 test('BLO-57091: a cancelled build is re-dispatched once by a sampling slot, on ordinal 0', () => {
   const r = runRetryBlock({ fate: 'build-cancelled', isDispatchSlot: 'false', refusedAt: '', preceded: false });
   assert.match(r.stdout, /BC=true ORDINAL=0/);
-  assert.match(r.stdout, /Retrying the dispatch: run 43571300881's build-and-push timed out/);
+  assert.match(r.stdout, /Eligible to re-dispatch once: run 43571300881's build-and-push timed out/);
+  assert.match(r.summary, /^### Eligible to retry[\s\S]*is eligible to re-dispatch once/);
   assert.equal(r.outputs, '', 'falls through to the dispatch path, emitting no early outcome');
 });
 
