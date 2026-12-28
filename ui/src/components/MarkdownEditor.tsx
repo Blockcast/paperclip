@@ -144,13 +144,31 @@ function prepareMarkdownForEditor(value: string): string {
   return convertHtmlImagesToMarkdown(normalizedLineEndings);
 }
 
-/** Stands at the caret for markdown that the rich editor refuses, until the text itself is in the raw source. */
-const REFUSED_MARKDOWN_MARKER = "\uE000paperclip-refused-markdown\uE000";
+/**
+ * Stands at the caret for markdown that the rich editor refuses, until the text itself is in the raw source. The outer
+ * characters are punctuation: next to `***`, `~~` or `**a.**` the export writes any other character as `&#x…;`.
+ */
+const REFUSED_MARKDOWN_MARKER = "\u2016\uE000paperclip-refused-markdown\uE000\u2016";
 
 /** The rest of a line, then a next text line that is indented (a deeper list item), also in a quote. */
 const BEFORE_INDENTED_LINE = /^[^\n]*\n(?:[> \t]*\n)*(?:> ?)*[ \t]{2,}\S/;
 /** The rest of a line that has text, then a line with text. */
 const INSIDE_TEXT_LINE = /^[ \t]*\S[^\n]*\n[> \t]*[^>\s]/;
+
+/**
+ * The marker splits bold, italic and struck text (`**a**|**b**`). Joins the halves again, without the marks between them.
+ * shortcut: italic that ends inside a bold word is exported as `_`, which does not count inside a word (`**a _b_c**`).
+ * If that comes up, take the text of the block from the editor instead.
+ */
+function joinAtMarker(head: string, tail: string): string {
+  const [, backslashes = "", stars = ""] = /(\\*)(\*{1,3})$/.exec(head.slice(-9)) ?? [];
+  // One star is italic, two are bold, three are both, so `&` leaves the marks that the halves share.
+  const shared =
+    head.endsWith("~~") && tail.startsWith("~~")
+      ? 2
+      : (stars.length - (backslashes.length % 2)) & (/^\*{1,3}/.exec(tail)?.[0].length ?? 0);
+  return shared ? joinAtMarker(head.slice(0, -shared), tail.slice(shared)) : head + tail;
+}
 
 /**
  * Puts `markdown` where the marker is, as blocks of its own. Where a cut would take the following lines out of their
@@ -161,7 +179,7 @@ function replaceRefusedMarkdownMarker(source: string, markdown: string): { value
   const nextBlock = tail.search(/\n[ \t]*\n(?=\S)/);
   const blockEnd = nextBlock < 0 ? tail.length : nextBlock;
   const cut = BEFORE_INDENTED_LINE.test(tail) || INSIDE_TEXT_LINE.test(tail) ? blockEnd : 0;
-  const before = (head + tail.slice(0, cut)).trimEnd();
+  const before = joinAtMarker(head, tail.slice(0, cut)).trimEnd();
   const after = tail.slice(cut).trimStart();
   const upToCaret = `${before && `${before}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
   return { value: `${upToCaret}${after && `\n\n${after}`}`, caret: upToCaret.length };
