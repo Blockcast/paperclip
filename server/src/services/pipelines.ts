@@ -1579,14 +1579,45 @@ async function getCaseWithStageOrThrow(db: PipelineDb, companyId: string, caseId
   return row;
 }
 
-async function getCaseWithStageForUpdateOrThrow(db: PipelineDb, companyId: string, caseId: string) {
+async function getCaseWithStageForUpdateOrThrow(
+  db: PipelineDb,
+  companyId: string,
+  caseId: string,
+  lock = sql`for update`,
+) {
   const locked = await db.execute(sql<{ id: string }>`
     select id from pipeline_cases
     where company_id = ${companyId} and id = ${caseId}
-    for update
+    ${lock}
   `);
   if (Array.from(locked).length === 0) throw notFound("Pipeline case not found");
   return getCaseWithStageOrThrow(db, companyId, caseId);
+}
+
+// Locks these cases and everything above them, deepest first: the order a completion takes its own case
+// and then its ancestors in. "no key update" leaves a child ingest's foreign-key lock free.
+async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds: string[]) {
+  if (caseIds.length === 0) return;
+  await db.execute(sql`
+    with recursive chain as (
+      select id, parent_case_id from pipeline_cases
+      where company_id = ${companyId} and id in (${sql.join(caseIds.map((id) => sql`${id}::uuid`), sql`, `)})
+      union
+      select parent.id, parent.parent_case_id
+      from pipeline_cases parent
+      join chain on parent.id = chain.parent_case_id
+      where parent.company_id = ${companyId}
+    ),
+    levels as (
+      select id, 0 as level from chain where parent_case_id is null
+      union all
+      select chain.id, levels.level + 1 from chain join levels on chain.parent_case_id = levels.id
+    )
+    select locked.id from pipeline_cases locked
+    join levels on levels.id = locked.id
+    order by levels.level desc, locked.id
+    for no key update of locked
+  `);
 }
 
 async function expireLeaseIfNeeded(db: PipelineDb, row: typeof pipelineCases.$inferSelect, actor: PipelineActor) {
@@ -4060,7 +4091,14 @@ export function pipelineService(
     if (input.transitionClass === "auto" && input.actor.type !== "system") {
       throw unprocessable("Pipeline auto autonomy is not enabled", { code: "autonomy_not_enabled" });
     }
-    const { case: existing, stage: fromStage, pipeline } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
+    // A system auto-advance can already hold this case "for no key update" (handleChildrenTerminal).
+    // Upgrading to "for update" would deadlock with a child ingest holding the foreign-key lock.
+    const { case: existing, stage: fromStage, pipeline } = await getCaseWithStageForUpdateOrThrow(
+      tx,
+      input.companyId,
+      input.caseId,
+      input.transitionClass === "auto" ? sql`for no key update` : undefined,
+    );
     if (pipeline.archivedAt) throw unprocessable("Pipeline is archived", { code: "pipeline_archived" });
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
     if (current.version !== input.expectedVersion) {
@@ -4790,10 +4828,10 @@ export function pipelineService(
         const targetStage = input.moveCasesToStageId
           ? await getStageOrThrow(tx, input.pipelineId, input.moveCasesToStageId)
           : null;
-        const casesInStage = await tx
-          .select()
-          .from(pipelineCases)
-          .where(and(eq(pipelineCases.pipelineId, input.pipelineId), eq(pipelineCases.stageId, stage.id)));
+        const inStage = and(eq(pipelineCases.pipelineId, input.pipelineId), eq(pipelineCases.stageId, stage.id));
+        const idsInStage = await tx.select({ id: pipelineCases.id }).from(pipelineCases).where(inStage);
+        await lockCasesDeepestFirst(tx, input.companyId, idsInStage.map((row) => row.id));
+        const casesInStage = await tx.select().from(pipelineCases).where(inStage);
         if (casesInStage.length > 0 && !targetStage) {
           throw unprocessable("Cannot delete a stage that holds cases without moveCasesToStageId", { code: "stage_has_cases" });
         }
@@ -5563,7 +5601,10 @@ export function pipelineService(
       const runningRunIdsToCancel = new Set<string>();
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const result = await db.transaction(async (tx) => {
-        const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
+        // The retry writes the items below this one too, so they are locked with it, deepest first.
+        const below = await descendantCaseIds(tx, input.companyId, [input.caseId]);
+        await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, ...below]);
+        const detail = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
         if (detail.case.version !== input.expectedVersion) {
           throw conflict("Pipeline case version conflict", {
             code: "version_conflict",
