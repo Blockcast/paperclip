@@ -610,6 +610,58 @@ describe("IssuesList", () => {
     });
   });
 
+  it("does not carry the page issue's workspace into a sub-task of another parent", async () => {
+    localStorage.setItem(
+      "paperclip:test-issues:company-1",
+      JSON.stringify({ groupBy: "parent", sortField: "updated", sortDir: "desc" }),
+    );
+    const parent = createIssue({
+      id: "issue-b",
+      identifier: "PAP-2",
+      title: "Parent B",
+      parentId: "issue-a",
+      executionWorkspaceId: "workspace-b",
+    });
+
+    const { root } = renderWithQueryClient(
+      <IssuesList
+        issues={[parent, createIssue({ id: "issue-c", title: "Child of B", parentId: "issue-b" })]}
+        agents={[]}
+        projects={[]}
+        viewStateKey="paperclip:test-issues"
+        baseCreateIssueDefaults={{
+          parentId: "issue-a",
+          executionWorkspaceId: "workspace-a",
+          executionWorkspaceMode: "reuse_existing",
+          parentExecutionWorkspaceId: "workspace-a",
+          parentExecutionWorkspaceLabel: "Workspace A",
+        }}
+        onUpdateIssue={() => undefined}
+      />,
+      container,
+    );
+
+    let button: HTMLButtonElement | null = null;
+    await waitForAssertion(() => {
+      button = container.querySelector<HTMLButtonElement>('button[aria-label^="New task in"][aria-label*="Parent B"]');
+      expect(button).not.toBeNull();
+    });
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const defaults = dialogState.openNewIssue.mock.calls[0]?.[0];
+    expect(defaults).toMatchObject({ parentId: "issue-b", parentExecutionWorkspaceId: "workspace-b" });
+    expect(defaults).not.toHaveProperty("executionWorkspaceId");
+    expect(defaults).not.toHaveProperty("executionWorkspaceMode");
+    expect(defaults).not.toHaveProperty("parentExecutionWorkspaceLabel");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   it("renders the opt-in sub-issue progress summary with workflow next-up linking", async () => {
     const doneIssue = createIssue({
       id: "issue-done",

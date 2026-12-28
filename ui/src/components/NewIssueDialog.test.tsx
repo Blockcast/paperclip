@@ -1340,7 +1340,7 @@ describe("NewIssueDialog", () => {
     // The hint also needs the reusable-workspaces query.
     await waitForAssertion(() => {
       expect(container.textContent).toContain(
-        "will not use the parent task workspace (Parent workspace) or see its unmerged changes. To share it, choose Reuse existing workspace.",
+        "will not see unmerged changes in the parent task workspace (Parent workspace). To share it, choose Reuse existing workspace.",
       );
     });
 
@@ -1354,7 +1354,12 @@ describe("NewIssueDialog", () => {
 
     await chooseMode("reuse_existing");
     expect(container.textContent).toContain("Reusing Parent workspace");
-    expect(container.textContent).not.toContain("will not use the parent task workspace");
+    expect(container.textContent).not.toContain("the parent task workspace");
+
+    // Project default can be the parent's own checkout, so it makes no claim about changes.
+    await chooseMode("shared_workspace");
+    expect(container.textContent).toContain("is not set to reuse the parent task workspace (Parent workspace).");
+    expect(container.textContent).not.toContain("unmerged changes");
 
     await chooseMode("isolated_workspace");
     const submitButton = Array.from(container.querySelectorAll("button"))

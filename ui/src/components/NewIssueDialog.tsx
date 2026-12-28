@@ -1856,7 +1856,10 @@ export function NewIssueDialog() {
               )}
               {showParentWorkspaceNote ? (
                 <div className="text-(length:--text-micro) text-muted-foreground break-words">
-                  This sub-task will not use the parent task workspace{parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""} or see its unmerged changes.
+                  {executionWorkspaceMode === "isolated_workspace"
+                    ? "This sub-task will not see unmerged changes in the parent task workspace"
+                    : "This sub-task is not set to reuse the parent task workspace"}
+                  {parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""}.
                   {reusableParentExecutionWorkspace && executionWorkspaceMode !== "reuse_existing"
                     ? " To share it, choose Reuse existing workspace."
                     : ""}
