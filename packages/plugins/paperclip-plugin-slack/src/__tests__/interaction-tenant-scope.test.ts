@@ -259,7 +259,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
       parsedBody: {
         payload: JSON.stringify({
           type: "block_actions",
-          response_url: "https://hooks.slack.test/action",
+          response_url: "https://hooks.slack.com/action",
           user: { id: "U_B" },
           actions: [{ action_id: "approval_approve", value: APPROVAL_B }],
         }),
@@ -305,7 +305,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
       parsedBody: {
         payload: JSON.stringify({
           type: "block_actions",
-          response_url: "https://hooks.slack.test/action",
+          response_url: "https://hooks.slack.com/action",
           user: { id: "U_B" },
           actions: [{ action_id: "approval_approve", value: APPROVAL_B }],
         }),
@@ -338,7 +338,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
       endpointKey: WEBHOOK_KEYS.slashCommand,
       headers: {},
       rawBody:
-        "command=/clip&text=acp status&user_id=U_B&channel_id=C_THREAD&response_url=https://hooks.slack.test/slash",
+        "command=/clip&text=acp status&user_id=U_B&channel_id=C_THREAD&response_url=https://hooks.slack.com/slash",
       parsedBody: undefined,
       requestId: "req-4",
     } as any);
@@ -370,7 +370,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
 
     const interactivityJson = JSON.stringify({
       type: "block_actions",
-      response_url: "https://hooks.slack.test/action",
+      response_url: "https://hooks.slack.com/action",
       user: { id: "U_B" },
       actions: [{ action_id: "approval_approve", value: APPROVAL_B }],
     });
@@ -388,7 +388,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
       "approvals.resolve",
       expect.objectContaining({ companyId: COMPANY_B, decidedByUserId: "slack:U_B" }),
     );
-    const respond = fetchCalls.find((c) => c.url === "https://hooks.slack.test/action");
+    const respond = fetchCalls.find((c) => c.url === "https://hooks.slack.com/action");
     expect(respond).toBeDefined();
     expect(bearerOf(respond)).toBe("xoxb-b");
   });
@@ -409,7 +409,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
 
     const interactivityJson = JSON.stringify({
       type: "block_actions",
-      response_url: "https://hooks.slack.test/action",
+      response_url: "https://hooks.slack.com/action",
       user: { id: "U_A" },
       actions: [{ action_id: "approval_approve", value: "approval-a-1" }],
     });
@@ -464,7 +464,7 @@ describe("Slack interactive surface tenant scoping (BLO-21083)", () => {
       parsedBody: {
         payload: JSON.stringify({
           type: "block_actions",
-          response_url: "https://hooks.slack.test/action",
+          response_url: "https://hooks.slack.com/action",
           user: { id: "U_B" },
           actions: [{ action_id: "approval_approve", value: APPROVAL_B }],
         }),
@@ -508,7 +508,7 @@ describe("Slack webhook signing-secret resolution fails closed (BLO-21083 review
   const HELP_BODY = new URLSearchParams({
     command: "/clip",
     text: "help",
-    response_url: "https://hooks.slack.test/help",
+    response_url: "https://hooks.slack.com/help",
     user_id: "U_B",
     channel_id: CHANNEL,
   }).toString();
@@ -577,7 +577,7 @@ describe("Slack webhook signing-secret resolution fails closed (BLO-21083 review
     await plugin.definition.onWebhook?.(slashDelivery(COMPANY_B, {}));
 
     // Served, exactly as before this change: `none` is not `unavailable`.
-    expect(fetchCalls.map((c) => c.url)).toContain("https://hooks.slack.test/help");
+    expect(fetchCalls.map((c) => c.url)).toContain("https://hooks.slack.com/help");
     expect(ctx.logger.warn).not.toHaveBeenCalledWith(
       expect.stringContaining("signing secret unavailable"),
       expect.anything(),
@@ -612,7 +612,7 @@ describe("Slack slash-command dashboard links are per-company (BLO-21083 review)
     new URLSearchParams({
       command: "/clip",
       text,
-      response_url: "https://hooks.slack.test/cmd",
+      response_url: "https://hooks.slack.com/cmd",
       user_id: "U_B",
       channel_id: CHANNEL,
     }).toString();
@@ -640,7 +640,7 @@ describe("Slack slash-command dashboard links are per-company (BLO-21083 review)
       requestId: "req-help",
     } as any);
 
-    const sent = bodyOf(fetchCalls.find((c) => c.url === "https://hooks.slack.test/cmd"));
+    const sent = bodyOf(fetchCalls.find((c) => c.url === "https://hooks.slack.com/cmd"));
     expect(sent).toContain("https://pc-b.example|Open Paperclip Dashboard");
     // The pre-fix bug, stated as an assertion.
     expect(sent).not.toContain("undefined");
@@ -666,7 +666,7 @@ describe("Slack slash-command dashboard links are per-company (BLO-21083 review)
       requestId: "req-status",
     } as any);
 
-    const sent = bodyOf(fetchCalls.find((c) => c.url === "https://hooks.slack.test/cmd"));
+    const sent = bodyOf(fetchCalls.find((c) => c.url === "https://hooks.slack.com/cmd"));
     // The card is still delivered...
     expect(sent).toContain("Paperclip Status");
     // ...but with no dead control and no stringified undefined.

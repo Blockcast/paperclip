@@ -237,7 +237,7 @@ describe("Slack notifications", () => {
       parsedBody: {
         payload: JSON.stringify({
           type: "block_actions",
-          response_url: "https://hooks.slack.test/action",
+          response_url: "https://hooks.slack.com/action",
           user: { id: "U_OMAR" },
           actions: [{ action_id: "approval_approve", value: "approval-1" }],
         }),

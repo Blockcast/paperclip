@@ -2659,11 +2659,13 @@ const plugin = definePlugin({
   // Webhook handler (Slack Events, Slash Commands, Interactivity)
   // =========================================================================
   async onWebhook(input: PluginWebhookInput) {
-    // Verify Slack request signature (skip for url_verification challenge).
+    // Verify Slack request signature. Only the Events endpoint skips it, for
+    // the url_verification handshake, and that request ends without an action.
     // Resolved from THIS delivery's own company, never the setup() bootstrap
     // snapshot — see resolveCompanySigningSecret.
     const body = input.parsedBody as Record<string, unknown> | undefined;
-    const isVerificationChallenge = body?.type === "url_verification";
+    const isVerificationChallenge =
+      input.endpointKey === WEBHOOK_KEYS.slackEvents && body?.type === "url_verification";
     let signingSecret: string | null = null;
     if (!isVerificationChallenge) {
       const resolution = await resolveCompanySigningSecret(

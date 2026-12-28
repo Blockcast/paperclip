@@ -93,7 +93,7 @@ async function lookupWithTimeout(hostname: string, lookup: RemoteHttpEndpointLoo
   }
 }
 
-function isPrivateOrReservedIp(address: string): boolean {
+export function isPrivateOrReservedIp(address: string): boolean {
   const lower = address.toLowerCase();
   const mappedIpv4 = lower.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (mappedIpv4?.[1]) return isPrivateOrReservedIpv4(mappedIpv4[1]);
