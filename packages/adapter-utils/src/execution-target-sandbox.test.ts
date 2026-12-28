@@ -495,7 +495,7 @@ describe("sandbox adapter execution targets", () => {
     const reapDuringThirdCheck = [
       "grep() {",
       "  n=$((${n:-0} + 1))",
-      "  [ \"$n\" = 1 ] && while [ -e \"$3\" ] && ! command grep -qs \"$2\" \"$3\"; do sleep 0.05; done",
+      "  [ \"$n\" = 1 ] && while command kill -0 \"$pid\" 2>/dev/null && ! command grep -qs \"$2\" \"$3\"; do sleep 0.05; done",
       "  [ \"$n\" -lt 3 ] && return 0",
       "  reaped=1; return 2",
       "}",
