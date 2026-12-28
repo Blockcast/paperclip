@@ -714,9 +714,20 @@ describe("scrubGitHubEgressText", () => {
 
     it.each([
       ["a locale table", "si-LK\0sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a value", "sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a line", "locales:\nsk-SK\0sl-SI\0es-419\0sr-Latn-RS\0"],
       ["short strings after a key prefix", `x ${aws[0].slice(0, 4)}\0ABCDEFGH\0IJKLMNOP\0zz`],
     ])("does not join %s across two NULs", (_name, text) => {
       expect(scrubGitHubEgressNulText(text).redacted).toBe(false);
+    });
+
+    // Only `sk-` and `AKIA` end at a second NUL.
+    it.each([
+      ["a GitHub token after a word", `word\0${fine[0].slice(0, 10)}\0Ab3Ab3\0Ab3Ab3\0Ab3Ab3Ab3`],
+      ["a DigitalOcean key before a word", ` ${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}\0zzzz`],
+      ["a DigitalOcean key after a word", `word\0${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}`],
+    ])("catches %s split by more than one NUL", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
     });
 
     // The preceding character's low byte is zero, and the key ends the input.

@@ -2845,9 +2845,17 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
   return out.toString("utf16le", 0, length);
 }
 
-/** A key split by one NUL and set off from a word by another: deleting NULs loses that edge,
- *  keeping them leaves the key in pieces. A second NUL inside ends it, so that neighbouring
- *  NUL-terminated strings do not join into a key. */
+// A NUL between two whole locale codes (`sk-SK`, `sr-Cyrl-RS`) parts two strings of a table: deleting
+// it would join them into an `sk-` key.
+const LOCALE_CODE = String.raw`[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|\d{3})`;
+const LOCALE_BOUNDARY_NUL_RE = new RegExp(
+  `\\0(?<=(?<![A-Za-z0-9-])${LOCALE_CODE}\\0)(?=${LOCALE_CODE}(?![A-Za-z0-9-]))`,
+  "g",
+);
+
+/** A key split by NULs and set off from a word by another: deleting NULs loses that edge,
+ *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
+ *  strings can spell, a second NUL inside ends it. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
   // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
@@ -2866,7 +2874,8 @@ function hasNulBoundedVendorKey(text: string): boolean {
   let next = 0; // the first NUL inside the match
   for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
     while (next < nuls.length && nuls[next]! <= match.index) next += 1;
-    const key = match[0].slice(0, (nuls[next + 1] ?? joined.length) - match.index);
+    const cut = match[0].startsWith("AKIA") ? nuls[next + 1] : undefined;
+    const key = match[0].slice(0, (cut ?? joined.length) - match.index);
     // The shortest `dop_v1_` and `AKIA` keys.
     if (key.length >= (key.startsWith("dop_v1_") ? 39 : 20) && hasRightEdge(key, match.index)) return true;
   }
@@ -2877,8 +2886,9 @@ function hasNulBoundedVendorKey(text: string): boolean {
     if (text[at + 1] === "\0") continue;
     // NULs two characters each side are UTF-16 padding, not an edge; the UTF-16 readings cover it.
     if ((at < 2 || text[at - 2] === "\0") && text[at + 2] === "\0") continue;
+    const cut = joined.startsWith("sk-", start) || joined.startsWith("AKIA", start) ? nuls[n + 2] : undefined;
     VENDOR_KEY_AT_RE.lastIndex = start;
-    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, nuls[n + 2] ?? joined.length));
+    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, cut));
     if (match && hasRightEdge(match[0], start)) return true;
   }
   return false;
@@ -2891,7 +2901,8 @@ function hasNulBoundedVendorKey(text: string): boolean {
 export function scrubGitHubEgressNulText(text: string): GitHubEgressScrubResult {
   if (!text.includes("\0")) return scrubGitHubEgressText(text);
   // As written, with NULs deleted, and as UTF-16 (LE, then BE) misread as UTF-8.
-  const readings = [text, text.replaceAll("\0", ""), readAsUtf16(text, true), readAsUtf16(text, false)];
+  const deleted = text.replace(LOCALE_BOUNDARY_NUL_RE, " ").replaceAll("\0", "");
+  const readings = [text, deleted, readAsUtf16(text, true), readAsUtf16(text, false)];
   const found = new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes));
   if (hasNulBoundedVendorKey(text)) found.add("vendor-key");
   const classes = [...found];
