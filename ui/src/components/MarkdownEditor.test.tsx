@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { buildIssueReferenceHref, buildProjectMentionHref, buildRoutineMentionHref, buildSkillMentionHref } from "@paperclipai/shared";
@@ -26,6 +26,8 @@ const mdxEditorMockState = vi.hoisted(() => ({
   markdownValues: [] as string[],
   suppressHtmlProcessingValues: [] as boolean[],
   insertMarkdown: vi.fn(),
+  onChange: undefined as ((value: string) => void) | undefined,
+  onError: undefined as ((error: unknown) => void) | undefined,
 }));
 
 function containsHtmlLikeTag(markdown: string) {
@@ -70,6 +72,8 @@ vi.mock("@mdxeditor/editor", async () => {
     if (mdxEditorMockState.throwOnRender) {
       throw new Error("Rich editor render crashed");
     }
+    mdxEditorMockState.onChange = onChange;
+    mdxEditorMockState.onError = onError;
     mdxEditorMockState.markdownValues.push(markdown);
     mdxEditorMockState.suppressHtmlProcessingValues.push(Boolean(suppressHtmlProcessing));
     const [content, setContent] = React.useState(markdown);
@@ -445,14 +449,16 @@ describe("MarkdownEditor", () => {
     });
   });
 
-  it.each<{ name: string; data: Record<string, string>; inCode?: boolean; readOnly?: boolean; ours: boolean }>([
+  it.each<{ name: string; data: Record<string, string>; inCode?: boolean; within?: string; readOnly?: boolean; ours: boolean }>([
     { name: "markdown text", data: { "text/plain": "## Pasted\n\n- one" }, ours: true },
     { name: "plain text", data: { "text/plain": "hello" }, ours: false },
     { name: "HTML", data: { "text/plain": "## Pasted", "text/html": "<h2>Pasted</h2>" }, ours: false },
     { name: "an image", data: { Files: "" }, ours: false },
     { name: "markdown text in a code block", data: { "text/plain": "# comment" }, inCode: true, ours: false },
+    { name: "markdown text in a table cell", data: { "text/plain": "- one\n- two" }, within: "td", ours: false },
+    { name: "markdown text in a field of the link dialog", data: { "text/plain": "# anchor" }, within: "input", ours: false },
     { name: "markdown text in a read-only editor", data: { "text/plain": "## Pasted" }, readOnly: true, ours: false },
-  ])("handles a paste of $name exactly once", async ({ data, ours, inCode, readOnly }) => {
+  ])("handles a paste of $name exactly once", async ({ data, ours, inCode, within, readOnly }) => {
     const root = createRoot(container);
     await act(async () => {
       root.render(<MarkdownEditor value="Body" onChange={() => {}} readOnly={readOnly} />);
@@ -470,6 +476,7 @@ describe("MarkdownEditor", () => {
       target.appendChild(code);
       target = code;
     }
+    if (within) target = target.appendChild(document.createElement(within));
     window.getSelection()?.collapse(target, 0);
     // Stands in for Lexical and CodeMirror, which listen on the content element itself.
     const editorPaste = vi.fn();
@@ -487,6 +494,47 @@ describe("MarkdownEditor", () => {
     expect(editorPaste).toHaveBeenCalledTimes(ours ? 0 : 1);
     expect(event.defaultPrevented).toBe(ours);
 
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it.each([
+    { name: "at the end", source: (marker: string) => `Body${marker}`, value: "Body\n\n## P\n\n[^1]: $& note", caret: 25 },
+    { name: "inside a word", source: (marker: string) => `Bo${marker}dy`, value: "Bo\n\n## P\n\n[^1]: $& note\n\ndy", caret: 23 },
+    { name: "before a paragraph", source: (marker: string) => `One${marker}\n\n    code`, value: "One\n\n## P\n\n[^1]: $& note\n\n    code", caret: 24 },
+    { name: "in an empty paragraph", source: (marker: string) => `Body\n\n${marker}`, value: "Body\n\n## P\n\n[^1]: $& note", caret: 25 },
+    { name: "into an empty text", source: (marker: string) => marker, value: "## P\n\n[^1]: $& note", caret: 19 },
+  ])("keeps pasted markdown that the rich editor refuses, $name", async ({ source, value, caret }) => {
+    const root = createRoot(container);
+    const pasted = "## P\n\n[^1]: $& note\n";
+    const onChange = vi.fn();
+    function Host() {
+      const [text, setText] = useState("Body");
+      return <MarkdownEditor value={text} onChange={(next) => { onChange(next); setText(next); }} />;
+    }
+    await act(async () => root.render(<Host />));
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="mdx-editor"]')!.textContent).toBe("Body"));
+    await flushReact();
+    // MDXEditor reports what it cannot parse with the text itself, and leaves the document as it was.
+    mdxEditorMockState.insertMarkdown.mockImplementation((markdown: string) => {
+      if (markdown === pasted) mdxEditorMockState.onError?.({ error: "Unsupported footnote", source: markdown });
+      else mdxEditorMockState.onChange?.(source(markdown));
+    });
+
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { types: ["text/plain"], getData: () => pasted } });
+    await act(async () => {
+      container.querySelector('[data-testid="mdx-editor"]')!.dispatchEvent(event);
+    });
+
+    const raw = container.querySelector("textarea")!;
+    expect(raw.value).toBe(value);
+    expect(onChange.mock.calls).toEqual([[value]]);
+    await vi.waitFor(() => expect(document.activeElement).toBe(raw));
+    expect(raw.selectionStart).toBe(caret);
+
+    mdxEditorMockState.insertMarkdown.mockReset();
     await act(async () => {
       root.unmount();
     });
