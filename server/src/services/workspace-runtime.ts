@@ -6260,6 +6260,8 @@ export async function realizeExecutionWorkspace(input: {
 
   // `add -b` would recreate a branch only a remote carries from base, without its commits.
   if (!await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`)) {
+    // A record left by a `git branch` that created nothing would describe whatever is created now.
+    await runGit(["config", "--unset", recoveredFromKey(branchName)], repoRoot).catch(() => null);
     const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 1) {
       throw conflict(

@@ -860,6 +860,17 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     60_000,
   );
 
+  it("drops a leftover record when the branch is then created from base", async () => {
+    const { repo, realize } = setup(["fork/b"]);
+    git(["config", "branch.pushed.paperclipRecoveredFrom", "refs/remotes/fork/b/pushed at 000000000000"], repo);
+    git(["update-ref", "-d", "refs/remotes/fork/b/pushed"], repo);
+
+    const workspace = await realize();
+
+    expect(git(["rev-parse", "HEAD"], workspace.cwd)).toBe(git(["rev-parse", "main"], repo));
+    expect(workspace.warnings.join("\n")).not.toContain("had no local copy");
+  }, 60_000);
+
   it("records the fork point when the base is the clone's HEAD", async () => {
     const { repo, realize } = setup(["fork/b"], { repoRef: null });
     git(["branch", "-m", "trunk"], repo);
