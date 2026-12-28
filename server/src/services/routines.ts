@@ -4408,8 +4408,16 @@ export function routineService(
         const linked = await db
           .select({ id: routineRuns.id })
           .from(routineRuns)
-          .where(and(eq(routineRuns.companyId, issue.companyId), eq(routineRuns.linkedIssueId, issue.id)));
-        if (!linked.some((run) => run.id === issue.originRunId)) return null;
+          .where(
+            and(
+              eq(routineRuns.companyId, issue.companyId),
+              eq(routineRuns.linkedIssueId, issue.id),
+              // text cast: originRunId may not be a UUID
+              sql`${routineRuns.id}::text = ${issue.originRunId}`,
+            ),
+          )
+          .limit(1);
+        if (linked.length === 0) return null;
       } else if (issue.originKind !== "routine_execution") {
         return null;
       }
