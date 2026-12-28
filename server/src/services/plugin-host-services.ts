@@ -113,6 +113,8 @@ import {
   collectRemovedCommandPaths,
   projectHoldsBoardCommands,
 } from "../routes/workspace-command-authz.js";
+import { assertEnvironmentSelectionForCompany } from "../routes/environment-selection.js";
+import { environmentService } from "./environments.js";
 import { parseProjectExecutionWorkspacePolicy } from "./execution-workspace-policy.js";
 import { type AgentExecutionConfig, refuseHostExecutionChange } from "./agent-host-execution.js";
 
@@ -1918,7 +1920,13 @@ export function buildHostServices(
           ]);
         }
         // Refuse what HTTP PATCH refuses. Plugins send JSON; the timestamp column takes a Date.
-        const { archivedAt } = updateProjectSchema.parse(params.patch);
+        const { archivedAt, executionWorkspacePolicy } = updateProjectSchema.parse(params.patch);
+        await assertEnvironmentSelectionForCompany(
+          environmentService(db),
+          companyId,
+          executionWorkspacePolicy?.environmentId,
+          { allowedDrivers: ["local", "ssh", "sandbox"] },
+        );
         return (await projects.update(params.projectId, {
           ...params.patch,
           ...(archivedAt && { archivedAt: new Date(archivedAt) }),

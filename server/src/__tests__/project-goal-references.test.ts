@@ -146,6 +146,8 @@ describeEmbeddedPostgres("project and goal references", () => {
     for (const [field, value] of [["name", ""], ["status", "paused"], ["icon", "nope"]]) {
       await expect(update({ description: "not written", [field!]: value })).rejects.toThrow(`"${field}"`);
     }
+    const executionWorkspacePolicy = { enabled: true, environmentId: randomUUID() };
+    await expect(update({ executionWorkspacePolicy })).rejects.toThrow("Environment not found");
     expect(await stored()).toEqual(before);
 
     const accepted = { name: "renamed", status: "in_progress", icon: "rocket" };
