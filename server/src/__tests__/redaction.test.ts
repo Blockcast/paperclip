@@ -1686,3 +1686,15 @@ describe("sanitizeFeedbackText cost on long hyphenated runs (BLO-66950)", () => 
     expect(sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1_000)).toBe(expected);
   });
 });
+
+describe("redactEventPayload cost on a long key (BLO-68274)", () => {
+  // 64 KiB comes first so a quadratic scan fails there instead of running for an hour at 1 MiB.
+  it("is linear over a key with no secret word, up to 1 MiB", () => {
+    for (const size of [2 ** 16, 2 ** 20]) {
+      const key = "a".repeat(size);
+      const started = performance.now();
+      expect(redactEventPayload({ [key]: "x" })).toEqual({ [key]: "x" });
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  }, 600_000);
+});

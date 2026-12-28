@@ -587,11 +587,15 @@ const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
 // Each match takes its field lines whole and always succeeds, so later headers do not rescan them (BLO-66856).
 // A header may start on the previous header's dashes, so trailing material is taken only after a separator.
 const DISTILLATION_PRIVATE_KEY_CUT_RE =
-  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:(?:(?<![ \t>])[ \t>]*(?:\r?\n|\\+[rn]))+[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:\\+(?![rn\\])[^\r\n\\]*)*(?<![ \t>]))*[\s>]*(?:\\+[rn][\s>]*)*(?:(?<=[\s>]|\\[rn])[A-Za-z0-9+/]*)?)/gi;
-const DISTILLATION_KEY_MATERIAL_RE = /(?:[\s>]|\\[rn])[A-Za-z0-9+/]{16}/i;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:\n(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n]*)*[\s>]*(?:(?<=[\s>])[A-Za-z0-9+/]*)?)/gi;
+const DISTILLATION_KEY_MATERIAL_RE = /[\s>][A-Za-z0-9+/]{16}/i;
 
 export function hasCutDistillationKey(input: string): boolean {
-  return Array.from(input.matchAll(DISTILLATION_PRIVATE_KEY_CUT_RE)).some(([, under]) =>
+  // Escaped and repeated line breaks become one newline first: a regex group repeated over them overflows its stack.
+  const text = input
+    .replace(/(?<!\\)\\+[rn]/gi, "\n")
+    .replace(/[\s>]+/g, (run) => (run.includes("\n") ? "\n" : run));
+  return Array.from(text.matchAll(DISTILLATION_PRIVATE_KEY_CUT_RE)).some(([, under]) =>
     DISTILLATION_KEY_MATERIAL_RE.test(under!),
   );
 }

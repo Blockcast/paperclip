@@ -40,6 +40,20 @@ describe("hasCutDistillationKey (BLO-66856)", () => {
   }, 600_000);
 
   it.each([
+    ["\n", ""],
+    ["\r\n", ""],
+    [" \n", ""],
+    ["\\n", ""],
+    ["\\x", "\nComment: "],
+  ])("does not overflow on 9M characters of %j under a header", (unit, field) => {
+    const input = header + field + unit.repeat(Math.ceil(9_000_000 / unit.length));
+    expect(hasCutDistillationKey(input)).toBe(false);
+    if (!field) expect(hasCutDistillationKey(input + material)).toBe(true);
+  }, 600_000);
+
+  it.each([
+    `${header}\\N\\R${material}`,
+    `${header}\\\\nHash: x\\n> \\n> ${material}`,
     `${header}BEGIN PRIVATE KEY-----\n${material}`,
     `${header}-BEGIN PRIVATE KEY-----\\n${material}`,
     `${header}\nComment: ${header} ${material}`,
