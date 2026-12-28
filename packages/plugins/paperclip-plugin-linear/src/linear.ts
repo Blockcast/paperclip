@@ -534,6 +534,7 @@ export async function getIssue(
         id identifier title description url priority
         createdAt updatedAt
         state { name type }
+        team { id name key }
         assignee { name email }
         labels { nodes { id name color } }
         project { id name description state }
@@ -1060,6 +1061,17 @@ export async function createProject(
     }
   `, { input: { name: input.name, description: input.description, teamIds: input.teamIds, state: input.state } });
   return data.projectCreate.project;
+}
+
+export async function getProjectDescription(
+  fetch: LinearFetch,
+  token: string,
+  projectId: string,
+): Promise<string | null> {
+  const data = await gql<{ project: { description: string | null } }>(fetch, token, `
+    query GetProjectDescription($id: String!) { project(id: $id) { description } }
+  `, { id: projectId });
+  return data.project.description;
 }
 
 export async function updateProject(

@@ -510,18 +510,11 @@ async function writePaperclipProjectBackLink(
       });
       return false;
     }
-    const { baseUrl, companyPrefix } = await paperclipLinkOptionsForCompany(ctx, link.paperclipCompanyId);
-    const fallbackDescription = appendPaperclipProjectBacklink(
-      absolutizePaperclipMarkdownLinks(
-        project?.description ?? "",
-        baseUrl,
-        companyPrefix,
-      ),
-      paperclipUrl,
-    );
     try {
+      // Append to Linear's own text: Paperclip's copy may lack a Linear edit we never received.
+      const current = await linear.getProjectDescription(ctx.http.fetch.bind(ctx.http), token, link.linearProjectId);
       await linear.updateProject(ctx.http.fetch.bind(ctx.http), token, link.linearProjectId, {
-        description: fallbackDescription,
+        description: appendPaperclipProjectBacklink(current, paperclipUrl),
       });
       ctx.logger.warn("Linear project link API unavailable; wrote Paperclip backlink into project description", {
         linearProjectId: link.linearProjectId,
@@ -4554,10 +4547,10 @@ async function runImport(ctx: PluginContext): Promise<{
       const project = await ctx.projects.get(linked.paperclipProjectId, companyId);
       if (project) {
         // An earlier run may have saved the link and then failed to write the back-link.
+        // Not counted as failed: the full sync rewrites back-links, and one that never works must not hold the import open.
         try {
           await writePaperclipProjectBackLink(ctx, token, linked, project);
         } catch (err) {
-          failed++;
           ctx.logger.warn(`Failed to write project back-link for ${lp.name}: ${err}`);
         }
         continue;
@@ -6057,8 +6050,9 @@ async function mirrorStateId(
   matches: (type: string) => boolean,
 ): Promise<string | undefined> {
   const fetch = ctx.http.fetch.bind(ctx.http);
-  const [mirror] = await linear.listIssuesByIds(fetch, token, [issueId]);
-  const states = await linear.getWorkflowStates(fetch, token, mirror?.team?.id ?? await getTeamId(ctx));
+  // A lookup by ID also returns an archived issue, which the issue list leaves out.
+  const mirror = await linear.getIssue(fetch, token, issueId);
+  const states = await linear.getWorkflowStates(fetch, token, mirror.team?.id ?? await getTeamId(ctx));
   return states.find((s) => matches(s.type))?.id;
 }
 

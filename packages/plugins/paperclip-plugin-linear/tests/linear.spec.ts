@@ -5,6 +5,7 @@ import {
   createIssueLabel,
   createTeam,
   ensureProjectLink,
+  getIssue,
   getTeams,
   isRateLimitError,
   listIssueLabels,
@@ -384,6 +385,17 @@ describe("listIssuesByIds", () => {
     const body = JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
     expect(body.query).toContain("query ListIssuesByIds($ids: [ID!]!, $first: Int!)");
     expect(body.variables).toEqual({ ids: ["issue-1"], first: 1 });
+  });
+});
+
+describe("getIssue", () => {
+  it("asks for the issue's team, which decides the states it accepts", async () => {
+    const fetch = mockFetch([{ data: { issue: { id: "issue-1" } } }]);
+
+    await getIssue(fetch, "tok", "issue-1");
+
+    const body = JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    expect(body.query).toContain("team { id name key }");
   });
 });
 
