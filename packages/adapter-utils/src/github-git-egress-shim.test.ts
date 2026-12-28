@@ -479,13 +479,21 @@ describe("parsePrePushInput", () => {
     },
   );
 
+  it("keeps a local name that holds spaces, and whitespace that is part of a ref name", () => {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => x.repeat(40));
+    const topic = "refs/heads/topic\u00a0x\u00a0";
+    expect(parsePrePushInput(`HEAD^{/fix a thing} ${a} refs/heads/x ${b}\n${topic} ${c} ${topic} ${d}\n`)).toEqual([
+      { localRef: "HEAD^{/fix a thing}", localSha: a, remoteRef: "refs/heads/x", remoteSha: b },
+      { localRef: topic, localSha: c, remoteRef: topic, remoteSha: d },
+    ]);
+  });
+
   it("returns nothing for empty input", () => {
     expect(parsePrePushInput("")).toEqual([]);
   });
 
   it("throws on a non-empty line it cannot parse rather than scanning it as nothing", () => {
-    // Not reachable against git today — the format is fixed and refs cannot
-    // contain whitespace. It is closed anyway because skipping was the one
+    // Not expected from git — the format is fixed. It is closed anyway because skipping was the one
     // fail-open shape left in the module, and the worst kind: `runPrePushHook`
     // treats an empty update list as a PASS, so a line that silently failed to
     // parse would publish its ref unscanned rather than merely under-report.
