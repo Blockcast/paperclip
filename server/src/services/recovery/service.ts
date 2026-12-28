@@ -6676,6 +6676,10 @@ export function recoveryService(
     const blockerSignature = blockerIssueIds.length > 0
       ? `:blockers=${blockerIssueIds.join(",")}`
       : "";
+    // Without the run, an unchanged ownerless action is reused and the Job warning is never posted.
+    const jobSignature = isK8sJobCreateThatMayHaveLanded(input.latestRun?.errorCode, input.latestRun?.error)
+      ? `:job-may-exist=${input.latestRun?.id}`
+      : "";
     if (input.recoveryCause === "workspace_validation_failed") {
       const workspaceFingerprint = readWorkspaceValidationFingerprint(input.latestRun);
       if (workspaceFingerprint) {
@@ -6699,7 +6703,7 @@ export function recoveryService(
       // every sweep of an unresolved failure. The budget resets on a change of
       // `ownerAgentId` instead; see `upsertSourceScopedUnlocked`.
       input.issue.assigneeAgentId ?? "unassigned",
-    ].join(":") + blockerSignature;
+    ].join(":") + blockerSignature + jobSignature;
   }
 
   function buildStrandedRecoveryActionEvidence(input: {
@@ -9033,7 +9037,8 @@ export function recoveryService(
       const sourceAssignee = fresh.assigneeAgentId ? await getAgent(fresh.assigneeAgentId, tx) : null;
       // The caller's comment may report a retry that never ran and says nothing about the Job.
       const comment = jobMayExist
-        ? "Paperclip queued no follow-up run: this run's Kubernetes Job create failed, but the Job may exist. " +
+        ? `Paperclip queued no follow-up run: the Kubernetes Job create of run \`${latestRunForReceipt?.id}\` ` +
+          "failed, but the Job may exist. " +
           "A new run by the same agent would delete that Job as stale and repeat its work. " +
           "Check the Job before resuming or reassigning this issue." +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
@@ -9117,11 +9122,15 @@ export function recoveryService(
         action.attemptCount === 1 ||
         recoveryCause === "workspace_validation_failed" ||
         recoveryCause === "configuration_incomplete" ||
+        jobMayExist ||
         announcesReassignment;
       if (shouldPostEscalationComment) {
         const escalationCommentMarker = announcesReassignment
           ? reassignmentMarker
-          : `Recovery action: \`${action.id}\``;
+          // Per run, so an earlier comment on this action does not swallow the Job warning.
+          : jobMayExist && !notice
+            ? `run \`${latestRunForReceipt?.id}\``
+            : `Recovery action: \`${action.id}\``;
         const hasEscalationComment = await tx
           .select({ id: issueComments.id, body: issueComments.body, metadata: issueComments.metadata })
           .from(issueComments)
