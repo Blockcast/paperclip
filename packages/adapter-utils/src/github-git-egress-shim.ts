@@ -1322,7 +1322,7 @@ export function commitsForRefUpdate(
 // so hex digests and most paths are not body. The lookaheads keep a long run of `+` from backtracking.
 // shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
 const KEY_QUOTE_OPEN = /[rRbBuU]{0,2}["'`]/.source;
-const KEY_QUOTE_CLOSE = /["'`][ \t\r+,;.&)\]}\\]*(?:(?:\/\/|#).*\r?)?/.source;
+const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/[/*]|#).*\r?)?/.source;
 const KEY_BODY_LINE_RE = new RegExp(
   String.raw`^[ \t]*(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
     String.raw`[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:${KEY_QUOTE_CLOSE}|\\?[ \t\r]*)$`,
