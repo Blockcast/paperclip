@@ -934,7 +934,10 @@ export function classifyGitInvocation(
         ((kind === "program" || UNALIASABLE_GIT_VERBS.has(name)) &&
           !isNonPublishingGitVerb(name) &&
           !isReadOnlySubmoduleInvocation(name, verbArgs));
-      return aliasIrrelevant ? null : (definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null);
+      if (aliasIrrelevant) return null;
+      const expansion = definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null;
+      // `x = x -y` adds nothing: git runs the command `x`, or rejects the recursive alias.
+      return expansion && splitAliasExpansion(expansion)?.[0] === name ? null : expansion;
     };
 
     let name: string | null = subcommand;

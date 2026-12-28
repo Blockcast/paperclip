@@ -308,6 +308,14 @@ describe("buildGitArgv", () => {
     const argv = ["-c", "alias.st=status --short", "st"];
     expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
   });
+
+  it.each([["mergetool"], ["submodule", "status"]])(
+    "passes `git %s` under an alias that names itself (BLO-68680)",
+    (...command) => {
+      const argv = ["-c", `alias.${command[0]}=${command[0]} -y`, ...command];
+      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+    },
+  );
 });
 
 describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {
