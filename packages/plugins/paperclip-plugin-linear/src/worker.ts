@@ -661,7 +661,11 @@ async function createImportedIssue(ctx: PluginContext, input: Parameters<PluginC
     const holder = await ctx.issues.get(identifier, input.companyId);
     if (!holder) throw err;
     ctx.logger.warn(`Import of ${identifier} could not create an issue: ${err}`);
-    throw new Error(`${identifier} is already used by Paperclip issue ${holder.id}. Use Link to pair them.`);
+    // The holder may be unrelated to the failure, so the original error stays.
+    throw new Error(
+      `Could not import ${identifier}. Paperclip issue ${holder.id} already uses that identifier; `
+        + `if it is the same work, use Link to pair them. ${String(err).slice(0, 200)}`,
+    );
   }
 }
 
@@ -1890,6 +1894,16 @@ const plugin = definePlugin({
       );
       if (!linearIssue) return { ok: false, error: `${ref.identifier} not found in Linear` };
 
+      // Replacing rewrites only this issue's host row, so another holder would conflict again.
+      const holder = await ctx.issues.getByLinearIssueId({ linearIssueId: linearIssue.id, companyId: owner });
+      if (holder && holder.id !== paperclipIssue.id) {
+        const name = holder.identifier ?? holder.id;
+        const remedy = (await findIssueLink(ctx, holder))
+          ? "Unlink it there first."
+          : `It only has a leftover host link: run ${TOOL_NAMES.setBinding} with replaceExisting=true.`;
+        return { ok: false, error: `${linearIssue.identifier} belongs to Paperclip issue ${name}. ${remedy}` };
+      }
+
       const config = await ctx.config.get();
       const syncDirection = (config.syncDirection as sync.IssueLink["syncDirection"]) || "bidirectional";
       const link = await sync.createLink(ctx, {
@@ -2667,7 +2681,10 @@ const plugin = definePlugin({
             if (!holderId) continue;
             const holderLinks = await findIssueLinks(ctx, holderId, await ctx.issues.get(holderId, companyId));
             for (const old of holderLinks) {
-              if (old.linearIssueId === linearIssue.id) await sync.removeLink(ctx, old.paperclipIssueId);
+              // An alias of this issue as holder also resolves to the link just written; keep that one.
+              if (old.linearIssueId === linearIssue.id && old.paperclipIssueId !== issue.id) {
+                await sync.removeLink(ctx, old.paperclipIssueId);
+              }
             }
           }
 

@@ -3517,8 +3517,11 @@ describe("paperclip-plugin-linear", () => {
 
       await expect(harness.executeTool(TOOL_NAMES.setBinding, by)).rejects.toThrow("boom");
       await unchanged();
+      // The issue tab only reaches the write once no other issue holds LUC-1.
+      await actual.removeLink(harness.ctx, holder.id);
+      await harness.ctx.issues.unlinkLinearIssue({ issueId: holder.id, companyId: "comp-1" });
       await expect(harness.performAction(ACTION_KEYS.linkIssue, by, user)).rejects.toThrow("boom");
-      await unchanged();
+      expect([await linked(target.id), await hostHolder(2)]).toEqual(["LUC-2", target.id]);
     });
 
     it("keeps a one-way direction when the issue tab replaces a link with the same Linear issue", async () => {
@@ -3577,7 +3580,40 @@ describe("paperclip-plugin-linear", () => {
       vi.spyOn(harness.ctx.issues, "create").mockRejectedValue(new Error("duplicate key"));
 
       await expect(harness.performAction(ACTION_KEYS.importIssue, { linearRef: "LUC-1" }, user))
-        .rejects.toThrow(`LUC-1 is already used by Paperclip issue ${holder.id}. Use Link`);
+        .rejects.toThrow(new RegExp(`issue ${holder.id} already uses that identifier.*use Link.*duplicate key`));
+    });
+
+    it("keeps the new link when the old one sits under a reference the issue no longer answers to by name", async () => {
+      const issue = await newIssue("Renumbered");
+      await identifierKeyed(issue.id);
+      // The host still resolves `ABC-12`, but the issue now reports another identifier.
+      const aliased = harness.ctx.issues.get.bind(harness.ctx.issues);
+      vi.spyOn(harness.ctx.issues, "get").mockImplementation(async (ref, companyId) => {
+        const found = await aliased(ref, companyId);
+        return found && found.id === issue.id ? { ...found, identifier: "PCL-1" } : found;
+      });
+
+      await harness.executeTool(TOOL_NAMES.setBinding, { paperclipIssueId: issue.id, linearRef: "LUC-1", replaceExisting: true });
+
+      expect([await linked(issue.id), await linked("ABC-12")]).toEqual(["LUC-1", null]);
+      expect((await actual.getLinkByLinear(harness.ctx, "lin-iss-1"))?.paperclipIssueId).toBe(issue.id);
+    });
+
+    it.each([
+      ["has a plugin link", false, "Unlink it there first"],
+      ["has only a host row", true, "replaceExisting=true"],
+    ])("names the other issue instead of conflicting when it %s", async (_case, hostOnly, remedy) => {
+      const [holder, target] = [await newIssue("H"), await newIssue("B")];
+      await linkTo(holder.id, 1);
+      if (hostOnly) await actual.removeLink(harness.ctx, holder.id);
+
+      const result = await harness.performAction(ACTION_KEYS.linkIssue, {
+        paperclipIssueId: target.id, linearRef: "LUC-1", replaceExisting: true,
+      }, user);
+
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining(remedy) });
+      expect((result as { error: string }).error).toContain(holder.identifier ?? holder.id);
+      expect([await linked(target.id), await hostHolder(1)]).toEqual([null, holder.id]);
     });
   });
 
