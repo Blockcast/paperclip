@@ -2853,9 +2853,15 @@ const LOCALE_BOUNDARY_NUL_RE = new RegExp(
   "g",
 );
 
+// A whole word, as in a symbol or string table: `main`, `sha256_init`, `SSL_CTX_new`, `getName`.
+const TABLE_WORD_RE =
+  /^(?=.{3})_*(?=[A-Za-z])(?:(?:(?:[A-Z]+|[a-z]+|[a-z]*(?:[A-Z][a-z]{2,})+)\d{0,4}|\d+)(?:[_-]+|$))+$/;
+
 /** A key split by NULs and set off from a word by another: deleting NULs loses that edge,
  *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
- *  strings can spell, a second NUL inside ends it. */
+ *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), a later
+ *  string that is a word ends it.
+ *  shortcut: a split key with a word-shaped piece passes, and a table with no such string is joined. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
   // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
@@ -2871,6 +2877,12 @@ function hasNulBoundedVendorKey(text: string): boolean {
     // `dop_v1_` may have run past its NUL, so any NUL after its shortest form counts.
     return nulAt.subarray(key.startsWith("dop_v1_") ? start + 39 : end, end + 1).includes(1);
   };
+  // The length bound comes first: the word pattern overflows the regex stack on megabytes.
+  const words = nuls.filter((at, n) => {
+    const end = nuls[n + 1] ?? joined.length;
+    return end - at <= 128 && TABLE_WORD_RE.test(joined.slice(at, end));
+  });
+  let word = 0; // the first word after the NUL tried
   let next = 0; // the first NUL inside the match
   for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
     while (next < nuls.length && nuls[next]! <= match.index) next += 1;
@@ -2886,7 +2898,13 @@ function hasNulBoundedVendorKey(text: string): boolean {
     if (text[at + 1] === "\0") continue;
     // NULs two characters each side are UTF-16 padding, not an edge; the UTF-16 readings cover it.
     if ((at < 2 || text[at - 2] === "\0") && text[at + 2] === "\0") continue;
-    const cut = joined.startsWith("sk-", start) || joined.startsWith("AKIA", start) ? nuls[n + 2] : undefined;
+    while (word < words.length && words[word]! <= start) word += 1;
+    const cut =
+      joined.startsWith("sk-", start) || joined.startsWith("AKIA", start)
+        ? nuls[n + 2]
+        : joined.startsWith("dop_v1_", start)
+          ? undefined
+          : words[word];
     VENDOR_KEY_AT_RE.lastIndex = start;
     const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, cut));
     if (match && hasRightEdge(match[0], start)) return true;

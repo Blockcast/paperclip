@@ -717,11 +717,17 @@ describe("scrubGitHubEgressText", () => {
       ["a locale table that starts a value", "sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
       ["a locale table that starts a line", "locales:\nsk-SK\0sl-SI\0es-419\0sr-Latn-RS\0"],
       ["short strings after a key prefix", `x ${aws[0].slice(0, 4)}\0ABCDEFGH\0IJKLMNOP\0zz`],
+      ["a symbol table after a key prefix", `x\0${["ps", "k_"].join("")}handshake\0main\0init\0`],
+      ["identifiers after a key prefix", `x\0${["gh", "p_"].join("")}list\0id\0getSessionName\0SSL_CTX_new\0sha256_init\0`],
     ])("does not join %s across two NULs", (_name, text) => {
       expect(scrubGitHubEgressNulText(text).redacted).toBe(false);
     });
 
-    // Only `sk-` and `AKIA` end at a second NUL.
+    it("passes a very long string between NULs", () => {
+      expect(scrubGitHubEgressNulText(`x\0${"ab_".repeat(2_000_000)}\0`).redacted).toBe(false);
+    });
+
+    // Only `sk-` and `AKIA` end at a second NUL; a random piece is not a word.
     it.each([
       ["a GitHub token after a word", `word\0${fine[0].slice(0, 10)}\0Ab3Ab3\0Ab3Ab3\0Ab3Ab3Ab3`],
       ["a DigitalOcean key before a word", ` ${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}\0zzzz`],
