@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
+import { PLUGIN_ISSUE_PATCH_KEYS } from "./protocol.js";
 import type {
   PaperclipPluginManifestV1,
   PluginCapability,
@@ -1854,7 +1855,18 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         requireCapability(manifest, capabilitySet, "issues.update");
         const record = issues.get(issueId);
         if (!isInCompany(record, companyId)) throw new Error(`Issue not found: ${issueId}`);
-        const { blockedByIssueIds: nextBlockedByIssueIds, ...issuePatch } = patch;
+        // The host lifts these out of the patch before it checks the field list.
+        const {
+          expectedCurrentCheckoutRunId: _checkoutRunId,
+          expectedCurrentExecutionRunId: _executionRunId,
+          actorAgentId: _actorAgentId,
+          actorUserId: _actorUserId,
+          actorRunId: _actorRunId,
+          ...fields
+        } = patch as typeof patch & { actorAgentId?: unknown; actorUserId?: unknown; actorRunId?: unknown };
+        const refused = Object.keys(fields).filter((key) => !PLUGIN_ISSUE_PATCH_KEYS.includes(key));
+        if (refused.length > 0) throw new Error(`Plugins cannot set these fields (${refused.join(", ")}).`);
+        const { blockedByIssueIds: nextBlockedByIssueIds, ...issuePatch } = fields;
         if (issuePatch.originKind !== undefined) {
           issuePatch.originKind = normalizePluginOriginKind(issuePatch.originKind);
         }

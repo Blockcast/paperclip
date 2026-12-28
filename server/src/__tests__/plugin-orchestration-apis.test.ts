@@ -195,6 +195,27 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.updated"))).toEqual([]);
   });
 
+  it("lets a plugin move an issue out of a project workspace to another project", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    const [fromProjectId, toProjectId, workspaceId] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.insert(projects).values([
+      { id: fromProjectId, companyId, name: "from" },
+      { id: toProjectId, companyId, name: "to" },
+    ]);
+    await db.insert(projectWorkspaces).values({ id: workspaceId, companyId, projectId: fromProjectId, name: "w" });
+    const issue = await services.issues.create({ companyId, title: "i", projectId: fromProjectId } as any);
+    await services.issues.update({ companyId, issueId: issue.id, patch: { projectWorkspaceId: workspaceId } } as any);
+
+    await services.issues.update({
+      companyId,
+      issueId: issue.id,
+      patch: { projectId: toProjectId, projectWorkspaceId: null },
+    } as any);
+    const [stored] = await db.select().from(issues).where(eq(issues.id, issue.id));
+    expect(stored).toMatchObject({ projectId: toProjectId, projectWorkspaceId: null });
+  });
+
   it("accepts every issue field the Linear plugin sends", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const services = buildHostServices(db, "plugin-record-id", "paperclip-plugin-linear", createEventBusStub());
