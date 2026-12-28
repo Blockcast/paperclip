@@ -413,7 +413,9 @@ export async function pruneOwnStaleGitWorktree(input: {
     };
   }
   if (!registration) return { removed: true, warnings: [] };
-  if (input.lockedOnly && !registration.locked) return { removed: false, warnings: [] };
+  if (input.lockedOnly && !registration.locked) {
+    return { removed: false, warnings: [`Refusing to prune stale git worktree "${input.worktreePath}": it is not locked.`] };
+  }
 
   const verdict = classifyWorktreeOwnership(registration, input.token);
   let worktreePathExists: boolean;
