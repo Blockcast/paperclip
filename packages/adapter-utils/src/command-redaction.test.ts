@@ -295,6 +295,32 @@ describe("redactCommandText on quoted values and string boundaries (BLO-67904)",
     expect(redactCommandText(input)).not.toContain(value);
   });
 
+  it.each([
+    { cmd: "export TOKEN='abc", cwd: "/x", note: "the users' files" },
+    { a: { cmd: "TOKEN='abc" }, b: "users' x" },
+    { cmd: "TOKEN='abc \"x\" y", note: "users' z" },
+  ])("keeps a single quoted value inside its own field of %j", (record) => {
+    for (const input of [JSON.stringify(record), JSON.stringify(JSON.stringify(record))]) {
+      expect(redactCommandText(input)).toBe(input);
+    }
+  });
+
+  it("handles a quoted value next to another name", () => {
+    for (const input of [
+      `echo "set TOKEN=" && login --password "!${value}"`,
+      `run --password "${value} secret=" end`,
+    ]) {
+      expect(redactCommandText(input)).not.toContain(value);
+      expect(redactCommandText(JSON.stringify([input]))).not.toContain(value);
+    }
+  });
+
+  it("masks a quoted JSON document with several fields, raw and serialized", () => {
+    const input = `CREDENTIALS='{"a":"${value}","c":"d"}' end`;
+    expect(redactCommandText(input)).toBe(`CREDENTIALS='${masked}' end`);
+    expect(JSON.parse(redactCommandText(JSON.stringify([input])))).toEqual([`CREDENTIALS='${masked}' end`]);
+  });
+
   it("masks a quoted JSON document", () => {
     expect(redactCommandText(`CREDENTIALS='{"id":"${value}"}'`)).toBe(`CREDENTIALS='${masked}'`);
   });

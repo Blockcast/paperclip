@@ -62,7 +62,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+    // A long dotted local part is already `[REDACTED_JWT]` here; the domain must still go.
+    regex: /(?:\[REDACTED_JWT\][A-Z0-9._%+-]*|\b[A-Z0-9._%+-]+)@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
     replacement: keepJsonEscape("[REDACTED_EMAIL]"),
   },
   {

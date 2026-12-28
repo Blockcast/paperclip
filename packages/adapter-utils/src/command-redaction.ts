@@ -18,14 +18,16 @@ const JSON_PUNCTUATION = String.raw`\s*[,:\]}][\s,:\[\]{}]*\\*["']`;
 // A closed quoted value, raw or serialized once (`\"`), which may hold spaces and the other quote.
 // The name starts once per run of name characters, so matching stays linear. Groups repeat per
 // backslash, never per character. A closer followed by a letter is taken for an apostrophe.
+// A single-quoted run over `",` or `"}` has left its JSON string, unless it holds a JSON document.
 // shortcut: deeper serialization falls to the rules below, which mask only the first word.
 const QUOTED_PREFIX = String.raw`(?:Authorization\s*:\s*Bearer\s+|(?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]))(?=[A-Za-z0-9_-]*?${SECRET_WORD_PATTERN})(?:-[A-Za-z0-9_-]*(?:\s+|\s*=\s*)|[A-Za-z0-9_-]+\s*=\s*))`;
-// A match ending in another prefix closed on the next value's opening quote; the rules below take it.
+// A match ending in another prefix, with no terminator after it, closed on the next value's opening quote.
 const ENDS_IN_PREFIX = new RegExp(`${QUOTED_PREFIX}$`, "i");
+const TERMINATOR = /^(?:$|\s|\\[nrt]|"\s*(?:[,}\]]|$)|[,;)](?:\s|$))/;
 const COMMAND_QUOTED_SECRET_RE = new RegExp(
   `(${QUOTED_PREFIX})` +
     String.raw`(?!\\?["']${JSON_PUNCTUATION})` +
-    String.raw`(?:"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|'[^'\r\n]*'|\\"[^"\\\r\n]*(?:(?:\\\\\\"|\\\\|\\[^"\\\r\n])[^"\\\r\n]*)*\\")(?![A-Za-z0-9_])`,
+    String.raw`(?:"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|'(?:(?=\s*[{\[])|(?![^'\r\n]*"\s*[,:}\]]))[^'\r\n]*'|\\"[^"\\\r\n]*(?:(?:\\\\\\"|\\\\|\\[^"\\\r\n])[^"\\\r\n]*)*\\")(?![A-Za-z0-9_])`,
   "gi",
 );
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
@@ -216,6 +218,26 @@ function maybeContainsSecretText(command: string) {
   return COMMAND_SECRET_HINTS.some((hint) => lower.includes(hint)) || command.includes(".");
 }
 
+// Not `.replace`: a skipped match must not consume the next value's opening quote.
+function maskQuotedSecrets(text: string, redactedValue: string) {
+  const re = COMMAND_QUOTED_SECRET_RE;
+  let out = "";
+  let done = 0;
+  re.lastIndex = 0;
+  for (let found = re.exec(text); found; found = re.exec(text)) {
+    const [match, prefix] = found;
+    const quote = match.slice(prefix!.length, prefix!.length + (match[prefix!.length] === "\\" ? 2 : 1));
+    const value = match.slice(prefix!.length + quote.length, -quote.length);
+    if (!value || (ENDS_IN_PREFIX.test(value) && !TERMINATOR.test(text.slice(re.lastIndex, re.lastIndex + 80)))) {
+      re.lastIndex = found.index + 1;
+      continue;
+    }
+    out += text.slice(done, found.index) + prefix + quote + redactedValue + quote;
+    done = re.lastIndex;
+  }
+  return out + text.slice(done);
+}
+
 export function redactCommandText(command: string, redactedValue = REDACTED_COMMAND_TEXT_VALUE): string {
   if (!maybeContainsSecretText(command)) return command;
   const keepEscape = keepJsonEscape(redactedValue);
@@ -227,13 +249,7 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
     if (/^[,:\]}][,:\[\]{}]*$/.test(value.slice(open.length, end))) return value;
     return end > open.length ? open + redactedValue + value.slice(end) : value;
   };
-  return command
-    .replace(COMMAND_QUOTED_SECRET_RE, (match, prefix: string) => {
-      const quote = match.slice(prefix.length, prefix.length + (match[prefix.length] === "\\" ? 2 : 1));
-      const value = match.slice(prefix.length + quote.length, -quote.length);
-      if (!value || ENDS_IN_PREFIX.test(value)) return match;
-      return prefix + quote + redactedValue + quote;
-    })
+  return maskQuotedSecrets(command, redactedValue)
     .replace(
       COMMAND_AUTHORIZATION_BEARER_RE,
       (match, prefix: string) => prefix + maskValue(match.slice(prefix.length)),

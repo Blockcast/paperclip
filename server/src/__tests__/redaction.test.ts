@@ -1624,6 +1624,10 @@ describe("sanitizeFeedbackText on serialized text and dotted values (BLO-67904)"
     expect(JSON.parse(output)).toBe("contact\n[REDACTED_EMAIL]");
   });
 
+  it.each(["a1.b2.c3.d4.e5", "a1.b2.c3.d4.e5+tag"])("handles an address with the local part %s", (local) => {
+    expect(run(`to ${[local, "example.com"].join("@")} now`)).toBe("to [REDACTED_EMAIL] now");
+  });
+
   it("takes every part of a long dotted value", () => {
     const token = ["header01", "keypart1", "ivpart01", "bodypart", "tagpart1"].join(".");
     expect(run(`got ${token}. done`)).toBe("got [REDACTED_JWT]. done");
