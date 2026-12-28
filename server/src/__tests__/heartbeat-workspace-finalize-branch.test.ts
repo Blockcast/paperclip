@@ -38,7 +38,6 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
-import { readGitWorktreeBranchDrift } from "../services/workspace-runtime.ts";
 import { waitForRunToFinish } from "./helpers/wait-for-run-to-finish.js";
 
 const execFileAsync = promisify(execFile);
@@ -127,32 +126,6 @@ async function waitForRuntimeStateLastRun(db: Db, agentId: string, runId: string
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
-
-describe("readGitWorktreeBranchDrift", () => {
-  it("reports a moved or detached HEAD, never one it cannot read", async () => {
-    const repo = await createGitRepo();
-    try {
-      await runGit(repo, ["checkout", "-b", "recorded"]);
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBeNull();
-      await runGit(repo, ["checkout", "-b", "other"]);
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toEqual({ head: "other", adoptable: true });
-      await writeFile(path.join(repo, "dirt"), "x");
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toEqual({ head: "other", adoptable: false });
-      await rm(path.join(repo, "dirt"));
-      await runGit(repo, ["checkout", "recorded"]);
-      await runGit(repo, ["commit", "--allow-empty", "-m", "recorded work"]);
-      await runGit(repo, ["checkout", "other"]);
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toEqual({ head: "other", adoptable: false });
-      await runGit(repo, ["checkout", "--detach"]);
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toEqual({ head: "HEAD", adoptable: false });
-      // An unborn branch makes the HEAD read fail while the tree itself still reads.
-      await runGit(repo, ["checkout", "--orphan", "unborn"]);
-      expect(await readGitWorktreeBranchDrift(repo, "recorded")).toBeNull();
-    } finally {
-      await rm(repo, { recursive: true, force: true });
-    }
-  });
-});
 
 async function deleteHeartbeatRowsAfterActivityLogDrains(db: Db) {
   let lastError: unknown = null;
@@ -341,23 +314,15 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     await tempDb?.cleanup();
   }, 120_000);
 
-  it.each([
-    { mover: "another-task", title: "gives a run-filed follow-up its own worktree once the inherited one moved branch" },
-    { mover: "nobody", title: "keeps a run-filed follow-up on the inherited worktree while it is on its branch" },
-    { mover: "another-task-later", title: "leaves a worktree it ran on once another task has diverged it" },
-    { mover: "itself", title: "keeps a follow-up on the inherited worktree whose branch its own run moved" },
-    { mover: "itself-died", title: "keeps the worktree when the run that moved the branch never finalized" },
-    { mover: "itself-then-source", title: "keeps the worktree when the source ran after the follow-up moved it forward" },
-  ])("$title", async ({ mover }) => {
+  it("starts a run-filed follow-up in its own worktree after the source worktree moved branch", async () => {
     const repoRoot = await createGitRepo();
     tempRoots.push(repoRoot);
     const { companyId, projectId, agentId, issueId } = await seedRunTarget(db, repoRoot);
     const seen: ReturnType<typeof readAdapterWorkspace>[] = [];
-    const record = async (input: unknown) => {
+    adapterExecute.mockImplementation(async (input) => {
       seen.push(readAdapterWorkspace(input));
       return { exitCode: 0, signal: null, timedOut: false, resultJson: { subtype: "success" }, summary: "ok", provider: "test", model: "test-model" };
-    };
-    adapterExecute.mockImplementation(record);
+    });
     const heartbeat = createHeartbeat();
     const runIssue = async (id: string) => {
       const run = await wakeIssue(heartbeat, agentId, id);
@@ -376,74 +341,34 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
       inheritExecutionWorkspaceFromIssueId: issueId,
       runDerivedWorkspaceInheritance: true,
     });
-    expect(followUp.executionWorkspaceId).toBe(source.executionWorkspaceId);
-    expect(followUp.executionWorkspacePreference).toBe("inherit");
+    expect(followUp.executionWorkspaceId).toBeNull();
 
-    const leaves = mover.startsWith("another-task");
-    if (leaves) {
-      if (mover === "another-task-later") {
-        await runIssue(followUp.id);
-        await runIssue(issueId);
-      }
-      // Diverge, and keep another run live in the worktree: restoring is refused.
-      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded branch work"]);
-      await runGit(source.cwd, ["checkout", "-b", "another-task", "HEAD~1"]);
-      await runGit(source.cwd, ["commit", "--allow-empty", "-m", "another task"]);
-      const peerAgentId = randomUUID();
-      await db.insert(agents).values({
-        id: peerAgentId,
-        companyId,
-        name: "Peer",
-        role: "engineer",
-        adapterType: "codex_local",
-        adapterConfig: {},
-        runtimeConfig: {},
-        permissions: {},
-      });
-      await db.insert(heartbeatRuns).values({
-        companyId,
-        agentId: peerAgentId,
-        status: "running",
-        contextSnapshot: { issueId },
-      });
-      const run = await wakeIssue(heartbeat, agentId, followUp.id);
-      expect((await waitForRunToFinish(heartbeat, run!.id, 30_000))?.status).toBe("succeeded");
-    } else {
-      const died = mover === "itself-died";
-      const moveBranch = async () => {
-        // A dead run can leave a diverged branch, which only "claimed last" keeps.
-        if (died) await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded work"]);
-        await runGit(source.cwd, ["checkout", "-b", "follow-up-work", ...(died ? ["HEAD~1"] : [])]);
-        await runGit(source.cwd, ["commit", "--allow-empty", "-m", "follow-up work"]);
-      };
-      if (died) {
-        // A process lost mid-run leaves its claim and its branch, but no finalize to record or repair it.
-        await runIssue(followUp.id);
-        await db.delete(workspaceOperations).where(eq(workspaceOperations.issueId, followUp.id));
-        await moveBranch();
-      } else if (mover !== "nobody") {
-        adapterExecute.mockImplementationOnce(async (input) => {
-          await moveBranch();
-          return record(input);
-        });
-        await runIssue(followUp.id);
-        if (mover === "itself-then-source") await runIssue(issueId);
-      }
-      await runIssue(followUp.id);
-    }
+    // Diverge, and keep another run live in the worktree: restoring is refused.
+    await runGit(source.cwd, ["commit", "--allow-empty", "-m", "recorded branch work"]);
+    await runGit(source.cwd, ["checkout", "-b", "another-task", "HEAD~1"]);
+    await runGit(source.cwd, ["commit", "--allow-empty", "-m", "another task"]);
+    const peerAgentId = randomUUID();
+    await db.insert(agents).values({
+      id: peerAgentId,
+      companyId,
+      name: "Peer",
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      companyId,
+      agentId: peerAgentId,
+      status: "running",
+      contextSnapshot: { issueId },
+    });
+    await runIssue(followUp.id);
 
-    const row = await db.select().from(issues).where(eq(issues.id, followUp.id)).then((rows) => rows[0]!);
-    const used = seen.at(-1)!;
-    expect(row.executionWorkspaceId).toBe(used.executionWorkspaceId);
-    if (leaves) {
-      expect(used.cwd).not.toBe(source.cwd);
-      expect(row.executionWorkspacePreference).toBe("reuse_existing");
-      const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });
-      expect(stdout.trim()).toBe("another-task");
-    } else {
-      expect(used.cwd).toBe(source.cwd);
-      expect(row.executionWorkspacePreference).toBe("inherit");
-    }
+    expect(seen.at(-1)!.cwd).not.toBe(source.cwd);
+    const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: source.cwd });
+    expect(stdout.trim()).toBe("another-task");
   }, 90_000);
 
   it("repairs clean unrecorded branch drift before recording workspace finalization", async () => {

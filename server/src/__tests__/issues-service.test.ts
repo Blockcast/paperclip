@@ -4032,24 +4032,13 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
 
     expect(child.parentId).toBe(parentIssueId);
     expect(child.projectWorkspaceId).toBe(projectWorkspaceId);
-    expect(child.executionWorkspaceId).toBe(executionWorkspaceId);
-    expect(child.executionWorkspacePreference).toBe("inherit");
+    // BLO-67460: nobody asked to share the parent's git worktree, so the child gets its own.
+    expect(child.executionWorkspaceId).toBeNull();
+    expect(child.executionWorkspacePreference).toBe("isolated_workspace");
     expect(child.executionWorkspaceSettings).toEqual({
       mode: "isolated_workspace",
       workspaceRuntime: { profile: "agent" },
     });
-
-    await svc.update(child.id, {
-      executionWorkspaceSettings: {
-        mode: "isolated_workspace",
-        workspaceStrategy: { type: "git_worktree", teardownCommand: "echo bye" },
-      },
-    });
-    const [workspaceRow] = await db
-      .select({ metadata: executionWorkspaces.metadata })
-      .from(executionWorkspaces)
-      .where(eq(executionWorkspaces.id, executionWorkspaceId));
-    expect(workspaceRow?.metadata).toMatchObject({ config: { teardownCommand: "echo bye" } });
   });
 
   it("BLO-18760: defaults projectId to the assignee's sole led project when no other workspace signal is present", async () => {
@@ -5564,8 +5553,9 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(child.description).toContain("## Acceptance Criteria");
     expect(child.description).toContain("- Uses the parent issue as parentId");
     expect(child.projectWorkspaceId).toBe(projectWorkspaceId);
-    expect(child.executionWorkspaceId).toBe(executionWorkspaceId);
-    expect(child.executionWorkspacePreference).toBe("inherit");
+    // BLO-67460: nobody asked to share the parent's git worktree, so the child gets its own.
+    expect(child.executionWorkspaceId).toBeNull();
+    expect(child.executionWorkspacePreference).toBe("isolated_workspace");
 
     const parentRelations = await svc.getRelationSummaries(parentIssueId);
     expect(parentRelations.blockedBy).toEqual([
@@ -9384,8 +9374,9 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
 
     expect(child.parentId).toBe(parentIssueId);
     expect(child.projectWorkspaceId).toBe(projectWorkspaceId);
-    expect(child.executionWorkspaceId).toBe(executionWorkspaceId);
-    expect(child.executionWorkspacePreference).toBe("inherit");
+    // BLO-67460: nobody asked to share the parent's git worktree, so the child gets its own.
+    expect(child.executionWorkspaceId).toBeNull();
+    expect(child.executionWorkspacePreference).toBe("isolated_workspace");
     expect(child.executionWorkspaceSettings).toEqual({
       mode: "isolated_workspace",
       workspaceRuntime: { profile: "agent" },
@@ -9458,7 +9449,8 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(child.parentId).toBe(parentIssueId);
     expect(child.projectId).toBe(projectId);
     expect(child.projectWorkspaceId).toBe(projectWorkspaceId);
-    expect(child.executionWorkspaceId).toBe(executionWorkspaceId);
+    // BLO-67460: nobody asked to share the parent's git worktree, so the child gets its own.
+    expect(child.executionWorkspaceId).toBeNull();
   });
 
   it("rejects explicitly pinned isolated git worktrees without a project or reusable workspace", async () => {

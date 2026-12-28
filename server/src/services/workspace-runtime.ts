@@ -1523,30 +1523,6 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
 }
 
-// The HEAD a worktree moved to ("HEAD" when detached), else null. An unreadable tree is null: restore owns its repair.
-// `adoptable`: a clean branch containing the recorded one, which restore takes over without refusing.
-export async function readGitWorktreeBranchDrift(
-  worktreePath: string | null | undefined,
-  recordedBranch: string | null | undefined,
-): Promise<{ head: string; adoptable: boolean } | null> {
-  if (!worktreePath || !recordedBranch) return null;
-  try {
-    const topLevel = await runGit(["rev-parse", "--show-toplevel"], worktreePath);
-    if (path.resolve(topLevel) !== await resolvePathForWorktreeComparison(worktreePath)) return null;
-    // Unlike readHeadBranch, a failed read throws here instead of looking detached.
-    const head = (await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], worktreePath)).replace(/^refs\/heads\//, "");
-    const recorded = await resolveRecordedBranchName(worktreePath, recordedBranch);
-    if (head === recorded) return null;
-    const adoptable = head !== "HEAD"
-      && await runGit(["status", "--porcelain", "--untracked-files=all"], worktreePath) === ""
-      && await runGit(["merge-base", "--is-ancestor", `refs/heads/${recorded}`, "HEAD"], worktreePath)
-        .then(() => true, () => false);
-    return { head, adoptable };
-  } catch {
-    return null;
-  }
-}
-
 function formatShortSha(value: string | null | undefined) {
   return value ? value.slice(0, 12) : "unknown";
 }

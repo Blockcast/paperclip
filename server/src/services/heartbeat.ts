@@ -142,7 +142,6 @@ import {
   agentTaskSessions,
   agentWakeupRequests,
   activityLog,
-  branchRunClaims,
   approvals,
   companyMemberships,
   companySkillTestRuns,
@@ -354,7 +353,6 @@ import {
   formatManagedGitWorktreeBranchInspection,
   inspectManagedGitWorktreeBranch,
   persistAdapterManagedRuntimeServices,
-  readGitWorktreeBranchDrift,
   realizeExecutionWorkspace,
   releaseRuntimeServicesForRun,
   type ExecutionWorkspaceInput,
@@ -9784,14 +9782,11 @@ export function resolveExecutionWorkspaceReuseRequestForIssue(input: {
   issueExecutionWorkspacePreference?: string | null;
   existingExecutionWorkspaceStatus?: string | null;
   usesPerRunScope?: boolean;
-  /** Only read for "inherit": false means leave the inherited workspace and realize our own. */
-  inheritedWorktreeRestorable?: boolean;
 }): ExecutionWorkspaceReuseRequestForIssue {
   const requestedExecutionWorkspaceId = readNonEmptyString(input.issueExecutionWorkspaceId);
   const requestedShouldReuseExisting =
     input.usesPerRunScope !== true &&
-    (input.issueExecutionWorkspacePreference === "reuse_existing" ||
-      (input.issueExecutionWorkspacePreference === "inherit" && input.inheritedWorktreeRestorable !== false)) &&
+    input.issueExecutionWorkspacePreference === "reuse_existing" &&
     requestedExecutionWorkspaceId !== null;
 
   return {
@@ -39698,37 +39693,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       legacyUseProjectWorkspace: issueAssigneeOverrides?.useProjectWorkspace ?? null,
       issueAdapterConfig: issueAssigneeOverrides?.adapterConfig ?? null,
     });
-    // BLO-67460: restoring a worktree nobody asked to share, after it moved branch, strands the issue.
-    const inheritedWorktree =
-      issueRef?.executionWorkspacePreference === "inherit" && existingExecutionWorkspace?.strategyType === "git_worktree"
-        ? existingExecutionWorkspace
-        : null;
-    const inheritedWorktreePath = inheritedWorktree?.providerRef ?? inheritedWorktree?.cwd;
-    const inheritedWorktreeDrift = inheritedWorktree
-      ? await readGitWorktreeBranchDrift(inheritedWorktreePath, inheritedWorktree.branchName)
-      : null;
-    // Leaving would drop this issue's own work, so it stays if it may have moved the branch: it claimed
-    // the tree last (claims precede the adapter, so a dead run counts), or it claimed it before and
-    // restore can adopt the branch.
-    let inheritedWorktreeMoved = false;
-    if (inheritedWorktree && inheritedWorktreeDrift) {
-      const claims = await db
-        .select({ issueId: branchRunClaims.issueId })
-        .from(branchRunClaims)
-        .where(and(
-          eq(branchRunClaims.companyId, agent.companyId),
-          eq(branchRunClaims.executionWorkspaceId, inheritedWorktree.id),
-        ))
-        .orderBy(desc(branchRunClaims.acquiredAt));
-      inheritedWorktreeMoved = claims[0]?.issueId !== issueId &&
-        !(inheritedWorktreeDrift.adoptable && claims.some((claim) => claim.issueId === issueId));
-    }
     const workspaceReuseRequest = resolveExecutionWorkspaceReuseRequestForIssue({
       issueExecutionWorkspaceId: requestedExecutionWorkspaceId,
       issueExecutionWorkspacePreference: issueRef?.executionWorkspacePreference ?? null,
       existingExecutionWorkspaceStatus: existingExecutionWorkspace?.status ?? null,
       usesPerRunScope: executionWorkspaceUsesPerRunScopeForIssue,
-      inheritedWorktreeRestorable: inheritedWorktree !== null && !inheritedWorktreeMoved,
     });
     const requestedShouldReuseExisting = workspaceReuseRequest.requestedShouldReuseExisting;
     const reusableExistingExecutionWorkspace = workspaceReuseRequest.existingExecutionWorkspaceAvailable
@@ -40804,13 +40773,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // frozen. resolveExecutionWorkspaceReuseRequestForIssue already refuses
       // to honour such a pin; not writing it keeps the persisted state honest
       // rather than relying on that guard to paper over a contradiction.
-      // BLO-67460: still on the inherited workspace, so keep "inherit" for a later run to leave it.
-      const keepsInheritedBinding =
-        issueRef?.executionWorkspacePreference === "inherit" &&
-        issueRef.executionWorkspaceId === persistedExecutionWorkspace.id;
       const shouldSwitchIssueToExistingWorkspace =
         !executionWorkspaceUsesPerRunScopeForIssue &&
-        !keepsInheritedBinding &&
         (issueRef?.executionWorkspacePreference === "reuse_existing" ||
           requestedExecutionWorkspaceMode === "isolated_workspace" ||
           requestedExecutionWorkspaceMode === "operator_branch");
@@ -41085,11 +41049,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         : []),
       ...resolvedWorkspace.warnings,
       ...executionWorkspace.warnings,
-      ...(inheritedWorktreeMoved
-        ? [
-            `The inherited worktree at "${inheritedWorktreePath}" is on ${inheritedWorktreeDrift?.head === "HEAD" ? "a detached HEAD" : `branch "${inheritedWorktreeDrift?.head}"`}, not "${inheritedWorktree?.branchName}", and this issue was not the last to run there, so this run got its own. Nothing left there is carried over.`,
-          ]
-        : []),
       ...(sharedCheckoutWarning ? [sharedCheckoutWarning] : []),
       ...(runtimeSessionResolution.warning ? [runtimeSessionResolution.warning] : []),
       ...(isolationSessionMismatch && k8sRunIsolation
