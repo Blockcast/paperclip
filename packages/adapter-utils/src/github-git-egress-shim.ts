@@ -180,15 +180,30 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
 /**
  * Verbs known to publish, as opposed to merely unrecognised.
  *
- * Enforcement does NOT read this set — {@link NON_PUBLISHING_GIT_VERBS} decides
- * that, so a publishing verb missing from here is still refused. It exists only
- * so the refusal can say "this publishes without running the hook" where that
- * is known, instead of the weaker "I do not recognise this", which reads like a
- * tooling gap rather than a security decision and invites the wrong fix.
+ * {@link NON_PUBLISHING_GIT_VERBS} decides what is refused, so a publishing verb
+ * missing from here is still refused unless an alias of the same name hides it
+ * (see {@link UNALIASABLE_GIT_VERBS}). It also lets the refusal say "this
+ * publishes without running the hook" where that is known, instead of the weaker
+ * "I do not recognise this", which reads like a tooling gap rather than a
+ * security decision and invites the wrong fix.
  */
 const KNOWN_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
   "push", "send-pack", "http-push", "subtree", "remote-http", "remote-https",
   "remote-ext", "remote-fd", "remote-ftp", "remote-ftps",
+]);
+
+/**
+ * Commands the allowlist holds back that git runs in preference to an alias of
+ * the same name, so their aliases must never be read (BLO-68680).
+ *
+ * shortcut: static list, `git-lfs`/`git-flow` being the only add-ons named. A
+ * different `git-<name>` on PATH also beats its alias; ask git for
+ * `--list-cmds=others` if one ever ships in the agent image.
+ */
+const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
+  ...KNOWN_PUBLISHING_GIT_VERBS,
+  "daemon", "http-backend", "imap-send", "instaweb", "receive-pack", "shell",
+  "submodule", "upload-archive", "upload-pack", "flow", "lfs",
 ]);
 
 /**
@@ -902,15 +917,19 @@ export function classifyGitInvocation(
 
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
-    // Command-line definitions beat config files, as they do in git.
+    // Command-line definitions beat config files, as they do in git, and a git
+    // command beats both.
     const lookup = (name: string): string | null =>
-      definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null;
+      UNALIASABLE_GIT_VERBS.has(name)
+        ? null
+        : (definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null);
 
     let name: string | null = subcommand;
     // Names walked, for the refusal message when the cap is exhausted.
     const chain: string[] = [];
     let hop = 0;
-    for (; hop < ALIAS_HOP_LIMIT && name && !isPush; hop += 1) {
+    // `<=`: the last pass judges the name the final hop produced.
+    for (; hop <= ALIAS_HOP_LIMIT && name && !isPush; hop += 1) {
       const expansion = lookup(name);
       // No expansion means `name` is not an alias, so it is the verb git will
       // actually run — and this is the ONLY place in the walk where that is
@@ -933,6 +952,16 @@ export function classifyGitInvocation(
         break;
       }
       chain.push(name);
+      // The cap is a denial-of-service bound, not a claim that chains stop here —
+      // git resolves deeper. Falling through as NOT-a-push was a measured hole:
+      // git expanded the whole chain to a push that ran no hook (git 2.47.3).
+      // Refuse rather than classify as a push, because the unread tail may carry
+      // `--no-verify`.
+      if (hop === ALIAS_HOP_LIMIT) {
+        aliasDepthExhausted = true;
+        pendingBypass ??= { alias: subcommand, expansion, reason: "alias-depth", chain: [...chain] };
+        break;
+      }
       // A `!`-prefixed alias is an arbitrary shell command, and it is the one
       // expansion that escapes this guard completely — so it is recorded for
       // refusal rather than passed through.
@@ -994,45 +1023,6 @@ export function classifyGitInvocation(
       }
       verbArgs = [...expandedRest, ...verbArgs];
       name = expanded;
-    }
-
-    // The cap is a denial-of-service bound, not a claim that chains stop here —
-    // git resolves deeper. Leaving the loop by falling through as NOT-a-push
-    // was therefore a measured hole, and in the permissive direction: with
-    // `alias.a1=a2 … alias.a5=push`, hops 0-3 walk a1→a5 and the loop ends with
-    // `isPush` still false, so `buildGitArgv` returns argv untouched, no
-    // `core.hooksPath` is injected, and git then expands the whole chain to a
-    // push that runs no hook. Measured against git 2.47.3: `git a1 origin
-    // HEAD:refs/heads/deep5` landed the ref on the remote with the hook never
-    // running, while the same chain WITH the guard's `-c` did run it — which is
-    // what identifies the missing injection, rather than the depth itself, as
-    // the hole.
-    //
-    // Refusing is chosen over classifying it as a push. Injecting the hooks
-    // path would let the hook decide, but only for a chain whose unscanned tail
-    // carries no `--no-verify` — and the tail is unscanned precisely because
-    // the budget ran out, so that variant is closed only by assumption.
-    // Refusal holds in every case, and a chain this deep is not a shape any
-    // config the agent image ships defines.
-    //
-    // `hop` reaching the limit is what separates budget exhaustion from every
-    // `break` above, each of which leaves it short. The final lookup then
-    // separates "ran out of road" from "arrived": a chain ending in a name git
-    // would not resolve either is genuinely not a push, and must not refuse.
-    if (!isPush && !shellAlias && hop >= ALIAS_HOP_LIMIT && name) {
-      const unresolved = lookup(name);
-      if (unresolved !== null) {
-        aliasDepthExhausted = true;
-        chain.push(name);
-        if (!pendingBypass) {
-          pendingBypass = {
-            alias: subcommand,
-            expansion: unresolved,
-            reason: "alias-depth",
-            chain: [...chain],
-          };
-        }
-      }
     }
   }
 
