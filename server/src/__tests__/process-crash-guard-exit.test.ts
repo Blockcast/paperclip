@@ -23,10 +23,9 @@
  * backpressure, which looks like a mutation kill and is not one.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
-import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -232,18 +231,6 @@ const STALLED_EXIT_DEADLINE_MS = MAX_WRITE_WAIT_MS * 2 * STALLED_EXIT_STRETCH_AL
  * carries its headroom as a named multiple for the same reason; at 2s this one had 500ms.
  */
 const STALLED_EXIT_WATCHDOG_MS = 9_000;
-/**
- * How long `readRemainingStderr` waits for the dead child's stderr to reach `end`
- * before reporting whatever it has so far.
- *
- * Unlike every other budget in this file it bounds only the gathering of *failure*
- * context, so overrunning it costs detail in a message that is already failing — it
- * can neither fail a passing run nor pass a failing one. Every caller runs after the
- * child is gone, so `end` is due within a scheduler tick; a full second is slack for
- * a loaded runner rather than an expectation about one.
- */
-const STDERR_DRAIN_BAIL_MS = 1_000;
-
 interface CrashResult {
   code: number | null;
   stderr: string;
@@ -297,44 +284,38 @@ function runFixture(kind: "throw" | "reject", padBytes: number, strictRejections
 }
 
 /**
- * Whatever the deliberately-undrained stderr pipe still holds now the child is gone.
+ * Whatever the deliberately-undrained stderr FIFO still holds now the child is gone.
  * Reading it earlier would drain the stall this test exists to create; discarding it
  * (what `child.stderr.destroy()` used to do on this path) is why five occurrences of
  * `fixture exited before reporting stderr backpressure` were unattributable.
  *
- * Stderr here is a socket, so `writeShutdownBreadcrumb` and
+ * Stderr here is a FIFO, not a socket (BLO-68655): a pipe's capacity is bounded by the
+ * kernel (64 KiB by default, never more than `pipe-max-size`), whereas a socketpair's is
+ * whatever the runner's kernel autotunes it to — a CI runner accepted 8 MB of writes
+ * without ever reporting backpressure. Either way `writeShutdownBreadcrumb` and
  * `writeShutdownBreadcrumbsBounded` fall through their `isRegularFile` guard to
- * `process.stderr.write`. Padding and breadcrumbs therefore share one stream and are
- * strictly FIFO behind it; they do not interleave. Behind a full socket, a breadcrumb
- * queued at crash time can be dropped at exit instead of landing after the padding.
+ * `process.stderr.write`, so padding and breadcrumbs share one stream and are strictly
+ * FIFO behind it; they do not interleave.
  *
  * Keep both ends, not one: head and tail are both cheap context. Truncating to either
  * end alone was observed burying the one line that names the cause under the padding.
  */
-function readRemainingStderr(stream: Readable): Promise<string> {
-  return new Promise((done) => {
-    let out = "";
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(bail);
-      stream.destroy();
-      done(
-        out.length > 2_000
-          ? `${out.slice(0, 1_000)} …(${out.length} bytes, middle elided)… ${out.slice(-1_000)}`
-          : out,
-      );
-    };
-    const bail = setTimeout(finish, STDERR_DRAIN_BAIL_MS);
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk: string) => {
-      out += chunk;
-    });
-    stream.once("end", finish);
-    stream.once("error", finish);
-    stream.resume();
-  });
+function readRemainingStderr(fd: number): string {
+  let out = "";
+  const buf = Buffer.alloc(65_536);
+  for (;;) {
+    let n: number;
+    try {
+      n = fs.readSync(fd, buf, 0, buf.length, null);
+    } catch {
+      break; // EAGAIN on the non-blocking read end: the FIFO holds nothing more.
+    }
+    if (n === 0) break;
+    out += buf.toString("utf8", 0, n);
+  }
+  return out.length > 2_000
+    ? `${out.slice(0, 1_000)} \u2026(${out.length} bytes, middle elided)\u2026 ${out.slice(-1_000)}`
+    : out;
 }
 
 /**
@@ -466,17 +447,30 @@ function runFixtureWithStalledStderr(run: StalledRun = PREFILL_RUN): Promise<Sta
     const timingPath = path.join(timingDir, "guard-timing.json");
     const dropTimingDir = (): void => {
       try {
+        fs.closeSync(stderrReadFd);
+      } catch {
+        /* already closed by an earlier settle path */
+      }
+      try {
         fs.rmSync(timingDir, { recursive: true, force: true });
       } catch {
         /* a leaked temp dir must not mask the verdict */
       }
     };
 
+    // The undrained stderr is a FIFO we hold the read end of and never read, so the
+    // backpressure the fixture fills toward is the kernel's bounded pipe capacity rather
+    // than a socket buffer that varies by runner (BLO-68655). Read end opens first: a
+    // non-blocking write open of a FIFO with no reader fails with ENXIO.
+    const fifoPath = path.join(timingDir, "stderr.fifo");
+    execFileSync("mkfifo", [fifoPath]);
+    const stderrReadFd = fs.openSync(fifoPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const stderrWriteFd = fs.openSync(fifoPath, fs.constants.O_WRONLY);
     const child = spawn(run.command, run.args, {
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", stderrWriteFd],
       env: { ...process.env, CRASH_GUARD_EXIT_TIMING_PATH: timingPath },
     });
-    child.stderr.pause();
+    fs.closeSync(stderrWriteFd);
 
     let startedAt: number | undefined;
     let watchdog: NodeJS.Timeout | undefined;
@@ -552,7 +546,7 @@ function runFixtureWithStalledStderr(run: StalledRun = PREFILL_RUN): Promise<Sta
         // the mutation survives (see the test below), so crediting it would have this
         // test report a kill it no longer makes.
         const lateAtExit = lateBackpressureIgnored;
-        void readRemainingStderr(child.stderr)
+        void Promise.resolve(readRemainingStderr(stderrReadFd))
           .then((stderr) => {
             dropTimingDir();
             reject(
@@ -575,7 +569,6 @@ function runFixtureWithStalledStderr(run: StalledRun = PREFILL_RUN): Promise<Sta
           });
         return;
       }
-      child.stderr.destroy();
       const elapsedMs = Date.now() - startedAt;
       /**
        * A PRESENT, finite number is the only reading that passes. A missing or
