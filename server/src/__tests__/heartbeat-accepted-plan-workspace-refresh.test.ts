@@ -1488,5 +1488,180 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       expect(woken?.issueId).toBe(deferredIssueId);
       expect(woken?.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
     }, { timeout: 60_000 });
+    // The requested wake is on record, so a replay of the decomposition wakes nothing more.
+    const [claim] = await db
+      .select()
+      .from(issuePlanDecompositions)
+      .where(eq(issuePlanDecompositions.sourceIssueId, claimIssueId));
+    await expect(
+      issueService(db).listPlanAcceptancesDeferredBy({
+        companyId,
+        sourceIssueId: claimIssueId,
+        createdAt: claim!.createdAt,
+      }),
+    ).resolves.toEqual([]);
   }, 180_000);
+
+  async function seedPlanningAgent(issueRows: Array<{ id: string; identifier: string }>) {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Acme",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      status: "active",
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values(issueRows.map((row) => ({
+      ...row,
+      companyId,
+      title: row.identifier,
+      status: "in_progress",
+      workMode: "planning",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+    })));
+    return { companyId, agentId };
+  }
+
+  it("lists only the deferred plan acceptances that are still waiting", async () => {
+    const claimIssueId = randomUUID();
+    const issueId = randomUUID();
+    const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9701" }]);
+    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const [card] = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    // The run's `interactionId` was overwritten by a later answer.
+    await db.insert(heartbeatRuns).values({
+      companyId,
+      agentId,
+      status: "succeeded",
+      startedAt: new Date(),
+      contextSnapshot: {
+        issueId,
+        interactionId: randomUUID(),
+        interactionKind: "ask_user_questions",
+        acceptedPlanWakeRouting: { otherActiveClaimIssueId: claimIssueId },
+      },
+    });
+    const waiting = async () =>
+      (await issueService(db).listPlanAcceptancesDeferredBy({
+        companyId,
+        sourceIssueId: claimIssueId,
+        createdAt: new Date(),
+      })).map((row) => row.interaction.id);
+    expect(await waiting()).toEqual([card!.id]);
+
+    // Agent comments do not withdraw an acceptance; a human comment does.
+    await db.insert(issueComments).values({ companyId, issueId, authorAgentId: agentId, body: "working on it" });
+    expect(await waiting()).toEqual([card!.id]);
+    await db.insert(issueComments).values({
+      companyId,
+      issueId,
+      authorUserId: "local-board",
+      body: "hold off",
+      createdAt: new Date(Date.now() + 1_000),
+    });
+    expect(await waiting()).toEqual([]);
+    await db.delete(issueComments).where(eq(issueComments.issueId, issueId));
+
+    await db.insert(agentWakeupRequests).values({
+      companyId,
+      agentId,
+      source: "automation",
+      status: "skipped",
+      payload: { deferredPlanAcceptanceId: card!.id },
+    });
+    expect(await waiting()).toEqual([card!.id]);
+    await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, companyId));
+    expect(await waiting()).toEqual([]);
+    await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
+
+    const otherAgentId = randomUUID();
+    await db.insert(agents).values({
+      id: otherAgentId,
+      companyId,
+      name: "OtherCoder",
+      role: "engineer",
+      adapterType: "codex_local",
+    });
+    await db.update(issues).set({ assigneeAgentId: otherAgentId }).where(eq(issues.id, issueId));
+    expect(await waiting()).toEqual([]);
+    await db.update(issues).set({ assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+    expect(await waiting()).toEqual([card!.id]);
+
+    await db.insert(issueThreadInteractions).values({
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "pending",
+      continuationPolicy: "wake_assignee",
+      payload: card!.payload,
+      createdByUserId: "local-board",
+      createdAt: new Date(Date.now() + 1_000),
+    });
+    expect(await waiting()).toEqual([]);
+  }, 60_000);
+
+  it("cancels a re-woken acceptance whose plan was decomposed before the run started", async () => {
+    const issueId = randomUUID();
+    const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9801" }]);
+    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const [card] = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    const revisionId = (card!.payload as unknown as { target: { revisionId: string } }).target.revisionId;
+    await db.insert(issuePlanDecompositions).values({
+      companyId,
+      sourceIssueId: issueId,
+      acceptedPlanRevisionId: revisionId,
+      acceptedInteractionId: card!.id,
+      status: "completed",
+      completedAt: new Date(),
+      requestFingerprint: "done",
+      ownerAgentId: agentId,
+    });
+    const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+    const acceptance = {
+      issueId,
+      interactionId: card!.id,
+      interactionKind: "request_confirmation",
+      interactionStatus: "accepted",
+    };
+    const run = await heartbeat.wakeup(agentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_commented",
+      payload: { ...acceptance, mutation: "interaction" },
+      contextSnapshot: {
+        ...acceptance,
+        taskId: issueId,
+        wakeReason: "issue_commented",
+        source: "issue.accepted_plan_decomposition",
+      },
+    });
+    await vi.waitFor(async () => {
+      expect(await heartbeat.getRun(run!.id)).toMatchObject({
+        status: "cancelled",
+        errorCode: "accepted_plan_already_decomposed",
+      });
+    }, { timeout: 30_000 });
+    expect(adapterExecute).not.toHaveBeenCalled();
+  }, 60_000);
 });

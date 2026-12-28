@@ -28578,7 +28578,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           | "issue_not_in_progress"
           | "issue_execution_lock_changed"
           | "issue_review_participant_changed"
-          | "issue_continuation_waiting_on_review";
+          | "issue_continuation_waiting_on_review"
+          | "accepted_plan_already_decomposed";
         details: Record<string, unknown>;
       };
 
@@ -28756,6 +28757,33 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const isNonOwnershipRetryWake = isNonOwnershipRetryLineage(context);
     const interactionResolvedAt = readNonEmptyString(context.interactionResolvedAt);
     const hasResolvedInteractionEvidence = interactionResolvedAt !== null && !Number.isNaN(Date.parse(interactionResolvedAt));
+
+    // A re-woken deferred acceptance whose plan another run has since decomposed.
+    const rewokenInteractionId = readNonEmptyString(context.interactionId);
+    if (
+      readNonEmptyString(context.source) === "issue.accepted_plan_decomposition" &&
+      !wakeCommentId &&
+      rewokenInteractionId &&
+      UUID_PATTERN.test(rewokenInteractionId)
+    ) {
+      const [decomposed] = await db
+        .select({ id: issuePlanDecompositions.id })
+        .from(issuePlanDecompositions)
+        .where(and(
+          eq(issuePlanDecompositions.companyId, run.companyId),
+          eq(issuePlanDecompositions.acceptedInteractionId, rewokenInteractionId),
+          eq(issuePlanDecompositions.status, "completed"),
+        ))
+        .limit(1);
+      if (decomposed) {
+        return {
+          stale: true,
+          errorCode: "accepted_plan_already_decomposed",
+          reason: "Cancelled because the accepted plan was already decomposed before the queued run could start",
+          details: { issueId, interactionId: rewokenInteractionId, decompositionId: decomposed.id },
+        };
+      }
+    }
 
     if (
       issue.status === "in_progress" &&
@@ -39383,15 +39411,21 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // Save, then re-read the claim: its completion looks up saved runs, so one that already ran is seen here.
     while (acceptedPlanWakeRoutingDecision) {
       context.forceFreshSession = true;
-      context.acceptedPlanWakeRouting = {
+      const acceptedPlanWakeRouting = {
         reason: "other_issue_claim_in_flight",
         otherActiveClaimIssueId: acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId,
         otherActiveClaimIdentifier: acceptedPlanWakeRoutingDecision.otherActiveClaimIdentifier,
         otherActiveClaimTitle: acceptedPlanWakeRoutingDecision.otherActiveClaimTitle,
       };
+      context.acceptedPlanWakeRouting = acceptedPlanWakeRouting;
+      // Merge only these keys: a wake may have coalesced into the row since `context` was read.
+      const deferral = JSON.stringify({ forceFreshSession: true, acceptedPlanWakeRouting });
       await db
         .update(heartbeatRuns)
-        .set({ contextSnapshot: context, updatedAt: new Date() })
+        .set({
+          contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${deferral}::jsonb`,
+          updatedAt: new Date(),
+        })
         .where(eq(heartbeatRuns.id, run.id));
       const current = await resolveAcceptedPlanRouting();
       if (current?.otherActiveClaimIssueId === acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId) break;
