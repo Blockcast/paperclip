@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { checkLockfile, onlyPatchHashesChanged } from '../check-pr-lockfile.mjs';
 
 const makeFiles = (filenames) => filenames.map(f => ({ filename: f, status: 'modified' }));
@@ -12,9 +14,21 @@ test('passes when lockfile changed by refresh bot on correct branch', () => {
   const result = checkLockfile(
     makeFiles(['pnpm-lock.yaml']),
     'github-actions[bot]',
-    'chore/refresh-lockfile'
+    'chore/refresh-lockfile',
+    true
   );
   assert.equal(result.passed, true);
+});
+
+test('fails a non-bot author on the refresh branch', () => {
+  const result = checkLockfile(makeFiles(['pnpm-lock.yaml']), 'someuser', 'chore/refresh-lockfile', true);
+  assert.equal(result.passed, false);
+});
+
+test('fails the refresh branch from a fork', () => {
+  const files = makeFiles(['pnpm-lock.yaml']);
+  assert.equal(checkLockfile(files, 'someuser', 'chore/refresh-lockfile', false).passed, false);
+  assert.equal(checkLockfile(files, 'github-actions[bot]', 'chore/refresh-lockfile', false).passed, false);
 });
 
 test('fails when lockfile changed by regular user', () => {
@@ -27,9 +41,20 @@ test('fails when lockfile changed by bot on wrong branch', () => {
   const result = checkLockfile(
     makeFiles(['pnpm-lock.yaml']),
     'github-actions[bot]',
-    'fix/something-else'
+    'fix/something-else',
+    true
   );
   assert.equal(result.passed, false);
+});
+
+test('the refresh workflow rejects a PR author the guard would not exempt', () => {
+  const workflow = readFileSync(new URL('../../workflows/refresh-lockfile.yml', import.meta.url), 'utf8');
+  const [block] = workflow.match(/case "\$author" in[\s\S]*?esac/);
+  const workflowAccepts = author => spawnSync('bash', ['-c', block], { env: { ...process.env, author } }).status === 0;
+  for (const author of ['github-actions[bot]', 'allyblockcast[bot]', 'blockcast-ci-packages[bot]', 'dependabot[bot]', 'someuser', 'other-app[bot]']) {
+    const guard = checkLockfile(makeFiles(['pnpm-lock.yaml']), author, 'chore/refresh-lockfile', true);
+    assert.equal(workflowAccepts(author), guard.passed, author);
+  }
 });
 
 // Exemptions must match pr.yml's `Block manual lockfile edits` step, which is
@@ -109,4 +134,13 @@ test('fails a lockfile diff that moves a line across context', () => {
 test('fails a lockfile change with no patch text (too large for the API)', () => {
   assert.equal(onlyPatchHashesChanged(undefined), false);
   assert.equal(checkLockfile(makeFiles(['pnpm-lock.yaml']), 'someuser', 'fix/bug').passed, false);
+});
+
+test('the command line honours PR_SAME_REPO', () => {
+  const run = PR_SAME_REPO => spawnSync(process.execPath, ['.github/scripts/check-pr-lockfile.mjs'], {
+    cwd: new URL('../../..', import.meta.url),
+    env: { PR_FILES: JSON.stringify(makeFiles(['pnpm-lock.yaml'])), PR_AUTHOR: 'github-actions[bot]', PR_BRANCH: 'chore/refresh-lockfile', PR_SAME_REPO },
+  }).status;
+  assert.equal(run('true'), 0);
+  assert.equal(run('false'), 1);
 });

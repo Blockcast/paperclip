@@ -141,6 +141,18 @@ jobs:
           else
             echo "PR already exists: $pr_url"
           fi
+
+          # Keep this list in step with pr.yml's `Block manual lockfile edits`.
+          # Deliberately stricter than that step, which also passes hash-only
+          # diffs: an unexpected author on the refresh PR always fails here.
+          author="$(gh api "repos/$GITHUB_REPOSITORY/pulls/${pr_url##*/}" --jq .user.login)"
+          case "$author" in
+            'github-actions[bot]'|'allyblockcast[bot]'|'blockcast-ci-packages[bot]'|'dependabot[bot]') ;;
+            *)
+              echo "::error::$pr_url was opened by '$author', which the lockfile guard does not exempt. Close it and re-run Refresh Lockfile, or exempt that author in pr.yml and check-pr-lockfile.mjs."
+              exit 1
+              ;;
+          esac
           echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
 
       - name: Merge lockfile PR
