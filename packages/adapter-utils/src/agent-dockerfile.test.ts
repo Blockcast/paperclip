@@ -528,7 +528,7 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileToolchain).toContain("FROM ${FFMPEG_IMAGE} AS ffmpeg-publisher");
     expect(dockerfileToolchain).toContain("COPY --from=ffmpeg-publisher");
     expect(dockerfileToolchain).toContain(
-      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/local/bin/ff*",
+      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/lib /usr/local/bin/ff*",
     );
     expect(dockerfileToolchain).not.toContain(
       "COPY --from=registry.blockcast.net/blockcast/pim-multicast-gateway/ffmpeg-publisher:stable",
@@ -538,8 +538,9 @@ describe("paperclip agent Dockerfile", () => {
   it("copies from the publisher only the libraries ldd reports missing, transitively", () => {
     const root = mkdtempSync(path.join(tmpdir(), "publisher-libs-"));
     try {
-      const [bin, dest, local, publisher] = ["bin", "dest", "local", "publisher"].map((d) => path.join(root, d));
-      for (const dir of [bin, dest, local, `${publisher}/usr/lib/sub`, `${publisher}/usr/local/lib/plugin`]) {
+      const [bin, dest, local, priv, publisher] = ["bin", "dest", "local", "priv", "publisher"].map((d) => path.join(root, d));
+      const subdirs = ["usr/lib/sub", "usr/local/lib/plugin", "opt/only-in-publisher"].map((d) => `${publisher}/${d}`);
+      for (const dir of [bin, dest, local, priv, ...subdirs]) {
         mkdirSync(dir, { recursive: true });
       }
       // liba is needed by the binary; libb only shows up once liba is in place.
@@ -549,6 +550,8 @@ describe("paperclip agent Dockerfile", () => {
 if [ ! -e "${dest}/liba.so.1" ]; then echo "	liba.so.1 => not found"
 elif [ ! -e "${local}/libb.so.2" ]; then echo "	libb.so.2 => not found"
 elif [ ! -e "${dest}/libp.so.3" ]; then echo "	libp.so.3 => not found"
+elif [ ! -e "${priv}/libq.so.5" ]; then echo "	libq.so.5 => not found"
+elif [ ! -e "${local}/libl.so.4" ]; then echo "	libl.so.4 => not found"
 else echo "	libc.so.6 => /lib/libc.so.6"; fi
 `,
       );
@@ -563,8 +566,13 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       // Nested under /usr/local/lib but not on the loader path, so /usr/lib wins.
       writeFileSync(`${publisher}/usr/local/lib/plugin/liba.so.1`, "plugin");
       writeFileSync(`${publisher}/usr/lib/liba.so.1`, "a");
+      writeFileSync(`${publisher}/usr/local/lib/plugin/libq.so.5`, "q");
+      // An absolute link resolves inside the publisher, not against the building image.
+      symlinkSync("/opt/only-in-publisher/libl.so.4", `${publisher}/usr/local/lib/libl.so.4`);
+      writeFileSync(`${publisher}/opt/only-in-publisher/libl.so.4`, "linked");
+      writeFileSync(`${publisher}/usr/lib/libl.so.4`, "distro");
       const run = () =>
-        execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, local, "ffmpeg"], {
+        execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, local, priv, "ffmpeg"], {
           encoding: "utf8",
           env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
           stdio: "pipe",
@@ -575,6 +583,13 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       expect(readFileSync(`${local}/libb.so.2`, "utf8")).toBe("b");
       expect(readFileSync(`${dest}/libp.so.3`, "utf8")).toBe("private");
       expect(() => readFileSync(`${dest}/libunused.so.1`)).toThrow();
+      expect(readFileSync(`${priv}/libq.so.5`, "utf8")).toBe("q");
+      expect(readFileSync(`${local}/libl.so.4`, "utf8")).toBe("linked");
+
+      // A dangling link must fail the build, not fall through to the distro copy.
+      rmSync(`${local}/libl.so.4`);
+      rmSync(`${publisher}/opt/only-in-publisher/libl.so.4`);
+      expect(run).toThrow(/cannot satisfy libl\.so\.4/);
 
       // A library the publisher does not have must fail the build, not loop.
       rmSync(`${local}/libb.so.2`);

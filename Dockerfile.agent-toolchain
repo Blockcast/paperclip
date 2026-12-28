@@ -538,7 +538,8 @@ ENV CARGO_HOME=/home/node/.cargo
 # whatever ldd still reports missing from the publisher image itself. Do not add a library
 # here just to get a build green (BLO-33389, BLO-68473). Distro copies go to the Debian library
 # directory, so a later apt install of the same library replaces them; the publisher's own
-# /usr/local/lib builds stay in /usr/local/lib, so apt cannot overwrite them.
+# /usr/local/lib builds stay in /usr/local/lib, so apt cannot overwrite them. Libraries from its
+# private /usr/local subdirectories go to /usr/lib, which the loader searches after the Debian ones.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
        libx264-164 libaom3 libopus0 libnuma1 \
@@ -551,7 +552,7 @@ COPY --from=ffmpeg-publisher \
      /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 RUN --mount=type=bind,from=ffmpeg-publisher,target=/publisher \
     --mount=type=bind,source=scripts/copy-publisher-libs.sh,target=/tmp/copy-publisher-libs.sh \
-    sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/local/bin/ff*
+    sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/lib /usr/local/bin/ff*
 # Prove every copied binary actually EXECUTES before asserting on muxer output.
 # The muxer grep alone cannot tell "ffmpeg ran and lacks moq_mmt" apart from
 # "ffmpeg never started", because a dynamic-linker error also produces output
