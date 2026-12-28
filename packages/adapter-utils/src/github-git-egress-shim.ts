@@ -52,6 +52,8 @@ import { IDENTIFIER_CLASS_DECISION_URL } from "./security-decision-records.js";
  * is safe only while the over-skipped invocation publishes nothing, and
  * UNDER-skipping is what opens a hole. Anything added here should be checked
  * against git for which of the two it can do.
+ *
+ * Take the list from `handle_options` in git.c: `git -h` omits `--shallow-file`.
  */
 const VALUE_TAKING_GLOBAL_OPTIONS: ReadonlySet<string> = new Set([
   "-C",
