@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
 import { STATE_KEYS } from "../src/constants.js";
@@ -664,6 +664,11 @@ describe("syncFromLinear", () => {
 });
 
 describe("syncToLinear", () => {
+  // The harness fetch is the real one.
+  beforeEach(() => {
+    vi.spyOn(linearApi, "getIssue").mockResolvedValue(makeLinearIssue());
+  });
+
   it("sends the other fields, not status or labels, when no team is bound", async () => {
     const harness = createTestHarness({ manifest });
     const getWorkflowStates = vi.spyOn(linearApi, "getWorkflowStates").mockClear();
@@ -694,6 +699,45 @@ describe("syncToLinear", () => {
     );
 
     expect(updateIssue).toHaveBeenCalledWith(expect.any(Function), "lin-token", "lin-1", { labelIds: [] });
+  });
+
+  it("takes the workflow state from the issue's own team, not the bound one", async () => {
+    const harness = createTestHarness({ manifest });
+    vi.spyOn(linearApi, "getIssue").mockResolvedValue(
+      makeLinearIssue({ team: { id: "team-2", name: "Other", key: "OTH" } }),
+    );
+    const getWorkflowStates = vi.spyOn(linearApi, "getWorkflowStates").mockClear().mockResolvedValue([
+      { id: "state-done", name: "Done", type: "completed" },
+    ]);
+    vi.spyOn(linearApi, "updateIssue").mockResolvedValue(makeLinearIssue());
+
+    await syncToLinear(
+      harness.ctx,
+      makeLink({ lastSyncAt: "2020-01-01T00:00:00.000Z" }),
+      { status: "done" },
+      "lin-token",
+      "team-1",
+    );
+
+    expect(getWorkflowStates).toHaveBeenCalledWith(expect.any(Function), "lin-token", "team-2");
+  });
+
+  it("falls back to the bound team when the issue lookup fails", async () => {
+    const harness = createTestHarness({ manifest });
+    vi.spyOn(linearApi, "getIssue").mockRejectedValue(new Error("Linear is down"));
+    const getWorkflowStates = vi.spyOn(linearApi, "getWorkflowStates").mockClear().mockResolvedValue([]);
+    const updateIssue = vi.spyOn(linearApi, "updateIssue").mockClear().mockResolvedValue(makeLinearIssue());
+
+    await syncToLinear(
+      harness.ctx,
+      makeLink({ lastSyncAt: "2020-01-01T00:00:00.000Z" }),
+      { status: "done", title: "New title" },
+      "lin-token",
+      "team-1",
+    );
+
+    expect(getWorkflowStates).toHaveBeenCalledWith(expect.any(Function), "lin-token", "team-1");
+    expect(updateIssue).toHaveBeenCalledWith(expect.any(Function), "lin-token", "lin-1", { title: "New title" });
   });
 
   it("maps Paperclip backlog status to the Linear Backlog state", async () => {

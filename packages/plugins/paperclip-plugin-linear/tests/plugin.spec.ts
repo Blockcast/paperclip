@@ -1504,6 +1504,16 @@ describe("paperclip-plugin-linear", () => {
       expect(syncModule.syncToLinear).toHaveBeenCalledOnce();
     });
 
+    it("says why the mirror repair cannot run while no team is bound", async () => {
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
+      await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.companyId }, "comp-1");
+      const config = { ...(await harness.ctx.config.get()), teamId: undefined };
+      harness.ctx.config.get = async () => config;
+
+      await expect(harness.performAction(ACTION_KEYS.reconcileLinearMirrors, { companyId: "comp-1" }))
+        .rejects.toThrow("teamId not configured");
+    });
+
     it("passes Paperclip project moves through to issue sync", async () => {
       await harness.ctx.state.set(
         { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },

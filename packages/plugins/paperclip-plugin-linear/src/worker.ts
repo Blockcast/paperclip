@@ -5588,22 +5588,7 @@ async function runLinearMirrorReconcile(
     };
   }
 
-  const teamId = await getTeamId(ctx).catch(() => "");
-  if (!teamId) {
-    return {
-      reconciled: 0,
-      errors: 0,
-      scanned: 0,
-      skippedOtherCompany: 0,
-      skippedOtherTeam: 0,
-      missingPaperclip: 0,
-      missingLinear: 0,
-      skippedDirection: 0,
-      rateLimited: false,
-      complete: true,
-      nextOffset: 0,
-    };
-  }
+  const teamId = await getTeamId(ctx);
 
   const connectedCompanyId = await getCompanyId(ctx);
   if (requestedCompanyId && connectedCompanyId && requestedCompanyId !== connectedCompanyId) {

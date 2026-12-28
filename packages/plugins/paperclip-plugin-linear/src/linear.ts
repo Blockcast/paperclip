@@ -544,6 +544,7 @@ export async function getIssue(
         id identifier title description url priority
         createdAt updatedAt
         state { name type }
+        team { id name key }
         assignee { name email }
         labels { nodes { id name color } }
         project { id name description state }
