@@ -817,6 +817,9 @@ importers:
 
   packages/plugins/plugin-workspace-diff:
     dependencies:
+      '@paperclipai/adapter-utils':
+        specifier: workspace:*
+        version: link:../../adapter-utils
       '@paperclipai/plugin-sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -2711,6 +2714,7 @@ packages:
   '@mdxeditor/editor@3.55.0':
     resolution: {integrity: sha512-ziJY12OQVrrdAcWAwG8njV7gPy8orEIodGdFTXpQVlIOjdV/FOIHMcETMc5XXfON3hw3uO1CcHDb3TZQQSgfqg==}
     engines: {node: '>=16'}
+    deprecated: 'Security fixes: upgrade to 5.0.5, or at least 4.6.8 on 4.x. See https://github.com/mdx-editor/editor/security/advisories'
     peerDependencies:
       react: ^19.2.7
       react-dom: ^19.2.7
