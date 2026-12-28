@@ -235,12 +235,13 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       milestoneId: null,
       labelIds: [],
       estimate: 3,
+      targetDate: "2026-12-31",
     };
 
     await services.issues.update({
       companyId,
       issueId: issue.id,
-      patch: { ...patch, dueDate: "2026-12-31" },
+      patch,
     } as any);
     const [stored] = await db.select().from(issues).where(eq(issues.id, issue.id));
     const { labelIds: _labelIds, ...columns } = patch;

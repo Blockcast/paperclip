@@ -1896,6 +1896,7 @@ export interface PluginIssuesClient {
       | "projectId"
       | "projectWorkspaceId"
       | "milestoneId"
+      | "targetDate"
     >> & {
       estimate?: number | null;
       blockedByIssueIds?: string[];

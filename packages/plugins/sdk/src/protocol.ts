@@ -252,9 +252,7 @@ export const PLUGIN_ISSUE_PATCH_KEYS: readonly string[] = [
   "title", "description", "status", "priority", "assigneeAgentId", "assigneeUserId", "billingCode",
   "originKind", "originId", "originRunId", "requestDepth", "blockedByIssueIds", "labelIds",
   "executionWorkspaceId", "executionWorkspacePreference", "executionWorkspaceSettings",
-  "projectId", "projectWorkspaceId", "milestoneId", "estimate",
-  // Sent by the Linear plugin's webhook sync. Not a column, so nothing is written for it.
-  "dueDate",
+  "projectId", "projectWorkspaceId", "milestoneId", "estimate", "targetDate",
 ];
 
 export const PLUGIN_RPC_ERROR_CODES = {

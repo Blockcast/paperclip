@@ -3429,7 +3429,7 @@ const plugin = definePlugin({
 
     try {
       // body.createdAt is Linear's time of the change; NaN when a payload has none.
-      await handleWebhookEvent(ctx, type, action, data, Date.parse(String(body.createdAt)));
+      await handleWebhookEvent(ctx, type, action, data, Date.parse(String(body.createdAt)), body.updatedFrom as Record<string, unknown> | undefined);
     } catch (err) {
       ctx.logger.error("Webhook handler error", { error: String(err) });
     }
@@ -3512,6 +3512,7 @@ async function handleWebhookEvent(
   action: string,
   data: Record<string, unknown>,
   eventAt: number,
+  updatedFrom?: Record<string, unknown>,
 ): Promise<void> {
   const linearIssueId = data.id as string;
 
@@ -3554,7 +3555,11 @@ async function handleWebhookEvent(
       // Also sync fields that syncFromLinear doesn't cover
       const extraPatch: Record<string, unknown> = {};
       if (data.estimate !== undefined) extraPatch.estimate = data.estimate;
-      if (data.dueDate !== undefined) extraPatch.dueDate = data.dueDate;
+      // An empty due date clears the target date only when this event changed it: a date
+      // set in Paperclip may never have reached Linear.
+      if (data.dueDate != null || (updatedFrom && "dueDate" in updatedFrom)) {
+        extraPatch.targetDate = data.dueDate ?? null;
+      }
       if (link.syncDirection !== "paperclip-to-linear" && Object.keys(extraPatch).length > 0) {
         await ctx.issues.update(link.paperclipIssueId, extraPatch as any, link.paperclipCompanyId);
       }
