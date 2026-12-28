@@ -12082,14 +12082,16 @@ export function issueService(db: Db) {
               .where(eq(executionWorkspaces.id, workspaceSource.executionWorkspaceId))
               .then((rows) => rows[0] ?? null);
             if (sourceWorkspace) {
-              executionWorkspaceId = sourceWorkspace.id;
-              // BLO-67460: "inherit" marks a worktree nobody asked for, so dispatch can leave it once it moves branch.
+              // BLO-67460: a worktree can be on another branch by dispatch, which strands an issue
+              // pinned to it. Unless the caller asked for this one, the new issue gets its own.
               const askedFor = Boolean(inheritExecutionWorkspaceFromIssueId) && !runDerivedWorkspaceInheritance;
-              executionWorkspacePreference =
-                !askedFor && sourceWorkspace.strategyType === "git_worktree" ? "inherit" : "reuse_existing";
+              const ownWorktree = !askedFor && sourceWorkspace.strategyType === "git_worktree";
+              const mode = issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode);
+              executionWorkspaceId = ownWorktree ? null : sourceWorkspace.id;
+              executionWorkspacePreference = ownWorktree ? (mode ?? null) : "reuse_existing";
               executionWorkspaceSettings = {
                 ...((workspaceSource.executionWorkspaceSettings as Record<string, unknown> | null | undefined) ?? {}),
-                mode: issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode),
+                mode,
               };
             }
           }
@@ -13580,7 +13582,7 @@ export function issueService(db: Db) {
         if (
           issueData.executionWorkspaceSettings !== undefined &&
           nextExecutionWorkspaceId &&
-          (nextExecutionWorkspacePreference === "reuse_existing" || nextExecutionWorkspacePreference === "inherit")
+          nextExecutionWorkspacePreference === "reuse_existing"
         ) {
           const configPatch =
             buildReusedExecutionWorkspaceConfigPatchFromIssueSettings(nextExecutionWorkspaceSettings);
@@ -13592,7 +13594,6 @@ export function issueService(db: Db) {
               .select({
                 id: executionWorkspaces.id,
                 metadata: executionWorkspaces.metadata,
-                strategyType: executionWorkspaces.strategyType,
               })
               .from(executionWorkspaces)
               .where(
@@ -13601,9 +13602,8 @@ export function issueService(db: Db) {
                   eq(executionWorkspaces.companyId, lockedExisting.companyId),
                 ),
               )
-              .then((rows: Array<{ id: string; metadata: unknown; strategyType: string }>) => rows[0] ?? null);
-            // "inherit" binds the issue to a workspace only when it is a worktree (BLO-67460).
-            if (workspace && (nextExecutionWorkspacePreference === "reuse_existing" || workspace.strategyType === "git_worktree")) {
+              .then((rows: Array<{ id: string; metadata: unknown }>) => rows[0] ?? null);
+            if (workspace) {
               await tx
                 .update(executionWorkspaces)
                 .set({
