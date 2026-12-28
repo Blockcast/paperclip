@@ -136,6 +136,19 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
     });
   });
 
+  it.skipIf(process.platform !== "linux")("kills the psql that a non-exec wrapper started", async () => {
+    const wrapper = `sh -c 'cat >/dev/null; : >"$1"' sh "$0.saw-eof"\n:`;
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", wrapper, async (dir) => {
+      const backupFile = path.join(dir, "truncated.sql.gz");
+      fs.writeFileSync(backupFile, gzipSync(randomBytes(4 * 1024 * 1024)).subarray(0, -16));
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "with psql: unexpected end of file",
+      );
+      // A survivor keeps stderr open, so the rejection waits out the pipe grace and it has seen EOF by now.
+      expect(fs.existsSync(path.join(dir, "fake.saw-eof"))).toBe(false);
+    });
+  });
+
   it.each([
     ["a server error", "ERROR:  no such relation"],
     ["psql's own error", "psql:<stdin>:2: error: invalid command"],
@@ -779,6 +792,39 @@ exit 1`;
         } finally {
           kill.mockRestore();
         }
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "stops the pg_dump that a waiting wrapper started when the backup file cannot be written",
+    async () => {
+      const connectionString = await createTempDatabase();
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", 'sleep 30 &\necho $! >"$0.pid"\nwait', async (backupDir) => {
+        const pidFile = path.join(backupDir, "fake.pid");
+        const kill = ChildProcess.prototype.kill;
+        // Hold the kill until the wrapper has started its child, or there is nothing to leave behind.
+        const spy = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess, signal) {
+          while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, "utf8").endsWith("\n")) {}
+          return kill.call(this, signal);
+        });
+        try {
+          await expect(
+            runDatabaseBackup({
+              connectionString,
+              backupDir,
+              retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+              backupEngine: "pg_dump",
+              filenamePrefix: "x".repeat(234),
+            }),
+          ).rejects.toThrow("ENAMETOOLONG");
+        } finally {
+          spy.mockRestore();
+        }
+        const stat = `/proc/${fs.readFileSync(pidFile, "utf8").trim()}/stat`;
+        // Gone, or a zombie waiting for init to reap it.
+        expect(!fs.existsSync(stat) || fs.readFileSync(stat, "utf8").includes(") Z ")).toBe(true);
       });
     },
     60_000,
