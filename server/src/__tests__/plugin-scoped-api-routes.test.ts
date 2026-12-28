@@ -159,7 +159,10 @@ describe.sequential("plugin scoped API routes", () => {
     expect(workerManager.call.mock.calls[0]?.[2].headers.authorization).toBeUndefined();
   });
 
-  it("passes no body to the worker for a GET that carries a non-JSON one", async () => {
+  it.each([
+    ["text/plain", "unparsed"],
+    ["application/x-www-form-urlencoded", "a=1"],
+  ])("passes no body to the worker for a GET that carries a %s one", async (contentType, payload) => {
     const apiRoutes = manifest([
       {
         routeKey: "summary.get",
@@ -177,8 +180,8 @@ describe.sequential("plugin scoped API routes", () => {
 
     await request(app)
       .get(`/api/plugins/${pluginId}/api/summary?companyId=${companyId}`)
-      .set("content-type", "text/plain")
-      .send("unparsed")
+      .set("content-type", contentType)
+      .send(payload)
       .expect(200);
 
     expect(workerManager.call.mock.calls[0]?.[2].body).toBeNull();

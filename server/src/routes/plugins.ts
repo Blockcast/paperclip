@@ -2420,8 +2420,8 @@ export function pluginRoutes(
         res.status(415).json({ error: "Plugin API routes accept JSON requests only" });
         return;
       }
-      // The 415 above skips GET, so a GET can still arrive with an unparsed (Buffer) body.
-      const requestBody = Buffer.isBuffer(req.body) ? null : req.body ?? null;
+      // The 415 above skips GET, so a GET can still arrive with a non-JSON body.
+      const requestBody = req.is("application/json") ? req.body ?? null : null;
       const bodySize = Buffer.byteLength(JSON.stringify(requestBody));
       if (bodySize > PLUGIN_API_BODY_LIMIT_BYTES) {
         res.status(413).json({ error: "Plugin API request body is too large" });
