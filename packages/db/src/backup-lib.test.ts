@@ -148,6 +148,19 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
     });
   });
 
+  it.skipIf(process.platform !== "linux")("kills the psql that a non-exec wrapper started", async () => {
+    const wrapper = `sh -c 'cat >/dev/null; : >"$1"' sh "$0.saw-eof"\n:`;
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", wrapper, async (dir) => {
+      const backupFile = path.join(dir, "truncated.sql.gz");
+      fs.writeFileSync(backupFile, gzipSync(randomBytes(4 * 1024 * 1024)).subarray(0, -16));
+      await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+        "with psql: unexpected end of file",
+      );
+      // A survivor keeps stderr open, so the rejection waits out the pipe grace and it has seen EOF by now.
+      expect(fs.existsSync(path.join(dir, "fake.saw-eof"))).toBe(false);
+    });
+  });
+
   it.each([
     ["a server error", "ERROR:  no such relation"],
     ["psql's own error", "psql:<stdin>:2: error: invalid command"],
@@ -802,6 +815,70 @@ echo $$ > "$0.pid"
           expect(kill).toHaveBeenCalledWith("SIGKILL");
         } finally {
           kill.mockRestore();
+        }
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform !== "linux").each(["delivered", "ignored", "refused"])(
+    "stops every pg_dump a waiting wrapper started when the backup file cannot be written (SIGSTOP %s)",
+    async (stop) => {
+      const connectionString = await createTempDatabase();
+      const script = 'sleep 30 &\na=$!\nsleep 30 &\necho "$a $!" >"$0.pids"\nwait';
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (backupDir) => {
+        const pidFile = path.join(backupDir, "fake.pids");
+        const realKill = process.kill.bind(process);
+        const signals: Array<string | number | undefined> = [];
+        let spared: number | undefined;
+        let firstStopAt: number | undefined;
+        let stopToKillMs: number | undefined;
+        const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+          // Hold the first stop until the wrapper has started its children, or there is nothing to leave behind.
+          const deadline = Date.now() + 10_000;
+          while (signals.length === 0 && Date.now() < deadline) {
+            if (fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n")) break;
+          }
+          signals.push(signal);
+          if (signal === "SIGSTOP") firstStopAt ??= Date.now();
+          if (signal === "SIGKILL") stopToKillMs ??= Date.now() - firstStopAt!;
+          // "ignored": sent but never takes effect, like a thread in uninterruptible sleep.
+          if (signal === "SIGSTOP" && stop === "ignored") return true;
+          if (signal === "SIGSTOP" && stop === "refused") throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+          // Refuse the first kill: the other child must still get its own.
+          if (signal === "SIGKILL" && spared === undefined) {
+            spared = pid;
+            throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+          }
+          return realKill(pid, signal);
+        });
+        try {
+          await expect(
+            runDatabaseBackup({
+              connectionString,
+              backupDir,
+              retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+              backupEngine: "pg_dump",
+              filenamePrefix: "x".repeat(234),
+            }),
+          ).rejects.toThrow("ENAMETOOLONG");
+          // The wrapper and both children are stopped before either child is killed.
+          expect(signals).toEqual(["SIGSTOP", "SIGSTOP", "SIGSTOP", "SIGKILL", "SIGKILL"]);
+          // A stop that was sent is waited for (100 ms a thread); a refused one is not (three waits would be 300 ms).
+          if (stop === "ignored") expect(stopToKillMs).toBeGreaterThanOrEqual(100);
+          if (stop === "refused") expect(stopToKillMs).toBeLessThan(250);
+          const other = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number).find((pid) => pid !== spared);
+          await vi.waitFor(
+            () => {
+              // Gone, or a zombie waiting for init to reap it.
+              const stat = `/proc/${other}/stat`;
+              expect(!fs.existsSync(stat) || fs.readFileSync(stat, "utf8").includes(") Z ")).toBe(true);
+            },
+            { timeout: 5_000 },
+          );
+        } finally {
+          spy.mockRestore();
+          if (spared !== undefined) realKill(spared, "SIGKILL");
         }
       });
     },
