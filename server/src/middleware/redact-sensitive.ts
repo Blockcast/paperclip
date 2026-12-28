@@ -129,25 +129,31 @@ function isUrlishKey(key: string): boolean {
 function stripSecretBearingUrlParts(value: string): string {
   try {
     const url = new URL(value);
-    if (!url.username && !url.password && !url.search && !url.hash) return value;
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
+    if (url.host) {
+      if (!url.username && !url.password && !url.search && !url.hash) return value;
+      url.username = "";
+      url.password = "";
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    }
   } catch {
-    return value;
+    // Fall through to the check below.
   }
+  // With no parsed host nothing can be cut out safely, so any userinfo, query or fragment drops the whole value.
+  return /[@?#]/.test(value) ? "[unparseable URL]" : value;
 }
 
-export function redactSensitive(value: unknown, depth = 0): unknown {
+// `isUrlValue` follows a URL key into arrays, which a repeated query parameter produces.
+export function redactSensitive(value: unknown, depth = 0, isUrlValue = false): unknown {
   if (depth > MAX_DEPTH) return undefined;
+  if (isUrlValue && typeof value === "string") return stripSecretBearingUrlParts(value);
   if (value === null || typeof value !== "object") return value;
   // An unparsed body is a Buffer. Walking it yields its bytes, which no key rule can mask.
   if (ArrayBuffer.isView(value)) return `[OMITTED: ${value.byteLength} unparsed bytes]`;
   if (Array.isArray(value)) {
     if (depth + 1 > MAX_DEPTH) return undefined;
-    return value.map((entry) => redactSensitive(entry, depth + 1));
+    return value.map((entry) => redactSensitive(entry, depth + 1, isUrlValue));
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
@@ -159,11 +165,7 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
       assignRecordKey(out, key, redactContainer(entry, depth + 1));
       continue;
     }
-    if (typeof entry === "string" && isUrlishKey(key)) {
-      assignRecordKey(out, key, stripSecretBearingUrlParts(entry));
-      continue;
-    }
-    assignRecordKey(out, key, redactSensitive(entry, depth + 1));
+    assignRecordKey(out, key, redactSensitive(entry, depth + 1, isUrlishKey(key)));
   }
   return out;
 }

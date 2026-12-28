@@ -48,6 +48,30 @@ describe("redactSensitive", () => {
     expect(out.source).toBe("https://github.com/acme/private-skill");
   });
 
+  // Joined at runtime so secret scanners do not read the fixtures as real credentials.
+  const userinfo = ["user", "made-up-value"].join(":");
+
+  it.each([
+    ["no scheme", "hooks.example/path?key=made-up-value"],
+    ["relative", "/callback#access_token=made-up-value"],
+    ["no host", `${userinfo}@hooks.example`],
+    ["bad host", `https://${userinfo}@[bad`],
+  ])("omits a URL value it cannot strip (%s)", (_name, url) => {
+    expect(redactSensitive({ url })).toEqual({ url: "[unparseable URL]" });
+  });
+
+  it("strips each entry of an array under a URL key", () => {
+    const out = redactSensitive({ url: ["https://example.com/a?key=made-up-value", "hooks.example?key=made-up-value"] });
+
+    expect(out).toEqual({ url: ["https://example.com/a", "[unparseable URL]"] });
+  });
+
+  it("keeps a URL value that has nothing to strip", () => {
+    const body = { source: "acme/private-skill", url: "/local/path", href: "https://example.com/a" };
+
+    expect(redactSensitive(body)).toEqual(body);
+  });
+
   it("recurses into nested objects and arrays", () => {
     const out = redactSensitive({
       user: { email: "user@example.com", password: "secret-pass" },
