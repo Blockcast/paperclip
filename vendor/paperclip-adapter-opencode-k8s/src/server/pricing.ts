@@ -41,7 +41,7 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   "openai/gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
   "openai/gpt-5.5": { input: 5.0, cachedInput: 0.5, output: 30.0 },
   "openai/gpt-5.4": { input: 2.5, cachedInput: 0.25, output: 15.0 },
-  "openai/gpt-5.4-mini": { input: 0.5, cachedInput: 0.05, output: 2.0 },
+  "openai/gpt-5.4-mini": { input: 0.75, cachedInput: 0.075, output: 4.5 },
   "openai/gpt-5.2-codex": { input: 1.5, cachedInput: 0.15, output: 6.0 },
 };
 
@@ -50,7 +50,16 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
 export const LONG_CONTEXT_THRESHOLD_TOKENS = 272_000;
 const NO_LONG_CONTEXT_TIER = new Set(["openai/gpt-5.4-mini", "openai/gpt-5.2-codex"]);
 
-type Usage = { inputTokens: number; cachedInputTokens: number; outputTokens: number };
+// models.dev lists cache writes at 1.25x input for these families and no write
+// rate for older OpenAI models, which bill them as input (checked 2026-12-28).
+const CACHE_WRITE_PREMIUM = /^(anthropic\/|openai\/gpt-(5\.6|6))/;
+
+type Usage = {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  cacheCreationInputTokens?: number;
+};
 
 // `longContext` is the part of `usage` that came from requests above the threshold.
 export function computeOpenAICompatibleCost(
@@ -61,9 +70,15 @@ export function computeOpenAICompatibleCost(
   if (!model) return null;
   const rate = OPENAI_PRICING_USD_PER_MTOK[model];
   if (!rate) return null;
-  if (usage.inputTokens + usage.cachedInputTokens + usage.outputTokens === 0) return null;
+  if (usage.inputTokens + usage.cachedInputTokens + usage.outputTokens + (usage.cacheCreationInputTokens ?? 0) === 0) {
+    return null;
+  }
+  const cacheWriteRate = rate.input * (CACHE_WRITE_PREMIUM.test(model) ? 1.25 : 1);
   const price = (u: Usage, inputMultiplier: number, outputMultiplier: number) =>
-    ((u.inputTokens * rate.input + u.cachedInputTokens * rate.cachedInput) * inputMultiplier +
+    ((u.inputTokens * rate.input +
+      u.cachedInputTokens * rate.cachedInput +
+      (u.cacheCreationInputTokens ?? 0) * cacheWriteRate) *
+      inputMultiplier +
       u.outputTokens * rate.output * outputMultiplier) /
     1_000_000;
   const tiered = model.startsWith("openai/") && !NO_LONG_CONTEXT_TIER.has(model);

@@ -429,7 +429,17 @@ describe("parseOpenCodeJsonl long-context usage", () => {
       step(100_000, 0, 0),
     ].join("\n");
     const parsed = parseOpenCodeJsonl(stdout);
-    expect(parsed.usage).toEqual({ inputTokens: 373_000, cachedInputTokens: 271_000, outputTokens: 45 });
-    expect(parsed.longContextUsage).toEqual({ inputTokens: 1_000, cachedInputTokens: 271_000, outputTokens: 15 });
+    expect(parsed.usage).toEqual({
+      inputTokens: 373_000,
+      cachedInputTokens: 271_000,
+      outputTokens: 45,
+      cacheCreationInputTokens: 1_000,
+    });
+    expect(parsed.longContextUsage).toEqual({
+      inputTokens: 1_000,
+      cachedInputTokens: 271_000,
+      outputTokens: 15,
+      cacheCreationInputTokens: 1_000,
+    });
   });
 });

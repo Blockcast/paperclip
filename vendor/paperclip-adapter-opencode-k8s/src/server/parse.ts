@@ -39,9 +39,10 @@ export function parseOpenCodeJsonl(stdout: string) {
     inputTokens: 0,
     cachedInputTokens: 0,
     outputTokens: 0,
+    cacheCreationInputTokens: 0,
   };
   // Subset of `usage` from requests above the long-context price tier.
-  const longContextUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  const longContextUsage = { ...usage };
   let costUsd = 0;
 
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -77,10 +78,13 @@ export function parseOpenCodeJsonl(stdout: string) {
       usage.inputTokens += input;
       usage.cachedInputTokens += cached;
       usage.outputTokens += output;
-      if (input + cached + asNumber(cache.write, 0) > LONG_CONTEXT_THRESHOLD_TOKENS) {
+      const cacheWrite = asNumber(cache.write, 0);
+      usage.cacheCreationInputTokens += cacheWrite;
+      if (input + cached + cacheWrite > LONG_CONTEXT_THRESHOLD_TOKENS) {
         longContextUsage.inputTokens += input;
         longContextUsage.cachedInputTokens += cached;
         longContextUsage.outputTokens += output;
+        longContextUsage.cacheCreationInputTokens += cacheWrite;
       }
       costUsd += asNumber(part.cost, 0);
       continue;

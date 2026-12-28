@@ -23,50 +23,78 @@ import type { AdapterCostSource } from "@paperclipai/adapter-utils";
 // auditable. Refresh policy: bump when LiteLLM's table or OpenAI's pricing page
 // changes; re-verify all entries against LiteLLM and narrow the estimate set.
 //
-// Internal family ratio used for sibling-anchored estimates: cachedInput ≈
-// input/10, output ≈ input×4 (matches the original BLO-7436 entries).
+// Rows marked UNVERIFIED are older sibling-anchored estimates (cachedInput ≈
+// input/10, output ≈ input×4); their siblings' published rates have since moved.
 export const OPENAI_PRICING_USD_PER_MTOK: Record<
   string,
   { input: number; cachedInput: number; output: number }
 > = {
   "anthropic/claude-opus-5": { input: 5.0, cachedInput: 0.5, output: 25.0 },
-  // --- Original BLO-7436 entries (unverified; LiteLLM azure_ai/ variants
-  // suggest 5.4/5.4-mini output may be understated — flagged for re-verify). ---
+  // --- gpt-5.6 / 5.5 / 5.4: models.dev standard rates, checked 2026-12-28. ---
   "openai/gpt-5.6-sol": { input: 5.0, cachedInput: 0.5, output: 30.0 },
-  "openai/gpt-5.6-terra": { input: 2.5, cachedInput: 0.25, output: 15.0 },
-  "openai/gpt-5.6-luna": { input: 1.0, cachedInput: 0.1, output: 6.0 },
-  "openai/gpt-5.5": { input: 3.0, cachedInput: 0.3, output: 12.0 },
-  "openai/gpt-5.4": { input: 2.5, cachedInput: 0.25, output: 10.0 },
-  "openai/gpt-5.4-mini": { input: 0.5, cachedInput: 0.05, output: 2.0 },
+  "openai/gpt-5.6-terra": { input: 2.0, cachedInput: 0.2, output: 12.0 },
+  "openai/gpt-5.6-luna": { input: 0.2, cachedInput: 0.02, output: 1.2 },
+  "openai/gpt-5.5": { input: 5.0, cachedInput: 0.5, output: 30.0 },
+  "openai/gpt-5.4": { input: 2.5, cachedInput: 0.25, output: 15.0 },
+  "openai/gpt-5.4-mini": { input: 0.75, cachedInput: 0.075, output: 4.5 },
   "openai/gpt-5.2-codex": { input: 1.5, cachedInput: 0.15, output: 6.0 },
   // --- BLO-9102: in-use ∪ advertised models previously missing (→ $0). ---
-  // gpt-5.3-codex: the observed $0 hole. Codex tier above 5.2-codex; anchored
-  // just above the 5.2-codex sibling. UNVERIFIED estimate.
-  "openai/gpt-5.3-codex": { input: 1.75, cachedInput: 0.175, output: 7.0 },
-  // gpt-5.2 (non-codex base): advertised in index.ts models[]. Anchored below
-  // the 5.4 base. UNVERIFIED estimate.
-  "openai/gpt-5.2": { input: 2.0, cachedInput: 0.2, output: 8.0 },
-  // gpt-5.1-codex-max: advertised "max" tier; anchored to the 5.4 base.
-  // UNVERIFIED estimate.
+  // gpt-5.3-codex: the observed $0 hole. models.dev rate, checked 2026-12-28.
+  "openai/gpt-5.3-codex": { input: 1.75, cachedInput: 0.175, output: 14.0 },
+  // gpt-5.2 (non-codex base): models.dev rate, checked 2026-12-28.
+  "openai/gpt-5.2": { input: 1.75, cachedInput: 0.175, output: 14.0 },
+  // gpt-5.1-codex-max: advertised "max" tier. UNVERIFIED estimate.
   "openai/gpt-5.1-codex-max": { input: 2.5, cachedInput: 0.25, output: 10.0 },
-  // gpt-5.1-codex-mini: the `modelProfiles` "Cheap" lane; anchored to the
-  // 5.4-mini sibling. UNVERIFIED estimate.
+  // gpt-5.1-codex-mini: the `modelProfiles` "Cheap" lane. UNVERIFIED estimate.
   "openai/gpt-5.1-codex-mini": { input: 0.5, cachedInput: 0.05, output: 2.0 },
 };
 
+// An OpenAI request above this many prompt tokens bills 2x input/cached and
+// 1.5x output for the whole request (models.dev `tiers`, checked 2026-12-27).
+export const LONG_CONTEXT_THRESHOLD_TOKENS = 272_000;
+const NO_LONG_CONTEXT_TIER = new Set([
+  "openai/gpt-5.4-mini",
+  "openai/gpt-5.3-codex",
+  "openai/gpt-5.2-codex",
+  "openai/gpt-5.2",
+  "openai/gpt-5.1-codex-max",
+  "openai/gpt-5.1-codex-mini",
+]);
+
+// models.dev lists cache writes at 1.25x input for these families and no write
+// rate for older OpenAI models, which bill them as input (checked 2026-12-28).
+const CACHE_WRITE_PREMIUM = /^(anthropic\/|openai\/gpt-(5\.6|6))/;
+
+type Usage = {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  cacheCreationInputTokens?: number;
+};
+
+// `longContext` is the part of `usage` that came from requests above the threshold.
 export function computeOpenAICompatibleCost(
   model: string | null,
-  usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number },
+  usage: Usage,
+  longContext?: Usage,
 ): number | null {
   if (!model) return null;
   const rate = OPENAI_PRICING_USD_PER_MTOK[model];
   if (!rate) return null;
-  if (usage.inputTokens + usage.cachedInputTokens + usage.outputTokens === 0) return null;
-  return (
-    (usage.inputTokens * rate.input) / 1_000_000 +
-    (usage.cachedInputTokens * rate.cachedInput) / 1_000_000 +
-    (usage.outputTokens * rate.output) / 1_000_000
-  );
+  if (usage.inputTokens + usage.cachedInputTokens + usage.outputTokens + (usage.cacheCreationInputTokens ?? 0) === 0) {
+    return null;
+  }
+  const cacheWriteRate = rate.input * (CACHE_WRITE_PREMIUM.test(model) ? 1.25 : 1);
+  const price = (u: Usage, inputMultiplier: number, outputMultiplier: number) =>
+    ((u.inputTokens * rate.input +
+      u.cachedInputTokens * rate.cachedInput +
+      (u.cacheCreationInputTokens ?? 0) * cacheWriteRate) *
+      inputMultiplier +
+      u.outputTokens * rate.output * outputMultiplier) /
+    1_000_000;
+  const tiered = model.startsWith("openai/") && !NO_LONG_CONTEXT_TIER.has(model);
+  // The base price already counts these tokens once, so add only the extra.
+  return price(usage, 1, 1) + (tiered && longContext ? price(longContext, 1, 0.5) : 0);
 }
 
 /**
