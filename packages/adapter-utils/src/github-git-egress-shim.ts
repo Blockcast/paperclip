@@ -785,6 +785,13 @@ export interface GitInvocationClassification {
   /** Index in argv at which the subcommand was found, or -1. */
   subcommandIndex: number;
   /**
+   * The command git will run, with aliases spliced in the way git splices them,
+   * and the index of its verb. Same as argv and `subcommandIndex` when the
+   * subcommand is not an alias, or the walk did not reach a verb.
+   */
+  expandedArgv: readonly string[];
+  verbIndex: number;
+  /**
    * A caller-supplied `core.hooksPath` override among argv's global options.
    *
    * Injecting the guard last already beats this one (git takes the LAST `-c`
@@ -892,6 +899,8 @@ export function classifyGitInvocation(
       isPush: false,
       hasNoVerify: false,
       subcommandIndex: -1,
+      expandedArgv: argv,
+      verbIndex: -1,
       hooksPathOverride: globals.hooksPathOverride,
       aliasBypass: null,
       shellAlias: null,
@@ -921,6 +930,10 @@ export function classifyGitInvocation(
   // The arguments git will hand that verb: an alias's own arguments come first,
   // then the caller's. Only `submodule` reads them, to admit `status` alone.
   let verbArgs: readonly string[] = rest;
+  // The global options expansions carry, which git applies after the caller's.
+  const aliasGlobals: string[] = [];
+  let expandedArgv = argv;
+  let verbIndex = subcommandIndex;
 
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
@@ -966,6 +979,8 @@ export function classifyGitInvocation(
             ...(hop === 0 ? {} : { chain: [...chain, name] }),
           };
         }
+        expandedArgv = [...argv.slice(0, subcommandIndex), ...aliasGlobals, name, ...verbArgs];
+        verbIndex = subcommandIndex + aliasGlobals.length;
         break;
       }
       chain.push(name);
@@ -1039,6 +1054,7 @@ export function classifyGitInvocation(
         verbArgs = [...expandedRest, ...verbArgs];
         break;
       }
+      aliasGlobals.push(...tokens.slice(0, expansionGlobals.subcommandIndex));
       verbArgs = [...expandedRest, ...verbArgs];
       name = expanded;
     }
@@ -1049,6 +1065,8 @@ export function classifyGitInvocation(
     isPush,
     hasNoVerify,
     subcommandIndex,
+    expandedArgv,
+    verbIndex,
     hooksPathOverride: globals.hooksPathOverride,
     // An alias bypass only matters on a push — EXCEPT for the two reasons that
     // exist because "is it a push?" is itself the question that went

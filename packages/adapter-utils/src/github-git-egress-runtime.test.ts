@@ -153,24 +153,15 @@ describe("buildGitArgv", () => {
     expect(argv.indexOf("--signoff")).toBeLessThan(argv.indexOf("--"));
   });
 
-  it("leaves a commit reached through an alias alone", () => {
-    // `classification.subcommand` is the token the caller TYPED, not the verb
-    // the alias walk resolves to — that verb is computed inside
-    // `classifyGitInvocation` and surfaced only as `publishVerb`, i.e. only
-    // when it is NOT allowlisted. So `alias.ci=commit` goes unsigned.
-    //
-    // Pinned rather than fixed, deliberately. This is a convenience that fails
-    // toward the status quo (the gate still catches an unsigned commit, and the
-    // agent instruction to sign by hand is still there), so it does not earn
-    // widening the classifier's surface — which is a security boundary where
-    // four measured bypasses have come from exactly that kind of drift.
-    expect(
-      buildGitArgv(["ci", "-m", "x"], {
-        ...PRESENT,
-        ...DCO,
-        resolveAlias: (name) => (name === "ci" ? "commit" : null),
-      }),
-    ).toEqual(["ci", "-m", "x"]);
+  it.each([
+    ["ci", "commit", ["commit", "--signoff", "-m", "x"]],
+    ["cm", "commit -m", ["commit", "--signoff", "-m", "-m", "x"]],
+    ["ci", "-c core.abbrev=9 commit", ["-c", "core.abbrev=9", "commit", "--signoff", "-m", "x"]],
+  ])("signs off a commit reached through `alias.%s=%s`, expanded as git would", (name, expansion, expected) => {
+    const resolveAlias = (asked: string) => (asked === name ? expansion : null);
+    const argv = ["-C", "/repo", name, "-m", "x"];
+    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias })).toEqual(["-C", "/repo", ...expected]);
+    expect(buildGitArgv(argv, { ...PRESENT, resolveAlias })).toEqual(argv);
   });
 
   it("refuses the flag that would skip the hook", () => {
@@ -443,6 +434,17 @@ describe.skipIf(!GIT)("--signoff against a real repository", () => {
     const { message, ident } = commitWith(["commit", "--allow-empty", "-m", "subject"]);
     expect(ident).toBe(`${NAME} <${EMAIL}>`);
     expect(dcoPasses(message, ident)).toBe(true);
+  });
+
+  it("signs off an alias that takes the message as its next argument", () => {
+    const { message, ident } = commitWith(["-c", "alias.cm=commit --allow-empty -m", "cm", "subject"]);
+    expect(message.startsWith("subject\n")).toBe(true);
+    expect(dcoPasses(message, ident)).toBe(true);
+  });
+
+  it("lets an alias's own --no-signoff win", () => {
+    const { message, ident } = commitWith(["-c", "alias.ci=commit --no-signoff", "ci", "--allow-empty", "-m", "s"]);
+    expect(dcoPasses(message, ident)).toBe(false);
   });
 
   it("does not double a sign-off the agent already wrote by hand", () => {
@@ -1505,6 +1507,21 @@ describe("buildGitArgv worktree prune refusal (BLO-51647)", () => {
     for (const argv of [["worktree", "prune"], ["worktree", "prune", "-v"], ["-C", "/repo", "worktree", "prune", "--expire", "now"], ["worktree", "prune", "-n", "--no-dry-run"]]) {
       expect(() => buildGitArgv(argv, { ...PRESENT })).toThrow(/refusing to run `git worktree prune`/);
     }
+  });
+
+  it.each([
+    ["worktree prune", []],
+    ["worktree", ["prune"]],
+    ["worktree prune --dry-run", ["--no-dry-run"]],
+  ])("refuses a prune reached through `alias.wp=%s`", (expansion, rest) => {
+    expect(() => buildGitArgv(["-c", `alias.wp=${expansion}`, "wp", ...rest], { ...PRESENT })).toThrow(
+      /refusing to run `git worktree prune`/,
+    );
+  });
+
+  it("passes an aliased prune dry run through as typed", () => {
+    const argv = ["-c", "alias.wp=worktree prune", "wp", "-n"];
+    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
   });
 
   it("passes a dry run and every other worktree verb through untouched", () => {
