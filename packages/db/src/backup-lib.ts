@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
@@ -74,6 +74,7 @@ const BACKUP_CLI_PIPE_GRACE_MS = 5_000;
 const BACKUP_CLI_IDLE_TICKS = 5;
 // shortcut: a wrapper whose pg_dump is still writing 60 ticks after it exits fails the dump; raise if one must.
 const BACKUP_CLI_DRAIN_MAX_TICKS = 60;
+const BACKUP_CLI_STOP_WAIT_MS = 100;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -308,6 +309,63 @@ function openBackupStream(backupFile: string): Readable {
   return backupFile.endsWith(".gz") ? pipelineCallback(raw, createGunzip(), () => {}) : raw;
 }
 
+// SIGKILL reaches one process, so a wrapper's own psql or pg_dump would survive it (and psql would see EOF).
+// A wrapper must run them as the server's user: no signal from here reaches another user's process.
+// shortcut: Linux only (needs /proc); `detached` process groups would cover macOS but lose terminal Ctrl-C.
+function killWithDescendants(child: ReturnType<typeof spawn>): void {
+  // A reaped pid can be reused, so only walk a child that has not exited.
+  if (child.pid && child.exitCode === null && child.signalCode === null) killDescendants(child.pid);
+  child.kill("SIGKILL");
+}
+
+function killDescendants(pid: number): void {
+  const found: number[] = [];
+  stopTree(pid, found);
+  // Only once the whole tree is stopped: killing one sibling can hand another the EOF it would act on.
+  for (const id of found) signalIfPossible(id, "SIGKILL");
+}
+
+// Stops `pid` and everything below it, and collects the descendants deepest first.
+function stopTree(pid: number, found: number[]): void {
+  // Stop first, so a shell cannot run its next command when its child dies.
+  const stopSent = signalIfPossible(pid, "SIGSTOP");
+  let tids: string[];
+  try {
+    tids = readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return; // Already gone, or no /proc.
+  }
+  for (const tid of tids) {
+    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`, stopSent)) {
+      stopTree(id, found);
+      found.push(id);
+    }
+  }
+}
+
+// SIGSTOP is asynchronous and a fork under way can still finish, so read `children` once the thread has stopped.
+function readStoppedChildren(task: string, stopSent: boolean): number[] {
+  try {
+    // The deadline covers a thread that cannot stop (uninterruptible sleep). A refused stop is not waited for.
+    const deadline = Date.now() + BACKUP_CLI_STOP_WAIT_MS;
+    let stat: string;
+    do stat = readFileSync(`${task}/stat`, "utf8");
+    while (stopSent && !"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);
+    return readFileSync(`${task}/children`, "utf8").split(" ").filter(Boolean).map(Number);
+  } catch {
+    return []; // Already gone.
+  }
+}
+
+function signalIfPossible(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch {
+    return false; // Already gone, or not ours to signal; the rest of the tree still gets its turn.
+  }
+}
+
 async function waitForChildExit(child: ReturnType<typeof spawn>, label: string): Promise<void> {
   let stderr = "";
   // Decodes across chunk boundaries, so a split multibyte character stays whole.
@@ -386,7 +444,7 @@ async function runPgDumpBackup(opts: {
     pipeline(child.stdout, createGzip(), createWriteStream(opts.backupFile)).catch(async (error: NodeJS.ErrnoException) => {
       if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") {
         // The output cannot be written; do not leave pg_dump running until its next write fails.
-        child.kill("SIGKILL");
+        killWithDescendants(child);
         throw error;
       }
       // The grace closed stdout. A failed pg_dump is the better error; else the dump may be partial.
@@ -429,12 +487,12 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
     error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE";
   // Added before `pipeline`, so it runs before `pipeline` closes stdin: psql must not see EOF and run a cut-off tail.
   input.once("error", (error: NodeJS.ErrnoException) => {
-    if (!psqlQuit(error)) child.kill("SIGKILL");
+    if (!psqlQuit(error)) killWithDescendants(child);
   });
   await pipeline(input, child.stdin).catch(async (error: NodeJS.ErrnoException) => {
     if (psqlQuit(error)) await exited;
     // Otherwise the backup could not be read: stop psql before the caller replays it.
-    child.kill("SIGKILL");
+    killWithDescendants(child);
     await exited.catch(() => {});
     throw error;
   });
