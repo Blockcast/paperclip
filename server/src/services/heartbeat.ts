@@ -38996,6 +38996,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
     let adapterReturned = false;
     let resultFailed = false;
+    // What a failed run's finalize write was about to record; the fallback writes keep it.
+    let failedVerdict = null as { errorCode: string | null; resultJson: Record<string, unknown> | null } | null;
     const revokeRunGatewayTokens = async () => {
       try {
         await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
@@ -39012,6 +39014,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const { jobName: name, jobUid: uid } = reservation;
       reattachingJob = { name, uid, podLogPath: reattachingJob?.uid === uid ? reattachingJob?.podLogPath : undefined };
     };
+    // Reads the Job the reservation names now. Null when that cannot be told, including a re-arm
+    // whose replacement is not stamped yet.
+    const readReservedJob = async (reservation: Parameters<typeof followReservedJob>[0]) => {
+      followReservedJob(reservation);
+      return reservation?.state === "launching" ? null : readAgentJobRunStatusByName(reattachingJob!.name);
+    };
+    // The fallback writes skip the normal finalize path, which is what schedules the bounded retry.
+    const scheduleFallbackRetry = async (failed: typeof heartbeatRuns.$inferSelect, agent: typeof agents.$inferSelect) => {
+      if (!shouldScheduleAutomaticRunRetry(failed)) return;
+      await scheduleBoundedRetryForRun(failed, agent, resolveAutomaticRunRetryOpts(failed)).catch((retryError) => {
+        logger.warn({ err: retryError, runId: failed.id }, "failed to schedule bounded retry after finalize failure");
+      });
+    };
     // True when a failed reattach is dealt with: the run is left running for a later one.
     const leaveReattachRunning = async (error: unknown, stampedAt: Date | null) => {
       if (!reattachingJob) return false;
@@ -39020,8 +39035,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // A run cancelled meanwhile is over. A claim refusal must still not reach the deferral.
       if (status && TERMINAL_RUN_STATUSES.has(status)) return claimRefused;
       // Setup may have thrown before the reservation was read.
-      followReservedJob(await getActiveExternalRuntimeReservation(db, run.id).catch(() => null));
-      const job = await readAgentJobRunStatusByName(reattachingJob.name).catch(() => null);
+      const job = await readReservedJob(await getActiveExternalRuntimeReservation(db, run.id).catch(() => null))
+        .catch(() => null);
       const ownJob = job && job.phase !== "missing" && job.uid === reattachingJob.uid ? job : null;
       // A claim refusal never settles the run; the reaper records a Job that is gone.
       if (!claimRefused && job && ownJob?.phase !== "active" && ownJob?.phase !== "succeeded") return false;
@@ -41948,8 +41963,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
       let adapterResult: Awaited<ReturnType<typeof adapter.execute>> | undefined;
-      // Non-null when the adapter refused before its Job step on an already-launched reservation:
-      // a reattach whose Job may still be live, which only the check after this block can tell.
+      // Non-null when the adapter refused before its Job step while this run already had a Job:
+      // that Job may still be live, which only the check after this block can tell.
       const reattachRefusal = () =>
         adapterResult?.errorCode &&
         // BLO-66402: a non-409 Job-create error too. Not in the set, which is also the retry gate.
@@ -41957,14 +41972,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         (adapterResolutionMissed ||
           K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
           adapterResult.errorCode === "k8s_job_create_failed") &&
-        externalRuntimeReservation?.state === "launched" &&
-        externalRuntimeReservation.jobName &&
-        externalRuntimeReservation.jobUid
-          ? {
-              errorCode: adapterResult.errorCode,
-              jobName: externalRuntimeReservation.jobName,
-              jobUid: externalRuntimeReservation.jobUid,
-            }
+        reattachingJob
+          ? { errorCode: adapterResult.errorCode }
           : null;
       let workspaceRestoreError: string | null = null;
       try {
@@ -42425,11 +42434,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // adapter's guard, claim and Secret calls all run before its adopt step.
       const refusal = reattachRefusal();
       if (refusal) {
-        const ownJobStatus = await readAgentJobRunStatusByName(refusal.jobName);
+        // A replacement may have been launched since setup read the reservation.
+        const ownJobStatus = await readReservedJob(await getActiveExternalRuntimeReservation(db, run.id));
         if (
           !ownJobStatus ||
           ((ownJobStatus.phase === "active" || ownJobStatus.phase === "succeeded") &&
-            ownJobStatus.uid === refusal.jobUid)
+            ownJobStatus.uid === reattachingJob?.uid)
         ) {
           if (ownJobStatus?.phase === "active" && refusal.errorCode === "k8s_concurrent_run_blocked") {
             logK8sGuardDecision({
@@ -43098,6 +43108,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         adapterResult.summary ?? null,
       );
 
+      if (status === "failed") failedVerdict = { errorCode: runErrorCode, resultJson: persistedResultJson };
       const persistedRunWrite = await setRunStatusIfRunning(run.id, status, {
         finishedAt: new Date(),
         contextSnapshot: {
@@ -43454,6 +43465,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // re-attempts the identical mkdir against the identical root, so the
         // attempts buy nothing and the run ends at the same place later.
         ?? (isRunLogUnwritableError(err) ? RUN_LOG_UNWRITABLE_ERROR_CODE : null)
+        ?? failedVerdict?.errorCode
         ?? "adapter_failed";
       logger.error({ err, runId }, "heartbeat execution failed");
 
@@ -43480,7 +43492,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         resultJson: mergeRunStopMetadataForAgent(agent, "failed", {
           errorCode: failureErrorCode,
           errorMessage: message,
-          resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson ?? null,
+          resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson
+            ?? failedVerdict?.resultJson ?? null,
         }),
         stdoutExcerpt,
         stderrExcerpt,
@@ -43545,6 +43558,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         }
         if (!terminalDecision.pipelineStageExited) {
           await scheduleInteractionContinuationInfrastructureRetryIfEligible(livenessRun, agent);
+        }
+        if (failedVerdict && !terminalDecision.pipelineStageExited) {
+          await scheduleFallbackRetry(livenessRun, agent);
         }
         await releaseIssueExecutionAndPromote(livenessRun);
 
@@ -43649,6 +43665,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             workspaceValidationSetupFailure?.code ??
             configurationIncompleteSetupFailure?.code ??
             recordedResponsibleUserDenialCode ??
+            failedVerdict?.errorCode ??
             (outerErr instanceof ExternalRuntimeIsolationConflictError
               ? outerErr.code
               : outerErr instanceof EnvironmentRunError
@@ -43666,8 +43683,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               resultJson: mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
                 errorCode: setupErrorCode,
                 errorMessage: message,
-                resultJson:
-                  workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson ?? null,
+                resultJson: workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson
+                  ?? failedVerdict?.resultJson ?? null,
               }),
             } : {}),
           }).catch(() => ({ run: null, updated: false as const }));
@@ -43762,6 +43779,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     "failed to schedule interaction continuation retry after setup failure",
                   );
                 });
+              }
+              if (failedVerdict && !terminalDecision.pipelineStageExited) {
+                await scheduleFallbackRetry(livenessRun, failedAgent);
               }
             }
             await releaseIssueExecutionAndPromote(livenessRun).catch((releaseError) => {
