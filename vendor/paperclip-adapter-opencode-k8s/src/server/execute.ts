@@ -989,7 +989,7 @@ async function streamAndAwaitJob(
     }
   }
 
-  // Tokens are billed however the run ends, so every return below carries `spend`.
+  // Tokens are billed however the run ends, so every return below reports them.
   const parsed = parseOpenCodeJsonl(stdout);
   // LiteLLM-routed paths (openai-compat passthrough) don't populate
   // `part.cost` on step_finish events, so `parsed.costUsd` is 0 even when
@@ -1017,10 +1017,15 @@ async function streamAndAwaitJob(
     billingType: fallbackCost !== null ? ("metered_api" as const) : ("unknown" as const),
     costUsd: fallbackCost !== null ? fallbackCost : parsed.costUsd,
   };
+  // With no step finished, zeros would read on the server as "never reached the model": send no measurement.
+  const unfinishedSpend =
+    parsed.costUsd > 0 || Object.values(parsed.usage).some((tokens) => tokens > 0)
+      ? spend
+      : { ...spend, usage: undefined, costUsd: undefined };
 
   if (cancelSignal.cancelled) {
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: null,
       signal: null,
       timedOut: false,
@@ -1031,7 +1036,7 @@ async function streamAndAwaitJob(
 
   if (jobTimedOut) {
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode,
       signal: null,
       timedOut: true,
@@ -1088,7 +1093,7 @@ async function streamAndAwaitJob(
   if (failed && isOpenCodeUnknownSessionError(stdout, parsedError)) {
     await onLog("stdout", `[paperclip] OpenCode session is unavailable; clearing for next run.\n`);
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: synthesizedExitCode,
       signal: null,
       timedOut: false,
@@ -1119,7 +1124,7 @@ async function streamAndAwaitJob(
       `[paperclip] Context window overflow detected; scheduling /compact for next wake (session preserved).\n`,
     );
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: synthesizedExitCode,
       signal: null,
       timedOut: false,
@@ -1138,7 +1143,7 @@ async function streamAndAwaitJob(
       `[paperclip] OpenCode stream EOF detected (upstream truncation); preserving session for retry.\n`,
     );
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: synthesizedExitCode,
       signal: null,
       timedOut: false,
@@ -1172,7 +1177,7 @@ async function streamAndAwaitJob(
         `[paperclip] Adapter type-deref crashloop: ${consecutiveFailures} consecutive failures (limit ${ADAPTER_CRASHLOOP_LIMIT}). Circuit open — halting retries.\n`,
       );
       return {
-        ...spend,
+        ...unfinishedSpend,
         exitCode: synthesizedExitCode,
         signal: null,
         timedOut: false,
@@ -1190,7 +1195,7 @@ async function streamAndAwaitJob(
     // Reconciled classification (from 67e9687b): dedicated transient code +
     // upstream family + a 60s backoff before the next retry.
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: synthesizedExitCode,
       signal: null,
       timedOut: false,
@@ -1208,7 +1213,7 @@ async function streamAndAwaitJob(
   if (!jobTimedOut && parsed.sessionId !== null && !hasLlmOutput && !parsedError) {
     await onLog("stderr", `[paperclip] LLM returned empty response (0 output tokens).\n`);
     return {
-      ...spend,
+      ...unfinishedSpend,
       exitCode: synthesizedExitCode ?? 1,
       signal: null,
       timedOut: false,

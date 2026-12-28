@@ -3263,8 +3263,7 @@ describe("execute — cost on early returns (BLO-68145)", () => {
     expect(result.costUsd).toBeCloseTo(0.003, 6);
   });
 
-  it("carries usage and cost on a timeout", async () => {
-    setMockJsonl(step);
+  const timeOutTheJob = () => {
     const batchApi = makeBatchApi();
     batchApi.readNamespacedJob.mockResolvedValue({
       status: { conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }] },
@@ -3273,11 +3272,30 @@ describe("execute — cost on early returns (BLO-68145)", () => {
     vi.mocked(getCoreApi).mockReturnValue(
       makeCoreApi(137, "DeadlineExceeded") as unknown as ReturnType<typeof getCoreApi>,
     );
+  };
+
+  it("carries usage and cost on a timeout", async () => {
+    setMockJsonl(step);
+    timeOutTheJob();
 
     const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol", timeoutSec: 300 }));
 
     expect(result.errorCode).toBe("timeout");
     expect(result.usage).toMatchObject({ inputTokens: 1_000, outputTokens: 100 });
     expect(result.costUsd).toBeCloseTo(0.003, 6);
+  });
+
+  it.each([
+    ["timeout", true],
+    ["context_overflow", false],
+  ])("sends no measurement on %s before any step finished", async (errorCode, timedOut) => {
+    setMockJsonl(errorLine({ name: "ContextOverflowError" }));
+    if (timedOut) timeOutTheJob();
+
+    const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol", timeoutSec: 300 }));
+
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.usage).toBeUndefined();
+    expect(result.costUsd).toBeUndefined();
   });
 });
