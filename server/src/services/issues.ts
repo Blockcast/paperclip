@@ -2310,21 +2310,41 @@ async function getProjectDefaultGoalId(
   return row?.goalId ?? null;
 }
 
-// Internal callers copy a stored issue's goal onto follow-ups, so an unsuitable id that issues here
-// already store is dropped rather than refused, or those copies would start failing.
-async function assertIssueGoalId(db: ProjectGoalReader, companyId: string, goalId: string | null | undefined) {
-  if (!goalId) return goalId;
-  const [own] = await db
+// The unchecked id, only for telling whether an issue was on its project's fallback.
+async function getProjectStoredGoalId(db: ProjectGoalReader, companyId: string, projectId: string | null | undefined) {
+  if (!projectId) return null;
+  const [row] = await db
+    .select({ goalId: projects.goalId })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId)));
+  return row?.goalId ?? null;
+}
+
+async function isCompanyGoal(db: ProjectGoalReader, companyId: string, goalId: string) {
+  const [row] = await db
     .select({ id: goals.id })
     .from(goals)
     .where(and(eq(goals.id, goalId), eq(goals.companyId, companyId)));
-  if (own) return goalId;
+  return Boolean(row);
+}
+
+// Internal callers copy a stored issue's goal onto follow-ups, so an unsuitable id that issues here
+// already store is dropped rather than refused, or those copies would start failing.
+async function assertIssueGoalId(
+  db: ProjectGoalReader,
+  companyId: string,
+  goalId: string | null | undefined,
+  currentGoalId?: string | null,
+) {
+  if (!goalId) return goalId;
+  if (await isCompanyGoal(db, companyId, goalId)) return goalId;
   const [stored] = await db
     .select({ id: issues.id })
     .from(issues)
     .where(and(eq(issues.companyId, companyId), eq(issues.goalId, goalId)))
     .limit(1);
-  if (stored) return null;
+  // Dropped: keep a suitable current goal (undefined), otherwise null resets to the fallback.
+  if (stored) return currentGoalId && (await isCompanyGoal(db, companyId, currentGoalId)) ? undefined : null;
   throw unprocessable("Goal must belong to same company");
 }
 
@@ -13386,7 +13406,7 @@ export function issueService(db: Db) {
         const projectIdForGoalFallback =
           issueData.projectId !== undefined || patch.projectId !== undefined ? nextProjectId : undefined;
         const [currentProjectGoalId, nextProjectGoalId] = await Promise.all([
-          getProjectDefaultGoalId(tx, lockedExisting.companyId, lockedExisting.projectId),
+          getProjectStoredGoalId(tx, lockedExisting.companyId, lockedExisting.projectId),
           getProjectDefaultGoalId(
             tx,
             lockedExisting.companyId,
@@ -13399,7 +13419,7 @@ export function issueService(db: Db) {
           currentGoalId: lockedExisting.goalId,
           currentProjectGoalId,
           projectId: projectIdForGoalFallback,
-          goalId: await assertIssueGoalId(tx, lockedExisting.companyId, issueData.goalId),
+          goalId: await assertIssueGoalId(tx, lockedExisting.companyId, issueData.goalId, lockedExisting.goalId),
           projectGoalId: nextProjectGoalId,
           defaultGoalId: defaultCompanyGoal?.id ?? null,
         });

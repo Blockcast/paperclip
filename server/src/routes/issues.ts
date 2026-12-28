@@ -9012,10 +9012,9 @@ export function issueRoutes(
       return { project, goal: directGoal };
     }
 
-    const projectGoalId = project?.goalId ?? project?.goalIds[0] ?? null;
-    if (projectGoalId) {
-      const projectGoal = await getCompanyGoal(projectGoalId);
-      return { project, goal: projectGoal };
+    for (const id of [project?.goalId, project?.goalIds[0]]) {
+      const projectGoal = id ? await getCompanyGoal(id) : null;
+      if (projectGoal) return { project, goal: projectGoal };
     }
 
     if (!issue.projectId) {
