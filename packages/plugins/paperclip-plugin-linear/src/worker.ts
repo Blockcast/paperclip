@@ -1480,6 +1480,8 @@ const plugin = definePlugin({
         for (const entry of page.entries) {
           if (!isProjectLink(entry.value)) continue;
           if (entry.value.paperclipCompanyId !== companyId) continue;
+          // A link left behind for a deleted project would reject the create and abort the run.
+          if (!(await ctx.projects.get(entry.value.paperclipProjectId, companyId))) continue;
 
           const linearMilestones = await linear.listProjectMilestones(
             ctx.http.fetch.bind(ctx.http), token, entry.value.linearProjectId,
@@ -4479,7 +4481,7 @@ async function handleWebhookEvent(
 
 function warnKeptDeletedProjectLink(ctx: PluginContext, linearProjectName: string, paperclipProjectId: string): void {
   ctx.logger.warn(
-    `Linear project ${linearProjectName} is skipped: its paperclip-to-linear link points at deleted Paperclip project ${paperclipProjectId}. Repair it with set-linear-binding and replaceExisting=true.`,
+    `Linear project ${linearProjectName} is skipped: its paperclip-to-linear link points at deleted Paperclip project ${paperclipProjectId}. Repair it with set-linear-binding, passing linearProjectId, paperclipProjectId (the replacement project), replaceExisting=true and syncDirection=paperclip-to-linear.`,
   );
 }
 
