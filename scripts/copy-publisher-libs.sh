@@ -5,8 +5,20 @@ set -eu
 publisher=$1
 dest=$2
 dest_local=$3
-dest_private=$4
-shift 4
+shift 3
+
+# Sets src to the file $1 ends at, following links inside the publisher; the shell would
+# follow an absolute one into this image. Fails if there is no such file.
+resolve() {
+  src=$1
+  hops=0
+  while [ -L "$src" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$src")
+    case $target in /*) src=$publisher$target ;; *) src=${src%/*}/$target ;; esac
+    hops=$((hops + 1))
+  done
+  [ ! -L "$src" ] && [ -f "$src" ]
+}
 
 # Loops because ldd cannot list a missing library's own dependencies until it is copied.
 while :; do
@@ -15,31 +27,20 @@ while :; do
   missing=$(printf '%s\n' "$linked" | awk '$2 == "=>" && $3 == "not" { print $1 }' | sort -u)
   [ -n "$missing" ] || break
   for lib in $missing; do
-    # The publisher's loader order, then private subdirectories.
-    src=
+    # The publisher's loader order, then private subdirectories of /usr/lib. Private /usr/local ones
+    # are not searched: every place for such a copy either shadows Debian's or loses to it.
     for dir in usr/local/lib usr/local/lib/x86_64-linux-gnu usr/lib/x86_64-linux-gnu usr/lib; do
-      # -L: an absolute link can dangle in this image and still resolve inside the publisher.
-      { [ -e "$publisher/$dir/$lib" ] || [ -L "$publisher/$dir/$lib" ]; } && { src=$publisher/$dir/$lib; break; }
+      resolve "$publisher/$dir/$lib" && break
+      src=
     done
-    # The publisher's own builds stay under /usr/local, where apt cannot overwrite them.
-    case $src in "$publisher"/usr/local/*) to=$dest_local ;; *) to=$dest ;; esac
-    if [ -z "$src" ]; then
-      src=$(find "$publisher/usr/local/lib" "$publisher/usr/lib" -name "$lib" -print -quit)
-      # A private one goes where the loader looks last, so it cannot shadow a Debian library.
-      case $src in "$publisher"/usr/local/*) to=$dest_private ;; esac
-    fi
-    # Follow links inside the publisher; cp would follow an absolute one into this image.
-    hops=0
-    while [ -L "$src" ] && [ "$hops" -lt 40 ]; do
-      target=$(readlink "$src")
-      case $target in /*) src=$publisher$target ;; *) src=${src%/*}/$target ;; esac
-      hops=$((hops + 1))
-    done
-    if [ ! -f "$src" ] || [ -L "$src" ] || [ -e "$to/$lib" ]; then
-      echo "ERROR: cannot satisfy $lib: absent from the publisher image, or unloadable from $to" >&2
+    [ -n "$src" ] || resolve "$(find "$publisher/usr/lib" -name "$lib" -print -quit)" || src=
+    # apt may replace only what really is a distro file; the publisher's own builds stay under /usr/local.
+    case $(realpath -s "${src:-/}") in "$publisher"/usr/lib/* | "$publisher"/lib/*) to=$dest ;; *) to=$dest_local ;; esac
+    if [ -z "$src" ] || [ -e "$to/$lib" ]; then
+      echo "ERROR: cannot satisfy $lib: no copy in the publisher's loader directories or /usr/lib, or this image cannot load it" >&2
       exit 1
     fi
-    cp -L "$src" "$to/$lib"
+    cp "$src" "$to/$lib"
     echo "copied $lib from the publisher image"
   done
   ldconfig
