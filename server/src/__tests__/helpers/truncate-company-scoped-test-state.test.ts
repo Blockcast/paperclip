@@ -196,7 +196,10 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
       cleanup = truncateCompanyScopedTestState(db);
       await vi.waitFor(
         async () => {
-          const waiting = await tx.execute(sql`select 1 from pg_locks where not granted`);
+          // Only LOCK TABLE waits like this. A bare DELETE would wait for the writer's row instead.
+          const waiting = await tx.execute(
+            sql`select 1 from pg_locks where not granted and locktype = 'relation' and mode = 'AccessExclusiveLock'`,
+          );
           expect([...waiting].length).toBeGreaterThan(0);
         },
         { timeout: 30_000 },
