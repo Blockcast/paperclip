@@ -746,8 +746,9 @@ describe("NewIssueDialog", () => {
 
   it("selects a shared parent workspace again after a switch away and back, and never submits a reuse without a workspace", async () => {
     const policy = { enabled: true, defaultMode: "shared_workspace" };
+    const workspaces = [{ id: "main-checkout", name: "Main", isPrimary: true }, { id: "side-checkout", name: "Side", isPrimary: false }];
     mockProjectsApi.list.mockResolvedValue([
-      { id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy },
+      { id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy, workspaces },
       { id: "project-2", name: "Beta", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy },
     ]);
     // The server leaves a shared workspace out of the reuse list.
@@ -758,6 +759,7 @@ describe("NewIssueDialog", () => {
       parentIdentifier: "PAP-1",
       title: "Child issue",
       projectId: "project-1",
+      projectWorkspaceId: "side-checkout",
       parentExecutionWorkspaceId: "workspace-1",
       parentExecutionWorkspaceLabel: "Parent workspace",
     };
@@ -796,6 +798,7 @@ describe("NewIssueDialog", () => {
     await act(async () => shared.submit().click());
     await flushReact();
     expect(mockIssuesApi.create.mock.calls[0]?.[1]).toMatchObject({
+      projectWorkspaceId: "side-checkout",
       executionWorkspacePreference: "reuse_existing",
       executionWorkspaceId: "workspace-1",
     });
