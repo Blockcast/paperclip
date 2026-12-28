@@ -1,11 +1,14 @@
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
-import { buildAgentParams, resolveAuthToken, resolveSessionKey } from "./execute.js";
+import { WebSocketServer } from "ws";
+import { buildAgentParams, execute, resolveAuthToken, resolveSessionKey } from "./execute.js";
 
 describe("resolveAuthToken", () => {
   it("reads a Bearer or bare header value as the token, but no other scheme", () => {
     vi.stubEnv("OPENCLAW_TOKEN", "server-token");
     try {
-      expect(resolveAuthToken({}, {})).toBe("server-token");
+      expect(resolveAuthToken({}, {})).toBeNull();
       expect(resolveAuthToken({}, { authorization: "Basic proxy-credential" })).toBeNull();
       expect(resolveAuthToken({}, { "x-openclaw-auth": "Basic proxy-credential" })).toBeNull();
       expect(resolveAuthToken({}, { Authorization: "Bearer gateway-token" })).toBe("gateway-token");
@@ -13,6 +16,45 @@ describe("resolveAuthToken", () => {
       expect(resolveAuthToken({}, { "x-openclaw-auth": "spaced gateway token" })).toBe("spaced gateway token");
       expect(resolveAuthToken({}, { authorization: "Token proxy-credential" })).toBeNull();
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("execute", () => {
+  it("takes the gateway token from adapter config, not the server environment", async () => {
+    vi.stubEnv("OPENCLAW_TOKEN", "server-token");
+    const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const received: string[] = [];
+    gateway.on("connection", (socket, request) => {
+      received.push(JSON.stringify(request.headers));
+      socket.on("message", (frame) => {
+        received.push(String(frame));
+        socket.close();
+      });
+      socket.send(JSON.stringify({ type: "event", event: "connect.challenge", payload: { nonce: "nonce" } }));
+    });
+    try {
+      await once(gateway, "listening");
+      await execute({
+        runId: "run-123",
+        agent: {
+          id: "agent-123",
+          companyId: "company-123",
+          name: "Gateway Agent",
+          adapterType: "openclaw_gateway",
+          adapterConfig: {},
+        },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { url: `ws://127.0.0.1:${(gateway.address() as AddressInfo).port}` },
+        context: {},
+        onLog: async () => {},
+      });
+      // Upgrade headers, then the connect frame.
+      expect(received).toHaveLength(2);
+      expect(received.join()).not.toContain("server-token");
+    } finally {
+      gateway.close();
       vi.unstubAllEnvs();
     }
   });
