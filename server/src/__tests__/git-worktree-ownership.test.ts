@@ -710,6 +710,42 @@ describe("records saved as heads/<name> (BLO-67305)", () => {
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
   });
 
+  it("finds a remote heads/<name> where the remote's fetch refspec puts it", async () => {
+    const repo = createRepo();
+    git(["remote", "add", "origin", repo], repo);
+    git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*"], repo);
+    git(["update-ref", "refs/remotes/mirror/heads/pushed", "main"], repo);
+
+    await expect(resolveRecordedBranchName(repo, "heads/pushed")).resolves.toBe("heads/pushed");
+  });
+
+  it("does not pick between two remote copies of a tagged branch, one under a remote named with a slash", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "tagged");
+    for (const remote of ["a", "fork/b"]) {
+      git(["remote", "add", remote, repo], repo);
+      git(["update-ref", `refs/remotes/${remote}/tagged`, "main"], repo);
+    }
+    git(["tag", "tagged", "main"], repo);
+
+    await expect(ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "tagged",
+      },
+      issue: null,
+      agent,
+    })).rejects.toThrow("refs/remotes/a/tagged, refs/remotes/fork/b/tagged");
+  }, 60_000);
+
   it("restores a missing detached worktree locked under the legacy name", async () => {
     const repo = createRepo();
     const worktreePath = path.join(repo, ".paperclip", "worktrees", "legacy");

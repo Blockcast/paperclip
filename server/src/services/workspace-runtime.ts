@@ -1504,16 +1504,37 @@ async function readHeadBranch(cwd: string, onError: (error: unknown) => null = (
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
-// Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
+// Where a fetch refspec such as `+refs/heads/*:refs/remotes/mirror/*` puts `ref`.
+function applyFetchRefspec(spec: string, ref: string): string[] {
+  const [source, destination] = spec.replace(/^\+/, "").split(":");
+  if (!destination) return [];
+  const [prefix, suffix] = source.split("*");
+  if (suffix === undefined) return source === ref ? [destination] : [];
+  if (!ref.startsWith(prefix) || !ref.slice(prefix.length).endsWith(suffix)) return [];
+  return [destination.replace("*", () => ref.slice(prefix.length, ref.length - suffix.length))];
+}
+
+// At most one ref per remote. Exact names, as a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
 async function listRemoteBranchRefs(repoRoot: string, branchName: string, timeoutMs?: number): Promise<string[]> {
-  const wanted = (await runGit(["remote"], repoRoot, { timeoutMs }))
-    .split("\n")
-    .map((remote) => `refs/remotes/${remote}/${branchName}`);
-  // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
-  const firstMatches = await Promise.all(
-    wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot, { timeoutMs })),
-  );
-  return wanted.filter((ref, i) => firstMatches[i] === ref);
+  const [remotes, config] = await Promise.all([
+    runGit(["remote"], repoRoot, { timeoutMs }),
+    // `core.` is always set, so this does not exit 1 in a repository with no remote.
+    runGit(["config", "-z", "--get-regexp", "^(core|remote)\\."], repoRoot, { timeoutMs }),
+  ]);
+  const entries = config.split("\0");
+  const found = await Promise.all(remotes.split("\n").filter(Boolean).map(async (remote) => {
+    const key = `remote.${remote}.fetch\n`;
+    const mapped = entries
+      .filter((entry) => entry.startsWith(key))
+      .flatMap((entry) => applyFetchRefspec(entry.slice(key.length), `refs/heads/${branchName}`));
+    // The name-based ref covers a single-branch clone, whose refspec maps only one branch.
+    for (const ref of [...mapped, `refs/remotes/${remote}/${branchName}`]) {
+      // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
+      if (await runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot, { timeoutMs }) === ref) return ref;
+    }
+    return null;
+  }));
+  return [...new Set(found.filter((ref): ref is string => ref !== null))];
 }
 
 // Records saved before BLO-67259 can hold the `heads/<name>` that `--short` printed; a real `heads/x` branch is kept.
@@ -6631,12 +6652,12 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   let redetectedBaseRef: string | null = null;
   // With no local branch, `worktree add` would check a same-named tag out detached, so name the ref meant.
   const sameName = (await runGit(
-    ["for-each-ref", "--format=%(refname)", `refs/heads/${branchName}`, `refs/tags/${branchName}`, `refs/remotes/*/${branchName}`],
+    ["for-each-ref", "--format=%(refname)", `refs/heads/${branchName}`, `refs/tags/${branchName}`],
     repoRoot,
   )).split("\n");
   let reattachArgs = ["worktree", "add", createdPath, branchName];
   if (!sameName.includes(`refs/heads/${branchName}`) && sameName.includes(`refs/tags/${branchName}`)) {
-    const [holder, ...others] = sameName.filter((ref) => ref.startsWith("refs/remotes/"));
+    const [holder, ...others] = await listRemoteBranchRefs(repoRoot, branchName);
     // Without a sole remote branch, the missing full ref fails as "invalid reference" and is recreated below.
     reattachArgs = holder && others.length === 0
       ? ["worktree", "add", "-b", branchName, createdPath, holder]
