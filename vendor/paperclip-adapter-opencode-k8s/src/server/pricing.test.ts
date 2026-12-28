@@ -21,6 +21,10 @@ describe("computeOpenAICompatibleCost", () => {
     ).toBeCloseTo(12.1, 6);
   });
 
+  it("prices gpt-5.4-mini at the models.dev rate (BLO-68145)", () => {
+    expect(OPENAI_PRICING_USD_PER_MTOK["openai/gpt-5.4-mini"]).toEqual({ input: 0.75, cachedInput: 0.075, output: 4.5 });
+  });
+
   it("adds the long-context surcharge only on tiered models", () => {
     const usage = { inputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 1_000_000 };
     // 6.1 Sol, all above the line: 2x (2 + 0.1) + 1.5x 10
@@ -146,5 +150,21 @@ describe("computeOpenAICompatibleCost", () => {
       // expect that for OpenAI today — flag if it ever drops.
       expect(rate.cachedInput, `${model} cachedInput rate`).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("computeOpenAICompatibleCost cache writes (BLO-68145)", () => {
+  const writes = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 1_000_000 };
+
+  it.each([
+    ["openai/gpt-5.6-sol", 6.25], // 1.25x $5 input
+    ["anthropic/claude-opus-5", 6.25],
+    ["openai/gpt-5.5", 5.0], // no write rate listed: billed as input
+  ])("prices %s cache writes", (model, expected) => {
+    expect(computeOpenAICompatibleCost(model, writes)).toBeCloseTo(expected, 6);
+  });
+
+  it("doubles cache writes above the long-context line", () => {
+    expect(computeOpenAICompatibleCost("openai/gpt-5.6-sol", writes, writes)).toBeCloseTo(12.5, 6);
   });
 });

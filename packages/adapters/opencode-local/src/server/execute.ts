@@ -950,8 +950,35 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       },
       clearSessionOnMissingSession = false,
     ): AdapterExecutionResult => {
+      const modelId = model || null;
+
+      // BLO-7436: opencode does not populate part.cost for openai-compatible
+      // routes via LiteLLM/openai-direct, so attempt.parsed.costUsd lands as 0
+      // even though token counts are correct. When that happens, look up the
+      // model in our local pricing table and compute cost from tokens.
+      // Falls back to the original $0/unknown shape when the model isn't priced.
+      const fallbackCost =
+        attempt.parsed.costUsd === 0
+          ? computeOpenAICompatibleCost(modelId, attempt.parsed.usage, attempt.parsed.longContextUsage)
+          : null;
+      // BLO-9102: flag whether costUsd is a true meter or a list-price estimate
+      // so cost rollups don't compare apples (metered) to oranges (estimate).
+      const costSource = classifyCostSource(attempt.parsed.costUsd, fallbackCost);
+      const spend = {
+        usage: attempt.parsed.usage,
+        // opencode's step totals cover this run only; without this the server subtracts the previous run's.
+        usageBasis: "per_run" as const,
+        provider: parseModelProvider(modelId),
+        biller: resolveOpenCodeBiller(runtimeEnv, parseModelProvider(modelId)),
+        model: modelId,
+        billingType: fallbackCost !== null ? ("metered_api" as const) : ("unknown" as const),
+        costUsd: fallbackCost !== null ? fallbackCost : attempt.parsed.costUsd,
+        costSource,
+      };
+
       if (attempt.proc.timedOut) {
         return {
+          ...spend,
           exitCode: attempt.proc.exitCode,
           signal: attempt.proc.signal,
           timedOut: true,
@@ -989,40 +1016,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         parsedError ||
         stderrLine ||
         `OpenCode exited with code ${synthesizedExitCode ?? -1}`;
-      const modelId = model || null;
-
-      // BLO-7436: opencode does not populate part.cost for openai-compatible
-      // routes via LiteLLM/openai-direct, so attempt.parsed.costUsd lands as 0
-      // even though token counts are correct. When that happens, look up the
-      // model in our local pricing table and compute cost from tokens.
-      // Falls back to the original $0/unknown shape when the model isn't priced.
-      const fallbackCost =
-        attempt.parsed.costUsd === 0
-          ? computeOpenAICompatibleCost(modelId, attempt.parsed.usage)
-          : null;
-      // BLO-9102: flag whether costUsd is a true meter or a list-price estimate
-      // so cost rollups don't compare apples (metered) to oranges (estimate).
-      const costSource = classifyCostSource(attempt.parsed.costUsd, fallbackCost);
       return {
         exitCode: synthesizedExitCode,
         signal: attempt.proc.signal,
         timedOut: false,
         errorCode: sessionUnavailable ? "session_unavailable" : undefined,
         errorMessage: (synthesizedExitCode ?? 0) === 0 ? null : fallbackErrorMessage,
-        usage: {
-          inputTokens: attempt.parsed.usage.inputTokens,
-          outputTokens: attempt.parsed.usage.outputTokens,
-          cachedInputTokens: attempt.parsed.usage.cachedInputTokens,
-        },
+        ...spend,
         sessionId: resolvedSessionId,
         sessionParams: resolvedSessionParams,
         sessionDisplayId: resolvedSessionId,
-        provider: parseModelProvider(modelId),
-        biller: resolveOpenCodeBiller(runtimeEnv, parseModelProvider(modelId)),
-        model: modelId,
-        billingType: fallbackCost !== null ? "metered_api" : "unknown",
-        costUsd: fallbackCost !== null ? fallbackCost : attempt.parsed.costUsd,
-        costSource,
         resultJson: {
           stdout: attempt.proc.stdout,
           stderr: attempt.proc.stderr,

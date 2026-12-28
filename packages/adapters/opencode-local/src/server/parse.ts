@@ -1,4 +1,5 @@
 import { asNumber, asString, parseJson, parseObject } from "@paperclipai/adapter-utils/server-utils";
+import { LONG_CONTEXT_THRESHOLD_TOKENS } from "./pricing.js";
 
 function errorText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -28,7 +29,10 @@ export function parseOpenCodeJsonl(stdout: string) {
     inputTokens: 0,
     cachedInputTokens: 0,
     outputTokens: 0,
+    cacheCreationInputTokens: 0,
   };
+  // Subset of `usage` from requests above the long-context price tier.
+  const longContextUsage = { ...usage };
   let costUsd = 0;
 
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -54,9 +58,20 @@ export function parseOpenCodeJsonl(stdout: string) {
       const part = parseObject(event.part);
       const tokens = parseObject(part.tokens);
       const cache = parseObject(tokens.cache);
-      usage.inputTokens += asNumber(tokens.input, 0);
-      usage.cachedInputTokens += asNumber(cache.read, 0);
-      usage.outputTokens += asNumber(tokens.output, 0) + asNumber(tokens.reasoning, 0);
+      const input = asNumber(tokens.input, 0);
+      const cached = asNumber(cache.read, 0);
+      const output = asNumber(tokens.output, 0) + asNumber(tokens.reasoning, 0);
+      const cacheWrite = asNumber(cache.write, 0);
+      usage.inputTokens += input;
+      usage.cachedInputTokens += cached;
+      usage.outputTokens += output;
+      usage.cacheCreationInputTokens += cacheWrite;
+      if (input + cached + cacheWrite > LONG_CONTEXT_THRESHOLD_TOKENS) {
+        longContextUsage.inputTokens += input;
+        longContextUsage.cachedInputTokens += cached;
+        longContextUsage.outputTokens += output;
+        longContextUsage.cacheCreationInputTokens += cacheWrite;
+      }
       costUsd += asNumber(part.cost, 0);
       continue;
     }
@@ -82,6 +97,7 @@ export function parseOpenCodeJsonl(stdout: string) {
     sessionId,
     summary: messages.join("\n\n").trim(),
     usage,
+    longContextUsage,
     costUsd,
     errorMessage: errors.length > 0 ? errors.join("\n") : null,
     toolErrors,

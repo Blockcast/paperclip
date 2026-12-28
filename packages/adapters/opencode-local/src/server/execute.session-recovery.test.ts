@@ -269,4 +269,42 @@ describe("opencode local execution — session-unavailable recovery prompt (BLO-
     },
     RUN_CHILD_PROCESS_TEST_TIMEOUT_MS,
   );
+
+  it(
+    "carries usage and cost on a timed-out run (BLO-68145)",
+    async () => {
+      const workspaceDir = await makeWorkspaceDir("paperclip-opencode-timeout-");
+      const reply = { signal: null, stderr: "", pid: 103, startedAt: new Date().toISOString() };
+      runChildProcess
+        .mockImplementationOnce(async () => ({ ...reply, exitCode: 0, timedOut: false, stdout: "openai/gpt-5.5\n" }))
+        .mockImplementationOnce(async () => ({
+          ...reply,
+          exitCode: 1,
+          timedOut: true,
+          stdout: JSON.stringify({ type: "step_finish", part: { cost: 0, tokens: { input: 1_000, output: 100 } } }),
+        }));
+
+      const result = await execute({
+        runId: "run-timeout",
+        agent: {
+          id: "agent-1",
+          companyId: "company-1",
+          name: "OpenCode Builder",
+          adapterType: "opencode_local",
+          adapterConfig: {},
+        },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { command: "opencode", model: "openai/gpt-5.5", paperclipSkillSync: { desiredSkills: [] } },
+        context: { paperclipWorkspace: { cwd: workspaceDir, source: "project_primary" } },
+        onLog: async () => {},
+      });
+
+      expect(result.timedOut).toBe(true);
+      expect(result.usage).toMatchObject({ inputTokens: 1_000, outputTokens: 100 });
+      expect(result.usageBasis).toBe("per_run");
+      // 1k input at $5/M + 100 output at $30/M
+      expect(result.costUsd).toBeCloseTo(0.008, 6);
+    },
+    RUN_CHILD_PROCESS_TEST_TIMEOUT_MS,
+  );
 });

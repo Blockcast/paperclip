@@ -1255,6 +1255,20 @@ describe("execute — happy path", () => {
     expect(result.costUsd).toBeCloseTo(1.215);
   });
 
+  it("reports cache writes as per-run usage and prices them (BLO-68145)", async () => {
+    setMockJsonl(
+      JSON.stringify({ type: "step_finish", part: { tokens: { input: 1_000, output: 100, cache: { write: 2_000 } }, cost: 0 }, sessionID: "ses_write" }),
+    );
+
+    const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol" }));
+
+    expect(result.usage).toMatchObject({ inputTokens: 1_000, cacheCreationInputTokens: 2_000 });
+    // The published adapter-utils this package types against predates `usageBasis`.
+    expect((result as { usageBasis?: string }).usageBasis).toBe("per_run");
+    // 1k input at $2/M + 2k writes at $2.50/M + 100 output at $10/M
+    expect(result.costUsd).toBeCloseTo(0.008, 6);
+  });
+
   it("cleans up the job after completion", async () => {
     const batchApi = makeBatchApi();
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
@@ -2071,6 +2085,7 @@ describe("execute — external cancel polling", () => {
       json: () => Promise.resolve({ status: "cancelled" }),
     });
     vi.stubGlobal("fetch", fetchMock);
+    setMockJsonl(JSON.stringify({ type: "step_finish", part: { tokens: { input: 1_000, output: 100 }, cost: 0 } }));
 
     let jobDeleted = false;
     const batchApi = makeBatchApi();
@@ -2101,6 +2116,7 @@ describe("execute — external cancel polling", () => {
     const result = await executePromise;
 
     expect(result.errorCode).toBe("cancelled");
+    expect(result.usage).toMatchObject({ inputTokens: 1_000, outputTokens: 100 });
     expect(result.exitCode).toBeNull();
     expect(result.timedOut).toBe(false);
     expect(batchApi.deleteNamespacedJob).toHaveBeenCalledWith(
@@ -3216,5 +3232,52 @@ describe("captureContainerLogTail", () => {
       log: vi.fn(async () => { throw new Error("logs unavailable"); }),
     } as unknown as ReturnType<typeof getLogApi>);
     await expect(captureContainerLogTail("ns", "pod-x", "opencode")).resolves.toBe("");
+  });
+});
+
+describe("execute — cost on early returns (BLO-68145)", () => {
+  const step = JSON.stringify({
+    type: "step_finish",
+    part: { tokens: { input: 1_000, output: 100 }, cost: 0 },
+    sessionID: "ses_spent",
+  });
+  const errorLine = (error: unknown) => JSON.stringify({ type: "error", error, sessionID: "ses_spent" });
+
+  beforeEach(() => {
+    vi.mocked(getCoreApi).mockReturnValue(makeCoreApi(1) as unknown as ReturnType<typeof getCoreApi>);
+  });
+
+  it.each([
+    ["session_unavailable", errorLine({ message: "unknown session ses_spent" })],
+    ["context_overflow", errorLine({ name: "ContextOverflowError" })],
+    ["stream_eof_transient", errorLine({ name: "UnknownError", data: { message: "JSON Parse error: Unexpected EOF" } })],
+    ["opencode_response_type_crash", errorLine({ message: "undefined is not an object (evaluating 'M.type')" })],
+  ])("carries usage and cost on %s", async (errorCode, error) => {
+    setMockJsonl([step, error].join("\n"));
+
+    const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol" }));
+
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.usage).toMatchObject({ inputTokens: 1_000, outputTokens: 100 });
+    expect(result.billingType).toBe("metered_api");
+    expect(result.costUsd).toBeCloseTo(0.003, 6);
+  });
+
+  it("carries usage and cost on a timeout", async () => {
+    setMockJsonl(step);
+    const batchApi = makeBatchApi();
+    batchApi.readNamespacedJob.mockResolvedValue({
+      status: { conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }] },
+    });
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+    vi.mocked(getCoreApi).mockReturnValue(
+      makeCoreApi(137, "DeadlineExceeded") as unknown as ReturnType<typeof getCoreApi>,
+    );
+
+    const result = await execute(makeCtx({ model: "openai/gpt-6.1-sol", timeoutSec: 300 }));
+
+    expect(result.errorCode).toBe("timeout");
+    expect(result.usage).toMatchObject({ inputTokens: 1_000, outputTokens: 100 });
+    expect(result.costUsd).toBeCloseTo(0.003, 6);
   });
 });
