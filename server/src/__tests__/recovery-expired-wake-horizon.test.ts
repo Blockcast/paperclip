@@ -52,7 +52,7 @@ describeEmbeddedPostgres("recovery wake horizon expiry (BLO-24662)", () => {
   }, 120_000);
 
   afterEach(async () => {
-    // One TRUNCATE ... CASCADE rooted at `companies` reaches every table this
+    // One wipe rooted at `companies` reaches every table this
     // suite writes, so cleanup cannot go stale against a new FK. The burst case
     // drives `reconcileStrandedBlockedIssues`, which writes an
     // `issue.stranded_blocked_reconciled` activity_log row per issue it resumes.
