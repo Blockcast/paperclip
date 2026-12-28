@@ -1459,6 +1459,8 @@ describe("gh argv spellings (BLO-64621)", () => {
     "repos/./r/contents/actions/variables",
     "repos/.%2e/r/contents/actions/variables",
     "repos/o/r/actions/variables?x=repos/o/r/contents/",
+    "repos/o/{branch}/contents/actions/variables",
+    "repos/:branch/r/contents/actions/variables",
   ])("still treats it as a variable write: %s", (path) => {
     const result = run(() => ["api", path, "-f", `value=${syntheticCredential}`]);
 
@@ -1486,7 +1488,7 @@ describe("gh argv spellings (BLO-64621)", () => {
     },
   );
 
-  it.each(["repos/o/r/labels", "repos/o/r/issues/1/labels", "repos/o/contents/labels/bug"])(
+  it.each(["repos/o/r/labels", "repos/o/r/issues/1/labels", "repos/o/contents/labels/bug", "repos/o/{branch}/contents/labels"])(
     "still refuses a label name on a label endpoint: %s",
     (path) => {
       const result = run((d) => ["api", path, "--input", body(d)], {
