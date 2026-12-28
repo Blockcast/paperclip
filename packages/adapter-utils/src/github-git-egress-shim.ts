@@ -205,7 +205,7 @@ const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
   "submodule", "upload-archive", "upload-pack", "flow", "lfs",
 ]);
 
-/** Deprecated builtins that git 2.51+ lets an alias replace, so they are still looked up. */
+/** Deprecated builtins that git 2.52+ lets an alias replace, so they are still looked up. */
 const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redundant", "whatchanged"]);
 
 /**
