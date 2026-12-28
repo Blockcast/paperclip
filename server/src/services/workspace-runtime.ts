@@ -6625,6 +6625,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
+      // git 2.56 says this itself when several remotes have the branch.
+      && !gitErrorIncludes(error, "matched multiple")
     ) {
       throw error;
     }
