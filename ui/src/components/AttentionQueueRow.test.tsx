@@ -59,6 +59,11 @@ function render(
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  rerender(element, client);
+  return container;
+}
+
+function rerender(element: ReactElement, client: QueryClient) {
   act(() =>
     root?.render(
       <ToastProvider>
@@ -69,7 +74,6 @@ function render(
       </ToastProvider>,
     ),
   );
-  return container;
 }
 
 function buildItem(overrides: Partial<AttentionItem> = {}): AttentionItem {
@@ -227,6 +231,57 @@ describe("AttentionQueueRow", () => {
     });
 
     expect(el.textContent?.split("Could not load the requested settings.").length).toBe(2);
+    list.mockRestore();
+  });
+
+  const joinSettings = (promptTemplate: string) =>
+    [
+      { id: "join-1", requestType: "agent", agentDefaultsPayload: { promptTemplate } } as unknown as CompanyJoinRequest,
+    ];
+  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  const approveButton = (el: HTMLElement) =>
+    [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve")!;
+
+  it("drops the requested settings on collapse, so re-expanding waits for fresh ones", async () => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockResolvedValue(joinSettings("first prompt"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const row = (expanded: boolean) => (
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded={expanded} onToggleExpand={noop} onDismiss={noop} />
+    );
+    const el = render(row(true), client);
+    await settle();
+    expect(el.textContent).toContain("first prompt");
+
+    rerender(row(false), client);
+    await settle();
+    let answer!: (value: CompanyJoinRequest[]) => void;
+    list.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    rerender(row(true), client);
+    expect(el.textContent).not.toContain("first prompt");
+    expect(approveButton(el).disabled).toBe(true);
+
+    await act(async () => answer(joinSettings("second prompt")));
+    await settle();
+    expect(el.textContent).toContain("second prompt");
+    expect(approveButton(el).disabled).toBe(false);
+    list.mockRestore();
+  });
+
+  it("stops offering Approve when a refetch of the shown settings fails", async () => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockResolvedValue(joinSettings("first prompt"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const el = render(
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
+      client,
+    );
+    await settle();
+    expect(approveButton(el).disabled).toBe(false);
+
+    list.mockRejectedValue(new Error("offline"));
+    await act(() => client.invalidateQueries({ queryKey: queryKeys.access.joinRequests("c1") }));
+    await settle();
+    expect(el.textContent).toContain("Could not load the requested settings.");
+    expect(approveButton(el).disabled).toBe(true);
     list.mockRestore();
   });
 

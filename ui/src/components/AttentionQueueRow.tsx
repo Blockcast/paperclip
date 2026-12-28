@@ -797,17 +797,18 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
     queryKey: [...queryKeys.access.joinRequests(companyId), "settings"],
     queryFn: () => accessApi.listJoinRequests(companyId),
     enabled: isAgent,
+    // Collapsing drops the entry, so re-expanding never offers Approve over an older answer.
+    gcTime: 0,
   });
   const request = requests.data?.find((candidate) => candidate.id === item.subject.id);
 
   return (
     <div className="flex flex-wrap gap-2">
       {request && <JoinRequestAgentSettings request={request} />}
-      {/* Not for a request merely gone from the pending list, as it is right after Approve or Reject. */}
-      {isAgent && !request && requests.isError && (
+      {isAgent && requests.isError && (
         <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
       )}
-      <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && !request)}>
+      <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && (!request || requests.isError))}>
         {approve.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         Approve
       </Button>
