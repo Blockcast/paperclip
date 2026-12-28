@@ -464,7 +464,10 @@ describe("sandbox adapter execution targets", () => {
       cwd: input.rootDir,
       env: {},
       timeoutSec: input.timeoutSec ?? 15,
-      onLog: input.onLog ?? (async () => {}),
+      // Printed so a failed session count in CI shows why the directory survived.
+      onLog: input.onLog ?? (async (stream, chunk) => {
+        if (stream === "stderr") console.warn(chunk);
+      }),
     });
     const sessions = async () =>
       (await readdir(path.join(runtimeRootDir, "process-sessions"), { withFileTypes: true }))
@@ -518,6 +521,7 @@ describe("sandbox adapter execution targets", () => {
     cleanupDirs.push(rootDir);
     const local = createLocalSandboxRunner();
     let exitCheckTimeoutMs: number | undefined;
+    const logs: string[] = [];
     const { start, sessions, savedPath } = await startEofBridge({
       rootDir,
       timeoutSec: 10,
@@ -530,6 +534,7 @@ describe("sandbox adapter execution targets", () => {
       },
       // The "did not confirm exit" log failing must not fail stop().
       onLog: async (_stream, chunk) => {
+        logs.push(chunk);
         if (chunk.includes("did not confirm exit")) throw new Error("run log unavailable");
       },
     });
@@ -538,9 +543,35 @@ describe("sandbox adapter execution targets", () => {
     await bridge!.stop();
 
     expect(exitCheckTimeoutMs).toBe(15_000);
+    expect(logs.join("")).toContain("did not confirm exit (exec unavailable)");
     await expect(readFile(bridge!.agentCommand, "utf8")).rejects.toThrow("ENOENT");
     await expect(sessions()).resolves.toHaveLength(1);
     await vi.waitFor(async () => expect(await readFile(savedPath, "utf8")).toBe("ok"), { timeout: 10_000 });
+  }, 30_000);
+
+  it.skipIf(process.platform !== "linux")("says what the exit check saw when it keeps the session directory", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-alive-"));
+    cleanupDirs.push(rootDir);
+    const local = createLocalSandboxRunner();
+    const logs: string[] = [];
+    const { start, sessions } = await startEofBridge({
+      rootDir,
+      agentLines: ["setInterval(() => {}, 1000);"],
+      // kill succeeds without signalling, so the wrapper is still alive at the end of the check.
+      runner: {
+        execute: (request) => local.execute({
+          ...request,
+          args: request.args?.map((arg) => arg.includes("kill -0") ? `kill() { :; }; sleep() { :; }\n${arg}` : arg),
+        }),
+      },
+      onLog: async (_stream, chunk) => void logs.push(chunk),
+    });
+
+    await (await start())!.stop();
+
+    const [session] = await sessions();
+    process.kill(Number(await readFile(path.join(session!.parentPath, session!.name, "pid"), "utf8")), "SIGTERM");
+    expect(logs.join("")).toMatch(/did not confirm exit \(exit code 1: State:[\s\S]*SigCgt:[\s\S]*children: \d/);
   }, 30_000);
 
   it("stops the sandbox process when bridge startup fails after launching it", async () => {

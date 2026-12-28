@@ -1588,12 +1588,15 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     const alive = `! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status" && kill -0 "$pid" 2>/dev/null`;
     const waitFor = (ticks: number) =>
       `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
-    const ended = await runner.execute({
+    const unconfirmed = await runner.execute({
       command: shellCommand,
       args: shellCommandArgs(
         // No pid means no confirmation: a late wrapper still needs its stdinEnd.
         `pid=$(cat ${shellQuote(pidPath)} 2>/dev/null); case "$pid" in ''|*[!0-9]*) exit 1;; esac; ` +
-          `${waitFor(100)}; kill "$pid" 2>/dev/null; ${waitFor(40)}; if ${alive}; then exit 1; fi`,
+          `${waitFor(100)}; kill "$pid" 2>/dev/null; ${waitFor(40)}; ` +
+          // On failure, report the wrapper's state, signals and children.
+          `if ${alive}; then grep -E '^(State|ShdPnd|SigCgt):' "/proc/$pid/status"; ` +
+          `echo "children: $(cat /proc/$pid/task/*/children 2>/dev/null)"; exit 1; fi`,
       ),
       cwd: target.remoteCwd,
       env: {
@@ -1601,13 +1604,20 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
       },
       // The script alone can take 7s; a short run timeout must not cut it off.
       timeoutMs: cleanupTimeoutMs === undefined ? undefined : Math.max(cleanupTimeoutMs, 15_000),
-    }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
-    if (ended) {
-      await cleanupClient.remove(sessionDir).catch(() => undefined);
+    }).then(
+      (result) => !result.timedOut && (result.exitCode ?? 1) === 0
+        ? null
+        : `exit code ${result.exitCode}${result.timedOut ? ", timed out" : ""}: ${result.stdout.trim()}`,
+      (error) => error instanceof Error ? error.message : String(error),
+    );
+    const warn = (message: string) =>
+      onLog("stderr", `[paperclip] ACP process session bridge ${message}\n`).catch(() => undefined);
+    if (unconfirmed === null) {
+      await cleanupClient.remove(sessionDir).catch((error) =>
+        warn(`could not remove ${sessionDir}: ${error instanceof Error ? error.message : String(error)}`));
     } else {
       // Keep the directory: its stdinEnd file is what still ends the wrapper.
-      await onLog("stderr", `[paperclip] ACP process session bridge did not confirm exit; kept ${sessionDir}.\n`)
-        .catch(() => undefined);
+      await warn(`did not confirm exit (${unconfirmed}); kept ${sessionDir}.`);
     }
     await fs.rm(proxyDir, { recursive: true, force: true }).catch(() => undefined);
   };
