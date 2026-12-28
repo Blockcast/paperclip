@@ -2873,6 +2873,44 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       .toBeGreaterThanOrEqual(Date.parse(failed!.resultJson!.retryNotBefore as string));
   });
 
+  it("keeps the adapter's family and retry time when persisting runtime services throws", async () => {
+    const runId = await seedLiveReattach("succeeded");
+    const retryNotBefore = new Date(Date.now() + 60 * 60_000).toISOString();
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      errorCode: "claude_transient_upstream",
+      errorMessage: "upstream overloaded",
+      errorFamily: "transient_upstream",
+      retryNotBefore,
+      runtimeServices: [{ id: randomUUID(), serviceName: "web" }],
+    }));
+    await db.execute(sql.raw(`
+      create function fail_services() returns trigger language plpgsql as $$ begin
+        raise exception 'injected runtime service failure';
+      end $$;
+      create trigger fail_services before insert on workspace_runtime_services
+        for each row execute function fail_services();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function fail_services() cascade"));
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const failed = await heartbeat.getRun(runId);
+    expect(failed).toMatchObject({
+      status: "failed",
+      errorCode: "claude_transient_upstream",
+      error: expect.stringContaining("injected runtime service failure"),
+      resultJson: { errorFamily: "transient_upstream", retryNotBefore },
+    });
+    const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(retries).toMatchObject([{ status: "scheduled_retry" }]);
+    expect(retries[0]!.scheduledRetryAt!.getTime()).toBeGreaterThanOrEqual(Date.parse(retryNotBefore));
+  });
+
   it.each(["reserved", "launching"] as const)(
     "keeps a six-minute-old pre-adapter run while its %s reservation still owns launch",
     async (state) => {
