@@ -643,7 +643,11 @@ describe("environment routes", () => {
       ["picking a new secret", { kubeconfigSecretRef: "22222222-2222-2222-2222-222222222222" }, 409],
     ])("scopes %s from another company", async (_label, config, status) => {
       mockSecretService.listBindingCompanyIdsForTarget.mockResolvedValue(["company-1"]);
-      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+      // Stored with spaces, as an API client may save it; the settings page resends it trimmed.
+      mockEnvironmentService.getById.mockResolvedValue({
+        ...k8sEnvironment(),
+        config: { kubeconfigSecretRef: ` ${secretId} ` },
+      });
       mockEnvironmentService.update.mockResolvedValue(k8sEnvironment());
 
       const res = await request(boardApp())
@@ -677,6 +681,19 @@ describe("environment routes", () => {
       expect(res.status).toBe(404);
       expect(res.body.error).toMatch(/^kubeconfigSecretRef: Secret not found\. .*send null/);
       expect(mockEnvironmentService.update).not.toHaveBeenCalled();
+    });
+
+    it("says to select the owning company when the secret belongs to another", async () => {
+      const { unprocessable } = await vi.importActual<typeof import("../errors.js")>("../errors.js");
+      mockSecretService.assertSecretInCompany.mockRejectedValue(unprocessable("Secret must belong to same company"));
+
+      const res = await request(boardApp())
+        .post("/api/companies/company-1/environments")
+        .send({ name: "Cluster", driver: "k8s", config: { kubeconfigSecretRef: secretId } });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toMatch(/^kubeconfigSecretRef: .*Select the company that owns it/);
+      expect(res.body.error).not.toContain("send null");
     });
 
     it("updates one", async () => {

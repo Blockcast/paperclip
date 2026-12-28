@@ -395,6 +395,30 @@ describeEmbeddedPostgres("secretService", () => {
     expect(bindings.map((binding) => binding.configPath)).toEqual(["env.API_KEY"]);
   });
 
+  it("re-syncs an environment config ref that sits at an env path", async () => {
+    const companyId = await seedCompany();
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: `env-path-${randomUUID()}`,
+      provider: "local_encrypted",
+      value: "one",
+    });
+    const target = { targetType: "environment" as const, targetId: "env-4" };
+    await svc.syncEnvBindingsForTarget(companyId, target, {
+      API_KEY: { type: "secret_ref", secretId: secret.id, version: "latest" },
+    });
+    const refs = [{ secretId: secret.id, configPath: "env.TOKEN" }];
+
+    await svc.syncSecretRefsForTarget(companyId, target, refs);
+    await svc.syncSecretRefsForTarget(companyId, target, refs);
+
+    const bindings = await db
+      .select()
+      .from(companySecretBindings)
+      .where(eq(companySecretBindings.targetId, target.targetId));
+    expect(bindings.map((binding) => binding.configPath).sort()).toEqual(["env.API_KEY", "env.TOKEN"]);
+  });
+
   it("drops an environment's old config ref when the driver switches", async () => {
     const companyId = await seedCompany();
     const svc = secretService(db);

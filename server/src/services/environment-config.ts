@@ -580,14 +580,17 @@ export async function normalizeEnvironmentConfigForPersistence(input: {
     // Reject a deleted or other-company secret now; the binding sync runs after the row is written.
     const ref = (config as K8sEnvironmentConfig).kubeconfigSecretRef?.trim();
     if (ref) {
-      const hint = "Choose another saved secret, or send null to clear it.";
+      const hint = "Choose a saved secret; to use none, omit it on create or send null on update.";
       // Never echo the value: a mispasted credential lands here.
       if (!PG_UUID_RE.test(ref)) throw unprocessable(`kubeconfigSecretRef is not a secret ID. ${hint}`);
       try {
         await secretService(input.db).assertSecretInCompany(input.companyId, ref);
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
-        throw new HttpError(error.status, `kubeconfigSecretRef: ${error.message}. ${hint}`, error.details);
+        const next = error.message === "Secret must belong to same company"
+          ? "Select the company that owns it to keep it, or choose a secret from this company."
+          : hint;
+        throw new HttpError(error.status, `kubeconfigSecretRef: ${error.message}. ${next}`, error.details);
       }
     }
   }
