@@ -15,6 +15,7 @@ import {
   companies,
   createDb,
   executionWorkspaces,
+  externalRuntimeReservations,
   heartbeatRuns,
   issueComments,
   issues,
@@ -9680,7 +9681,8 @@ describeEmbeddedPostgres("stale locked worktree of another run (BLO-67159)", () 
     { status: "running", kept: true, parentDir: undefined },
     { status: "failed", kept: false, parentDir: undefined },
     { status: "running", kept: true, parentDir: ".paperclip/worktrees/moved" },
-  ])("keeps the lock of a $status run: $kept, parent dir $parentDir", async ({ status, kept, parentDir }) => {
+    { status: "failed", kept: true, parentDir: undefined, jobUnreleased: true },
+  ])("keeps the lock of a $status run: $kept, parent dir $parentDir", async ({ status, kept, parentDir, jobUnreleased }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const runId = randomUUID();
@@ -9702,6 +9704,9 @@ describeEmbeddedPostgres("stale locked worktree of another run (BLO-67159)", () 
       permissions: {},
     });
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status });
+    if (jobUnreleased) {
+      await db.insert(externalRuntimeReservations).values({ companyId, agentId, runId, slotId: 0 });
+    }
     const stale = await createLockedMissingWorktree(`paperclip-owned branch={branch} workspace=- run=${runId}`, parentDir ? "branch" : "zero");
 
     const realized = realizeWorktreeForTest(stale.repoRoot, "main", db, undefined, parentDir);

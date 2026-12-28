@@ -12,7 +12,15 @@ import {
   isKnownPublishingGitVerb,
 } from "@paperclipai/adapter-utils/github-git-egress-shim";
 import type { Db } from "@paperclipai/db";
-import { executionWorkspaces, heartbeatRuns, issueComments, issues, projectWorkspaces, workspaceRuntimeServices } from "@paperclipai/db";
+import {
+  executionWorkspaces,
+  externalRuntimeReservations,
+  heartbeatRuns,
+  issueComments,
+  issues,
+  projectWorkspaces,
+  workspaceRuntimeServices,
+} from "@paperclipai/db";
 import {
   collectBranchTemplateProblems,
   listWorkspaceServiceCommandDefinitions,
@@ -24,7 +32,7 @@ import {
   type WorkspaceRuntimeDesiredState,
   type WorkspaceRuntimeServiceStateMap,
 } from "@paperclipai/shared";
-import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { asNumber, asString, parseObject, renderTemplate } from "../adapters/utils.js";
 import {
   resolveHomeAwarePath,
@@ -6233,10 +6241,18 @@ export async function realizeExecutionWorkspace(input: {
       },
       isRunLive: async (runId) => {
         if (!input.db) return false;
+        // A run that ended can still have a live K8s Job: an unreleased reservation says so (BLO-21602).
+        const unreleased = input.db
+          .select({ id: externalRuntimeReservations.id })
+          .from(externalRuntimeReservations)
+          .where(and(eq(externalRuntimeReservations.runId, heartbeatRuns.id), isNull(externalRuntimeReservations.releasedAt)));
         const live = await input.db
           .select({ id: heartbeatRuns.id })
           .from(heartbeatRuns)
-          .where(and(eq(heartbeatRuns.id, runId), notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES)));
+          .where(and(
+            eq(heartbeatRuns.id, runId),
+            or(notInArray(heartbeatRuns.status, TERMINAL_HEARTBEAT_RUN_STATUS_VALUES), exists(unreleased)),
+          ));
         return live.length > 0;
       },
     });
