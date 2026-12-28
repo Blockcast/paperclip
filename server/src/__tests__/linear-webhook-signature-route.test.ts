@@ -3,7 +3,7 @@ import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DrizzleQueryError, eq, inArray, sql } from "drizzle-orm";
-import { activityLog, companies, createDb, issueComments, issues, labels, linearIssueLinks, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
+import { activityLog, companies, companySecrets, createDb, issueComments, issues, labels, linearIssueLinks, pluginConfig, plugins, pluginState, projects } from "@paperclipai/db";
 import { registerBodyParsers } from "../http/body-parsers.js";
 import { registerWebhookWithToken } from "../linear-tunnel.js";
 import { logger } from "../middleware/logger.js";
@@ -310,6 +310,23 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
         await setTokenRef();
       }
     }, "api-key");
+  });
+
+  it("asks with the OAuth secret when linearTokenRef names a soft-deleted secret", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => gone());
+    const stale = await secretService(db).create(signingCompany, { name: "stale", provider: "local_encrypted", value: "x" });
+    await db.update(companySecrets).set({ status: "deleted" }).where(eq(companySecrets.id, stale.id));
+    await withLinear(fetchMock, async () => {
+      await setTokenRef(stale.id);
+      try {
+        const { remove } = await seedLateRemoval();
+        expect((await send(remove, SECRET)).status).toBe(200);
+        expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe("value-of-linear-oauth-token");
+      } finally {
+        await setTokenRef();
+        await secretService(db).remove(stale.id);
+      }
+    });
   });
 
   it("applies an in-order removal even when the token cannot be resolved", async () => {

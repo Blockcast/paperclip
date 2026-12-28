@@ -24,6 +24,7 @@ import {
   plugins,
 } from "@paperclipai/db";
 import { secretService } from "./secrets.js";
+import { logger } from "../middleware/logger.js";
 
 // Structural subset of `Db` that the allocator actually uses. Same pattern
 // as `GoalReader` in services/goals.ts — accepts either the root client or
@@ -297,11 +298,28 @@ async function getLinearConfigForCompany(
     }
     return null;
   };
+  // One statement, so owner, team and token cannot come from two different connections.
+  const connectionRows = await db
+    .select({ key: pluginState.stateKey, value: pluginState.valueJson })
+    .from(pluginState)
+    .where(
+      and(
+        eq(pluginState.pluginId, plugin.id),
+        eq(pluginState.scopeKind, "instance"),
+        inArray(pluginState.stateKey, [
+          LINEAR_STATE_KEY_OAUTH_TOKEN,
+          LINEAR_STATE_KEY_SECRET_TOKEN_REF,
+          LINEAR_STATE_KEY_OAUTH_TEAM_ID,
+          LINEAR_STATE_KEY_COMPANY_ID,
+        ]),
+      ),
+    );
+  const connection = new Map(connectionRows.map((row) => [row.key, row.value]));
   // The team picked on the settings page belongs to the connection's owner, for whom it
   // beats the default teamId (worker.ts findTeamId).
   const pickedTeamId =
-    (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_COMPANY_ID)) === companyId
-      ? await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID)
+    connection.get(LINEAR_STATE_KEY_COMPANY_ID) === companyId
+      ? connection.get(LINEAR_STATE_KEY_OAUTH_TEAM_ID)
       : null;
   const ownTeamId =
     typeof pickedTeamId === "string" && pickedTeamId !== "" ? pickedTeamId : setting("teamId");
@@ -315,20 +333,25 @@ async function getLinearConfigForCompany(
     }
     const svc = secretService(db as Db);
     // A disconnect removes the secret but leaves the ref behind; fall through to OAuth then.
-    if (await svc.getById(tokenRef)) {
+    const secret = await svc.getById(tokenRef);
+    if (secret && secret.status !== "deleted") {
       const apiKey = await svc.resolveSecretValue(companyId, tokenRef, "latest");
       return { apiKey, teamId: ownTeamId };
     }
+    logger.warn(
+      { companyId, secretId: tokenRef },
+      "linearTokenRef names a missing or deleted secret; trying the OAuth connection",
+    );
   }
 
   // OAuth fallback. teamId comes from plugin_state.oauth-team-id when the company
   // has none of its own (the OAuth callback writes it there).
-  // readInstanceState returns `unknown` (plugin_state.value_json is JSONB) —
+  // plugin_state values are `unknown` (plugin_state.value_json is JSONB) —
   // narrow to a non-empty string before use so the typechecker can prove the
   // returned LinearConfig.teamId is a string. Non-string values would have
   // failed downstream anyway; failing here surfaces a cleaner error.
   const oauthTeamIdRaw =
-    ownTeamId ?? (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID));
+    ownTeamId ?? connection.get(LINEAR_STATE_KEY_OAUTH_TEAM_ID);
   if (typeof oauthTeamIdRaw !== "string" || oauthTeamIdRaw === "") {
     throw new Error(
       `${LINEAR_PLUGIN_KEY} has no teamId for company ${companyId}. ` +
@@ -341,7 +364,7 @@ async function getLinearConfigForCompany(
     `and set "Default Team ID" in the plugin's settings page.`;
 
   // Token: prefer the new secret-ref key, fall back to legacy direct-storage.
-  const tokenRefValue = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_SECRET_TOKEN_REF);
+  const tokenRefValue = connection.get(LINEAR_STATE_KEY_SECRET_TOKEN_REF);
   if (typeof tokenRefValue === "string" && tokenRefValue !== "") {
     if (!PG_UUID_RE.test(tokenRefValue)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} state secret-token-ref is not a secret ID`);
@@ -354,18 +377,6 @@ async function getLinearConfigForCompany(
     return { apiKey, teamId: oauthTeamId };
   }
 
-  // One statement, so the token cannot be paired with an owner written after it was read.
-  const connectionRows = await db
-    .select({ key: pluginState.stateKey, value: pluginState.valueJson })
-    .from(pluginState)
-    .where(
-      and(
-        eq(pluginState.pluginId, plugin.id),
-        eq(pluginState.scopeKind, "instance"),
-        inArray(pluginState.stateKey, [LINEAR_STATE_KEY_OAUTH_TOKEN, LINEAR_STATE_KEY_COMPANY_ID]),
-      ),
-    );
-  const connection = new Map(connectionRows.map((row) => [row.key, row.value]));
   const directToken = connection.get(LINEAR_STATE_KEY_OAUTH_TOKEN);
   if (typeof directToken === "string" && directToken !== "") {
     // Instance-wide token: only the connection's owner company may use it, as in the plugin's worker.ts.

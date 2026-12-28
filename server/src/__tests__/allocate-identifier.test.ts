@@ -30,6 +30,7 @@ import {
   plugins,
   pluginState,
 } from "@paperclipai/db";
+import { eq } from "drizzle-orm";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -276,14 +277,22 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(sentToLinear(fetchSpy)).toEqual({ token: "own-token", teamId });
   });
 
-  it("linear path falls back to the owner's OAuth token when a disconnect left linearTokenRef behind", async () => {
+  it.each([
+    { label: "a disconnect removed the secret", softDeleted: false },
+    { label: "the secret is only soft-deleted", softDeleted: true },
+  ])("linear path falls back to the owner's OAuth token when $label", async ({ softDeleted }) => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
     await seedOAuthConnection(plugin.id, company.id);
+    let linearTokenRef: string = randomUUID();
+    if (softDeleted) {
+      linearTokenRef = (await createSecret(company.id, "gone-token")).id;
+      await db.update(companySecrets).set({ status: "deleted" }).where(eq(companySecrets.id, linearTokenRef));
+    }
     await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      configJson: { linearTokenRef: randomUUID() },
+      configJson: { linearTokenRef },
     });
     const fetchSpy = mockIssueCreate();
 
