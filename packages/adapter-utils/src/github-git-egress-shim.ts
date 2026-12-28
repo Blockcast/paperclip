@@ -399,8 +399,12 @@ export interface GitAliasBypass {
    * still unresolved, so whether it reaches a push went unanswered. Neither
    * asserts a bypass is present — both say the question could not be settled,
    * which is why both refuse without waiting for `isPush`.
+   *
+   * `subsection` refuses the same way: the name is also defined as
+   * `[alias "<name>"] command` or `[alias ""] <name>`, either of which git 2.56
+   * lets override `alias.<name>`.
    */
-  reason: "no-verify" | "hooks-path" | "unquotable" | "alias-depth";
+  reason: "no-verify" | "hooks-path" | "unquotable" | "alias-depth" | "subsection";
   /**
    * The alias names walked, in order, when the reason is `alias-depth`.
    *
@@ -911,6 +915,17 @@ export function classifyGitInvocation(
     const chain: string[] = [];
     let hop = 0;
     for (; hop < ALIAS_HOP_LIMIT && name && !isPush; hop += 1) {
+      // Which spelling wins depends on config order, so refuse rather than guess.
+      // A command-line `alias.<name>` outranks every spelling in any config file.
+      const plain = name.toLowerCase();
+      const subsection =
+        definitions.get(`${plain}.command`) ??
+        definitions.get(`.${plain}`) ??
+        (definitions.has(plain) ? null : (resolveAlias?.(`${name}.command`) ?? resolveAlias?.(`.${name}`) ?? null));
+      if (subsection !== null) {
+        pendingBypass = { alias: name, expansion: subsection, reason: "subsection" };
+        break;
+      }
       const expansion = lookup(name);
       // No expansion means `name` is not an alias, so it is the verb git will
       // actually run — and this is the ONLY place in the walk where that is
@@ -1061,7 +1076,7 @@ export function classifyGitInvocation(
     // Where the two parsers disagree the guard must be the stricter one; a
     // visible refusal is the safe direction, a silent pass is not.
     aliasBypass:
-      isPush || aliasDepthExhausted || pendingBypass?.reason === "unquotable"
+      isPush || aliasDepthExhausted || pendingBypass?.reason === "unquotable" || pendingBypass?.reason === "subsection"
         ? pendingBypass
         : null,
     shellAlias,

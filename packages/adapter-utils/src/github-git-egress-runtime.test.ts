@@ -304,6 +304,17 @@ describe("buildGitArgv", () => {
     ).toThrow(/expands to a push that skips the pre-push hook/);
   });
 
+  it.each(["x.command", ".x"])("refuses a name also defined as alias.%s, which git 2.56 honours", (key) => {
+    const refusal = /subsection spelling.* which this guard does not resolve/;
+    expect(() => buildGitArgv(["-c", `alias.${key}=push`, "x"], { ...PRESENT })).toThrow(refusal);
+    expect(() => buildGitArgv(["-c", "alias.x=status", "-c", `alias.${key}=push`, "x"], { ...PRESENT })).toThrow(
+      refusal,
+    );
+    const resolveAlias = (name: string) => (name === "x" ? "status" : name === key ? "push" : null);
+    expect(() => buildGitArgv(["x"], { ...PRESENT, resolveAlias })).toThrow(refusal);
+    expect(() => buildGitArgv(["-c", "alias.y=x", "y"], { ...PRESENT, resolveAlias })).toThrow(refusal);
+  });
+
   it("leaves a command-line alias to a non-push alone", () => {
     const argv = ["-c", "alias.st=status --short", "st"];
     expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
