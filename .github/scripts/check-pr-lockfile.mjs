@@ -76,7 +76,8 @@ export function checkLockfile(files, prAuthor, prBranch, sameRepo = false) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const files = JSON.parse(process.env.PR_FILES ?? '[]');
-  const result = checkLockfile(files, process.env.PR_AUTHOR ?? '', process.env.PR_BRANCH ?? '');
+  const sameRepo = process.env.PR_SAME_REPO === 'true';
+  const result = checkLockfile(files, process.env.PR_AUTHOR ?? '', process.env.PR_BRANCH ?? '', sameRepo);
   console.log(JSON.stringify(result));
   process.exit(result.passed ? 0 : 1);
 }

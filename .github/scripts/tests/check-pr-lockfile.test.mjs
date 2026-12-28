@@ -135,3 +135,12 @@ test('fails a lockfile change with no patch text (too large for the API)', () =>
   assert.equal(onlyPatchHashesChanged(undefined), false);
   assert.equal(checkLockfile(makeFiles(['pnpm-lock.yaml']), 'someuser', 'fix/bug').passed, false);
 });
+
+test('the command line honours PR_SAME_REPO', () => {
+  const run = PR_SAME_REPO => spawnSync(process.execPath, ['.github/scripts/check-pr-lockfile.mjs'], {
+    cwd: new URL('../../..', import.meta.url),
+    env: { PR_FILES: JSON.stringify(makeFiles(['pnpm-lock.yaml'])), PR_AUTHOR: 'github-actions[bot]', PR_BRANCH: 'chore/refresh-lockfile', PR_SAME_REPO },
+  }).status;
+  assert.equal(run('true'), 0);
+  assert.equal(run('false'), 1);
+});

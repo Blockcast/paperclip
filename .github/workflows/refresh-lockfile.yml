@@ -142,8 +142,9 @@ jobs:
             echo "PR already exists: $pr_url"
           fi
 
-          # pr.yml's `Block manual lockfile edits` fails any other author, so
-          # the PR could never merge. Keep this list in step with it.
+          # Keep this list in step with pr.yml's `Block manual lockfile edits`.
+          # Deliberately stricter than that step, which also passes hash-only
+          # diffs: an unexpected author on the refresh PR always fails here.
           author="$(gh api "repos/$GITHUB_REPOSITORY/pulls/${pr_url##*/}" --jq .user.login)"
           case "$author" in
             'github-actions[bot]'|'allyblockcast[bot]'|'blockcast-ci-packages[bot]'|'dependabot[bot]') ;;
