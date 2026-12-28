@@ -44899,12 +44899,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           );
         }
 
-        const jobMayExist = isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error);
         const shouldBlockReviewRecovery =
           !recoveryAgentInvokable ||
           !recoveryAgent ||
           isExecutionReviewParticipantRecoveryRun(run) ||
-          jobMayExist;
+          isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error);
         if (shouldBlockReviewRecovery) {
           return completePromotion(
             {
@@ -44913,8 +44912,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               previousStatus: issue.status,
               comment: buildExecutionReviewParticipantRecoveryComment({ latestRun: run, issueId: issue.id }),
               recoveryCause: EXECUTION_REVIEW_PARTICIPANT_RECOVERY_CAUSE,
-              // Waking the participant would delete the Job, so leave the owner to the manager ladder.
-              recoveryOwnerAgentId: jobMayExist ? undefined : currentParticipant.agentId,
+              recoveryOwnerAgentId: currentParticipant.agentId,
               expectedReviewStage: {
                 stageId: runStageId,
                 participantAgentId: run.agentId,

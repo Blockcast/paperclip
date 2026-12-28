@@ -2133,8 +2133,8 @@ type ContinuationRetryClassification = {
   errorCode: string | null;
 };
 
-// claude_k8s and the heartbeat relaunch guard are to say this in the message when a failed create may
-// have left a Job; opencode_k8s does not write it yet (BLO-68127). A new run would delete that Job as
+// claude_k8s and the heartbeat relaunch guard say this in the message when a failed create may have
+// left a Job; opencode_k8s does not write it yet (BLO-68127). A new run would delete that Job as
 // stale and repeat its work. A create whose Job is shown absent reports the upstream error instead.
 export function isK8sJobCreateThatMayHaveLanded(
   errorCode: string | null | undefined,
@@ -6213,6 +6213,7 @@ export function recoveryService(
     issue: typeof issues.$inferSelect,
     preferredOwnerAgentId?: string | null,
     dbOrTx: Db | DbTransaction = db,
+    excludeAgentId?: string | null,
   ) {
     const candidateIds: string[] = [];
     if (preferredOwnerAgentId) candidateIds.push(preferredOwnerAgentId);
@@ -6234,7 +6235,7 @@ export function recoveryService(
     candidateIds.push(...roleCandidates.map((agent) => agent.id));
     if (issue.assigneeAgentId) candidateIds.push(issue.assigneeAgentId);
 
-    const seen = new Set<string>();
+    const seen = new Set<string>(excludeAgentId ? [excludeAgentId] : []);
     for (const agentId of candidateIds) {
       if (seen.has(agentId)) continue;
       seen.add(agentId);
@@ -6334,6 +6335,14 @@ export function recoveryService(
       (input.recoveryCause === "stranded_assigned_issue" &&
         (ROUTE_TO_ORIGINAL_INFRA_ERROR_CODES.has(input.latestRun?.errorCode ?? "") ||
           isInfraClassStrandedFailure(input.latestRun)));
+    // Waking the agent whose run may have left a Job would delete it, whichever arm named that agent.
+    if (isK8sJobCreateThatMayHaveLanded(input.latestRun?.errorCode, input.latestRun?.error)) {
+      return {
+        ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, originalAgentId),
+        returnOwnerAgentId,
+        routingFallbackReason: "The failed run's Kubernetes Job may exist, so recovery skipped that run's agent.",
+      };
+    }
     if (input.recoveryCause === "provider_quota") {
       const retryAgentId = await resolveInvokableRecoveryAgentId(input.issue, originalAgentId, dbOrTx);
       if (!retryAgentId) {
@@ -8938,7 +8947,12 @@ export function recoveryService(
       // call writing `blocked` — the two sweeps then traded the row every 15 minutes.
       // Passing the status in makes both halves test "will anyone be woken" instead of
       // "is an owner named".
+      const jobMayExist = isK8sJobCreateThatMayHaveLanded(
+        latestRunForReceipt?.errorCode,
+        latestRunForReceipt?.error,
+      );
       const { status: escalatedStatus, hasNoRecoveryPath } = resolveStrandedEscalationStatus({
+        jobMayExist,
         currentStatus: fresh.status,
         recoveryOwnerAgentId: action.ownerAgentId ?? null,
         isWakeExhaustedEscalation: action.status === "escalated",
@@ -9011,6 +9025,13 @@ export function recoveryService(
       const workspacePreflightHandoffCause = describeWorkspacePreflightRecoveryCause(input.latestRun);
       const recoveryOwner = action.ownerAgentId ? await getAgent(action.ownerAgentId, tx) : null;
       const sourceAssignee = fresh.assigneeAgentId ? await getAgent(fresh.assigneeAgentId, tx) : null;
+      // The caller's comment may report a retry that never ran and says nothing about the Job.
+      const comment = jobMayExist
+        ? "Paperclip queued no follow-up run: this run's Kubernetes Job create failed, but the Job may exist. " +
+          "A new run by the same agent would delete that Job as stale and repeat its work. " +
+          "Check the Job before resuming or reassigning this issue." +
+          (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
+        : input.comment;
       let notice: SuccessfulRunHandoffNotice | null = null;
       if (recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON && input.successfulRunHandoffEvidence) {
         notice = buildSuccessfulRunHandoffExhaustedNotice({
@@ -9118,7 +9139,7 @@ export function recoveryService(
           } else {
             await issuesSvc.addComment(
               fresh.id,
-              `${input.comment ?? "Automatic stranded-work recovery needs manual attention."}${recoveryLine}`,
+              `${comment ?? "Automatic stranded-work recovery needs manual attention."}${recoveryLine}`,
               {},
               { authorType: "system" },
               tx,

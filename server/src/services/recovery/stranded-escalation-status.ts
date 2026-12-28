@@ -81,6 +81,8 @@ export type StrandedEscalationStatusInput = {
    * that cannot be spent is not a recovery path.
    */
   isWakeExhaustedEscalation: boolean;
+  /** A failed k8s Job create may have left a Job, so the row must not return to a dispatchable status. */
+  jobMayExist?: boolean;
   /**
    * True for the `provider_quota` park that has a `returnOwnerAgentId`. That shape
    * has no owner either, but it DOES have a live wake path: the caller arms a quota
@@ -137,7 +139,8 @@ export type StrandedEscalationStatusDecision = {
 export function resolveStrandedEscalationStatus(
   input: StrandedEscalationStatusInput,
 ): StrandedEscalationStatusDecision {
-  const awaitsManualRepair = input.recoveryCause === "workspace_validation_failed" ||
+  const awaitsManualRepair = input.jobMayExist === true ||
+    input.recoveryCause === "workspace_validation_failed" ||
     input.recoveryCause === "configuration_incomplete" ||
     input.latestRunErrorCode === "workspace_validation_failed";
   // A named owner only counts as a path while it can still be woken. The provider-quota
