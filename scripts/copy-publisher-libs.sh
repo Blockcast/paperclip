@@ -49,8 +49,10 @@ while :; do
       src=
     done
     if [ -z "$src" ]; then
-      found=$(find "$publisher/usr/lib" -name "$lib" -print -quit)
-      resolve "${found#"$publisher"}" || src=
+      for found in $(find "$publisher/usr/lib" -name "$lib"); do
+        resolve "${found#"$publisher"}" && break
+        src=
+      done
     fi
     # apt may replace only what really is a distro file; the publisher's own builds stay under /usr/local.
     case $src in "$publisher"/usr/lib/* | "$publisher"/lib/*) to=$dest ;; *) to=$dest_local ;; esac
