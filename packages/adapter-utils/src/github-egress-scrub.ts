@@ -2294,13 +2294,15 @@ const TERRAFORM_ADDRESS_RE = /^(?:module\.[a-z0-9_-]+\.)*[a-z][a-z0-9]*(?:_[a-z0
 const TERRAFORM_ADDRESS_MAX_LENGTH = 96;
 
 function isTerraformTargetBinding(name: string, value: string, whole: string, offset: number): boolean {
+  // BLO-68430: the capture takes a sentence-ending period with the value.
+  const address = value.endsWith(".") ? value.slice(0, -1) : value;
   return (
     name === "target" &&
     whole.charAt(offset - 1) === "-" &&
     !/[A-Za-z0-9_-]/.test(whole.charAt(offset - 2)) &&
-    value.length <= TERRAFORM_ADDRESS_MAX_LENGTH &&
-    TERRAFORM_ADDRESS_RE.test(value) &&
-    value
+    address.length <= TERRAFORM_ADDRESS_MAX_LENGTH &&
+    TERRAFORM_ADDRESS_RE.test(address) &&
+    address
       .split(/[._-]/)
       .every(
         (word) =>

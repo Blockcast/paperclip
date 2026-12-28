@@ -3583,6 +3583,12 @@ describe("BLO-67654: Terraform resource addresses on the target flag", () => {
     }
   });
 
+  it("publishes an address that ends a sentence (BLO-68430)", () => {
+    for (const text of [`Run ${line("-target", SEEDS)}.`, `Run ${line("-target", SEEDS)}. Then check the pod.`]) {
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    }
+  });
+
   it.each([" target", "--target", "my-target", "x-target", "-target_key"])("still refuses the address after %s", (flag) => {
     expect(scrubGitHubEgressText(line(flag, SEEDS)).classes).toEqual(["high-entropy-assignment"]);
   });
@@ -3595,6 +3601,8 @@ describe("BLO-67654: Terraform resource addresses on the target flag", () => {
     ["uppercase", "module.orc8r-app.null_resource.Orc8rSeedSecrets9"],
     ["over length", `module.orc8r-app.module.vpc_eks_v2.module.rds_pg14_backups.module.iam_irsa_fbwq.null_resource.seed_jkxz9`],
   ])("still refuses a value with %s", (_label, value) => {
-    expect(scrubGitHubEgressText(line("-target", value)).classes).toEqual(["high-entropy-assignment"]);
+    for (const tail of ["", "."]) {
+      expect(scrubGitHubEgressText(line("-target", value + tail)).classes).toEqual(["high-entropy-assignment"]);
+    }
   });
 });

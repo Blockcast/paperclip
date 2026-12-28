@@ -1668,7 +1668,8 @@ reader types, so it cannot be derived at runtime.
 Anchored, per section 4, on the literal flag `-target` AND the address shape
 (`isTerraformTargetBinding`): optional `module.<name>` steps, then
 `<provider_type>.<name>`, lowercase, every `._-` word admissible under the lexical segment
-grammar, at most 96 characters. `target`, `--target` and `x-target` are unchanged.
+grammar, at most 96 characters. One trailing period, ending a sentence, is ignored for these
+tests (BLO-68430). `target`, `--target` and `x-target` are unchanged.
 
 Residual. The shape requires a dot and an underscored type, so hex, base64 and base64url
 tokens, which carry no dot, are excluded by construction and were not sampled. Unlike
