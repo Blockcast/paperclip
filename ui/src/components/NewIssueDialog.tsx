@@ -1258,10 +1258,12 @@ export function NewIssueDialog() {
     setProjectId(nextProjectId);
     const nextProject = orderedProjects.find((project) => project.id === nextProjectId);
     executionWorkspaceDefaultProjectId.current = nextProjectId || null;
-    setProjectWorkspaceId(defaultProjectWorkspaceIdForProject(nextProject));
+    // Back on the prefilled project: its workspace too, or the prefilled execution workspace no longer fits.
+    const prefilledProjectWorkspaceId = nextProjectId === newIssueDefaults.projectId ? newIssueDefaults.projectWorkspaceId : undefined;
+    setProjectWorkspaceId(prefilledProjectWorkspaceId ?? defaultProjectWorkspaceIdForProject(nextProject));
     setExecutionWorkspaceMode(defaultExecutionWorkspaceModeForProject(nextProject));
     setSelectedExecutionWorkspaceId("");
-  }, [orderedProjects]);
+  }, [newIssueDefaults.projectId, newIssueDefaults.projectWorkspaceId, orderedProjects]);
 
   useEffect(() => {
     if (
