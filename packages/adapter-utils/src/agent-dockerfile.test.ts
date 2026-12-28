@@ -528,7 +528,7 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileToolchain).toContain("FROM ${FFMPEG_IMAGE} AS ffmpeg-publisher");
     expect(dockerfileToolchain).toContain("COPY --from=ffmpeg-publisher");
     expect(dockerfileToolchain).toContain(
-      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/bin/ff*",
+      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/local/bin/ff*",
     );
     expect(dockerfileToolchain).not.toContain(
       "COPY --from=registry.blockcast.net/blockcast/pim-multicast-gateway/ffmpeg-publisher:stable",
@@ -538,8 +538,8 @@ describe("paperclip agent Dockerfile", () => {
   it("copies from the publisher only the libraries ldd reports missing, transitively", () => {
     const root = mkdtempSync(path.join(tmpdir(), "publisher-libs-"));
     try {
-      const [bin, dest, publisher] = ["bin", "dest", "publisher"].map((d) => path.join(root, d));
-      for (const dir of [bin, dest, `${publisher}/usr/lib/sub`, `${publisher}/usr/local/lib`]) {
+      const [bin, dest, local, publisher] = ["bin", "dest", "local", "publisher"].map((d) => path.join(root, d));
+      for (const dir of [bin, dest, local, `${publisher}/usr/lib/sub`, `${publisher}/usr/local/lib/plugin`]) {
         mkdirSync(dir, { recursive: true });
       }
       // liba is needed by the binary; libb only shows up once liba is in place.
@@ -547,20 +547,24 @@ describe("paperclip agent Dockerfile", () => {
         `${bin}/ldd`,
         `#!/bin/sh
 if [ ! -e "${dest}/liba.so.1" ]; then echo "	liba.so.1 => not found"
-elif [ ! -e "${dest}/libb.so.2" ]; then echo "	libb.so.2 => not found"
+elif [ ! -e "${local}/libb.so.2" ]; then echo "	libb.so.2 => not found"
+elif [ ! -e "${dest}/libp.so.3" ]; then echo "	libp.so.3 => not found"
 else echo "	libc.so.6 => /lib/libc.so.6"; fi
 `,
       );
       writeFileSync(`${bin}/ldconfig`, "#!/bin/sh\n");
       chmodSync(`${bin}/ldd`, 0o755);
       chmodSync(`${bin}/ldconfig`, 0o755);
-      writeFileSync(`${publisher}/usr/lib/sub/liba.so.1.0`, "a");
-      symlinkSync("liba.so.1.0", `${publisher}/usr/lib/sub/liba.so.1`);
+      writeFileSync(`${publisher}/usr/lib/sub/libp.so.3.0`, "private");
+      symlinkSync("libp.so.3.0", `${publisher}/usr/lib/sub/libp.so.3`);
       writeFileSync(`${publisher}/usr/local/lib/libb.so.2`, "b");
       writeFileSync(`${publisher}/usr/lib/libunused.so.1`, "u");
       writeFileSync(`${publisher}/usr/lib/libb.so.2`, "distro");
+      // Nested under /usr/local/lib but not on the loader path, so /usr/lib wins.
+      writeFileSync(`${publisher}/usr/local/lib/plugin/liba.so.1`, "plugin");
+      writeFileSync(`${publisher}/usr/lib/liba.so.1`, "a");
       const run = () =>
-        execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, "ffmpeg"], {
+        execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, local, "ffmpeg"], {
           encoding: "utf8",
           env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
           stdio: "pipe",
@@ -568,18 +572,19 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
 
       run();
       expect(readFileSync(`${dest}/liba.so.1`, "utf8")).toBe("a");
-      expect(readFileSync(`${dest}/libb.so.2`, "utf8")).toBe("b");
+      expect(readFileSync(`${local}/libb.so.2`, "utf8")).toBe("b");
+      expect(readFileSync(`${dest}/libp.so.3`, "utf8")).toBe("private");
       expect(() => readFileSync(`${dest}/libunused.so.1`)).toThrow();
 
       // A library the publisher does not have must fail the build, not loop.
-      rmSync(`${dest}/libb.so.2`);
+      rmSync(`${local}/libb.so.2`);
       rmSync(`${publisher}/usr/local/lib/libb.so.2`);
       rmSync(`${publisher}/usr/lib/libb.so.2`);
       expect(run).toThrow(/cannot satisfy libb\.so\.2/);
 
-      // A failed ldd must not read as "nothing missing".
-      writeFileSync(`${bin}/ldd`, "#!/bin/sh\nexit 1\n");
-      expect(run).toThrow();
+      // A failed ldd must not read as "nothing missing", and its reason must reach the log.
+      writeFileSync(`${bin}/ldd`, "#!/bin/sh\necho loader-said-why\nexit 1\n");
+      expect(run).toThrow(/loader-said-why/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
