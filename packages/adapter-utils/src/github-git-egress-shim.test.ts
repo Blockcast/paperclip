@@ -1448,6 +1448,10 @@ describe("merge commits (BLO-46233)", () => {
       ["a closing brace", `"${body}"}`],
       ["a trailing comment", `"${body}", // part 1`],
       ["a raw byte literal", `rb"${body}"`],
+      ["a block comment", `"${body}", /* part 1 */`],
+      ["a VB line continuation", `"${body}" & _`],
+      ["a closing triple double quote", `${body}"""`],
+      ["a closing triple single quote", `${body}'''`],
     ].map(([form, line]) => [`as ${form}`, [`"${begin}",`, `"${end}",`], [`"${begin}",`, line, `"${end}",`], true])),
     ["before a trailing comment in a CRLF file", [`"${begin}",`, `"${end}",`], [`"${begin}",`, `"${body}", // part 1`, `"${end}",`], true, { eol: "\r\n" }],
     ["as quoted digests under a header constant", [`"${begin}",`], [`"${begin}",`, `"${"ab3f".repeat(16)}",`], false],
@@ -1480,7 +1484,7 @@ describe("merge commits (BLO-46233)", () => {
       git("commit", "-qm", "both");
       const wide: string[] = [];
       scanCommit(git("rev-parse", "HEAD").trim(), (args) => {
-        const { status, stdout } = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+        const { status, stdout } = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv });
         if (args.includes("--unified=200")) wide.push(stdout);
         return status === 0 ? stdout : null;
       });
