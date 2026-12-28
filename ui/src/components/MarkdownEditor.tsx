@@ -445,7 +445,8 @@ function nodeInsideCodeLike(container: HTMLElement, node: Node | null): boolean 
   const el = node.nodeType === Node.ELEMENT_NODE
     ? (node as HTMLElement)
     : node.parentElement;
-  return Boolean(el?.closest("pre, code"));
+  // `.cm-editor`: the rich editor shows code blocks in CodeMirror, which has no `pre` or `code`.
+  return Boolean(el?.closest("pre, code, .cm-editor"));
 }
 
 function isSelectionInsideCodeLikeElement(container: HTMLElement | null) {
@@ -1138,7 +1139,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const canDropFile = fileDropTarget === "editor" && Boolean(imageUploadHandler || onDropFile);
   const handlePasteCapture = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
     const clipboard = event.clipboardData;
-    if (!clipboard || !ref.current) return;
+    if (readOnly || !clipboard || !ref.current) return;
     const types = new Set(Array.from(clipboard.types));
     if (types.has("Files") || types.has("text/html")) return;
     if (isSelectionInsideCodeLikeElement(containerRef.current)) return;
@@ -1147,8 +1148,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
     if (!looksLikeMarkdownPaste(rawText)) return;
 
     event.preventDefault();
+    // Lexical's own paste handler ignores preventDefault() and would insert the raw text again.
+    event.stopPropagation();
     ref.current.insertMarkdown(normalizeMarkdown(rawText));
-  }, []);
+  }, [readOnly]);
 
   const handleRichEditorError = useCallback((error: unknown) => {
     setRichEditorError(richEditorErrorMessage(error));

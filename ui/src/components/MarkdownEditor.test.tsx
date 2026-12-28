@@ -25,6 +25,7 @@ const mdxEditorMockState = vi.hoisted(() => ({
   throwOnRender: false,
   markdownValues: [] as string[],
   suppressHtmlProcessingValues: [] as boolean[],
+  insertMarkdown: vi.fn(),
 }));
 
 function containsHtmlLikeTag(markdown: string) {
@@ -74,6 +75,7 @@ vi.mock("@mdxeditor/editor", async () => {
     const handle = React.useMemo(() => ({
       setMarkdown: (value: string) => setContent(value),
       focus: () => editableRef.current?.focus(),
+      insertMarkdown: mdxEditorMockState.insertMarkdown,
     }), []);
 
     React.useEffect(() => {
@@ -435,6 +437,53 @@ describe("MarkdownEditor", () => {
     expect(container.querySelector("textarea")).toBeNull();
     expect(container.textContent).toContain("Benchmark notes");
     expect(container.textContent).not.toContain("Rich editor unavailable for this markdown");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it.each<{ name: string; data: Record<string, string>; inCode?: boolean; readOnly?: boolean; ours: boolean }>([
+    { name: "markdown text", data: { "text/plain": "## Pasted\n\n- one" }, ours: true },
+    { name: "plain text", data: { "text/plain": "hello" }, ours: false },
+    { name: "HTML", data: { "text/plain": "## Pasted", "text/html": "<h2>Pasted</h2>" }, ours: false },
+    { name: "an image", data: { Files: "" }, ours: false },
+    { name: "markdown text in a code block", data: { "text/plain": "# comment" }, inCode: true, ours: false },
+    { name: "markdown text in a read-only editor", data: { "text/plain": "## Pasted" }, readOnly: true, ours: false },
+  ])("handles a paste of $name exactly once", async ({ data, ours, inCode, readOnly }) => {
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<MarkdownEditor value="Body" onChange={() => {}} readOnly={readOnly} />);
+    });
+    await vi.waitFor(() => {
+      const editable = container.querySelector('[data-testid="mdx-editor"]')!;
+      expect(editable.textContent).toBe("Body");
+    });
+    await flushReact();
+
+    let target = container.querySelector('[data-testid="mdx-editor"]')!;
+    if (inCode) {
+      const code = document.createElement("div");
+      code.className = "cm-editor";
+      target.appendChild(code);
+      target = code;
+    }
+    window.getSelection()?.collapse(target, 0);
+    // Stands in for Lexical and CodeMirror, which listen on the content element itself.
+    const editorPaste = vi.fn();
+    target.addEventListener("paste", editorPaste);
+
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: { types: Object.keys(data), getData: (type: string) => data[type] ?? "" },
+    });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+
+    expect(mdxEditorMockState.insertMarkdown).toHaveBeenCalledTimes(ours ? 1 : 0);
+    expect(editorPaste).toHaveBeenCalledTimes(ours ? 0 : 1);
+    expect(event.defaultPrevented).toBe(ours);
 
     await act(async () => {
       root.unmount();
