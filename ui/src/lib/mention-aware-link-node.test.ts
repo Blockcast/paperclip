@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { $createLinkNode } from "@lexical/link";
 import { createEditor } from "lexical";
+import { parseMentionChipHref } from "./mention-chips";
 import {
   MentionAwareLinkNode,
   getMentionAwareLinkNodeInit,
@@ -46,5 +47,18 @@ describe("getMentionAwareLinkNodeInit", () => {
     });
 
     expect(created).toBeInstanceOf(MentionAwareLinkNode);
+  });
+
+  it.each(["agent", "project", "user", "skill", "routine"])("keeps the href of a %s mention", (kind) => {
+    const editor = createTestEditor();
+    const href = `${kind}://abc-123`;
+    let rendered = "";
+
+    editor.update(() => {
+      rendered = new MentionAwareLinkNode(href).sanitizeUrl(href);
+    }, { discrete: true });
+
+    expect(rendered).toBe(href);
+    expect(parseMentionChipHref(rendered)?.kind).toBe(kind);
   });
 });
