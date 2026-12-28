@@ -2129,8 +2129,9 @@ export function redactSensitiveText(input: string): string {
       };
       const ended = closed || PRIVATE_KEY_END_RE.test(block) || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
       // A key header left open before a later block on the same line outlives that block's end.
-      // +5 keeps its closing dashes when the later BEGIN shares them.
-      const earlier = !closed && findOpenPrivateKeyHeader(value.slice(0, lastBegin + 5)) ? findOpenPrivateKeyHeader(value) : undefined;
+      // Cut both before and after the later BEGIN's dashes, as they may close a header or an end marker.
+      const open = !closed && [lastBegin, lastBegin + 5].some((end) => findOpenPrivateKeyHeader(value.slice(0, end)));
+      const earlier = open ? findOpenPrivateKeyHeader(value) : undefined;
       const openHeader = earlier ?? (ended ? "" : (PRIVATE_KEY_HEADER_RE.exec(block)?.[0] ?? ""));
       return `${boundary}${prefix}${quote}${REDACTED_EVENT_VALUE}${quote}${openHeader}`;
     })
