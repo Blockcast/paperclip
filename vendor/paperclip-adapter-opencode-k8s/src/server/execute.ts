@@ -35,8 +35,8 @@ const gzipAsync = promisify(gzip);
 // brief apiserver blips without aborting a healthy run (BLO-10448).
 const MAX_CONSECUTIVE_READ_ERRORS = 5;
 const KEEPALIVE_INTERVAL_MS = 15_000;
-// The apiserver's default request timeout: a Job create not answered by then is treated as hung.
-const JOB_CREATE_TIMEOUT_MS = 60_000;
+// Above the apiserver's default 60s request timeout, so its 504 arrives first and keeps the same-run retry.
+const JOB_CREATE_TIMEOUT_MS = 75_000;
 const LOG_EXIT_COMPLETION_GRACE_MS = parseInt(process.env.LOG_EXIT_COMPLETION_GRACE_MS ?? "30000", 10);
 const DEFAULT_COMPACT_THRESHOLD = 90_000;
 const COMPACT_WINDOW_FRACTION = 0.5;
@@ -1946,9 +1946,23 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   }
 
   let createdJob: k8s.V1Job | undefined;
+  let jobCreate: Promise<k8s.V1Job> | undefined;
   try {
-    createdJob = await withK8sTimeout(batchApi.createNamespacedJob({ namespace, body: job }), JOB_CREATE_TIMEOUT_MS);
+    jobCreate = batchApi.createNamespacedJob({ namespace, body: job });
+    createdJob = await withK8sTimeout(jobCreate, JOB_CREATE_TIMEOUT_MS);
   } catch (err) {
+    // This run gives up the mutex now, so a Job that lands late would run beside its successor.
+    if ((err as { timedOut?: boolean }).timedOut) {
+      void jobCreate
+        ?.then(async (late) => {
+          await withK8sTimeout(batchApi.deleteNamespacedJob({
+            name: jobName,
+            namespace,
+            body: { propagationPolicy: "Background", preconditions: { uid: late.metadata?.uid } },
+          })).catch((deleteErr) => console.warn(`[paperclip] Failed to delete late Job ${namespace}/${jobName}: ${deleteErr}`));
+        })
+        .catch(() => undefined); // the create itself failed late: nothing to delete
+    }
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
     // After a timeout it may still land, so a 404 proves nothing: leave the Secrets to the sweep.
