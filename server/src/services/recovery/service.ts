@@ -10740,7 +10740,7 @@ export function recoveryService(
 
           const failureCode = postResolutionClassification?.errorCode ?? null;
           const waitingOnReview = failureCode === CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE;
-          const { consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
+          let { consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
             issue.companyId,
             issue.id,
             agentId,
@@ -10770,24 +10770,39 @@ export function recoveryService(
               await requeueAfterStaleUnblock(latestPostResolutionRun);
               return;
             }
-            const updated = await escalateStrandedAssignedIssue({
-              expectedLockOwnerState: adoptionHandoverLockGuard,
-              issue,
-              previousStatus: issue.status as StrandedPreviousStatus,
-              latestRun: latestPostResolutionRun,
-              comment:
-                `Paperclip stopped requeueing accepted interaction \`${acceptedContinuationInteraction.id}\` after ` +
-                `${consecutive} consecutive continuation wakes ended with \`${failureCode ?? "no error code"}\`. ` +
-                "Moving the issue to `blocked` so the missing execution path is visible for intervention." +
-                (waitingOnReview ? "" : summarizeRunFailureForIssueComment(latestPostResolutionRun) ?? ""),
-            });
-            if (updated) {
-              result.escalated += 1;
-              result.issueIds.push(issue.id);
-            } else {
-              result.skipped += 1;
+            // The gate only covers "nothing has run since the unblock", so the cap must also be
+            // reached counting from the unblock alone; otherwise requeue on that smaller count.
+            const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id);
+            if (unblockedAt && unblockedAt > acceptedInteractionResolvedAt) {
+              ({ consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
+                issue.companyId,
+                issue.id,
+                agentId,
+                failureCode,
+                unblockedAt,
+                acceptedContinuationInteraction.id,
+              ));
             }
-            return;
+            if (consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS) {
+              const updated = await escalateStrandedAssignedIssue({
+                expectedLockOwnerState: adoptionHandoverLockGuard,
+                issue,
+                previousStatus: issue.status as StrandedPreviousStatus,
+                latestRun: latestPostResolutionRun,
+                comment:
+                  `Paperclip stopped requeueing accepted interaction \`${acceptedContinuationInteraction.id}\` after ` +
+                  `${consecutive} consecutive continuation wakes ended with \`${failureCode ?? "no error code"}\`. ` +
+                  "Moving the issue to `blocked` so the missing execution path is visible for intervention." +
+                  (waitingOnReview ? "" : summarizeRunFailureForIssueComment(latestPostResolutionRun) ?? ""),
+              });
+              if (updated) {
+                result.escalated += 1;
+                result.issueIds.push(issue.id);
+              } else {
+                result.skipped += 1;
+              }
+              return;
+            }
           }
 
           // A passing fault must not spend the whole budget in back-to-back sweeps.
