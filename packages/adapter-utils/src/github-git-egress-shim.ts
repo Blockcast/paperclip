@@ -209,6 +209,12 @@ const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
 const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redundant", "whatchanged"]);
 
 /**
+ * Git stops reading global options at these and runs `help` or `version`, so
+ * each stands where the verb would and publishes nothing.
+ */
+const HELP_AND_VERSION_FLAGS: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
+
+/**
  * True when `verb` is one git will run without any chance of publishing.
  *
  * Case-sensitive, matching git: `git STATUS` is not `git status` (measured
@@ -216,7 +222,7 @@ const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redun
  * would admit spellings git itself rejects, which is a widening with no caller.
  */
 export function isNonPublishingGitVerb(verb: string): boolean {
-  return NON_PUBLISHING_GIT_VERBS.has(verb);
+  return NON_PUBLISHING_GIT_VERBS.has(verb) || HELP_AND_VERSION_FLAGS.has(verb);
 }
 
 /** True when `verb` is a verb this guard knows publishes to a remote. */
@@ -366,7 +372,7 @@ function scanGlobalOptions(
   };
   while (index < tokens.length) {
     const token = tokens[index]!;
-    if (!token.startsWith("-")) break;
+    if (!token.startsWith("-") || HELP_AND_VERSION_FLAGS.has(token)) break;
     // `--opt=value` carries its own value; `--opt value` and `-c x=y` do not.
     if (VALUE_TAKING_GLOBAL_OPTIONS.has(token)) {
       const value = tokens[index + 1];

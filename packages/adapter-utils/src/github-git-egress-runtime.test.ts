@@ -695,6 +695,13 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     expect(argv).toContain("push");
     expect(argv.join(" ")).toContain("core.hooksPath");
   });
+
+  // Git runs `help` or `version` for these, and reads nothing after them as a global option.
+  it.each(["--help", "-h", "--version", "-v"])("passes `git %s <verb>` through untouched", (flag) => {
+    for (const verb of ["push", "send-pack"]) {
+      expect(buildGitArgv([flag, verb], { ...PRESENT })).toEqual([flag, verb]);
+    }
+  });
 });
 
 describe("`git submodule` (BLO-41987)", () => {
