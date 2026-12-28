@@ -1747,7 +1747,7 @@ const GIT_BISECT_STATE_FILES = [
   "BISECT_NAMES", "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_START",
 ];
 
-/** `git bisect reset` always runs the repository's hooks, which the server does not use, so end it here. */
+/** `git bisect reset` runs the repository's hooks in some versions of git (2.47), so end it here. */
 async function clearGitBisectState(
   worktreePath: string,
   deleteRef: (ref: string) => Promise<unknown>,
