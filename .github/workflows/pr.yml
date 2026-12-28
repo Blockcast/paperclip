@@ -198,8 +198,8 @@ jobs:
           changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           if printf '%s\n' "$changed" | grep -qx 'pnpm-lock.yaml'; then
             # A patch-file edit must change the lockfile's patch hashes, and
-            # regen_lockfile only fires on manifest changes, so such a PR has
-            # to commit them. Allow a lockfile that differs from the merge base
+            # regen_lockfile only fires on manifest changes or a lagging base,
+            # so such a PR has to commit them. Allow a lockfile that differs from the merge base
             # ONLY in patch hashes: the overrides-consistency check below
             # proves each one matches its committed patch file.
             hashless() {
@@ -1927,7 +1927,7 @@ jobs:
       # own diff touches a manifest) because a merge-queue batch can land a
       # package.json bump next to a stale, already-committed pnpm-lock.yaml —
       # the diff that broke master touched neither file in *this* PR. The
-      # "Validate dependency resolution when manifests change" step below
+      # "Validate dependency resolution and regenerate the lockfile" step below
       # only regenerates an in-memory lockfile for jobs to consume; it never
       # asserts the committed lockfile itself is consistent, which is exactly
       # the gap that let 08b6f4491 take the whole queue down.
@@ -2001,13 +2001,32 @@ jobs:
         run: node --test ./scripts/__tests__/vitest-flake-ledger.test.mjs
         timeout-minutes: 1
 
-      - name: Validate dependency resolution when manifests change
+      - name: Test regenerated-lockfile decision (BLO-68552)
+        if: ${{ !cancelled() }}
+        run: node --test ./scripts/__tests__/pr-regen-lockfile.test.mjs
+        timeout-minutes: 5
+
+      - name: Validate dependency resolution and regenerate the lockfile
         id: regen_lockfile
         if: ${{ !cancelled() }}
         run: |
           changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           manifest_pattern='(^|/)package\.json$|^pnpm-workspace\.yaml$|^\.npmrc$|^pnpmfile\.(cjs|js|mjs)$'
-          if printf '%s\n' "$changed" | grep -Eq "$manifest_pattern"; then
+          # BLO-68552: the lockfile is refreshed only after a manifest lands, so
+          # the base can be stale for a diff that touches no manifest. On that
+          # path a lockfile this diff edited (beyond patch hashes) is not
+          # replaced: the downstream frozen installs must test it as committed.
+          hashless() {
+            git show "$1:pnpm-lock.yaml" |
+              sed -E 's/patch_hash=[a-z0-9]+/patch_hash=/g; s/^(    hash: )[a-z0-9]+$/\1/'
+          }
+          set -o pipefail
+          base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
+          before="$(hashless "$base")"
+          after="$(hashless "$PR_HEAD_SHA")"
+          # Not a pipe: under pipefail, grep -q exiting early fails a long printf.
+          if grep -Eq "$manifest_pattern" <<<"$changed" ||
+            { [ "$before" = "$after" ] && ! pnpm install --lockfile-only --ignore-scripts --frozen-lockfile; }; then
             pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
             echo "regenerated=1" >> "$GITHUB_OUTPUT"
           else
@@ -2015,8 +2034,9 @@ jobs:
           fi
 
       # Manifest-only PRs (where pnpm-lock.yaml stays at base because the policy
-      # job above blocks committing it) need the regenerated lockfile for the
-      # downstream `pnpm install --frozen-lockfile` steps. Upload it here so
+      # job above blocks committing it) and diffs on a lagging base need the
+      # regenerated lockfile for the downstream `pnpm install --frozen-lockfile`
+      # steps. Upload it here so
       # every job consumes the same hash without recomputing.
       - name: Upload regenerated lockfile for downstream jobs
         if: ${{ !cancelled() && steps.regen_lockfile.outputs.regenerated == '1' }}
@@ -4405,7 +4425,7 @@ jobs:
       # also requires a clean working tree, so any in-place lockfile churn
       # from `pnpm install --frozen-lockfile` must be reverted first — unless
       # the policy job uploaded a regenerated lockfile (manifest-changing
-      # PRs), in which case we stage the artifact-restored copy into an
+      # PRs, or a stale base lockfile), in which case we stage the artifact-restored copy into an
       # ephemeral local commit so release.sh sees a clean tree and its
       # workspace build sees a lockfile that matches the manifest.
       - name: Release canary dry run via release.sh internal build
