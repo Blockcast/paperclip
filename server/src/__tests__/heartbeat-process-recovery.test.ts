@@ -13736,7 +13736,10 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
   });
 
-  it("escalates accepted interaction continuation recovery after three review-park cancellations", async () => {
+  it.each([
+    { status: "cancelled", errorCode: "issue_continuation_waiting_on_review" },
+    { status: "failed", errorCode: "setup_failed" },
+  ])("escalates accepted interaction continuation recovery after three $errorCode runs", async ({ status, errorCode }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
@@ -13795,9 +13798,9 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         agentId,
         invocationSource: "automation",
         triggerDetail: "system",
-        status: "cancelled",
-        errorCode: "issue_continuation_waiting_on_review",
-        error: "Continuation summary still says to wait for review",
+        status,
+        errorCode,
+        error: "The same outcome on every attempt",
         contextSnapshot: {
           issueId,
           taskId: issueId,
@@ -13837,8 +13840,52 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     ]);
     expect(issue?.status).toBe("blocked");
     expect(continuationRuns).toHaveLength(3);
-    expect(comments.some((comment) => comment.body.includes(interactionId))).toBe(true);
+    expect(comments.some((comment) => comment.body.includes(interactionId) && comment.body.includes(errorCode))).toBe(true);
   });
+
+  it.each([
+    { status: "cancelled", errorCode: "issue_terminal_status", runs: 3, secondsAgo: 3_600, requeued: 1 },
+    { status: "failed", errorCode: "adapter_failed", runs: 2, secondsAgo: 0, requeued: 0 },
+    { status: "failed", errorCode: "adapter_failed", runs: 2, secondsAgo: 3_600, requeued: 1 },
+  ])(
+    "requeues $requeued accepted interaction continuation after $runs $errorCode runs $secondsAgo s ago",
+    async ({ status, errorCode, runs, secondsAgo, requeued }) => {
+      const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
+      const interactionId = randomUUID();
+      const resolvedAt = new Date(Date.now() - 7_200_000);
+      await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, issueId));
+      // Age the fixture's own run out, so it does not break the streak seeded below.
+      await db.update(heartbeatRuns).set({ createdAt: new Date(0), finishedAt: new Date(0) }).where(eq(heartbeatRuns.id, runId));
+      await db.insert(issueThreadInteractions).values({
+        id: interactionId,
+        companyId,
+        issueId,
+        kind: "request_confirmation",
+        status: "accepted",
+        continuationPolicy: "wake_assignee",
+        createdByAgentId: agentId,
+        resolvedAt,
+        updatedAt: resolvedAt,
+        payload: { version: 1, prompt: "Approve the plan?" },
+        result: { outcome: "accepted" },
+      });
+      const finishedAt = new Date(Date.now() - secondsAgo * 1_000);
+      await db.insert(heartbeatRuns).values(Array.from({ length: runs }, () => ({
+        companyId,
+        agentId,
+        status,
+        errorCode,
+        contextSnapshot: { issueId, interactionId, retryReason: "issue_continuation_needed" },
+        createdAt: finishedAt,
+        finishedAt,
+      })));
+
+      const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+      expect(result.escalated).toBe(0);
+      expect(result.continuationRequeued).toBe(requeued);
+    },
+  );
 
   it("skips accepted interaction recovery after its continuation succeeds", async () => {
     const companyId = randomUUID();
