@@ -138,7 +138,10 @@ function neutralise(key: string, value: string, host: ReadonlyMap<string, string
   if (section === "hook" && name === "command") return keep("true");
   if (section === "submodule" && name === "update") return value.startsWith("!") ? [`${key}=checkout`] : null;
   // git looks for `git remote-foo` to fetch from a `foo::` address, and an alias can have that name.
-  if (key.toLowerCase().startsWith("alias.remote-")) return keep("version");
+  // git 2.56 also reads it from `[alias ""]`, the key `alias..remote-foo`.
+  if (/^alias\.\.?remote-/.test(key.toLowerCase())) return keep("version");
+  // git 2.56: lets `submodule.<name>.gitdir` put a submodule's config where this guard does not look.
+  if (key === "extensions.submodulepathconfig") throw refusal(key);
   // It cannot be overridden, but it is only used for `git://`.
   if (key === "core.gitproxy") return ["protocol.git.allow=never"];
   if (key === "core.sshcommand") return keep("ssh");

@@ -910,18 +910,23 @@ export function classifyGitInvocation(
     const lookup = (name: string): string | null =>
       definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null;
 
+    // Which spelling wins depends on config order, so refuse rather than guess.
+    // A command-line `alias.<name>` outranks every spelling in any config file.
+    const subsectionAlias = (name: string): string | null => {
+      const plain = name.toLowerCase();
+      return (
+        definitions.get(`${plain}.command`) ??
+        definitions.get(`.${plain}`) ??
+        (definitions.has(plain) ? null : (resolveAlias?.(`${name}.command`) ?? resolveAlias?.(`.${name}`) ?? null))
+      );
+    };
+
     let name: string | null = subcommand;
     // Names walked, for the refusal message when the cap is exhausted.
     const chain: string[] = [];
     let hop = 0;
     for (; hop < ALIAS_HOP_LIMIT && name && !isPush; hop += 1) {
-      // Which spelling wins depends on config order, so refuse rather than guess.
-      // A command-line `alias.<name>` outranks every spelling in any config file.
-      const plain = name.toLowerCase();
-      const subsection =
-        definitions.get(`${plain}.command`) ??
-        definitions.get(`.${plain}`) ??
-        (definitions.has(plain) ? null : (resolveAlias?.(`${name}.command`) ?? resolveAlias?.(`.${name}`) ?? null));
+      const subsection = subsectionAlias(name);
       if (subsection !== null) {
         pendingBypass = { alias: name, expansion: subsection, reason: "subsection" };
         break;
@@ -1035,14 +1040,14 @@ export function classifyGitInvocation(
     // separates "ran out of road" from "arrived": a chain ending in a name git
     // would not resolve either is genuinely not a push, and must not refuse.
     if (!isPush && !shellAlias && hop >= ALIAS_HOP_LIMIT && name) {
-      const unresolved = lookup(name);
-      if (unresolved !== null) {
+      const unresolved = lookup(name) ?? subsectionAlias(name);
+      if (unresolved !== null || !(isNonPublishingGitVerb(name) || isReadOnlySubmoduleInvocation(name, verbArgs))) {
         aliasDepthExhausted = true;
         chain.push(name);
         if (!pendingBypass) {
           pendingBypass = {
             alias: subcommand,
-            expansion: unresolved,
+            expansion: unresolved ?? name,
             reason: "alias-depth",
             chain: [...chain],
           };

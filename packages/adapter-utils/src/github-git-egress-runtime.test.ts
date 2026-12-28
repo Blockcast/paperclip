@@ -315,6 +315,18 @@ describe("buildGitArgv", () => {
     expect(() => buildGitArgv(["-c", "alias.y=x", "y"], { ...PRESENT, resolveAlias })).toThrow(refusal);
   });
 
+  // `whatchanged` is allowlisted, but deprecated, so git lets an alias override it.
+  it.each([
+    ["a5", "a5.command"],
+    ["whatchanged", "whatchanged.command"],
+    ["whatchanged", ".whatchanged"],
+    ["a5", "none"],
+  ])("refuses a chain at the hop limit that ends in %s, defined by alias.%s", (tail, key) => {
+    const chain: Record<string, string> = { a1: "a2", a2: "a3", a3: "a4", a4: tail, [key]: "push" };
+    const resolveAlias = (name: string) => chain[name] ?? null;
+    expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(/alias chain deeper than 4 hops/);
+  });
+
   it("leaves a command-line alias to a non-push alone", () => {
     const argv = ["-c", "alias.st=status --short", "st"];
     expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);

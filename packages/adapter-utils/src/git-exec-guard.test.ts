@@ -261,6 +261,16 @@ describe("programs a repository names under a key with a free part", () => {
     expect(ran("host-helper")).toBe(true);
   });
 
+  // Only git 2.56 acts on these and CI's git may be older, so neither needs git to run anything. The
+  // extension goes in the worktree config, which every git lists and none takes extensions from.
+  it("covers what git 2.56 newly reads from a repository", async () => {
+    git(repo, "config", "alias..remote-bar", "!false");
+    await expect(guardGitArgs(["fetch", "bar"], repo)).resolves.toContain("alias..remote-bar=version");
+    git(repo, "config", "extensions.worktreeConfig", "true");
+    git(repo, "config", "--worktree", "extensions.submodulePathConfig", "true");
+    await expect(guardGitArgs(["status"], repo)).rejects.toThrow(/extensions\.submodulepathconfig/);
+  });
+
   it("refuses a repository whose setting cannot be overridden", async () => {
     git(repo, "remote", "add", "up", createRepository("up"));
     git(repo, "config", "remote.up.uploadpack", program("uploadpack", "git-upload-pack"));
