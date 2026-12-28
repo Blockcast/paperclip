@@ -555,7 +555,7 @@ export function buildGitArgv(
   options: {
     hooksDir: string;
     resolveAlias?: (name: string) => string | null;
-    isGitCommand?: (name: string) => boolean;
+    gitCommandKind?: (name: string) => "builtin" | "program" | null;
     env?: NodeJS.ProcessEnv;
     /** Seam for the fs check; the default is the real one. */
     hookPresent?: (hooksDir: string) => boolean;
@@ -567,7 +567,7 @@ export function buildGitArgv(
     argv,
     options.resolveAlias,
     options.env ?? {},
-    options.isGitCommand,
+    options.gitCommandKind,
   );
 
   // Checked ahead of the not-a-push early return, deliberately. A shell alias
@@ -865,18 +865,22 @@ export function runGitEgressRuntime(options: {
   };
 
   // Asked of the git that will run, since its exec-path and PATH decide the answer.
-  // A failed query leaves the set empty and the shim's static list still applies.
-  let gitCommands: Set<string> | undefined;
-  const isGitCommand = (name: string): boolean => {
-    if (!gitCommands) {
-      const result = spawnSync(
-        options.target,
-        [...globals, "--no-pager", "--list-cmds=builtins,main,others"],
-        { encoding: "utf8", env, timeout: 10_000 },
-      );
-      gitCommands = new Set(result.error || result.status !== 0 ? [] : result.stdout.split("\n"));
-    }
-    return gitCommands.has(name);
+  // A failed query leaves a set empty and the shim's static list still applies.
+  const listCommands = (groups: string): Set<string> => {
+    const result = spawnSync(options.target, [...globals, "--no-pager", `--list-cmds=${groups}`], {
+      encoding: "utf8",
+      env,
+      timeout: 10_000,
+    });
+    return new Set(result.error || result.status !== 0 ? [] : result.stdout.split("\n"));
+  };
+  let builtins: Set<string> | undefined;
+  let programs: Set<string> | undefined;
+  const gitCommandKind = (name: string): "builtin" | "program" | null => {
+    builtins ??= listCommands("builtins");
+    if (builtins.has(name)) return "builtin";
+    programs ??= listCommands("main,others");
+    return programs.has(name) ? "program" : null;
   };
 
   // Same reasoning as the alias lookup: the caller's globals pick the repository.
@@ -905,12 +909,12 @@ export function runGitEgressRuntime(options: {
   // `/usr/bin/git` with no token — see `github-publish-broker-client.ts`.
   const brokerSocket = brokerSocketPath(env);
   if (brokerSocket) {
-    const classification = classifyGitInvocation(options.argv, resolveAlias, env, isGitCommand);
+    const classification = classifyGitInvocation(options.argv, resolveAlias, env, gitCommandKind);
     if (classification.isPush) {
       buildGitArgv(options.argv, {
         hooksDir: options.hooksDir,
         resolveAlias,
-        isGitCommand,
+        gitCommandKind,
         env,
         hookPresent: options.hookPresent,
         requiresSignoff,
@@ -927,7 +931,7 @@ export function runGitEgressRuntime(options: {
   const argv = buildGitArgv(options.argv, {
     hooksDir: options.hooksDir,
     resolveAlias,
-    isGitCommand,
+    gitCommandKind,
     env,
     hookPresent: options.hookPresent,
     requiresSignoff,

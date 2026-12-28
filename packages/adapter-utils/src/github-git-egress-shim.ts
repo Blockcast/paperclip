@@ -194,9 +194,9 @@ const KNOWN_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
 
 /**
  * Commands the allowlist holds back that git runs in preference to an alias of
- * the same name, so their aliases must never be read (BLO-68680).
+ * the same name, so their aliases must not hide them (BLO-68680).
  *
- * The floor under the `isGitCommand` query, for callers without one, a query
+ * The floor under the `gitCommandKind` query, for callers without one, a query
  * that fails, and add-ons that are not installed.
  */
 const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
@@ -874,14 +874,15 @@ export interface GitShellAlias {
  * as not-a-push and the guard is never injected at all — measured as a working
  * bypass against git 2.47.3.
  *
- * `isGitCommand` says whether git itself has a command of that name; git then
- * runs it and ignores any alias, so the alias is not read.
+ * `gitCommandKind` says what git itself has under that name. A builtin always
+ * beats an alias. A `program` (`git-<name>`) falls back to the alias when it
+ * cannot be executed, so its alias is skipped only if the name is refused.
  */
 export function classifyGitInvocation(
   argv: readonly string[],
   resolveAlias?: (name: string) => string | null,
   env: GitEgressEnv = {},
-  isGitCommand?: (name: string) => boolean,
+  gitCommandKind?: (name: string) => "builtin" | "program" | null,
 ): GitInvocationClassification {
   const globals = scanGlobalOptions(argv, env);
 
@@ -923,13 +924,18 @@ export function classifyGitInvocation(
 
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
-    // Command-line definitions beat config files, as they do in git, and a git
-    // command beats both.
-    const lookup = (name: string): string | null =>
-      UNALIASABLE_GIT_VERBS.has(name) ||
-      (!ALIASABLE_DEPRECATED_GIT_VERBS.has(name) && isGitCommand?.(name))
-        ? null
-        : (definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null);
+    // Command-line definitions beat config files, as they do in git.
+    const lookup = (name: string): string | null => {
+      const kind = gitCommandKind?.(name);
+      // Git runs the alias when it cannot execute a `git-<name>` program (broken shebang, an
+      // `--exec-path` without it), so an admitted program's alias is judged too.
+      const aliasIrrelevant =
+        (kind === "builtin" && !ALIASABLE_DEPRECATED_GIT_VERBS.has(name)) ||
+        ((kind === "program" || UNALIASABLE_GIT_VERBS.has(name)) &&
+          !isNonPublishingGitVerb(name) &&
+          !isReadOnlySubmoduleInvocation(name, verbArgs));
+      return aliasIrrelevant ? null : (definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null);
+    };
 
     let name: string | null = subcommand;
     // Names walked, for the refusal message when the cap is exhausted.

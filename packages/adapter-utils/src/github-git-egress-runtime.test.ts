@@ -351,15 +351,31 @@ describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {
     ).toThrow(/expands to a push that skips the pre-push hook/);
   });
 
-  it("ignores an alias over a command only git's own list names (BLO-68680)", () => {
-    expect(() =>
-      runGitEgressRuntime({
-        target: "git",
-        argv: ["-c", "alias.submodule--helper=status", "submodule--helper"],
-        ...PRESENT,
-      }),
-    ).toThrow(/refusing to run `git submodule--helper`/);
-  });
+  // A builtin and a `git-<name>` program, neither of them on the static list.
+  it.each(["submodule--helper", "difftool--helper"])(
+    "ignores an alias over `git %s`, which only git's own list names (BLO-68680)",
+    (verb) => {
+      expect(() =>
+        runGitEgressRuntime({ target: "git", argv: ["-c", `alias.${verb}=status`, verb], ...PRESENT }),
+      ).toThrow(new RegExp(`refusing to run \`git ${verb}\``));
+    },
+  );
+
+  // Git lists this script but cannot execute it, so the alias is what would run.
+  it.each([["mergetool"], ["submodule", "status"]])(
+    "judges the alias git would fall back to for `git %s` (BLO-68680)",
+    (...argv) => {
+      const execPath = tempDir("exec-path-");
+      writeFileSync(path.join(execPath, `git-${argv[0]}`), "#!/nonexistent\n", { mode: 0o755 });
+      expect(() =>
+        runGitEgressRuntime({
+          target: "git",
+          argv: [`--exec-path=${execPath}`, "-c", `alias.${argv[0]}=!git version`, ...argv],
+          ...PRESENT,
+        }),
+      ).toThrow(/refusing to run the shell alias/);
+    },
+  );
 });
 
 describe.skipIf(!GIT)("--signoff against a real repository", () => {
@@ -581,13 +597,32 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
   });
 
   it("does not read an alias over a git command, unless git lets that command be aliased", () => {
-    const isGitCommand = (name: string) => ["status", "whatchanged"].includes(name);
+    const gitCommandKind = (name: string) =>
+      ["status", "whatchanged"].includes(name) ? ("builtin" as const) : null;
     const argv = ["-c", "alias.status=status -sb", "status"];
-    expect(buildGitArgv(argv, { ...PRESENT, isGitCommand })).toEqual(argv);
+    expect(buildGitArgv(argv, { ...PRESENT, gitCommandKind })).toEqual(argv);
     expect(
-      buildGitArgv(["-c", "alias.whatchanged=push", "whatchanged"], { ...PRESENT, isGitCommand }),
+      buildGitArgv(["-c", "alias.whatchanged=push", "whatchanged"], { ...PRESENT, gitCommandKind }),
     ).toContain(`core.hooksPath=${HOOKS}`);
   });
+
+  // Git falls back to the alias when it cannot execute a `git-<name>` program.
+  it.each(["mergetool", "submodule status"])(
+    "judges the alias behind the admitted program `git %s` (BLO-68680)",
+    (invocation) => {
+      const argv = invocation.split(" ");
+      const gitCommandKind = () => "program" as const;
+      const run = (expansion?: string) =>
+        buildGitArgv([...(expansion ? ["-c", `alias.${argv[0]}=${expansion}`] : []), ...argv], {
+          ...PRESENT,
+          gitCommandKind,
+        });
+      expect(run()).toEqual(argv);
+      expect(() => run("!git version")).toThrow(/refusing to run the shell alias/);
+      expect(() => run("send-pack")).toThrow(/refusing to run `git send-pack`/);
+      expect(run("push")).toContain(`core.hooksPath=${HOOKS}`);
+    },
+  );
 
   it.each([
     ["a --no-verify", { a1: "a2 --no-verify", a2: "a3", a3: "a4", a4: "a5", a5: "status" }, /deeper than 4 hops/],
