@@ -24,6 +24,7 @@ type EmbeddedPostgresCtor = new (opts: {
   port: number;
   persistent: boolean;
   initdbFlags?: string[];
+  postgresFlags?: string[];
   onLog?: (message: unknown) => void;
   onError?: (message: unknown) => void;
 }) => EmbeddedPostgresInstance;
@@ -246,6 +247,9 @@ async function createEmbeddedPostgresTestInstance(
     port,
     persistent: true,
     initdbFlags: ["--encoding=UTF8", "--locale=C", "--lc-messages=C"],
+    // No Unix socket: tests connect over TCP, and Postgres fsyncs the socket's lock file in /tmp at every
+    // start. /tmp is not on the runners' tmpfs, and that one fsync has taken up to 169 s there.
+    postgresFlags: ["-c", "unix_socket_directories="],
     // Still discarded when nobody is watching (probe, template build). With a sink the
     // last few lines are buffered and printed only if the start is slow or fails, which
     // is the only evidence of WHY `start` is stalling that exists at all (PEN-3381).
