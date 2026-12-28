@@ -555,6 +555,7 @@ export function buildGitArgv(
   options: {
     hooksDir: string;
     resolveAlias?: (name: string) => string | null;
+    isGitCommand?: (name: string) => boolean;
     env?: NodeJS.ProcessEnv;
     /** Seam for the fs check; the default is the real one. */
     hookPresent?: (hooksDir: string) => boolean;
@@ -562,7 +563,12 @@ export function buildGitArgv(
     requiresSignoff?: () => boolean;
   },
 ): string[] {
-  const classification = classifyGitInvocation(argv, options.resolveAlias, options.env ?? {});
+  const classification = classifyGitInvocation(
+    argv,
+    options.resolveAlias,
+    options.env ?? {},
+    options.isGitCommand,
+  );
 
   // Checked ahead of the not-a-push early return, deliberately. A shell alias
   // cannot be classified as a push or not — its expansion is arbitrary shell —
@@ -858,6 +864,21 @@ export function runGitEgressRuntime(options: {
     return value.length > 0 ? value : null;
   };
 
+  // Asked of the git that will run, since its exec-path and PATH decide the answer.
+  // A failed query leaves the set empty and the shim's static list still applies.
+  let gitCommands: Set<string> | undefined;
+  const isGitCommand = (name: string): boolean => {
+    if (!gitCommands) {
+      const result = spawnSync(
+        options.target,
+        [...globals, "--no-pager", "--list-cmds=builtins,main,others"],
+        { encoding: "utf8", env, timeout: 10_000 },
+      );
+      gitCommands = new Set(result.error || result.status !== 0 ? [] : result.stdout.split("\n"));
+    }
+    return gitCommands.has(name);
+  };
+
   // Same reasoning as the alias lookup: the caller's globals pick the repository.
   const requiresSignoff = (): boolean => {
     const result = spawnSync(options.target, [...globals, "rev-parse", "--show-toplevel"], {
@@ -884,11 +905,12 @@ export function runGitEgressRuntime(options: {
   // `/usr/bin/git` with no token — see `github-publish-broker-client.ts`.
   const brokerSocket = brokerSocketPath(env);
   if (brokerSocket) {
-    const classification = classifyGitInvocation(options.argv, resolveAlias, env);
+    const classification = classifyGitInvocation(options.argv, resolveAlias, env, isGitCommand);
     if (classification.isPush) {
       buildGitArgv(options.argv, {
         hooksDir: options.hooksDir,
         resolveAlias,
+        isGitCommand,
         env,
         hookPresent: options.hookPresent,
         requiresSignoff,
@@ -905,6 +927,7 @@ export function runGitEgressRuntime(options: {
   const argv = buildGitArgv(options.argv, {
     hooksDir: options.hooksDir,
     resolveAlias,
+    isGitCommand,
     env,
     hookPresent: options.hookPresent,
     requiresSignoff,

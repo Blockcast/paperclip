@@ -196,15 +196,17 @@ const KNOWN_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
  * Commands the allowlist holds back that git runs in preference to an alias of
  * the same name, so their aliases must never be read (BLO-68680).
  *
- * shortcut: static list, `git-lfs`/`git-flow` being the only add-ons named. A
- * different `git-<name>` on PATH also beats its alias; ask git for
- * `--list-cmds=others` if one ever ships in the agent image.
+ * The floor under the `isGitCommand` query, for callers without one, a query
+ * that fails, and add-ons that are not installed.
  */
 const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
   ...KNOWN_PUBLISHING_GIT_VERBS,
   "daemon", "http-backend", "imap-send", "instaweb", "receive-pack", "shell",
   "submodule", "upload-archive", "upload-pack", "flow", "lfs",
 ]);
+
+/** Deprecated builtins that git 2.51+ lets an alias replace, so they are still looked up. */
+const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redundant", "whatchanged"]);
 
 /**
  * True when `verb` is one git will run without any chance of publishing.
@@ -253,9 +255,9 @@ export function isReadOnlySubmoduleInvocation(verb: string, args: readonly strin
  *
  * Bounded rather than recursive because the config defining the chain is
  * agent-writable, so an unbounded walk is a denial of service on ourselves. The
- * bound is safe only because exhausting it REFUSES; see the post-loop check in
- * {@link classifyGitInvocation}, where falling through instead was a measured
- * hook bypass.
+ * bound is safe only because exhausting it REFUSES; see the
+ * `hop === ALIAS_HOP_LIMIT` branch in {@link classifyGitInvocation}, where
+ * falling through instead was a measured hook bypass.
  */
 export const ALIAS_HOP_LIMIT = 4;
 
@@ -871,11 +873,15 @@ export interface GitShellAlias {
  * expands to a push whose first word is `-c`, so a first-word test classifies it
  * as not-a-push and the guard is never injected at all — measured as a working
  * bypass against git 2.47.3.
+ *
+ * `isGitCommand` says whether git itself has a command of that name; git then
+ * runs it and ignores any alias, so the alias is not read.
  */
 export function classifyGitInvocation(
   argv: readonly string[],
   resolveAlias?: (name: string) => string | null,
   env: GitEgressEnv = {},
+  isGitCommand?: (name: string) => boolean,
 ): GitInvocationClassification {
   const globals = scanGlobalOptions(argv, env);
 
@@ -920,7 +926,8 @@ export function classifyGitInvocation(
     // Command-line definitions beat config files, as they do in git, and a git
     // command beats both.
     const lookup = (name: string): string | null =>
-      UNALIASABLE_GIT_VERBS.has(name)
+      UNALIASABLE_GIT_VERBS.has(name) ||
+      (!ALIASABLE_DEPRECATED_GIT_VERBS.has(name) && isGitCommand?.(name))
         ? null
         : (definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null);
 
@@ -959,7 +966,8 @@ export function classifyGitInvocation(
       // `--no-verify`.
       if (hop === ALIAS_HOP_LIMIT) {
         aliasDepthExhausted = true;
-        pendingBypass ??= { alias: subcommand, expansion, reason: "alias-depth", chain: [...chain] };
+        // Replaces an earlier hop's reason: that one is dropped unless the chain reaches a push.
+        pendingBypass = { alias: subcommand, expansion, reason: "alias-depth", chain: [...chain] };
         break;
       }
       // A `!`-prefixed alias is an arbitrary shell command, and it is the one
@@ -995,7 +1003,7 @@ export function classifyGitInvocation(
         // the guard must not be the component that decides that on a guess, and
         // a parser disagreeing with git in the permissive direction is exactly
         // the failure this whole function exists to avoid.
-        if (!pendingBypass) pendingBypass = { alias: name, expansion, reason: "unquotable" };
+        pendingBypass = { alias: name, expansion, reason: "unquotable" };
         break;
       }
       const expansionGlobals = scanGlobalOptions(tokens, env);
