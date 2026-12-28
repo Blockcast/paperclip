@@ -5,6 +5,7 @@ import type {
   Environment,
   EnvironmentDriver,
   FakeSandboxEnvironmentConfig,
+  K8sEnvironmentConfig,
   LocalEnvironmentConfig,
   PluginEnvironmentConfig,
   PluginSandboxEnvironmentConfig,
@@ -109,7 +110,8 @@ export type ParsedEnvironmentConfig =
   | { driver: "local"; config: LocalEnvironmentConfig }
   | { driver: "ssh"; config: SshEnvironmentConfig }
   | { driver: "sandbox"; config: SandboxEnvironmentConfig }
-  | { driver: "plugin"; config: PluginEnvironmentConfig };
+  | { driver: "plugin"; config: PluginEnvironmentConfig }
+  | { driver: "k8s"; config: K8sEnvironmentConfig };
 
 function toErrorMessage(error: z.ZodError) {
   const first = error.issues[0];
@@ -700,6 +702,14 @@ export function parseEnvironmentDriverConfig(
     const parsed = pluginEnvironmentConfigSchema.parse(parseObject(environment.config));
     return {
       driver: "plugin",
+      config: parsed,
+    };
+  }
+
+  if (environment.driver === "k8s") {
+    const parsed = k8sEnvironmentConfigSchema.parse(parseObject(environment.config));
+    return {
+      driver: "k8s",
       config: parsed,
     };
   }

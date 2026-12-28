@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { AGENT_ADAPTER_TYPES, getEnvironmentCapabilities } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompanyEnvironments } from "./CompanyEnvironments";
+import { CompanySettings } from "./CompanySettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { flushReact, waitForAssertion } from "@/test-utils/react";
 
@@ -84,10 +85,12 @@ vi.mock("../context/ToastContext", () => ({
   useOptionalToastActions: () => ({ pushToast: mockPushToast }),
 }));
 
+const mockSelectedCompany = vi.hoisted(() => ({ current: null as object | null }));
+
 vi.mock("../context/CompanyContext", () => ({
   useCompany: () => ({
     companies: [{ id: "company-1", name: "Paperclip", issuePrefix: "PAP" }],
-    selectedCompany: null,
+    selectedCompany: mockSelectedCompany.current,
     selectedCompanyId: "company-1",
     setSelectedCompanyId: mockSetSelectedCompanyId,
   }),
@@ -166,6 +169,7 @@ describe("CompanyEnvironments", () => {
     }
     container.remove();
     document.body.innerHTML = "";
+    mockSelectedCompany.current = null;
     vi.clearAllMocks();
   });
 
@@ -362,5 +366,61 @@ describe("CompanyEnvironments", () => {
       .find((input) => (input as HTMLInputElement).value === "saved-template") as HTMLInputElement | undefined;
     expect(templateInput?.value).toBe("saved-template");
 
+  });
+
+  it("picks the k8s kubeconfig secret by ID and never prints an unlisted saved value", async () => {
+    root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    mockSelectedCompany.current = { id: "company-1", name: "Paperclip", issuePrefix: "PAP" };
+    mockSecretsApi.list.mockResolvedValue([{ id: "secret-id-1", name: "kubeconfig-prod" }]);
+    mockEnvironmentsApi.list.mockResolvedValue([
+      {
+        id: "env-k8s",
+        companyId: "company-1",
+        name: "Cluster",
+        description: null,
+        driver: "k8s",
+        status: "active",
+        config: { kubeconfigSecretRef: "pasted-value" },
+        metadata: null,
+        createdAt: new Date("2026-04-25T00:00:00.000Z"),
+        updatedAt: new Date("2026-04-25T00:00:00.000Z"),
+      },
+    ]);
+
+    await act(async () => {
+      // The k8s field lives on CompanySettings, not on the CompanyEnvironments page.
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <TooltipProvider>
+              <CompanySettings />
+            </TooltipProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    await flushReact();
+
+    await waitForAssertion(() => expect(findAction(container, "Edit")).toBeTruthy(), 100);
+    await act(async () => {
+      click(findAction(container, "Edit"));
+    });
+
+    await waitForAssertion(() => {
+      const select = Array.from(container.querySelectorAll("select"))
+        .find((candidate) => Array.from(candidate.options).some((option) => option.value === "secret-id-1"));
+      expect(select?.value).toBe("pasted-value");
+      expect(Array.from(select!.options).map((option) => option.textContent)).toEqual([
+        "Select a secret",
+        "Saved value is not a listed secret",
+        "kubeconfig-prod",
+      ]);
+    }, 100);
+    expect(container.textContent).toContain("kubeconfig: unlisted secret");
+    expect(container.textContent).not.toContain("pasted-value");
   });
 });
