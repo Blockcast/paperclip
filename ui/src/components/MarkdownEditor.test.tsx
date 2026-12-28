@@ -509,6 +509,10 @@ describe("MarkdownEditor", () => {
     { name: "in a list with deeper items after it", at: "* a\n  * b|\n    * c\n\nEnd", value: "* a\n  * b\n    * c\n\n@\n\nEnd" },
     { name: "inside a word of such a list", at: "* a\n  * b|b\n    * c", value: "* a\n  * bb\n    * c\n\n@" },
     { name: "in such a list in a quote", at: "> * a\n>   * b|\n>     * c\n\nEnd", value: "> * a\n>   * b\n>     * c\n\n@\n\nEnd" },
+    { name: "before more words on the line", at: "Done.|     Next one", value: "Done.\n\n@\n\nNext one" },
+    { name: "in a list whose later item has a deeper one", at: "* a|\n* b\n  * c\n* d", value: "* a\n\n@\n\n* b\n  * c\n* d" },
+    { name: "inside a word of a numbered list", at: "1. a|b\n2. c\n\nEnd", value: "1. ab\n2. c\n\n@\n\nEnd" },
+    { name: "before an indented block", at: "One|\n\n    code\n\nEnd", value: "One\n\n    code\n\n@\n\nEnd" },
     { name: "in a quote", at: "> a|\n>\n> b", value: "> a\n\n@\n\n>\n> b" },
   ])("keeps pasted markdown that the rich editor refuses, $name", async ({ at, value }) => {
     const root = createRoot(container);

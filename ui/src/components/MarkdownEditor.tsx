@@ -147,17 +147,22 @@ function prepareMarkdownForEditor(value: string): string {
 /** Stands at the caret for markdown that the rich editor refuses, until the text itself is in the raw source. */
 const REFUSED_MARKDOWN_MARKER = "\uE000paperclip-refused-markdown\uE000";
 
+/** The rest of a line, then a next text line that is indented (a deeper list item), also in a quote. */
+const BEFORE_INDENTED_LINE = /^[^\n]*\n(?:[> \t]*\n)*(?:> ?)*[ \t]{2,}\S/;
+/** The rest of a line that has text, then a line with text. */
+const INSIDE_TEXT_LINE = /^[ \t]*\S[^\n]*\n[> \t]*[^>\s]/;
+
 /**
- * Puts `markdown` where the marker is, as blocks of its own. If indented lines follow in the same block, they belong to
- * a list around the marker and would turn into code on their own: the text then goes after that block.
+ * Puts `markdown` where the marker is, as blocks of its own. Where a cut would take the following lines out of their
+ * list, and so turn them into code or into one paragraph, the text goes after that block.
  */
 function replaceRefusedMarkdownMarker(source: string, markdown: string): { value: string; caret: number } {
   const [head, tail] = source.split(REFUSED_MARKDOWN_MARKER);
   const nextBlock = tail.search(/\n[ \t]*\n(?=\S)/);
-  const restOfBlock = nextBlock < 0 ? tail : tail.slice(0, nextBlock);
-  const splitsList = /^(?:> ?)*[ \t]{2,}\S/m.test(restOfBlock);
-  const before = (splitsList ? head + restOfBlock : head).trimEnd();
-  const after = (splitsList ? tail.slice(restOfBlock.length) : tail).replace(/^\s*\n/, "");
+  const blockEnd = nextBlock < 0 ? tail.length : nextBlock;
+  const cut = BEFORE_INDENTED_LINE.test(tail) || INSIDE_TEXT_LINE.test(tail) ? blockEnd : 0;
+  const before = (head + tail.slice(0, cut)).trimEnd();
+  const after = tail.slice(cut).trimStart();
   const upToCaret = `${before && `${before}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
   return { value: `${upToCaret}${after && `\n\n${after}`}`, caret: upToCaret.length };
 }
