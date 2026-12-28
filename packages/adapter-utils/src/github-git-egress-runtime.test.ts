@@ -1000,6 +1000,20 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       },
     ],
     [
+      "the message is stored in the encoding it declares",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        const utf7 = Buffer.from(vendorKey(), "utf16le").swap16().toString("base64").replace(/=+$/, "");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            // git decodes the headers too, and `+0000` is not valid UTF-7.
+            "author T <t@example.invalid> 1 -0000\ncommitter T <t@example.invalid> 1 -0000\n" +
+            `encoding UTF-7\n\nkey +${utf7}-\n`,
+        );
+      },
+    ],
+    [
       "a replace ref stands in for the commit",
       ({ git, commit }) => {
         const base = commit("base", "base\n");

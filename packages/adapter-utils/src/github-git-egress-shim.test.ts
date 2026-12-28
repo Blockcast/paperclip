@@ -595,6 +595,7 @@ describe("addedLinesFromPatch", () => {
       "deadbeefcafe0000",
       fakeGit({
         "cat-file commit deadbeefcafe0000": commitObject("add config\n"),
+        "log -1 --encoding=UTF-8 --format=%B deadbeefcafe0000": "add config\n",
         "show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv deadbeefcafe0000": patch,
       }),
     );
@@ -626,6 +627,7 @@ describe("scanCommit", () => {
       sha,
       fakeGit({
         [`cat-file commit ${sha}`]: commitObject(`wip\n\n${environmentDump()}\n`),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: `wip\n\n${environmentDump()}\n`,
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
@@ -646,6 +648,7 @@ describe("scanCommit", () => {
       sha,
       fakeGit({
         [`cat-file commit ${sha}`]: commitObject(`${subject}\n`),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: `${subject}\n`,
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );
@@ -666,6 +669,7 @@ describe("scanCommit", () => {
       sha,
       fakeGit({
         [`cat-file commit ${sha}`]: commitObject("docs: bump the multicast reference\n"),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: "docs: bump the multicast reference\n",
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]:
           // Derived — see github-egress-scrub.test.ts on why.
           `+  <seriesInfo name='Internet-Draft' value='${["draft", "ramadan", "moq", "multicast", "00"].join("-")}'/>\n`,
@@ -679,6 +683,7 @@ describe("scanCommit", () => {
       sha,
       fakeGit({
         [`cat-file commit ${sha}`]: commitObject("fix: tidy the readme\n"),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: "fix: tidy the readme\n",
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+Hello, world.\n",
       }),
     );
@@ -691,6 +696,7 @@ describe("scanCommit", () => {
     // not given, so each case below omits exactly one read.
     const complete: Record<string, string> = {
       [`cat-file commit ${sha}`]: commitObject("wip\n"),
+      [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: "wip\n",
       [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "+clean\n",
     };
     for (const omitted of Object.keys(complete)) {
@@ -698,6 +704,19 @@ describe("scanCommit", () => {
       delete responses[omitted];
       expect(() => scanCommit(sha, fakeGit(responses)), omitted).toThrow(GitEgressScanError);
     }
+  });
+
+  it("drops the carriage returns of a CRLF message from the subject", () => {
+    const message = `wip\r\nmore\r\n\r\n${environmentDump()}\r\n`;
+    const [finding] = scanCommit(
+      sha,
+      fakeGit({
+        [`cat-file commit ${sha}`]: commitObject(message),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: message,
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
+      }),
+    );
+    expect(finding!.subject).toBe("wip more");
   });
 
   it("distinguishes an empty read from a failed one", () => {
@@ -708,6 +727,7 @@ describe("scanCommit", () => {
       sha,
       fakeGit({
         [`cat-file commit ${sha}`]: commitObject(""),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: "",
         [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
       }),
     );

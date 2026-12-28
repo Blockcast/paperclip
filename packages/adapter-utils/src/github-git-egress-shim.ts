@@ -1462,23 +1462,30 @@ export function addedLinesFromPatch(patch: string): string {
 export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] {
   const findings: GitPushFinding[] = [];
   const shortCommit = commit.slice(0, 12);
-  // The stored object, not `log`: `log` re-decodes a message by the commit's
-  // `encoding` header and the repository's output encoding.
-  const { message } = parseTagObject(readGit(runGit, ["cat-file", "commit", commit], commit));
+  // The stored bytes, which no setting can re-decode, and the text `git log` on a
+  // clone shows, decoded by the commit's `encoding` header. Either one can hide material.
+  const stored = parseTagObject(readGit(runGit, ["cat-file", "commit", commit], commit)).message;
+  const decoded = readGit(runGit, ["log", "-1", "--encoding=UTF-8", "--format=%B", commit], commit);
+  const fired = [stored, decoded]
+    .map((message) => ({ message, ...scrubGitHubEgressText(message) }))
+    .find((reading) => reading.redacted);
   // Scrubbed HERE rather than at the point it is printed, so the invariant
   // belongs to the finding and not to one renderer. The subject of a one-line
   // commit is the material that fired the detector; carrying it raw in the
   // object would leak through any sink that later reads a finding, not just
   // through `formatRefusal`.
+  // Each line is trimmed: a stored `\r` would overwrite the refusal line on a terminal.
   const subject = scrubGitHubEgressText(
-    message.trim().split(/\n\s*\n/)[0]!.replace(/\n/g, " "),
+    (fired?.message ?? stored)
+      .trim()
+      .split(/\n\s*\n/)[0]!
+      .split("\n")
+      .map((line) => line.trimEnd())
+      .join(" "),
   ).text;
 
-  if (message) {
-    const scrubbed = scrubGitHubEgressText(message);
-    if (scrubbed.redacted) {
-      findings.push({ commit, shortCommit, subject, where: "message", classes: scrubbed.classes });
-    }
+  if (fired) {
+    findings.push({ commit, shortCommit, subject, where: "message", classes: fired.classes });
   }
 
   // `--format=` suppresses the commit header so the message is not scanned
