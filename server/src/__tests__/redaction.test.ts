@@ -13,7 +13,7 @@ import {
   withholdRunTranscriptStateContent,
 } from "../redaction.js";
 import { projectApprovalPayloadForRead } from "../agent-redaction.js";
-import { createFeedbackRedactionState, sanitizeFeedbackText } from "../services/feedback-redaction.js";
+import { createFeedbackRedactionState, sanitizeFeedbackText, sanitizeFeedbackValue } from "../services/feedback-redaction.js";
 
 describe("redaction", () => {
   it("redacts sensitive keys and nested secret values", () => {
@@ -1631,5 +1631,14 @@ describe("sanitizeFeedbackText on serialized text and dotted values (BLO-67904)"
   it("takes every part of a long dotted value", () => {
     const token = ["header01", "keypart1", "ivpart01", "bodypart", "tagpart1"].join(".");
     expect(run(`got ${token}. done`)).toBe("got [REDACTED_JWT]. done");
+  });
+});
+
+describe("sanitizeFeedbackText on decoded text (BLO-67904)", () => {
+  it.each(["bperson", "uabcdperson"])("masks all of %s after a literal backslash", (local) => {
+    const input = `DOMAIN\\${[local, "example.com"].join("@")}`;
+    const state = createFeedbackRedactionState();
+    expect(sanitizeFeedbackText(input, state, "body", 1000, false)).toBe("DOMAIN\\[REDACTED_EMAIL]");
+    expect(sanitizeFeedbackValue({ who: input }, state, "value", 1000)).toEqual({ who: "DOMAIN\\[REDACTED_EMAIL]" });
   });
 });

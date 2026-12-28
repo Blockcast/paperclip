@@ -339,3 +339,47 @@ describe("redactCommandText on quoted values and string boundaries (BLO-67904)",
     }
   });
 });
+
+describe("redactCommandText on quote pairing and string levels (BLO-67904)", () => {
+  const value = ["synthetic", "value", "123456"].join("-");
+  const masked = REDACTED_COMMAND_TEXT_VALUE;
+
+  it.each([`a":${value}`, `a",${value}`, `a"}${value}`, `Basic {"a":"${value}"}`, `[${value}",q`])(
+    "masks a single quoted value holding %j outside a string",
+    (inner) => {
+      for (const prefix of ["login --password ", "TOKEN=", 'echo "go" && TOKEN=']) {
+        expect(redactCommandText(`${prefix}'${inner}' end`)).toBe(`${prefix}'${masked}' end`);
+      }
+    },
+  );
+
+  it("masks a value with a quote and a delimiter inside a serialized string", () => {
+    const record = JSON.stringify({ cmd: `login --password 'a":${value}'` });
+    expect(redactCommandText(record)).not.toContain(value);
+    expect(() => JSON.parse(redactCommandText(record))).not.toThrow();
+  });
+
+  it.each([
+    { cmd: "export TOKEN='[abc", note: "the users' files" },
+    { cmd: "export TOKEN='{abc", note: "the users' files" },
+    { cmd: "export TOKEN='abc\\", note: "the users' files" },
+  ])("keeps an unclosed value inside its own field of %j", (record) => {
+    for (const input of [JSON.stringify(record), JSON.stringify(JSON.stringify(record))]) {
+      expect(redactCommandText(input)).toContain("the users' files");
+    }
+  });
+
+  it("finds the closing quote after a literal trailing backslash", () => {
+    const input = JSON.stringify(["export TOKEN='abc\\", "the users' files"]);
+    expect(redactCommandText(input)).toContain("the users' files");
+  });
+
+  it.each([
+    `echo "set TOKEN=" && login --password "\\n${value}"`,
+    `echo "set TOKEN=" && echo 'ok' && export PASSWORD=" ${value}"`,
+    `echo "set TOKEN=" && login --password " ${value}"`,
+  ])("masks the next value when its opening quote could end the previous one: %j", (input) => {
+    expect(redactCommandText(input)).not.toContain(value);
+    expect(redactCommandText(JSON.stringify([input]))).not.toContain(value);
+  });
+});

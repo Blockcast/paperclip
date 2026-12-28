@@ -103,11 +103,10 @@ const QUOTED_PREFIX = "(?:Authorization\\s*:\\s*Bearer\\s+|(?:(?<![A-Za-z0-9_-])
 // A match ending in another prefix, with no terminator after it, closed on the next value's opening quote.
 const ENDS_IN_PREFIX = new RegExp(QUOTED_PREFIX + "$", "i");
 const TERMINATOR = /^(?:$|\s|\\[nrt]|"\s*(?:[,}\]]|$)|[,;)](?:\s|$))/;
-// A single-quoted run over a quote and a delimiter has left its JSON string, unless it holds a JSON document.
 const COMMAND_QUOTED_SECRET_RE = new RegExp(
   "(" + QUOTED_PREFIX + ")" +
     "(?!\\\\?[\"']" + JSON_PUNCTUATION + ")" +
-    "(?:\"[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*)*\"|'(?:(?=\\s*[{\\[])|(?![^'\\r\\n]*\"\\s*[,:}\\]]))[^'\\r\\n]*'|\\\\\"[^\"\\\\\\r\\n]*(?:(?:\\\\\\\\\\\\\"|\\\\\\\\|\\\\[^\"\\\\\\r\\n])[^\"\\\\\\r\\n]*)*\\\\\")(?![A-Za-z0-9_])",
+    "(?:\"[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*)*\"|'[^'\\r\\n]*'|\\\\\"[^\"\\\\\\r\\n]*(?:(?:\\\\\\\\\\\\\"|\\\\\\\\|\\\\[^\"\\\\\\r\\n])[^\"\\\\\\r\\n]*)*\\\\\")(?![A-Za-z0-9_])",
   "gi",
 );
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
@@ -171,9 +170,50 @@ function maskValue(value) {
   return end > open.length ? open + REDACTED + value.slice(end) : value;
 }
 
-// Not .replace: a skipped match must not consume the next value's opening quote.
+// Quotes are told apart by how deeply they are escaped: the trailing one bits of the backslashes before them.
+function quoteLevel(backslashes) {
+  return backslashes & ~(backslashes + 1);
+}
+
+// The levels with a string still open on the current line. upTo must not go backwards.
+function openStringTracker(text) {
+  const open = new Set();
+  let at = 0;
+  let backslashes = 0;
+  return function (upTo) {
+    for (; at < upTo; at++) {
+      const char = text[at];
+      if (char === "\\") {
+        backslashes++;
+        continue;
+      }
+      if (char === '"') {
+        const level = quoteLevel(backslashes);
+        if (!open.delete(level)) open.add(level);
+      } else if (char === "\n" || char === "\r") {
+        open.clear();
+      }
+      backslashes = 0;
+    }
+    return open;
+  };
+}
+
+// A quote and a delimiter inside single quotes closes a string that was already open around them.
+function leavesString(value, open) {
+  if (open.size === 0) return false;
+  for (const { index } of value.matchAll(/"(?=\s*[,:}\]])/g)) {
+    let start = index;
+    while (value[start - 1] === "\\") start--;
+    if (open.has(quoteLevel(index - start))) return true;
+  }
+  return false;
+}
+
+// Matches are read from the original text and their values merged, so none consumes another's opening quote.
 function maskQuotedSecrets(text) {
   const re = COMMAND_QUOTED_SECRET_RE;
+  const openStringsAt = openStringTracker(text);
   let out = "";
   let done = 0;
   re.lastIndex = 0;
@@ -181,12 +221,17 @@ function maskQuotedSecrets(text) {
     const [match, prefix] = found;
     const quote = match.slice(prefix.length, prefix.length + (match[prefix.length] === "\\" ? 2 : 1));
     const value = match.slice(prefix.length + quote.length, -quote.length);
-    if (!value || (ENDS_IN_PREFIX.test(value) && !TERMINATOR.test(text.slice(re.lastIndex, re.lastIndex + 80)))) {
-      re.lastIndex = found.index + 1;
-      continue;
-    }
-    out += text.slice(done, found.index) + prefix + quote + REDACTED + quote;
-    done = re.lastIndex;
+    const endsInPrefix = ENDS_IN_PREFIX.test(value);
+    const skip =
+      !value ||
+      (endsInPrefix && !TERMINATOR.test(text.slice(re.lastIndex, re.lastIndex + 80))) ||
+      (quote === "'" && leavesString(value, openStringsAt(found.index)));
+    const start = found.index + prefix.length + quote.length;
+    // That closing quote may really open the next value, so read from inside this match as well.
+    if (skip || endsInPrefix) re.lastIndex = found.index + 1;
+    if (skip) continue;
+    if (start >= done) out += text.slice(done, start) + REDACTED;
+    done = Math.max(done, start + value.length);
   }
   return out + text.slice(done);
 }

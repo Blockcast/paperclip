@@ -18,6 +18,8 @@ type RedactionPattern = {
   kind: string;
   regex: RegExp;
   replacement: PatternReplacement;
+  // In serialized text the match may start on the letter of an escape such as `\n`.
+  escapeAware?: boolean;
 };
 
 const SECRET_ASSIGNMENT_RE =
@@ -49,11 +51,12 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     regex: /\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
-  { kind: "jwt", regex: COMMAND_EMPTY_KEY_JWE_RE, replacement: keepJsonEscape("[REDACTED_JWT]") },
+  { kind: "jwt", regex: COMMAND_EMPTY_KEY_JWE_RE, replacement: "[REDACTED_JWT]", escapeAware: true },
   {
     kind: "jwt",
     regex: /\b[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\b/g,
-    replacement: keepJsonEscape("[REDACTED_JWT]"),
+    replacement: "[REDACTED_JWT]",
+    escapeAware: true,
   },
   {
     kind: "dsn",
@@ -64,7 +67,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     kind: "email",
     // A long dotted local part is already `[REDACTED_JWT]` here; the domain must still go.
     regex: /(?:\[REDACTED_JWT\][A-Z0-9._%+-]*|\b[A-Z0-9._%+-]+)@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
-    replacement: keepJsonEscape("[REDACTED_EMAIL]"),
+    replacement: "[REDACTED_EMAIL]",
+    escapeAware: true,
   },
   {
     kind: "phone",
@@ -87,13 +91,15 @@ function recordField(state: FeedbackRedactionState, fieldPath: string) {
   state.redactedFields.add(fieldPath);
 }
 
-function applyPattern(input: string, pattern: RedactionPattern) {
+function applyPattern(input: string, pattern: RedactionPattern, serialized: boolean) {
   const matches = Array.from(input.matchAll(pattern.regex)).length;
   if (matches === 0) {
     pattern.regex.lastIndex = 0;
     return { output: input, matches: 0 };
   }
-  const output = input.replace(pattern.regex, pattern.replacement as never);
+  const replacement =
+    serialized && pattern.escapeAware ? keepJsonEscape(pattern.replacement as string) : pattern.replacement;
+  const output = input.replace(pattern.regex, replacement as never);
   pattern.regex.lastIndex = 0;
   return { output, matches };
 }
@@ -113,6 +119,8 @@ export function sanitizeFeedbackText(
   state: FeedbackRedactionState,
   fieldPath: string,
   maxLength: number,
+  // Pass false for decoded strings, where a backslash is only a backslash.
+  serialized = true,
 ) {
   let output = redactCurrentUserText(input);
   if (output !== input) {
@@ -121,7 +129,7 @@ export function sanitizeFeedbackText(
   }
 
   for (const pattern of FREE_TEXT_PATTERNS) {
-    const result = applyPattern(output, pattern);
+    const result = applyPattern(output, pattern, serialized);
     if (result.matches > 0) {
       output = result.output;
       recordField(state, fieldPath);
@@ -144,7 +152,7 @@ export function sanitizeFeedbackValue(
   maxStringLength: number,
 ): unknown {
   if (typeof value === "string") {
-    return sanitizeFeedbackText(value, state, fieldPath, maxStringLength);
+    return sanitizeFeedbackText(value, state, fieldPath, maxStringLength, false);
   }
   if (Array.isArray(value)) {
     return value.map((entry, index) =>

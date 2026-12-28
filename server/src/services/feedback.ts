@@ -1040,6 +1040,7 @@ async function buildIssueContext(
       state,
       `bundle.issueContext.items.${index}.body`,
       maxChars,
+      false,
     );
     remainingChars -= body.length;
     return {
@@ -1064,7 +1065,7 @@ async function buildIssueContext(
   }).filter((item): item is NonNullable<typeof item> => item !== null);
 
   const descriptionExcerpt = issue.description
-    ? sanitizeFeedbackText(issue.description, state, "bundle.issueContext.issue.description", MAX_DESCRIPTION_CHARS)
+    ? sanitizeFeedbackText(issue.description, state, "bundle.issueContext.issue.description", MAX_DESCRIPTION_CHARS, false)
     : null;
 
   return {
@@ -1257,6 +1258,7 @@ async function buildAgentContext(
           state,
           "bundle.agentContext.instructions.entryBody",
           MAX_INSTRUCTIONS_BODY_CHARS,
+          false,
         );
       }
     }
@@ -1292,6 +1294,7 @@ async function buildAgentContext(
               state,
               `bundle.agentContext.skills.items.${index}.sourceLocator`,
               MAX_PATH_CHARS,
+              false,
             ),
         sourceRef: skill.sourceRef,
         trustLevel: skill.trustLevel,
@@ -1309,6 +1312,7 @@ async function buildAgentContext(
             state,
             "bundle.agentContext.instructions.resolvedEntryPath",
             MAX_PATH_CHARS,
+            false,
           )
           : null,
         warnings: instructionsBundle.warnings.map((warning, index) =>
@@ -1317,6 +1321,7 @@ async function buildAgentContext(
             state,
             `bundle.agentContext.instructions.warnings.${index}`,
             400,
+            false,
           )),
         legacyPromptTemplateActive: instructionsBundle.legacyPromptTemplateActive,
         legacyBootstrapPromptTemplateActive: instructionsBundle.legacyBootstrapPromptTemplateActive,
@@ -1360,6 +1365,7 @@ async function buildPayloadArtifacts(
     state,
     "bundle.primaryContent.body",
     MAX_PRIMARY_CONTENT_CHARS,
+    false,
   );
   const primaryContent = {
     type: input.target.targetType,

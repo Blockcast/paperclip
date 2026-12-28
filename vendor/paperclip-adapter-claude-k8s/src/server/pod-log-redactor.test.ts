@@ -147,6 +147,15 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
       const once = JSON.stringify([name, "next"]);
       return [once, JSON.stringify(once)];
     }),
+    // Quote pairing and string levels (BLO-67904).
+    ...[
+      'login --password \'a":synthetic-value-1\' end',
+      'TOKEN=\'Basic {"a":"synthetic-value-1"}\'',
+      'echo "set TOKEN=" && login --password "\\nsynthetic-value-1"',
+      'echo "set TOKEN=" && echo \'ok\' && export PASSWORD=" synthetic-value-1"',
+      JSON.stringify({ cmd: "export TOKEN='[abc", note: "the users' files" }),
+      JSON.stringify({ cmd: "export TOKEN='abc\\", note: "users' files" }),
+    ].flatMap((input) => [input, JSON.stringify([input])]),
     // Serialized quoted values (BLO-67097).
     ...[
       'TOKEN="synthetic value"',
