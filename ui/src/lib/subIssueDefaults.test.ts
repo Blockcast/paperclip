@@ -95,11 +95,37 @@ describe("buildSubIssueDefaults", () => {
       projectId: "project-1",
       projectWorkspaceId: "project-workspace-1",
       goalId: "goal-1",
-      executionWorkspaceId: "workspace-1",
-      executionWorkspaceMode: "reuse_existing",
+      executionWorkspaceMode: "isolated_workspace",
+      parentExecutionWorkspaceId: "workspace-1",
       parentExecutionWorkspaceLabel: "Parent workspace",
       assigneeAgentId: "agent-1",
     });
+  });
+
+  it("reuses the parent workspace when it is not a git worktree", () => {
+    const defaults = buildSubIssueDefaults(
+      makeIssue({
+        executionWorkspaceId: "workspace-1",
+        currentExecutionWorkspace: makeExecutionWorkspace({
+          mode: "shared_workspace",
+          strategyType: "project_primary",
+        }),
+      }),
+    );
+
+    expect(defaults).toMatchObject({
+      executionWorkspaceId: "workspace-1",
+      executionWorkspaceMode: "reuse_existing",
+    });
+  });
+
+  it("does not pin a list-row parent, whose workspace strategy is unknown", () => {
+    const defaults = buildSubIssueDefaults(
+      makeIssue({ executionWorkspaceId: "workspace-1", executionWorkspacePreference: "reuse_existing" }),
+    );
+
+    expect(defaults).not.toHaveProperty("executionWorkspaceId");
+    expect(defaults).not.toHaveProperty("executionWorkspaceMode");
   });
 
   it("inherits a user assignee when the parent is assigned to a user", () => {

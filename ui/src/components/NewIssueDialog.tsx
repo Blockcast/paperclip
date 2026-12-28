@@ -467,8 +467,7 @@ export function NewIssueDialog() {
   const isSubIssueMode = Boolean(newIssueDefaults.parentId);
   const parentIssueLabel = newIssueDefaults.parentIdentifier
     ?? (newIssueDefaults.parentId ? newIssueDefaults.parentId.slice(0, 8) : "");
-  const parentExecutionWorkspaceId = newIssueDefaults.executionWorkspaceId ?? "";
-  const parentExecutionWorkspaceLabel = newIssueDefaults.parentExecutionWorkspaceLabel ?? parentExecutionWorkspaceId;
+  const parentExecutionWorkspaceId = newIssueDefaults.parentExecutionWorkspaceId ?? "";
 
   // Popover states
   const [statusOpen, setStatusOpen] = useState(false);
@@ -1164,10 +1163,14 @@ export function NewIssueDialog() {
   const selectedReusableExecutionWorkspace = selectableReusableWorkspaces.find(
     (workspace) => workspace.id === selectedExecutionWorkspaceId,
   );
+  const reusableParentExecutionWorkspace = selectableReusableWorkspaces.find(
+    (workspace) => workspace.id === parentExecutionWorkspaceId,
+  );
+  const parentExecutionWorkspaceLabel = newIssueDefaults.parentExecutionWorkspaceLabel ?? reusableParentExecutionWorkspace?.name;
   const isUsingParentExecutionWorkspace = isSubIssueMode && parentExecutionWorkspaceId
     ? executionWorkspaceMode === "reuse_existing" && selectedExecutionWorkspaceId === parentExecutionWorkspaceId
     : false;
-  const showParentWorkspaceWarning = isSubIssueMode
+  const showParentWorkspaceNote = isSubIssueMode
     && currentProjectSupportsExecutionWorkspace
     && Boolean(parentExecutionWorkspaceId)
     && !isUsingParentExecutionWorkspace;
@@ -1259,9 +1262,11 @@ export function NewIssueDialog() {
     if (!project) return;
     executionWorkspaceDefaultProjectId.current = projectId;
     setProjectWorkspaceId(defaultProjectWorkspaceIdForProject(project));
-    setExecutionWorkspaceMode(defaultExecutionWorkspaceModeForProject(project));
+    if (!newIssueDefaults.executionWorkspaceMode) {
+      setExecutionWorkspaceMode(defaultExecutionWorkspaceModeForProject(project));
+    }
     setSelectedExecutionWorkspaceId("");
-  }, [newIssueOpen, orderedProjects, projectId, selectedExecutionWorkspaceId]);
+  }, [newIssueOpen, newIssueDefaults.executionWorkspaceMode, orderedProjects, projectId, selectedExecutionWorkspaceId]);
   const modelOverrideOptions = useMemo<InlineEntityOption[]>(
     () => {
       return [...(assigneeAdapterModels ?? [])]
@@ -1823,9 +1828,9 @@ export function NewIssueDialog() {
                 value={executionWorkspaceMode}
                 onChange={(e) => {
                   setExecutionWorkspaceMode(e.target.value);
-                  if (e.target.value !== "reuse_existing") {
-                    setSelectedExecutionWorkspaceId("");
-                  }
+                  setSelectedExecutionWorkspaceId(
+                    e.target.value === "reuse_existing" ? (reusableParentExecutionWorkspace?.id ?? "") : "",
+                  );
                 }}
               >
                 {EXECUTION_WORKSPACE_MODES.map((option) => (
@@ -1849,9 +1854,12 @@ export function NewIssueDialog() {
                   Reusing {selectedReusableExecutionWorkspace.name} from {selectedReusableExecutionWorkspace.branchName ?? selectedReusableExecutionWorkspace.cwd ?? "existing execution workspace"}.
                 </div>
               )}
-              {showParentWorkspaceWarning ? (
-                <div className="rounded-md border border-amber-300/60 bg-amber-50 px-2 py-1.5 text-(length:--text-micro) text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
-                  Warning: this sub-task will no longer use the parent task workspace{parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""}.
+              {showParentWorkspaceNote ? (
+                <div className="text-(length:--text-micro) text-muted-foreground break-words">
+                  This sub-task will not use the parent task workspace{parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""} or see its unmerged changes.
+                  {reusableParentExecutionWorkspace && executionWorkspaceMode !== "reuse_existing"
+                    ? " To share it, choose Reuse existing workspace."
+                    : ""}
                 </div>
               ) : null}
             </div>

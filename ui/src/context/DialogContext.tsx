@@ -13,6 +13,7 @@ interface NewIssueDefaults {
   parentTitle?: string;
   executionWorkspaceId?: string;
   executionWorkspaceMode?: string;
+  parentExecutionWorkspaceId?: string;
   parentExecutionWorkspaceLabel?: string;
   assigneeAgentId?: string;
   assigneeUserId?: string;

@@ -1270,7 +1270,7 @@ describe("NewIssueDialog", () => {
     act(() => root.unmount());
   });
 
-  it("warns when a sub-issue stops matching the parent workspace", async () => {
+  it("gives a sub-issue its own worktree unless the board picks the parent workspace", async () => {
     mockProjectsApi.list.mockResolvedValue([
       {
         id: "project-1",
@@ -1313,7 +1313,8 @@ describe("NewIssueDialog", () => {
       parentTitle: "Parent issue",
       title: "Child issue",
       projectId: "project-1",
-      executionWorkspaceId: "workspace-1",
+      executionWorkspaceMode: "isolated_workspace",
+      parentExecutionWorkspaceId: "workspace-1",
       parentExecutionWorkspaceLabel: "Parent workspace",
       goalId: "goal-1",
     };
@@ -1335,17 +1336,42 @@ describe("NewIssueDialog", () => {
       expect(modeSelect).not.toBeUndefined();
     });
 
-    // Only meaningful once the gate above has applied.
-    expect(container.textContent).not.toContain("will no longer use the parent task workspace");
+    expect(modeSelect!.value).toBe("isolated_workspace");
+    // The hint also needs the reusable-workspaces query.
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain(
+        "will not use the parent task workspace (Parent workspace) or see its unmerged changes. To share it, choose Reuse existing workspace.",
+      );
+    });
 
+    const chooseMode = async (value: string) => {
+      await act(async () => {
+        modeSelect!.value = value;
+        modeSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await flushReact();
+    };
+
+    await chooseMode("reuse_existing");
+    expect(container.textContent).toContain("Reusing Parent workspace");
+    expect(container.textContent).not.toContain("will not use the parent task workspace");
+
+    await chooseMode("isolated_workspace");
+    const submitButton = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.includes("Create Sub-Task"));
+    expectSubmitEnabled(submitButton);
     await act(async () => {
-      modeSelect!.value = "shared_workspace";
-      modeSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+      submitButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await flushReact();
 
-    expect(container.textContent).toContain("will no longer use the parent task workspace");
-    expect(container.textContent).toContain("Parent workspace");
+    const payload = mockIssuesApi.create.mock.calls[0]?.[1];
+    expect(payload).toMatchObject({
+      parentId: "issue-1",
+      executionWorkspacePreference: "isolated_workspace",
+      executionWorkspaceSettings: { mode: "isolated_workspace" },
+    });
+    expect(payload).not.toHaveProperty("executionWorkspaceId");
 
     act(() => root.unmount());
   });
