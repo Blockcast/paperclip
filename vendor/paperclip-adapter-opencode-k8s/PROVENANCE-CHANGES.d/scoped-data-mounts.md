@@ -12,11 +12,12 @@ directory. The list and the reasons for it are in `src/server/data-mounts.ts`.
   kubelet created to uid 1000. HOME in shared mode is the agent's own workspace
   directory. `enableDocker` needs `PAPERCLIP_OPENCODE_K8S_ALLOW_DOCKER=true`.
 - **`src/server/execute.ts`**: takes the claim and mount path only from the
-  environment config, and warns about a configured tool path that is on the
-  volume but not in the pod.
+  environment config, warns when the agent's config names one, and warns about a
+  configured tool path that is on the volume but not in the pod.
 - **`src/server/runtime-pin.ts`**: the pinned OpenCode is installed per company.
 - The pod log moves to `run-logs/<company>/<agent>/isolated/opencode/`, a layout
   the server already reads and sweeps.
 
 An external instructions bundle (`<company>/agents/<name>`, set on the agent
-itself) and its company `docs/` are mounted read-only.
+itself) is mounted writable, because it is the agent's AGENT_HOME. Its company
+`docs/` are read-only.

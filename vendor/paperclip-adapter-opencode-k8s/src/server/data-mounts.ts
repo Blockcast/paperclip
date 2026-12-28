@@ -87,11 +87,14 @@ function volumePath(field: string, value: string, mountRoot: string): string | n
 const COMPANY_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const BUNDLE_RE = /^((?:\.paperclip\/)?instances\/[A-Za-z0-9_-]+\/companies\/([A-Za-z0-9_-]+))\/agents\/[A-Za-z0-9_-]+$/;
 
-/** An instructions bundle kept outside the agent's managed directory. Mounted read-only. */
+/**
+ * An instructions bundle kept outside the agent's managed directory. Writable, as
+ * in claude_k8s: it is the agent's AGENT_HOME, where it keeps its memory.
+ */
 export interface ExternalBundle {
   subPath: string;
   podPath: string;
-  /** The `docs/` directory two levels up, which the instructions refer to. */
+  /** The `docs/` directory two levels up, which the instructions refer to. Read-only. */
   docsSubPath: string | null;
   docsPodPath: string;
 }
@@ -122,7 +125,7 @@ export function resolveExternalBundle(input: {
   if (!path.posix.isAbsolute(root)) return null;
   const rel = volumePath("instructionsRootPath", root, input.mountRoot);
   if (rel === null) refuse("instructionsRootPath", root, "it is not on the data volume");
-  if (ownTree(rel, input)) return null;
+  if (ownTree(rel, input) || inCompanyFiles(rel, input)) return null;
   const companyDir = bundleCompanyDir(rel, input.companyId);
   if (!companyDir) {
     refuse("instructionsRootPath", root, "it is neither in this agent's own directory nor a <company>/agents/<name> bundle");
@@ -132,6 +135,14 @@ export function resolveExternalBundle(input: {
     refuse("instructionsRootPath", root, "an external bundle must be set on the agent itself");
   }
   return { subPath: rel, podPath: rel, docsSubPath: `${companyDir}/docs`, docsPodPath: `${companyDir}/docs` };
+}
+
+/** The company's docs and skills, which every pod of the company has read-only. */
+function inCompanyFiles(rel: string, input: { companyId: string; instanceId: string }): boolean {
+  const instance = `instances/${input.instanceId}`;
+  return [`${instance}/companies/${input.companyId}/docs`, `${instance}/skills/${input.companyId}`].some(
+    (dir) => rel === dir || rel.startsWith(`${dir}/`),
+  );
 }
 
 function bundleRoot(config: Record<string, unknown>): string {
@@ -224,7 +235,7 @@ export function resolveDataMounts(input: DataMountInput): DataMountPlan {
   // One install per company: agents run what is in here.
   if (input.managedRuntime) add(opencodeRuntimeSubPath(companyId));
   if (input.bundle) {
-    add(input.bundle.subPath, true, input.bundle.podPath);
+    add(input.bundle.subPath, false, input.bundle.podPath);
     if (input.bundle.docsSubPath) add(input.bundle.docsSubPath, true, input.bundle.docsPodPath);
   }
 
@@ -233,7 +244,15 @@ export function resolveDataMounts(input: DataMountInput): DataMountPlan {
     const rel = volumePath("workspace path", input.cwd, mountRoot);
     if (rel !== null) {
       const tree = ownTree(rel, input);
-      if (!tree) refuse("workspace path", input.cwd, "it is not in this agent's own workspace or a project of its company");
+      if (!tree) {
+        refuse(
+          "workspace path",
+          input.cwd,
+          rel.startsWith(`${instance}/worktrees/`)
+            ? "worktrees there are not sorted by company, so opencode_k8s does not mount them. Remove workspaceStrategy.worktreeParentDir, so that worktrees are created in the project's checkout, and start the issue in a new execution workspace"
+            : "it is not in this agent's own workspace or a project of its company",
+        );
+      }
       add(tree, input.cwdReadOnly);
       cwdMountPath = input.cwd.replace(/\/+$/, "").slice(0, -rel.length) + tree;
     }
@@ -270,6 +289,11 @@ export function unmountedToolPaths(config: Record<string, unknown>, mounts: Data
       return true;
     }
   });
+}
+
+/** Where the server finds a file that the config names by its path in the pod. */
+export function serverDataPath(value: string, mountRoot: string): string {
+  return value.startsWith(`${mountRoot}/`) ? SERVER_DATA_ROOT + value.slice(mountRoot.length) : value;
 }
 
 /** Refuse an instructions path that is outside what the run's pod may see. */

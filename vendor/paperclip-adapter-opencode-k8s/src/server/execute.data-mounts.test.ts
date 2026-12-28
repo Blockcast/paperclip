@@ -91,8 +91,31 @@ describe("execute and the data volume", () => {
     await run({ instructionsBundleMode: "external", instructionsRootPath: BUNDLE, instructionsFilePath: `${BUNDLE}/AGENTS.md` });
     expect(locateExternalBundle).toHaveBeenCalledOnce();
     expect(createdPod().containers[0]!.volumeMounts).toContainEqual({
-      name: "data", mountPath: BUNDLE, subPath: BUNDLE.slice("/paperclip/".length), readOnly: true,
+      name: "data", mountPath: BUNDLE, subPath: BUNDLE.slice("/paperclip/".length),
     });
+  });
+
+  it("reads instructions named by their path in the pod", async () => {
+    await run(
+      { instructionsFilePath: INSTRUCTIONS.replace("/paperclip/", "/workspace/") },
+      { executionTarget: { kind: "remote", transport: "k8s", config: { workspaceMountPath: "/workspace" } } },
+    );
+    expect(vi.mocked(readVisibleFile).mock.calls[0]![0]).toBe(INSTRUCTIONS);
+    expect(createNamespacedJob).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["the project checkout", `/paperclip/instances/default/projects/${COMPANY}/project-1/repo`, true],
+    ["a checkout that is not the run's own", "/paperclip/checkouts/repo", false],
+  ])("without a data claim, starts in %s", async (_label, cwd, readable) => {
+    vi.mocked(getSelfPodInfo).mockResolvedValue({ ...(await getSelfPodInfo()), pvcClaimName: null });
+    const context = { paperclipWorkspace: { cwd } };
+    await run({ agentDbMode: "ephemeral", instructionsFilePath: INSTRUCTIONS }, { context });
+    expect(createNamespacedJob).toHaveBeenCalledOnce();
+    const inCheckout = run({ agentDbMode: "ephemeral", instructionsFilePath: `${cwd}/AGENTS.md`, instructionsRootPath: INSTRUCTIONS.replace("/AGENTS.md", "") }, { context });
+    if (readable) await inCheckout;
+    else await expect(inCheckout).rejects.toThrow(/refusing instructions/);
+    expect(createNamespacedJob).toHaveBeenCalledTimes(readable ? 2 : 1);
   });
 
   it.each([
@@ -130,7 +153,9 @@ describe("execute and the data volume", () => {
 
   it("takes the claim and mount path from the environment, not from agent config", async () => {
     const config = { workspaceVolumeClaim: "agent-choice", workspaceMountPath: "/agent-choice" };
-    await run(config, { executionTarget: { kind: "remote", transport: "k8s", config: { workspaceVolumeClaim: null } } });
+    const onLog = vi.fn().mockResolvedValue(undefined);
+    await run(config, { onLog, executionTarget: { kind: "remote", transport: "k8s", config: { workspaceVolumeClaim: null } } });
+    expect(onLog.mock.calls.map(([, line]) => line).join("")).toContain("workspaceVolumeClaim and workspaceMountPath in the agent's config has no effect");
     const pod = createdPod();
     expect(pod.volumes!.find((volume) => volume.name === "data")?.persistentVolumeClaim?.claimName).toBe("paperclip-data");
     expect(pod.containers[0]!.volumeMounts!.some((mount) => mount.mountPath.startsWith("/agent-choice"))).toBe(false);

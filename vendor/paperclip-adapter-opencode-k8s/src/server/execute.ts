@@ -23,6 +23,7 @@ import {
   locateExternalBundle,
   prepareDataDirs,
   readVisibleFile,
+  serverDataPath,
   resolveExternalBundle,
   SERVER_DATA_ROOT,
   unmountedToolPaths,
@@ -1496,6 +1497,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const environmentConfig = isK8sRemote ? parseObject(execTarget?.config) : {};
   const workspaceVolumeClaim = asString(environmentConfig.workspaceVolumeClaim, "") || undefined;
   const workspaceMountPath = asString(environmentConfig.workspaceMountPath, "") || undefined;
+  const agentConfig = parseObject(ctx.agent.adapterConfig);
+  const ignoredKeys = ["workspaceVolumeClaim", "workspaceMountPath"].filter(
+    (key) => asString(agentConfig[key], "") && !asString(environmentConfig[key], ""),
+  );
+  if (ignoredKeys.length > 0) {
+    await onLog(
+      "stderr",
+      `[paperclip] Warning: ${ignoredKeys.join(" and ")} in the agent's config has no effect. Set it on the agent's Kubernetes environment.\n`,
+    );
+  }
 
   const agentId = ctx.agent.id;
   const currentJobIdentity = (ctx as AdapterExecutionContext & {
@@ -1780,7 +1791,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } else if (instructionsFilePath) {
     assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
     try {
-      instructionsContent = (await readVisibleFile(instructionsFilePath, dataMounts)).trim();
+      instructionsContent = (await readVisibleFile(serverDataPath(instructionsFilePath, mountRoot), dataMounts)).trim();
     } catch (err) {
       if (!(err as NodeJS.ErrnoException).code) throw err;
       await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);

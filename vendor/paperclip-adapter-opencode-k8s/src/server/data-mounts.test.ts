@@ -349,11 +349,11 @@ describe("opencode_k8s data volume mounts", () => {
     expect(owned.includes(DB)).toBe("agentDbWorkspaceSubPath" in extra);
   });
 
-  it("external bundle: only that directory and its company docs, read-only", () => {
+  it("external bundle: only that directory, and its company docs read-only", () => {
     const result = scenarios["external bundle"]!();
     const docs = ".paperclip/instances/default/companies/Acme/docs";
     expect(dataMounts(result).filter((line) => line.includes(".paperclip/"))).toEqual([
-      `ro /paperclip/${BUNDLE} <- ${BUNDLE}`,
+      `rw /paperclip/${BUNDLE} <- ${BUNDLE}`,
       `ro /paperclip/${docs} <- ${docs}`,
     ]);
     expect(env(result, "AGENT_HOME")).toBe(`/paperclip/${BUNDLE}`);
@@ -371,6 +371,20 @@ describe("opencode_k8s data volume mounts", () => {
     ["is off the volume", { instructionsRootPath: "/etc" }, null],
   ])("refuses an instructions root that %s", (_label, config, agentConfig) => {
     expect(() => build({ config, agentConfig: agentConfig ?? config })).toThrow(/refusing instructionsRootPath/);
+  });
+
+  it.each([
+    ["the company's docs", `${INSTANCE}/companies/${COMPANY}/docs`],
+    ["the company's skills", `${INSTANCE}/skills/${COMPANY}/shared`],
+  ])("reads instructions from %s without another mount", (_label, dir) => {
+    const result = build({ config: { instructionsFilePath: `/paperclip/${dir}/AGENTS.md` } });
+    expect(dataMounts(result)).toEqual(dataMounts(scenarios.shared!()));
+    expect(() => assertVisiblePath("p", `/paperclip/${dir}/AGENTS.md`, result.dataMounts, "/paperclip")).not.toThrow();
+  });
+
+  it("says what to change when a worktree is not in its project's checkout", () => {
+    expect(() => build({ cwd: `/paperclip/${INSTANCE}/worktrees/b` })).toThrow(/refusing workspace path .*Remove workspaceStrategy.worktreeParentDir/);
+    expect(() => build({ cwd: `/paperclip/${INSTANCE}/projects/${OTHER_COMPANY}/p/repo` })).toThrow(/refusing workspace path .*not in this agent's own workspace/);
   });
 
   it("does not let agent config start the privileged Docker sidecar", () => {
