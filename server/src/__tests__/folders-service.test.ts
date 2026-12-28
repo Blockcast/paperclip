@@ -427,6 +427,11 @@ describeEmbeddedPostgres("folder service", () => {
     await lockAcquired;
 
     const deletion = svc.deleteFolder(companyId, parent.id);
+    // Attached now: deletion can reject while blocker is still being awaited.
+    const deletionRejected = expect(deletion).rejects.toMatchObject({
+      status: 409,
+      message: "Move or delete nested folders first",
+    });
     await db.insert(folders).values({
       companyId,
       kind: "routine",
@@ -438,10 +443,7 @@ describeEmbeddedPostgres("folder service", () => {
     releaseLock();
     await blocker;
 
-    await expect(deletion).rejects.toMatchObject({
-      status: 409,
-      message: "Move or delete nested folders first",
-    });
+    await deletionRejected;
     await expect(svc.getFolder(companyId, parent.id)).resolves.toMatchObject({ id: parent.id });
   });
 
