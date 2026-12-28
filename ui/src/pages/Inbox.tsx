@@ -1540,7 +1540,7 @@ export function Inbox() {
 
   const approveJoinMutation = useMutation({
     mutationFn: (joinRequest: JoinRequest) =>
-      accessApi.approveJoinRequest(selectedCompanyId!, joinRequest.id),
+      accessApi.approveJoinRequest(selectedCompanyId!, joinRequest.id, joinRequest.updatedAt),
     onSuccess: () => {
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: queryKeys.access.joinRequests(selectedCompanyId!) });
@@ -1550,6 +1550,7 @@ export function Inbox() {
     },
     onError: (err) => {
       setActionError(err instanceof Error ? err.message : "Failed to approve join request");
+      queryClient.invalidateQueries({ queryKey: queryKeys.access.joinRequests(selectedCompanyId!) });
     },
   });
 
