@@ -2770,6 +2770,12 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
   it.each([1, 2])("keeps an override's retry when %i finalize write(s) throw", async (throws) => {
     const runId = await seedLiveReattach("succeeded");
+    // A wake that requires an issue comment, so the comment retry competes for the issue.
+    const { contextSnapshot } = (await heartbeat.getRun(runId))!;
+    await db
+      .update(heartbeatRuns)
+      .set({ contextSnapshot: { ...(contextSnapshot as object), wakeReason: "issue_assigned" } })
+      .where(eq(heartbeatRuns.id, runId));
     mockAdapterExecute.mockImplementationOnce(async () => ({
       exitCode: 0,
       signal: null,
