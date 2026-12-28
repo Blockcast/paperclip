@@ -318,7 +318,8 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
     child.once("error", reject);
     // `close`, not `exit`, so both pipes are fully read. The graces cut off a leftover process that keeps one open.
     child.once("exit", () => {
-      setTimeout(() => child.stderr?.destroy(), BACKUP_CLI_PIPE_GRACE_MS).unref();
+      // setImmediate: after a stalled event loop the timer runs before the pipe is polled for unread output.
+      setTimeout(() => setImmediate(() => child.stderr?.destroy()), BACKUP_CLI_PIPE_GRACE_MS).unref();
       // Counts silent ticks, not elapsed time: a blocked event loop costs one tick, so pending output is still read.
       // shortcut: a write stalled for the whole grace also fails the dump; lengthen it if that happens.
       let silentTicks = 0;

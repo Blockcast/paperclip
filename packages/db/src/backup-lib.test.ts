@@ -556,8 +556,8 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     ["split across chunks", "printf '\\342' >&2; sleep 0.2; printf '\\202\\254' >&2"],
     ["written after the process exits", "(sleep 0.3; printf '\\342\\202\\254' >&2) >/dev/null &"],
     // Outlives the test timeout unless the parent stops waiting for stderr.
-    ["with a process left holding it", "printf '\\342\\202\\254' >&2; sleep 90 >/dev/null &"],
-    ["with a process left holding stdout", "printf '\\342\\202\\254' >&2; sleep 90 2>/dev/null &"],
+    ["with a process left holding it", "printf '\\342\\202\\254' >&2; sleep 600 >/dev/null &"],
+    ["with a process left holding stdout", "printf '\\342\\202\\254' >&2; sleep 600 2>/dev/null &"],
   ])(
     "keeps multibyte characters whole in pg_dump stderr %s",
     async (_name, emit) => {
@@ -588,7 +588,36 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
         }
       }
     },
-    60_000,
+    120_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps pg_dump stderr still unread when the event loop stalls past the grace",
+    async () => {
+      const connectionString = await createTempDatabase();
+      const script = `(sleep 1; echo boom >&2) >/dev/null &\ntouch "$0.exiting"\nexit 1`;
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
+        const poll = setInterval(() => {
+          if (!fs.existsSync(path.join(dir, "fake.exiting"))) return;
+          clearInterval(poll);
+          // Blocking from the check phase makes due timers run before the pipe is polled.
+          setTimeout(() => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_000)), 300);
+        }, 20);
+        try {
+          await expect(
+            runDatabaseBackup({
+              connectionString,
+              backupDir: dir,
+              retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+              backupEngine: "pg_dump",
+            }),
+          ).rejects.toThrow("exit code 1: boom");
+        } finally {
+          clearInterval(poll);
+        }
+      });
+    },
+    120_000,
   );
 
   it.skipIf(process.platform === "win32")(
