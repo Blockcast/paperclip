@@ -48,6 +48,11 @@ export async function runLocalGit(
       },
       (error, stdout, stderr) => {
         if (error) {
+          // execFile's message names neither the signal nor our timeout.
+          if (error.signal) {
+            const reason = error.killed ? `Timed out after ${timeout / 1000} s` : "Killed";
+            error.message = `${reason} (${error.signal}): ${error.message}`;
+          }
           reject(Object.assign(error, { stdout: stdout ?? "", stderr: stderr ?? "" }));
           return;
         }
