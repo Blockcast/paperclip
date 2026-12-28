@@ -185,7 +185,7 @@ Agent-level configuration fields:
 | `agentCommand` | no | `opencode` | One executable used to launch OpenCode; set to the reviewed Caveman/Penstock launcher to route through Penstock |
 | `ponytailPluginPath` | no | — | Absolute path to the installed Ponytail `.mjs` plugin file |
 | `ponytailDefaultMode` | no | — | `off`, `lite`, `full`, or `ultra`; explicit `PONYTAIL_DEFAULT_MODE` takes precedence |
-| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt. It must be in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`) or in a `<company>/agents/<name>` bundle set on the agent itself |
+| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt. It must be in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`) in the company's `docs/` or `skills/`, or in a `<company>/agents/<name>` bundle set on the agent itself, which the pod can write |
 | `dangerouslySkipPermissions` | no | `true` | Inject runtime config granting `permission.external_directory=allow` |
 | `agentDbMode` | no | `ephemeral` | `ephemeral` (emptyDir, lost on exit) or `dedicated_pvc` (per-agent RWX PVC at `/opencode-db`) |
 | `agentDbStorageClass` | no | Cluster default | StorageClass for dedicated agent DB PVC |
@@ -245,6 +245,22 @@ resources:
 5. **Job creation** — a Kubernetes Job is created in the target namespace. The Job pod mounts the run's own directories of the RWX PVC under `/paperclip` (see `src/server/data-mounts.ts`), inherits all secrets and env vars, and runs the OpenCode agent.
 6. **Log streaming** — the adapter streams stdout/stderr from the Job pod back to the Paperclip UI in real time, with automatic reconnect on K8s API drops and replay deduplication to avoid duplicate output.
 7. **Cleanup** — completed Jobs are automatically deleted after `ttlSecondsAfterFinished` seconds (default 300), or retained if `retainJobs` is enabled.
+
+### Data volume
+
+The pod has the run's own directories of the data volume, not its root. When you
+upgrade from a version that mounted the root:
+
+- **Model credentials:** `HOME` is the agent's own workspace directory, so a
+  `.codex/auth.json` at the volume root is not used. Set `OPENAI_API_KEY`, or an
+  `agentCommand` that supplies the credentials.
+- **Worktrees:** a workspace under `<instance>/worktrees` is refused. Remove
+  `workspaceStrategy.worktreeParentDir`, so that worktrees are created in the
+  project's checkout, and start the issue in a new execution workspace.
+- **Claim and mount path:** `workspaceVolumeClaim` and `workspaceMountPath` are
+  read only from the Kubernetes environment, not from the agent's config.
+- **Tools:** `/paperclip/bin` and other tools at the volume root are not in the
+  pod. Use an image that has them.
 
 ### Caveman and Ponytail
 
