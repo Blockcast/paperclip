@@ -489,7 +489,7 @@ export async function waitForJobCompletion(
     }
     let job: Awaited<ReturnType<typeof batchApi.readNamespacedJob>>;
     try {
-      job = await batchApi.readNamespacedJob({ name: jobName, namespace });
+      job = await withK8sTimeout(batchApi.readNamespacedJob({ name: jobName, namespace }));
       consecutiveReadErrors = 0;
     } catch (err) {
       if (isK8s404(err)) return { succeeded: false, timedOut: false, jobGone: true };
@@ -1367,7 +1367,7 @@ export async function ensureAgentDbPvc(
   const agentSlug = agentId.toLowerCase().replace(/[^a-z0-9-]/g, "").replace(/^-+|-+$/g, "").slice(0, 208);
   const pvcName = `opencode-db-${agentSlug}`;
 
-  const existing = await getPvc(namespace, pvcName, kubeconfigPath);
+  const existing = await withK8sTimeout(getPvc(namespace, pvcName, kubeconfigPath));
   if (existing) return pvcName;
 
   const storageClass = asString(config.agentDbStorageClass, "").trim();
@@ -1379,7 +1379,7 @@ export async function ensureAgentDbPvc(
   }
   const capacity = asString(config.agentDbStorageCapacity, "1Gi").trim() || "1Gi";
 
-  await createPvc(namespace, {
+  await withK8sTimeout(createPvc(namespace, {
     apiVersion: "v1",
     kind: "PersistentVolumeClaim",
     metadata: {
@@ -1396,9 +1396,9 @@ export async function ensureAgentDbPvc(
       storageClassName: storageClass,
       resources: { requests: { storage: capacity } },
     },
-  }, kubeconfigPath);
+  }, kubeconfigPath));
 
-  const verified = await getPvc(namespace, pvcName, kubeconfigPath);
+  const verified = await withK8sTimeout(getPvc(namespace, pvcName, kubeconfigPath));
   if (!verified) {
     throw new Error(`PVC ${pvcName} was not created in namespace ${namespace}`);
   }

@@ -2787,6 +2787,25 @@ describe("waitForJobCompletion — transient read tolerance (BLO-10448)", () => 
       vi.useRealTimers();
     }
   });
+
+  it("abandons a hung Job read and reads again (BLO-68469)", async () => {
+    const { waitForJobCompletion } = await import("./execute.js");
+    const readNamespacedJob = vi.fn()
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce({ status: { conditions: [{ type: "Complete", status: "True" }] } });
+    vi.mocked(getBatchApi).mockReturnValue(
+      { readNamespacedJob } as unknown as ReturnType<typeof getBatchApi>,
+    );
+    vi.useFakeTimers();
+    try {
+      const p = waitForJobCompletion(NAMESPACE, JOB_NAME, 0);
+      await vi.advanceTimersByTimeAsync(15_000 + 2000);
+      expect(readNamespacedJob).toHaveBeenCalledTimes(2);
+      expect((await p).succeeded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("execute — config edge paths", () => {
@@ -2919,6 +2938,31 @@ describe("ensureAgentDbPvc — verification failure (FAR-85 belt-and-suspenders)
     await expect(
       ensureAgentDbPvc("agent-x", "ns-x", { agentDbMode: "dedicated_pvc", agentDbStorageClass: "fast" }),
     ).rejects.toThrow(/PVC opencode-db-agent-x was not created/);
+  });
+});
+
+describe("ensureAgentDbPvc — hung Kubernetes calls (BLO-68469)", () => {
+  const hang = () => new Promise<never>(() => {});
+
+  it.each([
+    ["existence read", () => vi.mocked(getPvc).mockImplementationOnce(hang)],
+    ["create", () => {
+      vi.mocked(getPvc).mockResolvedValueOnce(null);
+      vi.mocked(createPvc).mockImplementationOnce(hang);
+    }],
+    ["verification read", () => vi.mocked(getPvc).mockResolvedValueOnce(null).mockImplementationOnce(hang)],
+  ])("times out a hung %s", async (_name, arrange) => {
+    arrange();
+    vi.useFakeTimers();
+    try {
+      const expectation = expect(
+        ensureAgentDbPvc("agent-x", "ns-x", { agentDbMode: "dedicated_pvc", agentDbStorageClass: "fast" }),
+      ).rejects.toThrow("timed out after 15s");
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
