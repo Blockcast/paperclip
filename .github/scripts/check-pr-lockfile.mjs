@@ -37,6 +37,11 @@ export function onlyPatchHashesChanged(patch) {
   return flush();
 }
 
+// blockcast-ci-packages is the shared bot's pre-rename login.
+const SHARED_BOT_AUTHORS = new Set(['allyblockcast[bot]', 'blockcast-ci-packages[bot]']);
+// Same pattern as `manifest_pattern` in pr.yml.
+const MANIFEST = /(^|\/)package\.json$|^pnpm-workspace\.yaml$|^\.npmrc$|^pnpmfile\.(cjs|js|mjs)$/;
+
 export function checkLockfile(files, prAuthor, prBranch, sameRepo = false) {
   const lockfile = files.find(f => f.filename === 'pnpm-lock.yaml');
   if (!lockfile) return { passed: true, failures: [] };
@@ -46,23 +51,19 @@ export function checkLockfile(files, prAuthor, prBranch, sameRepo = false) {
   if (onlyPatchHashesChanged(lockfile.patch)) return { passed: true, failures: [] };
 
   // Exemptions MUST mirror the `Block manual lockfile edits` step in pr.yml —
-  // that is the policy which actually hard-fails the PR. pr.yml allows trusted
-  // bot authors, and the refresh workflow's own PR, to carry lockfile diffs;
-  // other authors stay blocked (agents posting as allyblockcast[bot] are
-  // exempt). A narrower list here produced false failures
-  // on PRs pr.yml actually allows (e.g. allyblockcast[bot] security bumps —
-  // BLO-17412), with a message wrongly claiming pr.yml would fail them. Keep
-  // this set in sync with pr.yml's exemptions.
-  const EXEMPT_BOT_AUTHORS = new Set([
-    'blockcast-ci-packages[bot]',
-    'allyblockcast[bot]',
-    'dependabot[bot]',
-  ]);
-  // github-actions[bot] is the refresh workflow's github.token fallback. It is
-  // trusted only on that branch in this repo: a branch name alone proves nothing.
+  // that is the policy which actually hard-fails the PR (a narrower list here
+  // produced false failures: BLO-17412).
+  // Every Blockcast agent posts as the shared bot, so its login proves nothing:
+  // it needs the manifest change that upstream merges and security bumps carry.
+  // shortcut: a hand edit beside any manifest change still passes; compare against a regenerated lockfile if that happens.
+  const sharedBot = SHARED_BOT_AUTHORS.has(prAuthor);
+  // The refresh PR changes only the lockfile. A branch name alone proves nothing.
+  const refreshPr = sameRepo && prBranch === 'chore/refresh-lockfile' &&
+    (sharedBot || prAuthor === 'github-actions[bot]');
   const exempt =
-    EXEMPT_BOT_AUTHORS.has(prAuthor) ||
-    (sameRepo && prAuthor === 'github-actions[bot]' && prBranch === 'chore/refresh-lockfile');
+    prAuthor === 'dependabot[bot]' ||
+    refreshPr ||
+    (sharedBot && files.some(f => MANIFEST.test(f.filename)));
 
   return {
     passed: exempt,

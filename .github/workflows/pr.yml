@@ -177,31 +177,31 @@ jobs:
         timeout-minutes: 12
 
       - name: Block manual lockfile edits
-        # Exemptions: (1) the chore/refresh-lockfile branch, only from this
-        # repo and only when github-actions[bot] opened it (the refresh
-        # workflow's github.token fallback); a branch name alone proves nothing.
-        # (2) any PR authored by the bot automation,
-        # which opens upstream-merge PRs (e.g. BLO-6287) that
-        # legitimately carry lockfile diffs picked up from the upstream
-        # `chore(lockfile): refresh pnpm-lock.yaml` commits. Both paths are
-        # trusted by author login. Agent PRs opened as allyblockcast[bot] are
-        # therefore exempt too; other authors remain blocked.
-        # Both bot logins are accepted across the blockcast-ci-packages →
-        # allyblockcast rename (the `ally` app slug was globally taken) so the
-        # guard holds before and after the identity cutover.
+        # Exemptions: (1) dependabot[bot]; (2) the chore/refresh-lockfile branch,
+        # only from this repo and only when a CI bot opened it; (3) the shared
+        # bot, only alongside a dependency-manifest change (upstream merges,
+        # security bumps). Every agent PR posts as that bot, so its login alone
+        # proves nothing. Keep in step with check-pr-lockfile.mjs.
         if: >-
           github.event_name == 'pull_request' &&
           !(github.head_ref == 'chore/refresh-lockfile' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.user.login == 'github-actions[bot]') &&
-          github.event.pull_request.user.login != 'blockcast-ci-packages[bot]' &&
-          github.event.pull_request.user.login != 'allyblockcast[bot]' &&
+          (github.event.pull_request.user.login == 'github-actions[bot]' ||
+          github.event.pull_request.user.login == 'allyblockcast[bot]' ||
+          github.event.pull_request.user.login == 'blockcast-ci-packages[bot]')) &&
           github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          SHARED_BOT: ${{ github.event.pull_request.user.login == 'allyblockcast[bot]' || github.event.pull_request.user.login == 'blockcast-ci-packages[bot]' }}
         run: |
           # Diff the PR branch against its merge base so recent base-branch commits
           # do not masquerade as changes made by the PR itself.
           changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           if printf '%s\n' "$changed" | grep -qx 'pnpm-lock.yaml'; then
+            manifest_pattern='(^|/)package\.json$|^pnpm-workspace\.yaml$|^\.npmrc$|^pnpmfile\.(cjs|js|mjs)$'
+            if [ "$SHARED_BOT" = true ] && printf '%s\n' "$changed" | grep -Eq "$manifest_pattern"; then
+              echo "pnpm-lock.yaml changed with a dependency manifest in a bot PR; allowed."
+              exit 0
+            fi
             # A patch-file edit must change the lockfile's patch hashes, and
             # regen_lockfile only fires on manifest changes, so such a PR has
             # to commit them. Allow a lockfile that differs from the merge base

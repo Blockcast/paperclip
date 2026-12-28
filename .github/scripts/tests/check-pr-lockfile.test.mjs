@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { checkLockfile, onlyPatchHashesChanged } from '../check-pr-lockfile.mjs';
 
 const makeFiles = (filenames) => filenames.map(f => ({ filename: f, status: 'modified' }));
@@ -73,11 +75,24 @@ test('passes when lockfile changed by allyblockcast[bot]', () => {
 
 test('passes when lockfile changed by blockcast-ci-packages[bot]', () => {
   const result = checkLockfile(
-    makeFiles(['pnpm-lock.yaml']),
+    makeFiles(['ui/package.json', 'pnpm-lock.yaml']),
     'blockcast-ci-packages[bot]',
     'chore/upstream-merge'
   );
   assert.equal(result.passed, true);
+});
+
+test('fails a shared-bot lockfile diff with no manifest change (an ordinary agent PR)', () => {
+  for (const author of ['allyblockcast[bot]', 'blockcast-ci-packages[bot]']) {
+    const files = makeFiles(['server/src/index.ts', 'docs/package.json.md', 'pnpm-lock.yaml']);
+    assert.equal(checkLockfile(files, author, 'fix/bug', true).passed, false, author);
+  }
+});
+
+test('passes the refresh PR opened by the shared bot', () => {
+  const files = makeFiles(['pnpm-lock.yaml']);
+  assert.equal(checkLockfile(files, 'allyblockcast[bot]', 'chore/refresh-lockfile', true).passed, true);
+  assert.equal(checkLockfile(files, 'allyblockcast[bot]', 'chore/refresh-lockfile', false).passed, false);
 });
 
 test('passes when lockfile changed by dependabot[bot]', () => {
@@ -134,4 +149,35 @@ test('fails a lockfile diff that moves a line across context', () => {
 test('fails a lockfile change with no patch text (too large for the API)', () => {
   assert.equal(onlyPatchHashesChanged(undefined), false);
   assert.equal(checkLockfile(makeFiles(['pnpm-lock.yaml']), 'someuser', 'fix/bug').passed, false);
+});
+
+// Runs the shell of pr.yml's guard step against a real two-commit repo.
+function runWorkflowGuard(changedFiles, sharedBot) {
+  const workflow = readFileSync(new URL('../../workflows/pr.yml', import.meta.url), 'utf8');
+  const step = workflow.split('- name: Block manual lockfile edits')[1].split('\n      - name:')[0];
+  const script = step.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const dir = mkdtempSync(join(tmpdir(), 'lockfile-guard-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q');
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), 'base\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    for (const file of changedFiles) writeFileSync(join(dir, file), 'changed\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'head');
+    return spawnSync('bash', ['-e', '-c', script], {
+      cwd: dir,
+      env: { ...process.env, PR_BASE_SHA: base, PR_HEAD_SHA: git('rev-parse', 'HEAD'), SHARED_BOT: String(sharedBot) },
+    }).status;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('pr.yml blocks a shared-bot lockfile edit unless a manifest changes too', () => {
+  assert.notEqual(runWorkflowGuard(['pnpm-lock.yaml'], true), 0);
+  assert.equal(runWorkflowGuard(['pnpm-lock.yaml', 'package.json'], true), 0);
+  assert.notEqual(runWorkflowGuard(['pnpm-lock.yaml', 'package.json'], false), 0);
 });
