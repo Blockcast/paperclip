@@ -1301,6 +1301,39 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     ).resolves.toBe("blocked");
   });
 
+  it("repeats the recovered-from-remote warning until a run succeeds (BLO-68690)", async () => {
+    const repoRoot = await createGitRepo();
+    tempRoots.push(repoRoot);
+    // "finalize" is the call site with no pre-made local branch or worktree.
+    const seeded = await seedBranchContainmentRun(db, repoRoot, "finalize");
+    await runGit(repoRoot, ["remote", "add", "fork", repoRoot]);
+    await runGit(repoRoot, ["update-ref", `refs/remotes/fork/${seeded.expectedBranch}`, "HEAD"]);
+    const delivered: boolean[] = [];
+    let failLaunch = true;
+    adapterExecute.mockImplementation((async (input: unknown) => {
+      delivered.push(JSON.stringify(asRecord(asRecord(input).context).paperclipWake).includes("had no local copy"));
+      if (failLaunch) {
+        failLaunch = false;
+        throw new Error("adapter launch failed");
+      }
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        resultJson: { subtype: "success" },
+        summary: "ok",
+        provider: "test",
+        model: "test-model",
+      };
+    }) as typeof adapterExecute);
+
+    await createHeartbeat().resumeQueuedRuns();
+
+    // The server queues the retry itself, then a handoff run after the first success.
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(3), { timeout: 45_000 });
+    expect(delivered).toEqual([true, true, false]);
+  }, 90_000);
+
   it.each([
     ["workspace-runtime fresh worktree reuse", "fresh_realize" as const, null],
     ["workspace-runtime persisted restore", "persisted_restore" as const, "source-workspace"],

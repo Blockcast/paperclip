@@ -1626,16 +1626,20 @@ async function listRemoteBranchRefs(repoRoot: string, branchName: string): Promi
 
 const recoveredFromKey = (branchName: string) => `branch.${branchName}.paperclipRecoveredFrom`;
 
-// Called only once realization has succeeded, so a retry after a failure still warns.
-async function takeRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string): Promise<string[]> {
+// Read-only: an agent has not seen the warning yet, so only `clearRecoveryRecord` drops the record.
+async function readRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string): Promise<string[]> {
   const key = recoveredFromKey(branchName);
   const recoveredFrom = await runGit(["config", "--get", key], repoRoot).catch(() => null);
   if (!recoveredFrom) return [];
-  await runGit(["config", "--unset", key], repoRoot).catch(() => null);
   // The tracking ref can outlive a branch already merged and deleted on the remote.
   return [
     `Execution workspace branch "${branchName}" had no local copy, so it was created from ${recoveredFrom}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
   ];
+}
+
+// Called once a run has succeeded, so a run that failed before the agent read the warning leaves it for the next.
+export async function clearRecoveryRecord(cwd: string, branchName: string) {
+  await runGit(["config", "--unset", recoveredFromKey(branchName)], cwd).catch(() => null);
 }
 
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
@@ -6145,7 +6149,7 @@ export async function realizeExecutionWorkspace(input: {
       branchName: effectiveBranchName,
       worktreePath: reusablePath,
       warnings: composeWarnings(
-        await takeRecoveryWarnings(repoRoot, effectiveBranchName, baseRef),
+        await readRecoveryWarnings(repoRoot, effectiveBranchName, baseRef),
         extraWarnings,
         baseRefreshWarnings,
         baseDrift.warnings,
@@ -6385,7 +6389,7 @@ export async function realizeExecutionWorkspace(input: {
     branchName,
     worktreePath,
     warnings: composeWarnings(
-      await takeRecoveryWarnings(repoRoot, branchName, baseRef),
+      await readRecoveryWarnings(repoRoot, branchName, baseRef),
       baseRefreshWarnings,
       ownershipWarnings,
       submoduleWarnings,
@@ -6612,7 +6616,16 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       recordedBaseRefSha,
       skipRefresh: true,
     });
-    realized.warnings = [...repairWarnings, ...reuseOwnershipWarnings, ...baseRefreshWarnings, ...baseDrift.warnings];
+    realized.warnings = [
+      // First, so the wake payload's warning cap cannot drop it.
+      ...(realized.branchName
+        ? await readRecoveryWarnings(repoRoot, realized.branchName, reuseBaseRef ?? "HEAD")
+        : []),
+      ...repairWarnings,
+      ...reuseOwnershipWarnings,
+      ...baseRefreshWarnings,
+      ...baseDrift.warnings,
+    ];
     realized.baseRefSha = refresh.baseRefSha ?? recordedBaseRefSha ?? baseDrift.branchBaseRefSha ?? baseDrift.currentBaseRefSha;
     // Unconditional, unlike the previous `if (provisionCommand)` guard: this is
     // the reuse path for an *already existing* worktree, which is exactly the
@@ -6815,6 +6828,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     cwd: worktreePath,
     worktreePath,
     warnings: [
+      ...await readRecoveryWarnings(repoRoot, branchName, restoreBaseRef ?? "HEAD"),
       ...stalePrune.warnings,
       ...restoreRefreshWarnings,
       ...restoreOwnershipWarnings,
