@@ -3133,7 +3133,9 @@ export function recoveryService(
       // `retryReason` and a coalesced wake overwrites `source`.
       if (
         interactionId
-          ? ctx.continuationRecoveryInteractionId !== interactionId
+          ? (ctx.continuationRecoveryInteractionId ??
+              // Rows queued before the key existed carry only `source`.
+              (ctx.source === "issue.interaction_continuation_recovery" ? ctx.interactionId : null)) !== interactionId
           : !isContinuationAttemptRetryReason(retryReason, errorCodeToMatch)
       ) break;
       if (
