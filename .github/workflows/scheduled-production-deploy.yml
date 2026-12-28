@@ -83,8 +83,9 @@
 #                         refused by the min-interval guard and 6h have not passed since
 #                         the refusal; a later hourly slot retries (BLO-57061).
 #   deferred-stale-lockfile -> ::notice:: + step summary, green. master's
-#                         pnpm-lock.yaml lags a manifest, so the build would fail;
-#                         a later hourly slot the same UTC day retries (BLO-68632).
+#                         pnpm-lock.yaml lags a manifest, so the build would fail,
+#                         or a slot owing that dispatch could not check it. A later
+#                         hourly slot the same UTC day retries (BLO-68632).
 #                         RED once the deploy has been held for 24h.
 #
 # GUARD (1) NOW HAS A BOUNDED EXIT (PEN-3315)
@@ -488,7 +489,7 @@ jobs:
                 echo "### Retrying a dispatch refused by the minimum-interval guard"
                 echo
                 echo "\`docker.yml\` run \`$REFUSED_ID\` was refused at \`Minimum interval since last roll (BLO-49140)\`."
-                echo "paperclip-0 is now past the interval, so this slot (run \`$GITHUB_RUN_ID\`) re-dispatches (BLO-57061)."
+                echo "paperclip-0 is now past the interval, so this slot (run \`$GITHUB_RUN_ID\`) is eligible to re-dispatch (BLO-57061). A later guard can still hold it."
               } >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::notice::Last dispatch (run $REFUSED_ID) was refused by the minimum-interval guard; not yet 6h since the refusal (or the refusal time is unreadable). A later hourly slot retries."
@@ -526,7 +527,7 @@ jobs:
               echo "### Retrying a dispatch whose build was cancelled"
               echo
               echo "\`docker.yml\` run \`$CANCELLED_ID\` ended with \`build-and-push\` cancelled or timed out and \`deploy\` never run."
-              echo "This slot (run \`$GITHUB_RUN_ID\`) re-dispatches once with \`buildkit_ordinal=0\` (BLO-57091)."
+              echo "This slot (run \`$GITHUB_RUN_ID\`) is eligible to re-dispatch once with \`buildkit_ordinal=0\` (BLO-57091). A later guard can still hold it."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -627,6 +628,11 @@ jobs:
                   echo
                   echo "⚠️ \`master\`'s \`pnpm-lock.yaml\` is stale, so a manual run of this workflow defers instead of dispatching until the \`chore/refresh-lockfile\` PR merges."
                 } >> "$GITHUB_STEP_SUMMARY"
+              elif [ -z "${LOCKFILE_STALE:-}" ] && [ -n "$DEFERRED_TODAY" ]; then
+                {
+                  echo
+                  echo "⚠️ The lockfile check did not complete, so this slot did not retry today's deferred dispatch. See the \"Check master's lockfile\" step log."
+                } >> "$GITHUB_STEP_SUMMARY"
               fi
               echo "dead_dispatch=true" >> "$GITHUB_OUTPUT"
               echo "dead_fate=$DEAD_FATE" >> "$GITHUB_OUTPUT"
@@ -694,8 +700,13 @@ jobs:
             {
               echo "### Deferred — master's pnpm-lock.yaml is stale or unconfirmed"
               echo
-              echo "\`docker.yml\`'s frozen install would fail at \`$MASTER_SHA\`, so nothing was dispatched."
-              echo "A later hourly slot today dispatches once the lockfile is current (see the \`chore/refresh-lockfile\` PR)."
+              if [ "${LOCKFILE_STALE:-}" = "true" ]; then
+                echo "\`docker.yml\`'s frozen install would fail at \`$MASTER_SHA\`, so nothing was dispatched."
+                echo "A later hourly slot today dispatches once the lockfile is current (see the \`chore/refresh-lockfile\` PR)."
+              else
+                echo "The lockfile check at \`$MASTER_SHA\` did not complete, so nothing was dispatched. See the \"Check master's lockfile\" step log."
+                echo "A later hourly slot today dispatches once that check reports the lockfile current."
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
             echo "$MASTER_SHA" > "$RUNNER_TEMP/deploy-deferred-stale-lockfile"
             echo "lockfile_deferred=true" >> "$GITHUB_OUTPUT"
@@ -741,10 +752,13 @@ jobs:
         if: ${{ !cancelled() && steps.dispatch.outputs.lockfile_deferred == 'true' }}
         env:
           DEFERRED_SINCE: ${{ steps.dispatch.outputs.deferred_since }}
+          LOCKFILE_STALE: ${{ steps.lockfile.outputs.stale }}
         run: |
           [ -n "$DEFERRED_SINCE" ] || exit 0
           if [ "$(( $(date -u +%s) - $(date -u -d "$DEFERRED_SINCE" +%s) ))" -ge 86400 ]; then
-            echo "::error::The production deploy has been held since $DEFERRED_SINCE because master's pnpm-lock.yaml is stale. Check the chore/refresh-lockfile PR."
+            why="master's pnpm-lock.yaml is stale. Check the chore/refresh-lockfile PR."
+            [ "${LOCKFILE_STALE:-}" = "true" ] || why="the lockfile check did not complete. See the \"Check master's lockfile\" step log."
+            echo "::error::The production deploy has been held since $DEFERRED_SINCE: $why"
             exit 1
           fi
 

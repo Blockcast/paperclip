@@ -1315,6 +1315,9 @@ test('BLO-68632: an unchecked lockfile does not release a deferred dispatch', ()
   assert.match(r.outputs, /outcome=deferred-stale-lockfile/);
   const dead = runDispatch({ slot: 'false', markerAt: TODAY, dead: { dead: true, fate: 'died' } });
   assert.match(dead.outputs, /dead_dispatch=true/);
+  assert.match(r.summary, /check at `abc123` did not complete/);
+  assert.doesNotMatch(r.summary, /would fail/);
+  assert.match(dead.summary, /did not retry today's deferred dispatch/);
 });
 
 const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -1381,7 +1384,11 @@ test('BLO-68632: the hold is aged from the oldest marker, and fails the run afte
 
   const age = (DEFERRED_SINCE) =>
     runStep('Fail the run when a stale lockfile has held the deploy', {}, { DEFERRED_SINCE });
-  assert.throws(() => age(ago(25)), (e) => e.status === 1);
+  assert.throws(() => age(ago(25)), (e) => e.status === 1 && /check did not complete/.test(e.stdout));
+  assert.throws(
+    () => runStep('Fail the run when a stale lockfile has held the deploy', {}, { DEFERRED_SINCE: ago(25), LOCKFILE_STALE: 'true' }),
+    (e) => /pnpm-lock\.yaml is stale/.test(e.stdout),
+  );
   age(ago(23));
   age('');
 });
