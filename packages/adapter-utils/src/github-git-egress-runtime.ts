@@ -854,9 +854,9 @@ export function runGitEgressRuntime(options: {
       { encoding: "utf8", env, timeout: 10_000 },
     );
     if (result.error || result.status !== 0) return null;
-    // Only the newline `config` appends: `.trim()` would also eat bytes git keeps.
+    // Strip only the newline `config` appends; a blank value still counts as no alias.
     const value = result.stdout.replace(/\n$/, "");
-    return value.length > 0 ? value : null;
+    return value.trim().length > 0 ? value : null;
   };
 
   // Same reasoning as the alias lookup: the caller's globals pick the repository.

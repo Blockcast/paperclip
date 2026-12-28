@@ -346,6 +346,16 @@ describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {
     ).toThrow();
   });
 
+  it("does not let a blank file-based alias hide a publishing verb", () => {
+    const repo = tempDir("git-egress-");
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "config", "alias.send-pack", " "]);
+
+    expect(() =>
+      runGitEgressRuntime({ target: "git", argv: ["-C", repo, "send-pack"], ...PRESENT }),
+    ).toThrow();
+  });
+
   it("prefers a command-line definition over the repository's own", () => {
     // Git takes the command-line one; so must the guard, or a benign on-disk
     // alias masks a hostile command-line redefinition of the same name.
