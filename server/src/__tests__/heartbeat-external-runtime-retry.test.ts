@@ -22,7 +22,7 @@ import type {
   AdapterExecutionResult,
 } from "@paperclipai/adapter-utils";
 import { coalescedContextSnapshotSql, heartbeatService, shouldScheduleAutomaticRunRetry } from "../services/heartbeat.js";
-import { classifyContinuationFailure } from "../services/recovery/service.js";
+import { classifyContinuationFailure, recoveryService } from "../services/recovery/service.js";
 import { logger } from "../middleware/logger.js";
 import { resetPluginEventOutboxDbForTests, setPluginEventOutboxDb } from "../services/activity-log.js";
 import {
@@ -3606,5 +3606,73 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(issue.assigneeAgentId).toBe(hasManager ? managerId : agentId);
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments.map((comment) => comment.body).join("\n")).toContain("Check the Job before resuming");
+  }, 120_000);
+
+  it.each([
+    ["an action that already posted its comment", "idle"],
+    ["an unchanged ownerless action", "paused"],
+  ])("warns about the Job when a failed create re-escalates %s", async (_, ownerStatus) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const managerId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Re-escalated Create Co",
+      issuePrefix: "REC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    // A paused agent cannot own recovery, so the first escalation is ownerless.
+    await db.insert(agents).values(
+      [[managerId, "cto", null], [agentId, "engineer", managerId]].map(([id, role, reportsTo]) => ({
+        id: id!,
+        reportsTo,
+        companyId,
+        name: role!,
+        role: role!,
+        status: ownerStatus,
+        adapterType: "claude_k8s",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      })),
+    );
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Failed create",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+    });
+    // A delivered wake keeps its attempt, so the second escalation is attempt 2.
+    const recovery = recoveryService(db, { enqueueWakeup: vi.fn().mockResolvedValue({ id: randomUUID() }) });
+    const escalate = async (errorCode: string, error: string) => {
+      const [latestRun] = await db.insert(heartbeatRuns).values({
+        id: randomUUID(),
+        companyId,
+        agentId,
+        invocationSource: "assignment",
+        status: "failed",
+        errorCode,
+        error,
+        contextSnapshot: { issueId },
+      }).returning();
+      const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
+      const previousStatus = issue.status === "todo" ? "todo" : "in_progress";
+      await recovery.escalateStrandedAssignedIssue({ issue, previousStatus, latestRun: latestRun! });
+      return latestRun!.id;
+    };
+
+    // The manager owns recovery from the first escalation, so the second one reassigns nothing.
+    await escalate("claude_auth_required", "boom");
+    const runId = await escalate("k8s_job_create_failed", jobMayExistMessage);
+
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
+    expect(issue.status).toBe("blocked");
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.filter((comment) => comment.body.includes(runId))).toHaveLength(1);
   }, 120_000);
 });
