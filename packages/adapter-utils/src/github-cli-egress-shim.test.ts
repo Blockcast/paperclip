@@ -989,6 +989,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["an encoded letter in a query", `graphql?query=x+${encoded}`],
       ["an encoded letter in a path", `repos/o/r/contents/${encoded}`],
       ["a GraphQL escape in a query", `graphql?query=${encodeURIComponent(token.replace("g", "\\u0067"))}`],
+      ["a GraphQL escape broken by an encoded NUL", `graphql?query=${token.replace("g", "%5C%00u0067")}`],
+      ["a broken escape beside an escaped NUL", `graphql?query=${token.replace("g", "%5C%00u0067").replace("_", "_%5Cu0000")}`],
     ])("refuses a token sent as %s", (_label, endpoint) => {
       const result = scrubGitHubCliInvocation(["api", endpoint], makeIo());
 
