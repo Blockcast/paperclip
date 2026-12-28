@@ -6727,6 +6727,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       && !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
+      // git 2.56 says this itself when several remotes have the branch.
+      && !gitErrorIncludes(error, "matched multiple")
     ) {
       throw error;
     }
@@ -6738,6 +6740,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           `git said: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    // Remotes with their own fetch refspecs keep the branch elsewhere; a new one from base would drop it.
+    if (gitErrorIncludes(error, "matched multiple")) throw error;
     const stored = input.workspace.baseRef;
     const recorded = stored && stored !== "HEAD" ? stored : null;
     let baseRef = recorded;

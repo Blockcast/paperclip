@@ -494,7 +494,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
   && npm pack \
   && mv paperclip-adapter-opencode-k8s-*.tgz /vendor/paperclip-adapter-opencode-k8s.tgz
 
-# github-mcp-server: official Go binary for GitHub's MCP server. We bundle
+# github-mcp-server: GitHub's official MCP server. We bundle
 # it in the image so claude can spawn it as a stdio MCP, which sidesteps
 # the per-request Authorization header dance the http transport requires
 # (the binary reads GITHUB_PERSONAL_ACCESS_TOKEN from env at startup).
@@ -503,7 +503,30 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 # hosts other than localhost/127.0.0.1/::1 and keeps the GITHUB_HOST port;
 # github-mcp-token-proxy.ts binds 127.0.0.1:80 with a port-less host, so both
 # changes are compatible. Its tools/list is a strict superset of v1.0.3's.
-FROM ghcr.io/github/github-mcp-server:v2.4.1@sha256:7eae7f2c66ead4304e5695676cdcb17469fbf3eaa557c1fcb664adb934af7bf6 AS github-mcp
+#
+# Built from the release tag, not pulled from ghcr.io: no release is built with
+# Go 1.27.5, which fixes CVE-2026-97050 (BLO-68614). Stages mirror upstream's
+# Dockerfile. Go back to the published image once a release ships go >= 1.27.5.
+FROM harbor.blockcast.net/docker-hub/library/node:26-alpine@sha256:e88a35be04478413b7c71c455cd9865de9b9360e1f43456be5951032d7ac1a66 AS github-mcp-ui
+ARG GITHUB_MCP_VERSION=2.4.1
+# `commit` is the release tag's commit. The bare name is what the egress guard
+# recognises as a git object id rather than a secret.
+ARG commit=f93e28a5369e3519df8a5edbad0cb7e1df10a76b
+RUN apk add --no-cache git \
+  && git clone --no-tags --depth 1 --branch "v${GITHUB_MCP_VERSION}" https://github.com/github/github-mcp-server.git /src \
+  && test "$(git -C /src rev-parse HEAD)" = "${commit}" \
+  && echo "${commit}" > /src/.build-commit \
+  && cd /src/ui \
+  && npm ci \
+  && npm run build
+
+FROM harbor.blockcast.net/docker-hub/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS github-mcp
+ARG GITHUB_MCP_VERSION=2.4.1
+COPY --from=github-mcp-ui /src /src
+WORKDIR /src
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+      -ldflags "-s -w -X main.version=${GITHUB_MCP_VERSION} -X main.commit=$(cat .build-commit)" \
+      -o /server/github-mcp-server ./cmd/github-mcp-server
 
 # BLO-32824: this stage previously reused `gh_token` (`PAPERCLIP_BOARD_TOKEN`,
 # then mounted for the `kkroo/*` vendor clone), which cannot read the Blockcast
@@ -550,32 +573,24 @@ RUN --mount=type=secret,id=penstock_runtime_token \
     verify_sha256 "${PENSTOCK_RUNTIME_SHA256}" /opt/penstock/bin/penstock-agent-runtime.mjs; \
     chmod 0555 /opt/penstock/bin/penstock-agent-runtime.mjs
 
-# Caveman is a short-lived loopback proxy per Paperclip run. Install only the
-# proxy binary from the reviewed release and verify the architecture-specific
-# upstream checksum before it is copied into the production image.
-FROM base AS caveman-proxy
-USER root
+# Caveman is a short-lived loopback proxy per Paperclip run. No release is built
+# with a fixed Go and x/net (CVE-2026-97044/97048/97049/97053), so build the
+# reviewed release tag from source with upstream's release flags (BLO-68614).
+# Go back to the release binary once upstream ships go >= 1.26.12 and
+# x/net >= 0.64.0.
+FROM harbor.blockcast.net/docker-hub/library/golang:1.26.12-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS caveman-proxy
 ARG CAVEMAN_RELEASE=bin-v4.1.0
+ARG commit=c310c9d300df13a1dd9f5c086120ffd857a164a1
 RUN set -eu; \
-    verify_sha256() { \
-      expected="$1"; \
-      file="$2"; \
-      actual="$(sha256sum "${file}" | awk '{print $1}')"; \
-      if [ "${actual}" != "${expected}" ]; then \
-        echo "SHA256 mismatch for ${file}: expected ${expected}, received ${actual}" >&2; \
-        return 1; \
-      fi; \
-    }; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) asset=caveman-proxy_linux_amd64; expected_sha256=393b4e9b58f52eddcf77a24d32fd98aa0be011f8cff77498cf7ef55d9901195c ;; \
-      arm64) asset=caveman-proxy_linux_arm64; expected_sha256=92ef7d4d1a1481642cb404d9fd7fa927f105bdaa8af04d1ccbcb95ce68230f64 ;; \
-      *) echo "unsupported Caveman architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
-    esac; \
-    curl --fail --location --retry 5 \
-      "https://github.com/JuliusBrussee/caveman/releases/download/${CAVEMAN_RELEASE}/${asset}" \
-      -o /usr/local/bin/caveman-proxy; \
-    verify_sha256 "${expected_sha256}" /usr/local/bin/caveman-proxy; \
-    chmod 0555 /usr/local/bin/caveman-proxy
+    git clone --no-tags --depth 1 --branch "${CAVEMAN_RELEASE}" https://github.com/JuliusBrussee/caveman.git /src; \
+    test "$(git -C /src rev-parse HEAD)" = "${commit}"; \
+    cd /src; \
+    go get golang.org/x/net@v0.64.0; \
+    CGO_ENABLED=1 go build -trimpath -buildvcs=false -tags netgo,osusergo \
+      -ldflags "-s -w -X main.version=${CAVEMAN_RELEASE} -linkmode external -extldflags '-static'" \
+      -o /usr/local/bin/caveman-proxy ./proxy/cmd/caveman-proxy; \
+    chmod 0555 /usr/local/bin/caveman-proxy; \
+    test "$(/usr/local/bin/caveman-proxy version)" = "${CAVEMAN_RELEASE}"
 
 # Claude Code accepts a local marketplace directory. Bake Ponytail from the
 # reviewed commit rather than registering a moving GitHub branch at pod boot.
