@@ -15,8 +15,10 @@ const script = step
   .split("\n\n")[0]
   .replace(/^ {10}/gm, "");
 
+const patchBlock = (hash) => `\npatchedDependencies:\n  x@1.0.0:\n    hash: ${hash}\n    path: patches/x.patch\n`;
+
 // BLO-68552: `master` holds a manifest change whose lockfile refresh has not landed.
-function runStep(t, { staleBase, change }) {
+function runStep(t, { staleBase, change, edit = () => "change\n", patchHash }) {
   const root = mkdtempSync(join(tmpdir(), "regen-lockfile-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -39,13 +41,16 @@ function runStep(t, { staleBase, change }) {
   write("packages/a/package.json", manifest("a"));
   write("packages/b/package.json", manifest("b"));
   exec("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"]);
+  const lockfilePath = join(repo, "pnpm-lock.yaml");
+  if (patchHash) write("pnpm-lock.yaml", `${readFileSync(lockfilePath, "utf8")}${patchBlock(patchHash)}`);
   git("init", "-q");
   let base = commit();
   if (staleBase) {
     write("packages/a/package.json", manifest("a", { dependencies: { b: "workspace:*" } }));
     base = commit();
   }
-  write(change, change.endsWith("package.json") ? manifest("b", { private: true }) : "change\n");
+  const lockfileBefore = readFileSync(lockfilePath, "utf8");
+  write(change, change.endsWith("package.json") ? manifest("b", { private: true }) : edit(lockfileBefore));
   const head = commit();
 
   const output = join(root, "output");
@@ -66,4 +71,17 @@ test("a diff with no manifest change keeps a current lockfile", (t) => {
 
 test("a manifest change still regenerates", (t) => {
   assert.equal(runStep(t, { staleBase: false, change: "packages/b/package.json" }).output, "regenerated=1\n");
+});
+
+test("a lockfile the diff edited is left for the frozen installs to judge", (t) => {
+  const edit = (lockfile) => `${lockfile}# edited\n`;
+  const { output, lockfile } = runStep(t, { staleBase: true, change: "pnpm-lock.yaml", edit });
+  assert.equal(output, "regenerated=0\n");
+  assert.match(lockfile, /# edited/);
+});
+
+test("a diff that only moves patch hashes still regenerates a stale base lockfile", (t) => {
+  const edit = (lockfile) => lockfile.replace("hash: aaa", "hash: bbb");
+  const { output } = runStep(t, { staleBase: true, change: "pnpm-lock.yaml", edit, patchHash: "aaa" });
+  assert.equal(output, "regenerated=1\n");
 });
