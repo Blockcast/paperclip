@@ -45,6 +45,8 @@ import {
 } from "./github-publish-broker-client.js";
 import {
   admitCallerFilePaths,
+  boundedRealpath,
+  createPathBudget,
   admitInvocation,
   PublishBrokerRefusal,
   resolveBrokerCwd,
@@ -228,17 +230,20 @@ export function prepareBrokeredInvocation(options: {
   // `.native` follows a link before the `..` after it, as git does; the plain one tidies the text first.
   const realpath = options.realpath ?? realpathSync.native;
   const roots = [options.workspaceRoot, ...(options.scratchRoot ? [options.scratchRoot] : [])];
-  let cwd = resolveBrokerCwd(options.request.cwd, roots, realpath);
+  // Shared by `cwd`, `-C` and the file arguments.
+  const { readlink } = createPathBudget((p) => readlinkSync(p, { encoding: "buffer" }));
+  const walkable = boundedRealpath(realpath, readlink);
+  let cwd = resolveBrokerCwd(options.request.cwd, roots, walkable);
   const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
   const directories = git?.directories.filter(Boolean) ?? [];
-  // Each costs a libc `realpath` walk, which no lookup budget sees and which takes most of a second from a deep `cwd`.
+  // Each costs a libc `realpath` walk, which takes most of a second from a deep `cwd`.
   if (directories.length > MAX_GIT_CHDIRS) {
     throw new PublishBrokerRefusal("refusing a request with too many `-C` options");
   }
   // One `-C` at a time, from the real directory the last one reached.
   for (const directory of directories) {
     const next = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
-    cwd = resolveBrokerCwd(next, roots, realpath);
+    cwd = resolveBrokerCwd(next, roots, walkable);
   }
   // Before admission and before injection, because this rule is about the
   // CALLER's argv: the broker's own `credential.helper` assignment names a
@@ -248,7 +253,7 @@ export function prepareBrokeredInvocation(options: {
     allowedRoots: options.allowedFileRoots ?? [...roots, SHARED_TMP_DIR],
     cwd,
     realpath,
-    readlink: (p) => readlinkSync(p, { encoding: "buffer" }),
+    readlink,
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 

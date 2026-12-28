@@ -487,13 +487,18 @@ export function resolveBrokerCwd(
   roots: string | readonly string[],
   realpath: (p: string) => string,
 ): string {
+  // The kernel opens no path this long, and libc `realpath` walks all of it first. Not echoed: it can be 1 MiB.
+  if (Buffer.byteLength(cwd) >= PATH_MAX) {
+    throw new PublishBrokerRefusal(`refusing a working directory of ${PATH_MAX} bytes or more`);
+  }
   if (!path.isAbsolute(cwd)) {
     throw new PublishBrokerRefusal(`refusing a relative working directory \`${cwd}\``);
   }
   let resolved: string;
   try {
     resolved = realpath(cwd);
-  } catch {
+  } catch (error) {
+    if (error instanceof PublishBrokerRefusal) throw error;
     throw new PublishBrokerRefusal(`refusing a working directory that does not resolve: \`${cwd}\``);
   }
   const real = [roots].flat().map((root) => realpath(root));
@@ -520,7 +525,40 @@ const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
 // A candidate costs a lookup per path component, again through every link, and a deep lookup costs more, so
 // the cap above bounds neither. A lookup costs 1, plus 1 for every 32 directories it walks. A relative
 // path is also charged for walking `cwd`, so from a deep `cwd` fewer candidates fit than the cap above.
+// Splitting a candidate costs 1 for every 128 characters.
 const MAX_PATH_LOOKUP_COST = 32 * MAX_PATH_CANDIDATES;
+
+/** An allowance of path work: `readlink` charges each lookup to it, and `charge` anything else. */
+export function createPathBudget(readlink: FilePathConfinement["readlink"]) {
+  let cost = 0;
+  const charge = (units: number) => {
+    cost += units;
+    if (cost > MAX_PATH_LOOKUP_COST) {
+      throw new PublishBrokerRefusal("refusing a request whose paths take too many filesystem lookups to check");
+    }
+  };
+  return {
+    charge,
+    readlink: (file: string) => {
+      charge(1 + (file.split("/").length >> 5));
+      return readlink(file);
+    },
+  };
+}
+
+/**
+ * `realpath`, after a walk of the same path through a budgeted `readlink`. libc's own walk is uncounted,
+ * so a long path, or a short one through long links, could otherwise hold the broker for minutes.
+ */
+export function boundedRealpath(
+  realpath: (p: string) => string,
+  readlink: FilePathConfinement["readlink"],
+): (p: string) => string {
+  return (p) => {
+    followPath(p, readlink, p);
+    return realpath(p);
+  };
+}
 
 /**
  * Every spelling of a filesystem path a single argv token could be.
@@ -706,14 +744,7 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
     }
   });
   let total = 0;
-  let cost = 0;
-  const readlink = (file: string) => {
-    cost += 1 + (file.split("/").length >> 5);
-    if (cost > MAX_PATH_LOOKUP_COST) {
-      throw new PublishBrokerRefusal("refusing a request whose paths take too many filesystem lookups to check");
-    }
-    return confinement.readlink(file);
-  };
+  const { charge, readlink } = createPathBudget(confinement.readlink);
   for (const token of argv) {
     const candidates = filePathCandidates(token);
     // Per request too: many arguments under the cap still add up to minutes of `realpath`.
@@ -721,6 +752,8 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
     if (total > MAX_PATH_CANDIDATES) {
       throw new PublishBrokerRefusal("refusing a request with too many possible file paths to check");
     }
+    // All of the argument's candidates first, so an oversized one is refused before any is split.
+    for (const candidate of candidates) charge(candidate.length >> 7);
     for (const candidate of candidates) {
       // Not `path.resolve`: it collapses `..` before the link in front of it is followed.
       const absolute = path.isAbsolute(candidate) ? candidate : `${confinement.cwd}/${candidate}`;

@@ -391,6 +391,20 @@ describe("file-argument confinement", () => {
     expectRefusal(hashes(6), /request with too many possible file paths/);
   });
 
+  it("refuses one oversized argument before splitting it", () => {
+    let lookups = 0;
+    const readlink = () => {
+      lookups += 1;
+      return noLinks();
+    };
+    const token = `-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ=@${"/a".repeat(500_000)}#x`;
+    expect(() => admitCallerFilePaths(["pr", "comment", token], { ...confinement, readlink })).toThrow(
+      /too many filesystem lookups/,
+    );
+    // Only the walks of `pr` and `comment`.
+    expect(lookups).toBeLessThan(20);
+  });
+
   it.each([
     // 1.6 million shallow lookups unbounded.
     { paths: "many", argument: `/tmp/${"a/../".repeat(800)}`, count: 2_000, most: 1_000_000 },
