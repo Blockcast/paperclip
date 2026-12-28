@@ -1645,6 +1645,8 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
                           return `${sandboxProviderDisplayName} sandbox provider${summary ? ` · ${summary}` : ""}`;
                         })()}
                       </div>
+                    ) : environment.driver === "k8s" ? (
+                      <div className="text-xs text-muted-foreground">Runs in a Kubernetes cluster.</div>
                     ) : (
                       <div className="text-xs text-muted-foreground">Runs on this Paperclip host.</div>
                     )}
@@ -1706,7 +1708,17 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
         </div>
       ) : null}
 
-      {isEnvironmentFormPage && (mode === "create" || editingEnvironment) ? (
+      {isEnvironmentFormPage && editingEnvironment?.driver === "k8s" ? (
+        <div className="space-y-3 rounded-md border border-border px-4 py-4 text-sm">
+          <div className="font-medium">Edit this environment in Company Settings</div>
+          <div className="text-muted-foreground">
+            This page has no Kubernetes fields, so saving here would replace the environment's cluster config.
+          </div>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/company/settings">Open Company Settings</Link>
+          </Button>
+        </div>
+      ) : isEnvironmentFormPage && (mode === "create" || editingEnvironment) ? (
         // `data-env-editor-scope` bounds the env editor's outside-click guard to this panel's own
         // footer (Test / Save), so a refused env draft cannot cancel a button elsewhere on the
         // page (PEN-4232).
