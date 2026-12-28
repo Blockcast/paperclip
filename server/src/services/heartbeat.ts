@@ -16007,7 +16007,7 @@ export interface HeartbeatServiceOptions {
    * claimed and no fire-and-forget `void executeRun(...)` background work is
    * spawned. Tests that exercise heartbeat methods which transitively trigger
    * the dispatcher (`scanSilentActiveRuns`, `enqueueWakeup`, etc.) set this so
-   * their afterEach cleanup (`TRUNCATE companies CASCADE`) doesn't race the
+   * their afterEach cleanup (the test database wipe) doesn't race the
    * background executeRun's finally-block transactions. Production unaffected.
    */
   skipQueuedRunDispatch?: boolean;
@@ -16552,9 +16552,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   };
   // Tracks the promises spawned by `void executeRun(...)` calls in the
   // dispatcher (startNextQueuedRunForAgent) so tests can await
-  // fire-and-forget chains before TRUNCATE-based cleanup. Without this
+  // fire-and-forget chains before the database wipe. Without this
   // hook, postRun lifecycle work writes mid-cleanup and deadlocks with
-  // TRUNCATE's AccessExclusiveLock (the v513 saga). Production code
+  // the wipe's AccessExclusiveLock (the v513 saga). Production code
   // ignores this set; it self-cleans via `.finally`. Drained via
   // `drainInFlightExecutions()` exposed on the service public API.
   const inFlightExecutions = new Set<Promise<unknown>>();
@@ -51223,11 +51223,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
      * soon as it has spawned the background chain, which is the desired
      * production behavior (callers don't block on per-run work).
      *
-     * Tests that exercise the dispatcher and then TRUNCATE the database in
+     * Tests that exercise the dispatcher and then wipe the database in
      * afterEach (heartbeat-stale-queue-invalidation.test.ts, etc.) MUST
-     * await this before TRUNCATE — otherwise the in-flight chain races
+     * await this before the wipe — otherwise the in-flight chain races
      * cleanup and the postRun lifecycle hook's SELECT FOR UPDATE deadlocks
-     * with TRUNCATE's AccessExclusiveLock chain (v513 saga, see project
+     * with the wipe's AccessExclusiveLock chain (v513 saga, see project
      * memory `paperclip_release_verify_canary_test_infra.md`).
      *
      * The loop covers recursive dispatches: executeRun → finalize →

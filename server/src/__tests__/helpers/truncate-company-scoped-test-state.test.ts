@@ -32,9 +32,11 @@ if (!embeddedPostgresSupport.supported) {
 // 157 tables and 784 indexes are rebuilt by one such TRUNCATE, and suites run it after every test.
 it("no suite truncates the companies cascade itself", () => {
   const srcDir = fileURLToPath(new URL("../..", import.meta.url));
-  const offenders = globSync("**/*.test.ts", { cwd: srcDir }).filter((file) =>
-    /sql(?:\.raw\()?\s*[`"']\s*TRUNCATE\s[^`]*\bcompanies\b/i.test(readFileSync(path.join(srcDir, file), "utf8")),
-  );
+  const offenders = globSync("**/*.test.ts", { cwd: srcDir })
+    .filter((file) =>
+      /sql(?:\.raw\()?\s*[`"']\s*TRUNCATE\s[^`]*\bcompanies\b/i.test(readFileSync(path.join(srcDir, file), "utf8")),
+    )
+    .map((file) => file.split(path.sep).join("/"));
   // It seeds 30k rows for a planner test, which TRUNCATE removes without leaving dead rows behind.
   expect(offenders).toEqual(["__tests__/queued-run-age-metrics.test.ts"]);
 });
@@ -149,8 +151,8 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
     const { companyId, agentId, runId } = await seedRun();
 
     // Fire stragglers without awaiting them, then immediately clean up. Each
-    // insert either commits before the TRUNCATE takes its locks (and is
-    // truncated) or blocks and then fails its own FK check — the same swallowed
+    // insert either commits before the wipe takes its locks (and is
+    // wiped) or blocks and then fails its own FK check — the same swallowed
     // best-effort failure the production writers already tolerate. Neither
     // outcome may break cleanup.
     const stragglers = Array.from({ length: 12 }, () =>
@@ -161,7 +163,7 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
     await Promise.all(stragglers);
 
     // A straggler that lost the race may have left nothing; one that won was
-    // truncated. Either way the table is empty and cleanup did not throw.
+    // wiped. Either way the table is empty and cleanup did not throw.
     expect(await db.select().from(heartbeatRuns)).toHaveLength(0);
     expect(await db.select().from(companies)).toHaveLength(0);
   });
@@ -301,7 +303,7 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
 
     // Not regression cover. There is no forcing mechanism, so these assertions
     // hold under every interleaving: a straggler that commits first is
-    // truncated, one that blocks is rejected and swallowed. It fails only if the
+    // wiped, one that blocks is rejected and swallowed. It fails only if the
     // helper itself throws under concurrent writers, and it cannot prove the
     // race window was ever entered.
 
