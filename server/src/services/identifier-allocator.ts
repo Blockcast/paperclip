@@ -470,6 +470,13 @@ async function getLinearIssueById(params: {
       variables: { id: issueId },
     }),
   });
+  // Linear's schema makes `issue` non-null: an unknown id is this error, whatever status carries it.
+  const answer = (await response.clone().json().catch(() => null)) as {
+    errors?: Array<{ message?: string }>;
+  } | null;
+  if (answer?.errors?.length && answer.errors.every((e) => /entity not found/i.test(e.message ?? ""))) {
+    return null;
+  }
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(`Linear IssueById HTTP ${response.status}: ${body.slice(0, 300)}`);

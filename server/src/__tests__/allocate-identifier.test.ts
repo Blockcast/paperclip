@@ -32,7 +32,11 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { allocateIdentifier, deleteLinearIssueForCompany } from "../services/identifier-allocator.js";
+import {
+  allocateIdentifier,
+  deleteLinearIssueForCompany,
+  LinearIssueCreateUnconfirmedError,
+} from "../services/identifier-allocator.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -222,6 +226,38 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
     expect(result.identifier).toBe("LIN-7");
     expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
+  // Linear's schema makes `issue` non-null, so an unknown id is an error, not `issue: null`.
+  it.each([
+    { message: "Entity not found: Issue", creates: true },
+    { message: "Authentication required", creates: false },
+  ])("linear keyed create after a lookup answering $message", async ({ message, creates }) => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ errors: [{ message }], data: null }, { status: 400 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          data: { issueCreate: { success: true, issue: { id: "reserved-id", identifier: "LIN-8", url: "" } } },
+        }),
+      );
+
+    const allocation = allocateIdentifier({
+      db,
+      companyId: company.id,
+      title: "x",
+      linearIssueIdempotencyKey: "reserved-id",
+    });
+
+    if (creates) {
+      await expect(allocation).resolves.toMatchObject({ identifier: "LIN-8", createdLinearSideIssue: true });
+    } else {
+      await expect(allocation).rejects.toBeInstanceOf(LinearIssueCreateUnconfirmedError);
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(creates ? 2 : 1);
   });
 
   it("linear path keeps a non-UUID linearTokenRef out of the query and its error", async () => {
