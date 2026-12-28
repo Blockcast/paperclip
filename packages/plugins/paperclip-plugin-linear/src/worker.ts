@@ -1104,6 +1104,10 @@ const plugin = definePlugin({
         // Fetched before any write: a failure must not leave this company owning a half-made connection.
         const teams = await linear.getTeams(ctx.http.fetch.bind(ctx.http), token);
 
+        // A first owner must not inherit an older token if a write below fails.
+        if (!(await getCompanyId(ctx))) {
+          await ctx.state.delete({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken });
+        }
         // Claim before storing the token, so events never pair it with another company.
         await ctx.state.set(
           { scopeKind: "instance", stateKey: STATE_KEYS.companyId },

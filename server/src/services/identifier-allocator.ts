@@ -19,6 +19,7 @@ import {
   companies,
   issues,
   pluginCompanySettings,
+  pluginConfig,
   pluginState,
   plugins,
 } from "@paperclipai/db";
@@ -268,13 +269,18 @@ async function getLinearConfigForCompany(
   // Two configuration paths the linear plugin supports — match its
   // `resolveToken()` precedence in worker.ts so the server-side and worker-side
   // resolution agree:
-  //   1. Per-company `linearTokenRef` (PAT) in plugin_company_settings
+  //   1. This company's own `linearTokenRef` (PAT) and `teamId`. The settings page
+  //      saves them to plugin_config; plugin_company_settings is the fallback.
   //   2. Instance-scoped OAuth state in plugin_state
   //
   // OAuth state is keyed by (plugin_id, scope_kind="instance", state_key).
   // `secret-token-ref` is the newer key (token stored via secret-ref);
   // `oauth-token` is the legacy direct-storage key, still in use on instances
   // that connected before the migration. We try secret-token-ref first.
+  const [config] = await db
+    .select({ json: pluginConfig.configJson })
+    .from(pluginConfig)
+    .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)));
   const [settings] = await db
     .select({ json: pluginCompanySettings.settingsJson })
     .from(pluginCompanySettings)
@@ -284,45 +290,55 @@ async function getLinearConfigForCompany(
         eq(pluginCompanySettings.companyId, companyId),
       ),
     );
-  const settingsJson = (settings?.json ?? {}) as Record<string, unknown>;
-  const settingsTeamId =
-    typeof settingsJson.teamId === "string" && settingsJson.teamId !== ""
-      ? settingsJson.teamId
+  const setting = (key: "teamId" | "linearTokenRef") => {
+    for (const json of [config?.json, settings?.json]) {
+      const value = (json as Record<string, unknown> | undefined)?.[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return null;
+  };
+  // The team picked on the settings page belongs to the connection's owner, for whom it
+  // beats the default teamId (worker.ts findTeamId).
+  const pickedTeamId =
+    (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_COMPANY_ID)) === companyId
+      ? await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID)
       : null;
-  const settingsTokenRef =
-    typeof settingsJson.linearTokenRef === "string" && settingsJson.linearTokenRef !== ""
-      ? settingsJson.linearTokenRef
-      : null;
+  const ownTeamId =
+    typeof pickedTeamId === "string" && pickedTeamId !== "" ? pickedTeamId : setting("teamId");
+  const tokenRef = setting("linearTokenRef");
 
   // PAT path takes precedence (matches worker.ts:resolveToken).
-  if (settingsTokenRef && settingsTeamId) {
+  if (tokenRef && ownTeamId) {
     // A non-ID would fail the query, whose error prints its parameters: a mispasted API key.
-    if (!PG_UUID_RE.test(settingsTokenRef)) {
+    if (!PG_UUID_RE.test(tokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
-    const apiKey = await secretService(db as Db).resolveSecretValue(
-      companyId,
-      settingsTokenRef,
-      "latest",
-    );
-    return { apiKey, teamId: settingsTeamId };
+    const svc = secretService(db as Db);
+    // A disconnect removes the secret but leaves the ref behind; fall through to OAuth then.
+    if (await svc.getById(tokenRef)) {
+      const apiKey = await svc.resolveSecretValue(companyId, tokenRef, "latest");
+      return { apiKey, teamId: ownTeamId };
+    }
   }
 
-  // OAuth fallback. teamId comes from plugin_state.oauth-team-id when the
-  // settings_json copy isn't populated (the OAuth callback writes it there).
+  // OAuth fallback. teamId comes from plugin_state.oauth-team-id when the company
+  // has none of its own (the OAuth callback writes it there).
   // readInstanceState returns `unknown` (plugin_state.value_json is JSONB) —
   // narrow to a non-empty string before use so the typechecker can prove the
   // returned LinearConfig.teamId is a string. Non-string values would have
   // failed downstream anyway; failing here surfaces a cleaner error.
   const oauthTeamIdRaw =
-    settingsTeamId ?? (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID));
+    ownTeamId ?? (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID));
   if (typeof oauthTeamIdRaw !== "string" || oauthTeamIdRaw === "") {
     throw new Error(
-      `${LINEAR_PLUGIN_KEY} has no teamId for company ${companyId} (no plugin_company_settings ` +
-        `row, no plugin_state oauth-team-id). Connect via the plugin's settings page first.`,
+      `${LINEAR_PLUGIN_KEY} has no teamId for company ${companyId}. ` +
+        `Set Default Team ID in the plugin's settings page, or connect Linear there.`,
     );
   }
   const oauthTeamId = oauthTeamIdRaw;
+  const ownTokenRemedy =
+    `To use this company's own Linear, set "Linear API Key (secret reference)" to an existing secret ` +
+    `and set "Default Team ID" in the plugin's settings page.`;
 
   // Token: prefer the new secret-ref key, fall back to legacy direct-storage.
   const tokenRefValue = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_SECRET_TOKEN_REF);
@@ -360,16 +376,15 @@ async function getLinearConfigForCompany(
           `A board user of the owning company manages it in the plugin's settings page.`
         : `OAuth connection has no owner yet, so company ${companyId} cannot use it. ` +
           `A board user can claim it in the plugin's settings page: choose the team, run Import issues, or connect Linear.`;
-      const hint = settingsTokenRef ? ` linearTokenRef is set without teamId; set teamId to use it.` : "";
-      throw new Error(`${LINEAR_PLUGIN_KEY} ${reason}${hint}`);
+      throw new Error(`${LINEAR_PLUGIN_KEY} ${reason} ${ownTokenRemedy}`);
     }
     return { apiKey: directToken, teamId: oauthTeamId };
   }
 
   throw new Error(
     `${LINEAR_PLUGIN_KEY} is not authenticated for company ${companyId} ` +
-      `(no PAT in plugin_company_settings, no OAuth token in plugin_state). ` +
-      `Connect via the plugin's settings page first.`,
+      `(no usable linearTokenRef, no OAuth token). ` +
+      `Connect via the plugin's settings page first. ${ownTokenRemedy}`,
   );
 }
 

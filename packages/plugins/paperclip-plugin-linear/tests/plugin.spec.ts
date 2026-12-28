@@ -649,6 +649,20 @@ describe("paperclip-plugin-linear", () => {
       expect(exchangeCodeForToken).toHaveBeenCalledTimes(1);
     });
 
+    it("does not leave a first owner with an older token when storing the new one fails", async () => {
+      await setInstanceState(STATE_KEYS.oauthToken, "older-token");
+      const { state } = await start(asUser);
+      const set = harness.ctx.state.set.bind(harness.ctx.state);
+      vi.spyOn(harness.ctx.state, "set").mockImplementation(async (key, value) => {
+        if (key.stateKey === STATE_KEYS.oauthToken) throw new Error("state write failed");
+        return set(key, value);
+      });
+
+      expect((await redeem(state, asUser)).error).toContain("state write failed");
+      expect(instanceState(STATE_KEYS.companyId)).toBe("comp-1");
+      expect(instanceState(STATE_KEYS.oauthToken)).toBeUndefined();
+    });
+
     it("stores nothing when the new token cannot list teams", async () => {
       const { getTeams } = await import("../src/linear.js");
       vi.mocked(getTeams).mockRejectedValueOnce(new Error("Linear is down"));

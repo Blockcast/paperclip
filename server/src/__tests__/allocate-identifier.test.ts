@@ -21,9 +21,11 @@ import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   companies,
+  companySecrets,
   createDb,
   issues,
   pluginCompanySettings,
+  pluginConfig,
   pluginState,
   plugins,
   pluginState,
@@ -33,6 +35,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { allocateIdentifier, deleteLinearIssueForCompany } from "../services/identifier-allocator.js";
+import { secretService } from "../services/secrets.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -55,7 +58,9 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     await db.delete(issues);
     await db.delete(pluginState);
     await db.delete(pluginCompanySettings);
+    await db.delete(pluginConfig);
     await db.delete(plugins);
+    await db.delete(companySecrets);
     await db.delete(companies);
   });
 
@@ -191,7 +196,7 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("linear path names the missing teamId when a company has linearTokenRef without one", async () => {
+  it("linear path names the company's own settings as the remedy when its linearTokenRef has no teamId", async () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
     await seedOAuthConnection(plugin.id, randomUUID());
@@ -203,7 +208,7 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "x" }),
-    ).rejects.toThrow(/linearTokenRef is set without teamId/);
+    ).rejects.toThrow(/not owned by company .* set "Default Team ID"/);
   });
 
   it("linear path uses the OAuth token for the company that owns it", async () => {
@@ -222,6 +227,69 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
     expect(result.identifier).toBe("LIN-7");
     expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
+  function mockIssueCreate() {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-7", url: "" } } },
+        }),
+      ),
+    );
+  }
+
+  async function createSecret(companyId: string, value: string) {
+    return secretService(db).create(companyId, {
+      name: `linear-${randomUUID()}`,
+      provider: "local_encrypted",
+      value,
+    });
+  }
+
+  function sentToLinear(fetchSpy: ReturnType<typeof mockIssueCreate>) {
+    const { headers, body } = fetchSpy.mock.calls[0]![1]!;
+    return {
+      token: (headers as Record<string, string>).Authorization,
+      teamId: JSON.parse(body as string).variables.input.teamId,
+    };
+  }
+
+  it.each([
+    { label: "a non-owner", owns: false, teamId: "own-team" },
+    // The owner's team picked in the settings page beats the default teamId.
+    { label: "the owner", owns: true, teamId: "linear-team" },
+  ])("linear path uses the token saved in $label's settings page", async ({ owns, teamId }) => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, owns ? company.id : randomUUID());
+    const secret = await createSecret(company.id, "own-token");
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "own-team", linearTokenRef: secret.id },
+    });
+    const fetchSpy = mockIssueCreate();
+
+    await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(sentToLinear(fetchSpy)).toEqual({ token: "own-token", teamId });
+  });
+
+  it("linear path falls back to the owner's OAuth token when a disconnect left linearTokenRef behind", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { linearTokenRef: randomUUID() },
+    });
+    const fetchSpy = mockIssueCreate();
+
+    await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(sentToLinear(fetchSpy)).toEqual({ token: "shared-oauth-token", teamId: "linear-team" });
   });
 
   it("linear path keeps a non-UUID linearTokenRef out of the query and its error", async () => {
@@ -277,7 +345,7 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
       await expect(
         allocateIdentifier({ db, companyId: company.id, title: "x" }),
-      ).rejects.toThrow(/Secret not found/);
+      ).rejects.toThrow(/is not authenticated/);
     },
   );
 });
