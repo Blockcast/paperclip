@@ -16,6 +16,9 @@ const savedEnv = {
   PAPERCLIP_TEST_PG_TEMPLATE: process.env.PAPERCLIP_TEST_PG_TEMPLATE,
 };
 
+// Here, as in the other suites: a first template build may take longer than one test.
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+
 describe("embedded Postgres test template", () => {
   const tempDirs: string[] = [];
 
@@ -154,7 +157,7 @@ describe("embedded Postgres test template", () => {
   });
 
   it("starts without a Unix socket, so that no start waits for the disk under /tmp", async (context) => {
-    if (!(await getEmbeddedPostgresTestSupport()).supported) return context.skip();
+    if (!embeddedPostgresSupport.supported) return context.skip();
     vi.spyOn(console, "log").mockImplementation(() => {});
     const database = await startEmbeddedPostgresTestDatabase("paperclip-pg-no-socket-");
     const sql = postgres(database.connectionString, { max: 1 });
