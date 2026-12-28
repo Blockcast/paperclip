@@ -2813,7 +2813,11 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
     await heartbeat.__test_executeRunForTesting(runId);
 
-    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode: "timeout" });
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "failed",
+      errorCode: "timeout",
+      resultJson: { stopReason: "timeout", timeoutFired: true },
+    });
     const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
     expect(retries).toMatchObject([{ status: "scheduled_retry" }]);
   });
