@@ -3710,9 +3710,13 @@ export function secretService(db: Db) {
                 eq(companySecretBindings.targetType, target.targetType),
                 eq(companySecretBindings.targetId, target.targetId),
                 // An environment's refs are its whole config set, so a driver switch drops the old
-                // one. Its env.* bindings belong to syncEnvBindingsForTarget.
+                // one. Its env.* bindings belong to syncEnvBindingsForTarget, except where a
+                // plugin's own config ref sits at an env.* path and is re-inserted below.
                 target.targetType === "environment"
-                  ? notLike(companySecretBindings.configPath, "env.%")
+                  ? or(
+                      notLike(companySecretBindings.configPath, "env.%"),
+                      inArray(companySecretBindings.configPath, normalizedRefs.map((ref) => ref.configPath)),
+                    )
                   : undefined,
               ),
             );
