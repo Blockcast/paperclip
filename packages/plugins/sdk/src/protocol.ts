@@ -243,6 +243,20 @@ export type JsonRpcErrorCode =
  *
  * @see PLUGIN_SPEC.md §19.7 — Error Propagation Through The Bridge
  */
+/**
+ * The fields an `issues.update` patch may name. The host and the test harness refuse the whole
+ * patch otherwise. `id` and `companyId` are accepted only unchanged.
+ */
+export const PLUGIN_ISSUE_PATCH_KEYS: readonly string[] = [
+  "id", "companyId",
+  "title", "description", "status", "priority", "assigneeAgentId", "assigneeUserId", "billingCode",
+  "originKind", "originId", "originRunId", "requestDepth", "blockedByIssueIds", "labelIds",
+  "executionWorkspaceId", "executionWorkspacePreference", "executionWorkspaceSettings",
+  "projectId", "projectWorkspaceId", "milestoneId", "estimate",
+  // Sent by the Linear plugin's webhook sync. Not a column, so nothing is written for it.
+  "dueDate",
+];
+
 export const PLUGIN_RPC_ERROR_CODES = {
   /** The worker process is not running or not reachable. */
   WORKER_UNAVAILABLE: -32000,

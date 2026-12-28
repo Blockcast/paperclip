@@ -1894,6 +1894,7 @@ export interface PluginIssuesClient {
       | "executionWorkspaceId"
       | "executionWorkspacePreference"
       | "projectId"
+      | "projectWorkspaceId"
       | "milestoneId"
     >> & {
       estimate?: number | null;
