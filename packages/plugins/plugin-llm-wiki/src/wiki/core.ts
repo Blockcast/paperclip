@@ -587,16 +587,36 @@ const DISTILLATION_PRIVATE_KEY_BLOCK_RE =
 // Each match takes its field lines whole and always succeeds, so later headers do not rescan them (BLO-66856).
 // A header may start on the previous header's dashes, so trailing material is taken only after a separator.
 const DISTILLATION_PRIVATE_KEY_CUT_RE =
-  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:\n(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n]*)*[\s>]*(?:(?<=[\s>])[A-Za-z0-9+/]*)?)/gi;
-const DISTILLATION_KEY_MATERIAL_RE = /[\s>][A-Za-z0-9+/]{16}/i;
+  /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:\n(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n]*)*[\s>]*(?:(?<=[\s>])[A-Za-z0-9+/]*|(?<=PRIVATE KEY(?: BLOCK)?-----)[A-Za-z0-9+/]{16})?)/gi;
+const DISTILLATION_KEY_MATERIAL_RE = /(?:^|[\s>])[A-Za-z0-9+/]{16}/i;
 
-export function hasCutDistillationKey(input: string): boolean {
-  // Escaped and repeated line breaks become one newline first: a regex group repeated over them overflows its stack.
-  const text = input
-    .replace(/(?<!\\)\\+[rn]/gi, "\n")
-    .replace(/[\s>]+/g, (run) => (run.includes("\n") ? "\n" : run));
+// A removed diff line keeps its `-`, which would hide the material behind it.
+const DISTILLATION_DIFF_REMOVAL_MARK_RE = /(\n)-(?!-)/g;
+// An added diff line keeps its `+` the same way. Tried apart, since key material may itself start with `+`.
+const DISTILLATION_DIFF_ADDITION_MARK_RE = /(\n)\+/g;
+// A header value can spell a literal backslash-n (a Windows path), which reads as an escaped newline.
+const DISTILLATION_ARMOR_HEADER_VALUE_RE =
+  /(\n[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)[^\r\n]*/gi;
+
+function matchesCutDistillationKey(text: string): boolean {
   return Array.from(text.matchAll(DISTILLATION_PRIVATE_KEY_CUT_RE)).some(([, under]) =>
     DISTILLATION_KEY_MATERIAL_RE.test(under!),
+  );
+}
+
+export function hasCutDistillationKey(input: string): boolean {
+  // Header values on real lines are dropped first, then escaped and repeated line breaks become one newline:
+  // a regex group repeated over them overflows its stack.
+  const normalize = (raw: string) =>
+    raw
+      .replace(/(?<!\\)\\+[rn]/gi, "\n")
+      .replace(/[\s>]+/g, (run) => (run.includes("\n") ? "\n" : run));
+  const plain = normalize(input);
+  const stripped = normalize(input.replace(DISTILLATION_ARMOR_HEADER_VALUE_RE, "$1").replaceAll("\\\\", "/"));
+  return [plain, stripped].some((text) =>
+    [DISTILLATION_DIFF_REMOVAL_MARK_RE, DISTILLATION_DIFF_ADDITION_MARK_RE].some((mark) =>
+      matchesCutDistillationKey(text.replace(mark, "$1")),
+    ),
   );
 }
 

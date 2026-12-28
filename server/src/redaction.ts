@@ -139,7 +139,7 @@ const PRIVATE_KEY_END_RE = /-----END (?:[A-Z0-9 ]*PRIVATE KEY|(?![A-Z0-9 ]*-----
 const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
 // The next line that holds more than escapes, tested for what the key rule would take after the header.
 const NEXT_LINE_RE = /[\s\0]*(?:\\+[rn][\s\0]*)*([^\r\n\0]*)/y;
-const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}\s*(?:$|["'\x60}\])<>]|-----)|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
+const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}(?:\.[A-Za-z0-9_-]|\s*(?:\\+[rn]\s*)*\\*(?:$|["'\x60}\])<>\[(…]|\.{3}|-----))|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
 const ENV_DUMP_SECRET_KEY_RE =
   // The lookahead keeps a line of many of these words linear (BLO-66856).
   /(?=[A-Za-z_][A-Za-z0-9_]*?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL))[A-Za-z_][A-Za-z0-9_]*/i;
@@ -2134,7 +2134,9 @@ export function redactSensitiveText(input: string): string {
       const carriesOn = () => {
         NEXT_LINE_RE.lastIndex = offset + match.length;
         const next = NEXT_LINE_RE.exec(source)?.[1] ?? "";
-        return KEY_CONTINUATION_RE.test(next.replace(/\\+[rn]?/g, ""));
+        // Up to the first literal newline, and with escapes removed: either can be the shape the key rule takes.
+        const first = next.split(/\\[rn]/, 1)[0]!.replace(/\\+/g, "");
+        return [first, next.replace(/\\+[rn]?/g, "")].some((line) => KEY_CONTINUATION_RE.test(line));
       };
       const ended = closed || PRIVATE_KEY_END_RE.test(block) || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
       // A key header left open before a later block on the same line outlives that block's end.

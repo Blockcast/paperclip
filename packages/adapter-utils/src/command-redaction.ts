@@ -114,8 +114,9 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * 2. Footer absent (truncated mid-block): fall back to walking 16+ base64
  *    segments, so the scan stops at ordinary prose instead of swallowing it —
  *    plus up to three shorter trailing pieces (short line, checksum, partial
- *    `-----END`), only at end of chunk or before closing punctuation (a cut key
- *    inside an unparsed JSON line or a code fence).
+ *    `-----END`), only at end of chunk, before a truncation marker or dotted
+ *    suffix, or before closing punctuation (a cut key inside an unparsed JSON
+ *    line or a code fence).
  *
  * Branch 1 exists because requiring 16+ chars of *every* segment left the final
  * line of a real key in the clear: PEM bodies wrap at 64 characters, so the last
@@ -133,9 +134,10 @@ const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
  * shortcut: a multi-megabyte key body (or millions of escaped newlines) still overflows; no real key is that big.
  *
  * A dotted remainder attached where the walk ends goes too: the walk may have taken a token's first
- * segment, which hides the rest from COMMAND_JWT_RE. It never takes dashes that may open the next BEGIN.
+ * segment, which hides the rest from COMMAND_JWT_RE. It stops before dashes that may open the next BEGIN.
  *
- * A header value ends at a repeatedly escaped newline only when a blank line, another header or a
+ * A header that starts a real line owns the whole line, backslashes included. Otherwise:
+ * a header value ends at a repeatedly escaped newline only when a blank line, another header or a
  * closing quote follows, since the same characters also spell a literal backslash-n inside the value.
  *
  * A BEGIN may share some or all of its dashes with the END of the block before
@@ -147,7 +149,7 @@ const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 // Branch 2, run over that rest. `^` admits its first header, whose shared dashes are out of view.
 const COMMAND_PEM_CUT_KEY_RE =
-  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*)*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*["'\x60}\])<>])))?(?:(?![A-Za-z0-9_.-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*)?/g;
+  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:(?<=\n[ \t]*[A-Za-z-]+:)[^\r\n]*(?![^\r\n])|[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*))*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*(?:["'\x60}\])<>\[(…]|\.{3}))|(?=\.[A-Za-z0-9_-])))?(?:(?![A-Za-z0-9_-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*?(?=-----|[^A-Za-z0-9_.-]|$))?/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token
