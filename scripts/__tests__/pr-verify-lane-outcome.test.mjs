@@ -19,7 +19,7 @@ test("PR verification runs for merge-queue heads with event-appropriate diff SHA
   );
   assert.match(
     workflow,
-    /if: >-\n          github\.event_name == 'pull_request' &&\n          github\.head_ref != 'chore\/refresh-lockfile'/,
+    /if: >-\n          github\.event_name == 'pull_request' &&\n          !\(github\.head_ref == 'chore\/refresh-lockfile' &&\n          github\.event\.pull_request\.head\.repo\.full_name == github\.repository &&\n          github\.event\.pull_request\.user\.login == 'github-actions\[bot\]'\) &&\n/,
     "merge-group runs must not re-evaluate PR-only lockfile exemptions without author/branch metadata",
   );
   assert.match(workflow, /\n  verify:\n/);
