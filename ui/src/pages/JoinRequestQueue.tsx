@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserPlus2 } from "lucide-react";
+import type { JoinRequest } from "@paperclipai/shared";
 import { accessApi } from "@/api/access";
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,12 @@ export function JoinRequestQueue() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (requestId: string) => accessApi.approveJoinRequest(selectedCompanyId!, requestId),
+    mutationFn: (request: JoinRequest) =>
+      accessApi.approveJoinRequest(selectedCompanyId!, request.id, request.updatedAt),
+    onError: async (error) => {
+      pushToast({ title: "Failed to approve join request", body: error.message, tone: "error" });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.access.joinRequests(selectedCompanyId!, `${status}:${requestType}`) });
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.access.joinRequests(selectedCompanyId!, `${status}:${requestType}`) });
       await queryClient.invalidateQueries({ queryKey: queryKeys.access.companyMembers(selectedCompanyId!) });
@@ -159,7 +165,7 @@ export function JoinRequestQueue() {
                       Reject
                     </Button>
                     <Button
-                      onClick={() => approveMutation.mutate(request.id)}
+                      onClick={() => approveMutation.mutate(request)}
                       disabled={approveMutation.isPending}
                     >
                       Approve

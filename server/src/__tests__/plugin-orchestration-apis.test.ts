@@ -1755,6 +1755,18 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
     });
 
+    it("restores a previous model id that the redactor would take for a JWT", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      const before = { command: "true", model: "us.anthropic.claude-sonnet-4-6" };
+      await db.update(agents).set({ adapterConfig: before }).where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await services.agents.updateAdapterOverrides({ companyId, agentId, overrides: { model: "claude-opus-4-8" } });
+      const cleared = await services.agents.updateAdapterOverrides({ companyId, agentId, overrides: null });
+
+      expect(cleared.adapterConfig).toEqual(before);
+    });
+
     it("is an idempotent no-op when clearing with no prior override", async () => {
       const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());

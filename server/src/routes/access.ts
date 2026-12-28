@@ -32,6 +32,7 @@ import {
 } from "@paperclipai/db";
 import {
   acceptInviteSchema,
+  approveJoinRequestSchema,
   createCliAuthChallengeSchema,
   createServiceAccountBoardTokenSchema,
   claimJoinRequestApiKeySchema,
@@ -4543,6 +4544,8 @@ export function accessRoutes(
       const companyId = req.params.companyId as string;
       const requestId = req.params.requestId as string;
       await assertCompanyPermission(req, companyId, "joins:approve");
+      // Not `validate()`: callers may post no body.
+      const { expectedUpdatedAt } = approveJoinRequestSchema.parse(req.body ?? {});
 
       const existing = await db
         .select()
@@ -4557,6 +4560,10 @@ export function accessRoutes(
       if (!existing) throw notFound("Join request not found");
       if (existing.status !== "pending_approval")
         throw conflict("Join request is not pending");
+      // A pending request can change after it was loaded. Everything below uses this row.
+      if (expectedUpdatedAt && Date.parse(expectedUpdatedAt) !== existing.updatedAt.getTime()) {
+        throw conflict("Join request changed since it was loaded. Review it and approve again.");
+      }
 
       const invite = await db
         .select()
