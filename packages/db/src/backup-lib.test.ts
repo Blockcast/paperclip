@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -111,6 +112,27 @@ describe.skipIf(process.platform === "win32")("runDatabaseRestore", () => {
       );
       const pid = Number(fs.readFileSync(path.join(dir, "fake.pid"), "utf8"));
       expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+    });
+  });
+
+  it("kills psql before closing its stdin when the backup fails to read partway", async () => {
+    await withFakeBinary("PAPERCLIP_PSQL_PATH", "exec cat >/dev/null", async (dir) => {
+      const backupFile = path.join(dir, "truncated.sql.gz");
+      fs.writeFileSync(backupFile, gzipSync(randomBytes(4 * 1024 * 1024)).subarray(0, -16));
+      const stdinClosedAtKill: boolean[] = [];
+      const kill = ChildProcess.prototype.kill;
+      const spy = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess, signal) {
+        stdinClosedAtKill.push(this.stdin!.destroyed);
+        return kill.call(this, signal);
+      });
+      try {
+        await expect(runDatabaseRestore({ connectionString: "postgres://unused", backupFile })).rejects.toThrow(
+          "with psql: unexpected end of file",
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(stdinClosedAtKill[0]).toBe(false);
     });
   });
 
@@ -730,6 +752,32 @@ exit 1`;
           expect(gunzipSync(fs.readFileSync(backupFile)).toString()).toBe("partial\ntail\n");
         } finally {
           clearInterval(poll);
+        }
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "stops pg_dump when the backup file cannot be written",
+    async () => {
+      const connectionString = await createTempDatabase();
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", "exec sleep 30", async (backupDir) => {
+        const kill = vi.spyOn(ChildProcess.prototype, "kill");
+        try {
+          await expect(
+            runDatabaseBackup({
+              connectionString,
+              backupDir,
+              retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+              backupEngine: "pg_dump",
+              // Long enough that `.sql` fits in a filename and `.sql.gz` does not.
+              filenamePrefix: "x".repeat(234),
+            }),
+          ).rejects.toThrow("ENAMETOOLONG");
+          expect(kill).toHaveBeenCalledWith("SIGKILL");
+        } finally {
+          kill.mockRestore();
         }
       });
     },

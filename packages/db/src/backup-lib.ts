@@ -384,7 +384,11 @@ async function runPgDumpBackup(opts: {
   const exited = waitForChildExit(child, pgDumpBin);
   await Promise.all([
     pipeline(child.stdout, createGzip(), createWriteStream(opts.backupFile)).catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
+      if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+        // The output cannot be written; do not leave pg_dump running until its next write fails.
+        child.kill("SIGKILL");
+        throw error;
+      }
       // The grace closed stdout. A failed pg_dump is the better error; else the dump may be partial.
       await exited;
       throw new Error(`${pgDumpBin} exited but its output stayed open (a wrapper must exec or wait for pg_dump)`);
@@ -420,9 +424,15 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
 
   const exited = waitForChildExit(child, psqlBin);
   exited.catch(() => {}); // Awaited below; this stops an early failure counting as unhandled.
+  // A broken stdin pipe can mean psql quit first; its own failure is then the one to report.
+  const psqlQuit = (error: NodeJS.ErrnoException) =>
+    error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE";
+  // Added before `pipeline`, so it runs before `pipeline` closes stdin: psql must not see EOF and run a cut-off tail.
+  input.once("error", (error: NodeJS.ErrnoException) => {
+    if (!psqlQuit(error)) child.kill("SIGKILL");
+  });
   await pipeline(input, child.stdin).catch(async (error: NodeJS.ErrnoException) => {
-    // A broken stdin pipe can mean psql quit first; its own failure is then the one to report.
-    if (error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE") await exited;
+    if (psqlQuit(error)) await exited;
     // Otherwise the backup could not be read: stop psql before the caller replays it.
     child.kill("SIGKILL");
     await exited.catch(() => {});
