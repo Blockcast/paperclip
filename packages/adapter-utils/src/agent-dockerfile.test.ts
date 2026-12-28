@@ -539,7 +539,7 @@ describe("paperclip agent Dockerfile", () => {
     const root = mkdtempSync(path.join(tmpdir(), "publisher-libs-"));
     try {
       const [bin, dest, local, publisher] = ["bin", "dest", "local", "publisher"].map((d) => path.join(root, d));
-      const subdirs = ["usr/lib/sub", "usr/local/lib/plugin", "opt/only-in-publisher"].map((d) => `${publisher}/${d}`);
+      const subdirs = ["usr/lib/sub", "usr/local/lib/plugin", "opt/only-in-publisher", "opt/links"].map((d) => `${publisher}/${d}`);
       for (const dir of [bin, dest, local, ...subdirs]) {
         mkdirSync(dir, { recursive: true });
       }
@@ -568,12 +568,14 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       writeFileSync(`${publisher}/usr/local/lib/plugin/liba.so.1`, "plugin");
       writeFileSync(`${publisher}/usr/lib/liba.so.1`, "a");
       writeFileSync(`${publisher}/usr/local/lib/plugin/libq.so.5`, "q");
-      // An absolute link resolves inside the publisher, not against the building image.
-      symlinkSync("/opt/only-in-publisher/libl.so.4", `${publisher}/usr/local/lib/libl.so.4`);
+      // Absolute links, to the file or to a directory on the way, resolve inside the publisher.
+      symlinkSync("/opt/links/current/libl.so.4", `${publisher}/usr/local/lib/libl.so.4`);
+      symlinkSync("/opt/only-in-publisher", `${publisher}/opt/links/current`);
       writeFileSync(`${publisher}/opt/only-in-publisher/libl.so.4`, "linked");
       writeFileSync(`${publisher}/usr/lib/libl.so.4`, "distro");
       // A link from /usr/local/lib to a distro file lands where apt can replace it.
-      symlinkSync("/usr/lib/libd.so.6.0", `${publisher}/usr/local/lib/libd.so.6`);
+      // Surplus ".." stops at the publisher root, as it would at the publisher's own "/".
+      symlinkSync(`${"../".repeat(20)}usr/lib/libd.so.6.0`, `${publisher}/usr/local/lib/libd.so.6`);
       writeFileSync(`${publisher}/usr/lib/libd.so.6.0`, "d");
       const run = (wantPrivate = "") =>
         execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, local, "ffmpeg"], {

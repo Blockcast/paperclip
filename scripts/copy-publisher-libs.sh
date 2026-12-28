@@ -7,17 +7,32 @@ dest=$2
 dest_local=$3
 shift 3
 
-# Sets src to the file $1 ends at, following links inside the publisher; the shell would
-# follow an absolute one into this image. Fails if there is no such file.
+# Sets src to the file that $1, a path inside the publisher, ends at. Walks it a component at a
+# time so links and ".." stay inside the publisher, as its loader sees them; the shell would
+# follow them into this image. Fails if there is no such file.
 resolve() {
-  src=$1
+  src=$publisher
+  rest=$1
   hops=0
-  while [ -L "$src" ] && [ "$hops" -lt 40 ]; do
-    target=$(readlink "$src")
-    case $target in /*) src=$publisher$target ;; *) src=${src%/*}/$target ;; esac
-    hops=$((hops + 1))
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    case $rest in */*) rest=${rest#*/} ;; *) rest= ;; esac
+    case $part in
+      '' | .) ;;
+      ..) [ "$src" = "$publisher" ] || src=${src%/*} ;;
+      *)
+        if [ -L "$src/$part" ]; then
+          hops=$((hops + 1))
+          [ "$hops" -le 40 ] || return 1
+          target=$(readlink "$src/$part")
+          case $target in /*) src=$publisher ;; esac
+          rest=$target/$rest
+        else
+          src=$src/$part
+        fi ;;
+    esac
   done
-  [ ! -L "$src" ] && [ -f "$src" ]
+  [ -f "$src" ]
 }
 
 # Loops because ldd cannot list a missing library's own dependencies until it is copied.
@@ -30,12 +45,15 @@ while :; do
     # The publisher's loader order, then private subdirectories of /usr/lib. Private /usr/local ones
     # are not searched: every place for such a copy either shadows Debian's or loses to it.
     for dir in usr/local/lib usr/local/lib/x86_64-linux-gnu usr/lib/x86_64-linux-gnu usr/lib; do
-      resolve "$publisher/$dir/$lib" && break
+      resolve "$dir/$lib" && break
       src=
     done
-    [ -n "$src" ] || resolve "$(find "$publisher/usr/lib" -name "$lib" -print -quit)" || src=
+    if [ -z "$src" ]; then
+      found=$(find "$publisher/usr/lib" -name "$lib" -print -quit)
+      resolve "${found#"$publisher"}" || src=
+    fi
     # apt may replace only what really is a distro file; the publisher's own builds stay under /usr/local.
-    case $(realpath -s "${src:-/}") in "$publisher"/usr/lib/* | "$publisher"/lib/*) to=$dest ;; *) to=$dest_local ;; esac
+    case $src in "$publisher"/usr/lib/* | "$publisher"/lib/*) to=$dest ;; *) to=$dest_local ;; esac
     if [ -z "$src" ] || [ -e "$to/$lib" ]; then
       echo "ERROR: cannot satisfy $lib: no copy in the publisher's loader directories or /usr/lib, or this image cannot load it" >&2
       exit 1
