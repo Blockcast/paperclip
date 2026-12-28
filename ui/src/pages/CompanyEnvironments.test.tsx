@@ -676,6 +676,35 @@ describe("CompanyEnvironments — test provider button", () => {
     await waitForAssertion(() => expect(getEnvironmentFormPage()).toBeNull(), 100);
   });
 
+  it("refuses to edit a k8s environment instead of loading it as local (BLO-68662)", async () => {
+    mockEnvironmentsApi.list.mockResolvedValue([
+      {
+        id: "env-k8s",
+        companyId: "company-1",
+        name: "Cluster",
+        description: null,
+        driver: "k8s",
+        status: "active",
+        config: { namespace: "agents" },
+        metadata: null,
+        createdAt: new Date("2026-04-25T00:00:00.000Z"),
+        updatedAt: new Date("2026-04-25T00:00:00.000Z"),
+      },
+    ]);
+    root = createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    await act(async () => {
+      root!.render(renderCompanyEnvironments(queryClient, `${ENVIRONMENTS_PATH}/env-k8s/edit`));
+    });
+
+    await waitForAssertion(() => {
+      expect(findAction(container, "Open Company Settings")?.getAttribute("href")).toBe("/company/settings");
+    }, 100);
+    expect(getEnvironmentFormPage()).toBeNull();
+    expect(findButton(container, "Save environment")).toBeUndefined();
+  });
+
   it("refuses to save the environment while a withheld variable is renamed, instead of saving stale env (PEN-3358)", async () => {
     // The third `flushPendingDraft` consumer. `flushEnvironmentForm` used to fall back to
     // `environmentForm` — which carries the last committed `envVars` — whenever the editor

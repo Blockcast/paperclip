@@ -472,4 +472,80 @@ describe("CompanyEnvironments", () => {
       .find((candidate) => Array.from(candidate.options).some((option) => option.value === "secret-id-1"))
       ?.value).toBe("secret-id-1"), 100);
   });
+
+  it("removes the saved kubeconfig ref when In-cluster auth is turned on (BLO-68662)", async () => {
+    root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    mockSelectedCompany.current = { id: "company-1", name: "Paperclip", issuePrefix: "PAP" };
+    mockSecretsApi.list.mockResolvedValue([{ id: "secret-id-1", name: "kubeconfig-prod" }]);
+    mockEnvironmentsApi.update.mockResolvedValue({ name: "Cluster" });
+    mockEnvironmentsApi.list.mockResolvedValue([
+      {
+        id: "env-k8s",
+        companyId: "company-1",
+        name: "Cluster",
+        description: null,
+        driver: "k8s",
+        status: "active",
+        config: { kubeconfigSecretRef: "secret-id-1", namespace: "agents" },
+        metadata: null,
+        createdAt: new Date("2026-04-25T00:00:00.000Z"),
+        updatedAt: new Date("2026-04-25T00:00:00.000Z"),
+      },
+    ]);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <TooltipProvider>
+              <CompanySettings />
+            </TooltipProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    await flushReact();
+
+    await waitForAssertion(() => expect(findAction(container, "Edit")).toBeTruthy(), 100);
+    await act(async () => {
+      click(findAction(container, "Edit"));
+    });
+    const inCluster = () =>
+      Array.from(container.querySelectorAll("span"))
+        .find((span) => span.textContent === "In-cluster auth")
+        ?.parentElement?.parentElement?.querySelector("[role='switch']");
+    await waitForAssertion(() => expect(inCluster()).toBeTruthy(), 100);
+    // A malformed textarea is dropped from the payload, so saving it would delete the stored value.
+    const nodeSelector = container.querySelector<HTMLTextAreaElement>("textarea[placeholder^='tier=runner']")!;
+    const typeInto = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(nodeSelector, value);
+        nodeSelector.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await typeInto("not-a-pair");
+    expect((findAction(container, "Save environment") as HTMLButtonElement).disabled).toBe(true);
+    await typeInto("");
+    await act(async () => {
+      click(inCluster());
+    });
+    await act(async () => {
+      click(findAction(container, "Save environment"));
+    });
+    await flushReact();
+
+    await waitForAssertion(() =>
+      expect(mockEnvironmentsApi.update).toHaveBeenCalledWith(
+        "env-k8s",
+        expect.objectContaining({
+          driver: "k8s",
+          config: expect.objectContaining({ kubeconfigSecretRef: null, namespace: "agents" }),
+        }),
+        "company-1",
+      ), 100);
+  });
 });
