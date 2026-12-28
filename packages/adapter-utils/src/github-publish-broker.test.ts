@@ -232,6 +232,41 @@ describe("the broker performs the publish and never emits the credential", () =>
     prepare(16)().cleanup();
   });
 
+  const git = (argv: string[], cwd: string, realpath?: (p: string) => string) => () =>
+    prepareBrokeredInvocation({
+      request: { v: PUBLISH_BROKER_PROTOCOL_VERSIONS.git, tool: "git", argv, cwd },
+      workspaceRoot,
+      wrapperDir,
+      env: {},
+      realpath,
+      privateDir: path.join(workdir, "private"),
+    });
+
+  it("refuses an oversized cwd or -C value before resolving it", () => {
+    const walked: number[] = [];
+    const realpath = (p: string) => {
+      walked.push(p.length);
+      return path.resolve(p);
+    };
+    const long = "x/../".repeat(100_000);
+    expect(git(["push"], `${workspaceRoot}/${long}`, realpath)).toThrow(/working directory of 4096 bytes or more/);
+    expect(git(["-C", long, "push"], workspaceRoot, realpath)).toThrow(/working directory of 4096 bytes or more/);
+    expect(Math.max(...walked)).toBeLessThan(4096);
+  });
+
+  it("charges cwd and -C walks through links to the lookup budget", () => {
+    // Short paths that are long to walk: a deep directory and a chain of links with long targets.
+    const deep = path.join(workspaceRoot, ...Array<string>(300).fill("d"));
+    mkdirSync(path.join(deep, "x"), { recursive: true });
+    for (let i = 0; i < 39; i += 1) symlinkSync(`${"x/../".repeat(180)}l${i + 1}`, path.join(deep, `l${i}`));
+    mkdirSync(path.join(deep, "l39"));
+    // One walk of the chain fits the budget.
+    git(["push"], `${deep}/l0`)().cleanup();
+    expect(git([...Array<string[]>(16).fill(["-C", "../l0"]).flat(), "push"], `${deep}/l0`)).toThrow(
+      /too many filesystem lookups/,
+    );
+  });
+
   it.each(["git", "gh"] as const)("gives each %s run its own empty HOME and removes it", (tool) => {
     const privateDir = path.join(workdir, "private");
     const prepare = () =>
