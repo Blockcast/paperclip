@@ -536,7 +536,8 @@ ENV CARGO_HOME=/home/node/.cargo
 # trixie and its library set moves with its floating tag. The apt list below is preferred
 # (Debian security updates) but need not be complete: scripts/copy-publisher-libs.sh copies
 # whatever ldd still reports missing from the publisher image itself. Do not add a library
-# here just to get a build green (BLO-33389, BLO-68473).
+# here just to get a build green (BLO-33389, BLO-68473). Copies go to the Debian library
+# directory, not /usr/local/lib, so a later apt install of the same library replaces them.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
        libx264-164 libaom3 libopus0 libnuma1 \
@@ -549,7 +550,7 @@ COPY --from=ffmpeg-publisher \
      /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 RUN --mount=type=bind,from=ffmpeg-publisher,target=/publisher \
     --mount=type=bind,source=scripts/copy-publisher-libs.sh,target=/tmp/copy-publisher-libs.sh \
-    sh /tmp/copy-publisher-libs.sh /publisher /usr/local/lib /usr/local/bin/ff*
+    sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/bin/ff*
 # Prove every copied binary actually EXECUTES before asserting on muxer output.
 # The muxer grep alone cannot tell "ffmpeg ran and lacks moq_mmt" apart from
 # "ffmpeg never started", because a dynamic-linker error also produces output

@@ -528,7 +528,7 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileToolchain).toContain("FROM ${FFMPEG_IMAGE} AS ffmpeg-publisher");
     expect(dockerfileToolchain).toContain("COPY --from=ffmpeg-publisher");
     expect(dockerfileToolchain).toContain(
-      "sh /tmp/copy-publisher-libs.sh /publisher /usr/local/lib /usr/local/bin/ff*",
+      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/bin/ff*",
     );
     expect(dockerfileToolchain).not.toContain(
       "COPY --from=registry.blockcast.net/blockcast/pim-multicast-gateway/ffmpeg-publisher:stable",
@@ -558,6 +558,7 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       symlinkSync("liba.so.1.0", `${publisher}/usr/lib/sub/liba.so.1`);
       writeFileSync(`${publisher}/usr/local/lib/libb.so.2`, "b");
       writeFileSync(`${publisher}/usr/lib/libunused.so.1`, "u");
+      writeFileSync(`${publisher}/usr/lib/libb.so.2`, "distro");
       const run = () =>
         execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, "ffmpeg"], {
           encoding: "utf8",
@@ -573,7 +574,12 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       // A library the publisher does not have must fail the build, not loop.
       rmSync(`${dest}/libb.so.2`);
       rmSync(`${publisher}/usr/local/lib/libb.so.2`);
+      rmSync(`${publisher}/usr/lib/libb.so.2`);
       expect(run).toThrow(/cannot satisfy libb\.so\.2/);
+
+      // A failed ldd must not read as "nothing missing".
+      writeFileSync(`${bin}/ldd`, "#!/bin/sh\nexit 1\n");
+      expect(run).toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

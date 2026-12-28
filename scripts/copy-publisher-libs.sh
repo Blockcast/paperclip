@@ -8,10 +8,12 @@ shift 2
 
 # Loops because ldd cannot list a missing library's own dependencies until it is copied.
 while :; do
-  missing=$(ldd "$@" | awk '$2 == "=>" && $3 == "not" { print $1 }' | sort -u)
+  linked=$(ldd "$@") # captured so set -e sees a failed ldd, which would otherwise read as nothing missing
+  missing=$(printf '%s\n' "$linked" | awk '$2 == "=>" && $3 == "not" { print $1 }' | sort -u)
   [ -n "$missing" ] || break
   for lib in $missing; do
-    src=$(find "$publisher/usr/lib" "$publisher/usr/local/lib" -name "$lib" -print -quit)
+    # /usr/local/lib first, matching the publisher's loader order.
+    src=$(find "$publisher/usr/local/lib" "$publisher/usr/lib" -name "$lib" -print -quit)
     if [ -z "$src" ] || [ -e "$dest/$lib" ]; then
       echo "ERROR: cannot satisfy $lib: absent from the publisher image, or unloadable from $dest" >&2
       exit 1
