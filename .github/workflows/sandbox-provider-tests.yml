@@ -54,6 +54,7 @@ on:
       - "packages/plugins/sandbox-providers/**"
       - "packages/plugins/examples/plugin-orchestration-smoke-example/**"
       - ".github/workflows/sandbox-provider-tests.yml"
+      - "scripts/refresh-lagging-lockfile.sh"
 
 permissions:
   contents: read
@@ -65,15 +66,12 @@ concurrency:
 jobs:
   tests:
     name: Sandbox provider tests
-    # arc-light, not ubuntu-latest. BLO-34222 asked for ubuntu-latest to keep
-    # load off the saturated self-hosted pool, but this repo's own workflow
-    # gates forbid it: `ubuntu-latest` is absent from ALLOWED_RUNNERS in
-    # scripts/check-github-runner-labels.mjs and from the label list in
-    # .github/actionlint.yaml, and a "runner-label allowlists agree" test binds
-    # those two together. No workflow in this repo uses a GitHub-hosted runner.
-    # Adding one is a fleet-routing and billing decision, not a detail of this
-    # lane, so this takes the lightest allowed pool instead. See BLO-34222.
-    runs-on: arc-paperclip-light
+    # arc-paperclip-general (BLO-68579): the light pool's work volume is a 4Gi
+    # emptyDir, and this job overflowed it, which evicts the pod and reads on
+    # GitHub as "the runner lost communication" (kubelet eviction signal
+    # emptydirfs.limit, twice on 2026-12-28). General has 16Gi. ubuntu-latest,
+    # which BLO-34222 asked for, is rejected by this repo's runner-label gates.
+    runs-on: arc-paperclip-general
     timeout-minutes: 25
 
     steps:
@@ -99,8 +97,9 @@ jobs:
       #
       # Filtered, not the full workspace (BLO-48931). A full install with a
       # cold `cache: pnpm` (any PR that changes pnpm-lock.yaml misses the
-      # cache key) writes the whole store and OOMKilled this 4Gi runner three
-      # runs in a row; master's lockfile fails the same way cold. The filter
+      # cache key) writes the whole store and OOMKilled the 4Gi light runner
+      # this lane then used, three runs in a row; master's lockfile fails
+      # the same way cold. The filter
       # is the closure this lane uses: the SDK and its deps (shared), the
       # root (typescript for ensure-plugin-build-deps, plus the vitest the
       # orchestration smoke example resolves from the root), and
