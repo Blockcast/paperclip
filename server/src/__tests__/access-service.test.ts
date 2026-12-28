@@ -155,6 +155,58 @@ describeEmbeddedPostgres("access service", () => {
     );
   });
 
+  it("archiving a member does not deadlock with a company-access write that holds the membership row", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const userId = `contended-${randomUUID()}`;
+    const member = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" })
+      .returning()
+      .then((rows) => rows[0]!);
+    await db
+      .insert(principalPermissionGrants)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, permissionKey: "tasks:assign" });
+
+    let writeGrants!: () => void;
+    const held = new Promise<void>((resolve) => (writeGrants = resolve));
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (markLocked = resolve));
+    // Takes the locks in company access's order: the membership row, then the grants.
+    const writing = db.transaction(async (tx) => {
+      await tx.select().from(companyMemberships).where(eq(companyMemberships.id, member.id)).for("update");
+      markLocked();
+      await held;
+      await tx.delete(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId));
+    });
+    await locked;
+
+    const archiving = accessService(db).archiveMember(company.id, member.id);
+    await expect
+      .poll(async () => {
+        const rows = await db.execute(
+          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+        );
+        return Array.from(rows).length;
+      })
+      .toBe(1);
+    writeGrants();
+
+    await expect(Promise.all([writing, archiving])).resolves.toBeDefined();
+  });
+
+  it("company access removes a member using a single pool connection", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `removed-${randomUUID()}`;
+    await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" });
+
+    const memberships = await accessService(createDb(tempDb!.connectionString, 1))
+      .setUserCompanyAccess(userId, [], { actorUserId: owner.principalId });
+
+    expect(memberships.map((row) => row.status)).toEqual(["archived"]);
+  });
+
   it("refuses manual join approval for a suspended member and leaves the membership as it was", async () => {
     const { company } = await createCompanyWithOwner(db);
     const userId = `suspended-${randomUUID()}`;

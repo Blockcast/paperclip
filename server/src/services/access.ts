@@ -351,10 +351,12 @@ export function accessService(db: Db) {
         for update
       `);
 
+      // Locked before any issue or grant write, the order company access takes, so the two cannot deadlock.
       const existing = await tx
         .select(membershipColumns)
         .from(companyMemberships)
         .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
+        .for("update")
         .then((rows) => rows[0] ?? null);
       if (!existing) return null;
       if (existing.principalType !== "user") {
@@ -496,6 +498,8 @@ export function accessService(db: Db) {
     options: { actorUserId?: string | null } = {},
   ) {
     const target = new Set(companyIds);
+    // Read before the transaction: a second pool connection taken while holding row locks can starve.
+    const targetIsInstanceAdmin = await isInstanceAdmin(userId);
 
     // PEN-6577: see `archiveMember` — logged on `tx`, published after commit.
     const publishes: ActivityPublish[] = [];
@@ -511,7 +515,7 @@ export function accessService(db: Db) {
       if (toArchive.length > 0 && options.actorUserId && options.actorUserId === userId) {
         throw conflict("You cannot remove yourself");
       }
-      if (toArchive.length > 0 && (await isInstanceAdmin(userId))) {
+      if (toArchive.length > 0 && targetIsInstanceAdmin) {
         throw conflict("Instance admins cannot be removed from company access");
       }
       const protectedArchives = toArchive.filter((row) => row.membershipRole === "owner" || row.membershipRole === "admin");
