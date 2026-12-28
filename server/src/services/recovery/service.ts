@@ -1951,6 +1951,8 @@ function describeWorkspacePreflightRecoveryCause(latestRun: LatestIssueRun): str
 const CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS = 3;
 const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
 const CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS = 60_000;
+// Spreads the accepted-interaction attempts, so a fault that clears in minutes does not block the issue.
+const INTERACTION_CONTINUATION_FAILURE_BASE_BACKOFF_MS = 5 * 60_000;
 export const PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS = 60 * 60 * 1000;
 
 const PROVIDER_QUOTA_ERROR_RE =
@@ -3113,6 +3115,7 @@ export function recoveryService(
     agentId: string,
     errorCodeToMatch: string | null,
     since: Date | null = null,
+    interactionId: string | null = null,
   ) {
     const rows = await db
       .select({
@@ -3144,7 +3147,13 @@ export function recoveryService(
       // check runs BEFORE the errorCode-equality check below on purpose: a
       // `process_lost`-reason run returns false here for any non-`process_lost`
       // budget, fencing it out of another code's streak (cross-error leakage).
-      if (!isContinuationAttemptRetryReason(retryReason, errorCodeToMatch)) break;
+      // An interaction's own recovery chain is matched by `source`, which heartbeat retries carry
+      // forward while they overwrite `retryReason`.
+      if (
+        interactionId
+          ? ctx.source !== "issue.interaction_continuation_recovery" || ctx.interactionId !== interactionId
+          : !isContinuationAttemptRetryReason(retryReason, errorCodeToMatch)
+      ) break;
       if (
         !UNSUCCESSFUL_HEARTBEAT_RUN_TERMINAL_STATUSES.includes(
           row.status as (typeof UNSUCCESSFUL_HEARTBEAT_RUN_TERMINAL_STATUSES)[number],
@@ -10778,6 +10787,7 @@ export function recoveryService(
             agentId,
             failureCode,
             acceptedInteractionResolvedAt,
+            acceptedContinuationInteraction.id,
           );
           // Other cancellations are control-plane decisions, not evidence that a retry would fail again.
           if (
@@ -10821,8 +10831,10 @@ export function recoveryService(
             return;
           }
 
-          // A transient outage must not spend the whole budget in back-to-back sweeps.
-          const backoffMs = postResolutionClassification?.baseBackoffMs ?? 0;
+          // A passing fault must not spend the whole budget in back-to-back sweeps.
+          const backoffMs = postResolutionClassification && latestPostResolutionRun?.status !== "cancelled"
+            ? INTERACTION_CONTINUATION_FAILURE_BASE_BACKOFF_MS
+            : postResolutionClassification?.baseBackoffMs ?? 0;
           if (
             backoffMs > 0 && consecutive > 0 && latestFinishedAt &&
             Date.now() - latestFinishedAt.getTime() < backoffMs * 2 ** (consecutive - 1)

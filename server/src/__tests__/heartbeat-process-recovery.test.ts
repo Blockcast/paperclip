@@ -13988,6 +13988,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         contextSnapshot: {
           issueId,
           taskId: issueId,
+          source: "issue.interaction_continuation_recovery",
           wakeReason: "issue_continuation_needed",
           retryReason: "issue_continuation_needed",
           mutation: "interaction",
@@ -14031,6 +14032,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     { status: "cancelled", errorCode: "issue_terminal_status", runs: 3, secondsAgo: 3_600, requeued: 1 },
     { status: "failed", errorCode: "adapter_failed", runs: 2, secondsAgo: 0, requeued: 0 },
     { status: "failed", errorCode: "adapter_failed", runs: 2, secondsAgo: 3_600, requeued: 1 },
+    { status: "failed", errorCode: "setup_failed", runs: 1, secondsAgo: 120, requeued: 0 },
   ])(
     "requeues $requeued accepted interaction continuation after $runs $errorCode runs $secondsAgo s ago",
     async ({ status, errorCode, runs, secondsAgo, requeued }) => {
@@ -14059,7 +14061,12 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         agentId,
         status,
         errorCode,
-        contextSnapshot: { issueId, interactionId, retryReason: "issue_continuation_needed" },
+        contextSnapshot: {
+          issueId,
+          interactionId,
+          retryReason: "issue_continuation_needed",
+          source: "issue.interaction_continuation_recovery",
+        },
         createdAt: finishedAt,
         finishedAt,
       })));
@@ -14070,6 +14077,44 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       expect(result.continuationRequeued).toBe(requeued);
     },
   );
+
+  it.each([
+    { name: "counts heartbeat retries of the chain", retryReason: "transient_failure", source: "issue.interaction_continuation_recovery", escalated: 1 },
+    { name: "ignores same-code runs outside the chain", retryReason: "issue_continuation_needed", source: "heartbeat.release", escalated: 0 },
+  ])("$name toward the accepted interaction cap", async ({ retryReason, source, escalated }) => {
+    const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
+    const interactionId = randomUUID();
+    const resolvedAt = new Date(Date.now() - 7_200_000);
+    await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, issueId));
+    await db.update(heartbeatRuns).set({ createdAt: new Date(0), finishedAt: new Date(0) }).where(eq(heartbeatRuns.id, runId));
+    await db.insert(issueThreadInteractions).values({
+      id: interactionId,
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "accepted",
+      continuationPolicy: "wake_assignee",
+      createdByAgentId: agentId,
+      resolvedAt,
+      updatedAt: resolvedAt,
+      payload: { version: 1, prompt: "Approve the plan?" },
+      result: { outcome: "accepted" },
+    });
+    const finishedAt = new Date(Date.now() - 3_600_000);
+    await db.insert(heartbeatRuns).values(Array.from({ length: 3 }, () => ({
+      companyId,
+      agentId,
+      status: "failed",
+      errorCode: "adapter_failed",
+      contextSnapshot: { issueId, interactionId, retryReason, source },
+      createdAt: finishedAt,
+      finishedAt,
+    })));
+
+    const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+    expect(result.escalated).toBe(escalated);
+  });
 
   it("skips accepted interaction recovery after its continuation succeeds", async () => {
     const companyId = randomUUID();
@@ -17316,6 +17361,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
             taskId: issueId,
             wakeReason: "issue_continuation_needed",
             retryReason: "issue_continuation_needed",
+            source: "issue.interaction_continuation_recovery",
             mutation: "interaction",
             interactionId,
             interactionResolvedAt: resolvedAt.toISOString(),
