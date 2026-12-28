@@ -1592,7 +1592,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
       command: shellCommand,
       args: shellCommandArgs(
         // No pid means no confirmation: a late wrapper still needs its stdinEnd.
-        `pid=$(cat ${shellQuote(pidPath)} 2>/dev/null); case "$pid" in ''|*[!0-9]*) exit 1;; esac; ` +
+        `pid=$(cat ${shellQuote(pidPath)} 2>/dev/null); case "$pid" in ''|*[!0-9]*) echo "no pid"; exit 1;; esac; ` +
           `${waitFor(100)}; kill "$pid" 2>/dev/null; ${waitFor(40)}; ` +
           // On failure, report the wrapper's state, signals and children.
           `if ${alive}; then grep -E '^(State|ShdPnd|SigCgt):' "/proc/$pid/status"; ` +
@@ -1607,7 +1607,8 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     }).then(
       (result) => !result.timedOut && (result.exitCode ?? 1) === 0
         ? null
-        : `exit code ${result.exitCode}${result.timedOut ? ", timed out" : ""}: ${result.stdout.trim()}`,
+        : `exit code ${result.exitCode}${result.signal ? `, signal ${result.signal}` : ""}` +
+          `${result.timedOut ? ", timed out" : ""}: ${`${result.stdout.trim()} ${result.stderr.trim()}`.trim()}`,
       (error) => error instanceof Error ? error.message : String(error),
     );
     const warn = (message: string) =>
