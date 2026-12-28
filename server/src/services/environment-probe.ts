@@ -14,6 +14,7 @@ import { PG_UUID_RE } from "./json-schema-secret-refs.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { parseObject } from "../adapters/utils.js";
 import { secretService } from "./secrets.js";
+import { PG_UUID_RE } from "./json-schema-secret-refs.js";
 import { environmentRuntimeService } from "./environment-runtime.js";
 
 export async function probeEnvironment(

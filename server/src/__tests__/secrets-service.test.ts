@@ -23,6 +23,7 @@ import { awsSecretsManagerProvider } from "../secrets/aws-secrets-manager-provid
 import { localEncryptedProvider } from "../secrets/local-encrypted-provider.js";
 import { SecretProviderClientError } from "../secrets/types.js";
 import { secretService } from "../services/secrets.js";
+import { resolveEnvironmentExecutionTarget } from "../services/environment-execution-target.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -162,6 +163,39 @@ describeEmbeddedPostgres("secretService", () => {
     });
     return { companyId, svc, definition, env, optionalEnv, adapterConfig };
   }
+
+  it("keeps a non-ID k8s kubeconfigSecretRef out of the execution target error", async () => {
+    const companyId = await seedCompany();
+    const pasted = "sk-test-not-a-real-credential";
+
+    const error = await resolveEnvironmentExecutionTarget({
+      db,
+      companyId,
+      adapterType: "claude_k8s",
+      environment: { id: "env-k8s-1", driver: "k8s", config: { kubeconfigSecretRef: pasted } },
+      leaseId: "lease-1",
+      leaseMetadata: {},
+      lease: null,
+      environmentRuntime: null,
+    }).catch((err: unknown) => err as Error);
+
+    expect(error).toMatchObject({ message: "Secret not found" });
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(pasted);
+  });
+
+  it("resolves a secret ID in every Postgres uuid spelling", async () => {
+    const companyId = await seedCompany();
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: `spelling-${randomUUID()}`,
+      provider: "local_encrypted",
+      value: "secret-value",
+    });
+
+    for (const spelling of [secret.id.toUpperCase(), `{${secret.id}}`, secret.id.replaceAll("-", "")]) {
+      await expect(svc.resolveSecretValue(companyId, spelling, "latest")).resolves.toBe("secret-value");
+    }
+  });
 
   it("rejects cross-company secret references during env normalization", async () => {
     const companyA = await seedCompany("A");

@@ -64,6 +64,7 @@ import { isSecretProviderClientError } from "../secrets/types.js";
 import { authorizationDeniedDetails, authorizationService } from "./authorization.js";
 import { findActiveServerAdapter } from "../adapters/index.js";
 import { REDACTED_SENTINEL } from "./secret-sentinel.js";
+import { PG_UUID_RE } from "./json-schema-secret-refs.js";
 
 // Re-exported for existing importers of this module; `./secret-sentinel.js` is the single source of
 // truth. See that file for why the constant does not live here.
@@ -726,6 +727,8 @@ export function secretService(db: Db) {
   };
 
   async function getById(id: string, source: Pick<Db | DbTransaction, "select"> = db) {
+    // A non-ID would fail the query, whose error prints its parameters: a mispasted credential.
+    if (!PG_UUID_RE.test(id)) return null;
     return source
       .select()
       .from(companySecrets)

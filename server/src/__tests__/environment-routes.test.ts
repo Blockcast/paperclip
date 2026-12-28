@@ -1814,6 +1814,36 @@ describe("environment routes", () => {
     );
   });
 
+  it("keeps a non-ID k8s kubeconfigSecretRef out of the probe response and the activity log", async () => {
+    const pasted = "sk-test-not-a-real-credential";
+    const environment = {
+      ...createEnvironment(),
+      driver: "k8s" as const,
+      config: { kubeconfigSecretRef: pasted },
+    };
+    mockEnvironmentService.getById.mockResolvedValue(environment);
+    const actual = await vi.importActual<typeof import("../services/environment-probe.js")>(
+      "../services/environment-probe.js",
+    );
+    mockProbeEnvironment.mockImplementation(actual.probeEnvironment);
+    const app = createApp({
+      type: "board",
+      userId: "user-1",
+      source: "local_implicit",
+      runId: "run-1",
+    });
+
+    const res = await request(app)
+      .post(`/api/environments/${environment.id}/probe?companyId=company-1`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(false);
+    expect(res.text).not.toContain(pasted);
+    expect(mockLogActivity).toHaveBeenCalled();
+    expect(JSON.stringify(mockLogActivity.mock.calls.map((call) => call[1]))).not.toContain(pasted);
+  });
+
   it("requires explicit companyId when probing a secret-backed environment without inferable secret context", async () => {
     const environment = {
       ...createEnvironment(),

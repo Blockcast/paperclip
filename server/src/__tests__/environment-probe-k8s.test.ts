@@ -134,6 +134,20 @@ describe("probeEnvironment — k8s", () => {
     expect(result.details).toMatchObject({ authMode: "in-cluster" });
   });
 
+  it.each([
+    ["with a companyId", { companyId: "company-1" }],
+    ["without a companyId", {}],
+  ])("never looks up or echoes a non-ID kubeconfigSecretRef %s", async (_label, options) => {
+    const pasted = "sk-test-not-a-real-credential";
+
+    const result = await probeEnvironment({} as any, makeEnv({ kubeconfigSecretRef: pasted }), options);
+
+    expect(result.ok).toBe(false);
+    expect(result.details).toMatchObject({ stage: "secret-resolution", authMode: "kubeconfig-secret" });
+    expect(JSON.stringify(result)).not.toContain(pasted);
+    expect(mockResolveSecretValue).not.toHaveBeenCalled();
+  });
+
   it("reports authMode='kubeconfig-secret' when secret resolution fails (configured intent, not load result)", async () => {
     mockResolveSecretValue.mockRejectedValue(new Error("secret revoked"));
 
