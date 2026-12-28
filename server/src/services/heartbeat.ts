@@ -11501,6 +11501,8 @@ export function mergeCoalescedContextSnapshot(
       if (!(key in incoming)) delete merged[key];
     }
   }
+  // Marks a run that carries only a deferred-acceptance re-wake, which the claim-time check may cancel.
+  if (existing.rewokenPlanRevisionId !== incoming.rewokenPlanRevisionId) delete merged.rewokenPlanRevisionId;
   // BLO-23395: each merge-queue-eviction wake owns its notice body outright,
   // for the same reason a review-instance wake owns the review-content block.
   const isNewMergeQueueEviction =
@@ -28759,28 +28761,33 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const hasResolvedInteractionEvidence = interactionResolvedAt !== null && !Number.isNaN(Date.parse(interactionResolvedAt));
 
     // A re-woken deferred acceptance whose plan another run has since decomposed.
-    const rewokenInteractionId = readNonEmptyString(context.interactionId);
-    if (
-      readNonEmptyString(context.source) === "issue.accepted_plan_decomposition" &&
-      !wakeCommentId &&
-      rewokenInteractionId &&
-      UUID_PATTERN.test(rewokenInteractionId)
-    ) {
+    const rewokenPlanRevisionId = readNonEmptyString(context.rewokenPlanRevisionId);
+    if (!wakeCommentId && rewokenPlanRevisionId && UUID_PATTERN.test(rewokenPlanRevisionId)) {
       const [decomposed] = await db
-        .select({ id: issuePlanDecompositions.id })
+        .select({ id: issuePlanDecompositions.id, ownerRunId: issuePlanDecompositions.ownerRunId })
         .from(issuePlanDecompositions)
         .where(and(
           eq(issuePlanDecompositions.companyId, run.companyId),
-          eq(issuePlanDecompositions.acceptedInteractionId, rewokenInteractionId),
+          eq(issuePlanDecompositions.sourceIssueId, issueId),
+          eq(issuePlanDecompositions.acceptedPlanRevisionId, rewokenPlanRevisionId),
           eq(issuePlanDecompositions.status, "completed"),
         ))
         .limit(1);
-      if (decomposed) {
+      // A retry of the run that decomposed still has that run's later work to do.
+      let lineageRunId: string | null = decomposed ? run.id : null;
+      while (lineageRunId && lineageRunId !== decomposed?.ownerRunId) {
+        const [ancestor] = await db
+          .select({ retryOfRunId: heartbeatRuns.retryOfRunId })
+          .from(heartbeatRuns)
+          .where(eq(heartbeatRuns.id, lineageRunId));
+        lineageRunId = ancestor?.retryOfRunId ?? null;
+      }
+      if (decomposed && !lineageRunId) {
         return {
           stale: true,
           errorCode: "accepted_plan_already_decomposed",
           reason: "Cancelled because the accepted plan was already decomposed before the queued run could start",
-          details: { issueId, interactionId: rewokenInteractionId, decompositionId: decomposed.id },
+          details: { issueId, rewokenPlanRevisionId, decompositionId: decomposed.id },
         };
       }
     }

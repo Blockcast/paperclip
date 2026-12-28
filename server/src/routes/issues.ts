@@ -2843,6 +2843,8 @@ function queueResolvedInteractionContinuationWakeup(input: {
   workspaceRefreshReason?: string | null;
   newlyResolvedItemIds?: string[];
   idempotencyKey?: string | null;
+  // Set on the re-wake of an acceptance that this completed decomposition had deferred.
+  deferredByDecompositionId?: string;
 }) {
   if (
     input.interaction.continuationPolicy !== "wake_assignee"
@@ -2895,8 +2897,11 @@ function queueResolvedInteractionContinuationWakeup(input: {
       ...(toolAction ? { toolAction } : {}),
       ...(itemVerdicts ? { itemVerdicts, newlyResolvedItemIds } : {}),
       // Survives coalescing and deferral, so a replay can tell this wake was already requested.
-      ...(input.source === "issue.accepted_plan_decomposition"
-        ? { deferredPlanAcceptanceId: input.interaction.id }
+      ...(input.deferredByDecompositionId
+        ? {
+            deferredPlanAcceptanceId: input.interaction.id,
+            deferredPlanDecompositionId: input.deferredByDecompositionId,
+          }
         : {}),
       mutation: "interaction",
     },
@@ -2919,6 +2924,9 @@ function queueResolvedInteractionContinuationWakeup(input: {
       source: input.source,
       ...(forceFreshSession ? { forceFreshSession: true } : {}),
       ...(workspaceRefreshReason ? { workspaceRefreshReason } : {}),
+      ...(input.deferredByDecompositionId && planTarget?.revisionId
+        ? { rewokenPlanRevisionId: planTarget.revisionId }
+        : {}),
     },
   }).catch((err) => logger.warn({
     err,
@@ -13157,6 +13165,7 @@ export function issueRoutes(
       const deferred = await svc.listPlanAcceptancesDeferredBy({
         companyId: sourceIssue.companyId,
         sourceIssueId: sourceIssue.id,
+        decompositionId: result.decomposition.id,
         createdAt: new Date(result.decomposition.createdAt),
       });
       for (const { issue, interaction } of deferred) {
@@ -13167,6 +13176,7 @@ export function issueRoutes(
           interaction,
           actor,
           source: "issue.accepted_plan_decomposition",
+          deferredByDecompositionId: result.decomposition.id,
           forceFreshSession: planTarget !== null,
           workspaceRefreshReason: planTarget ? "accepted_plan_confirmation" : null,
         });

@@ -11505,6 +11505,7 @@ export function issueService(db: Db) {
     listPlanAcceptancesDeferredBy: async (claim: {
       companyId: string;
       sourceIssueId: string;
+      decompositionId: string;
       createdAt: Date;
     }) => {
       const deferredRuns = await db
@@ -11572,15 +11573,19 @@ export function issueService(db: Db) {
               gt(issueComments.createdAt, interaction.resolvedAt ?? interaction.createdAt),
             ))
             .limit(1),
-          // A replayed decomposition must not wake twice. A wake that was never delivered still goes out.
+          // A replay of this decomposition must not wake twice; a later claim's deferral is owed its own wake.
+          // A wake that was never delivered still goes out, including one merged into a cancelled run.
           db
             .select({ id: agentWakeupRequests.id })
             .from(agentWakeupRequests)
+            .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, agentWakeupRequests.runId))
             .where(and(
               eq(agentWakeupRequests.companyId, claim.companyId),
               eq(agentWakeupRequests.agentId, assigneeAgentId),
               sql`${agentWakeupRequests.payload} ->> 'deferredPlanAcceptanceId' = ${interaction.id}`,
+              sql`${agentWakeupRequests.payload} ->> 'deferredPlanDecompositionId' = ${claim.decompositionId}`,
               notInArray(agentWakeupRequests.status, ["skipped", "cancelled", "dispatch_failed"]),
+              sql`${heartbeatRuns.status} is distinct from 'cancelled'`,
             ))
             .limit(1),
         ]);

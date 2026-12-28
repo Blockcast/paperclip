@@ -1497,6 +1497,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       issueService(db).listPlanAcceptancesDeferredBy({
         companyId,
         sourceIssueId: claimIssueId,
+        decompositionId: claim!.id,
         createdAt: claim!.createdAt,
       }),
     ).resolves.toEqual([]);
@@ -1559,10 +1560,12 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         acceptedPlanWakeRouting: { otherActiveClaimIssueId: claimIssueId },
       },
     });
-    const waiting = async () =>
+    const decompositionId = randomUUID();
+    const waiting = async (claimId = decompositionId) =>
       (await issueService(db).listPlanAcceptancesDeferredBy({
         companyId,
         sourceIssueId: claimIssueId,
+        decompositionId: claimId,
         createdAt: new Date(),
       })).map((row) => row.interaction.id);
     expect(await waiting()).toEqual([card!.id]);
@@ -1585,11 +1588,23 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       agentId,
       source: "automation",
       status: "skipped",
-      payload: { deferredPlanAcceptanceId: card!.id },
+      payload: { deferredPlanAcceptanceId: card!.id, deferredPlanDecompositionId: decompositionId },
     });
     expect(await waiting()).toEqual([card!.id]);
     await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, companyId));
     expect(await waiting()).toEqual([]);
+    // Deferred again behind another claim: that claim owes its own wake.
+    expect(await waiting(randomUUID())).toEqual([card!.id]);
+    // A wake merged into a run that was then cancelled was never delivered.
+    const [cancelledRun] = await db
+      .insert(heartbeatRuns)
+      .values({ companyId, agentId, status: "cancelled", contextSnapshot: { issueId } })
+      .returning();
+    await db
+      .update(agentWakeupRequests)
+      .set({ status: "coalesced", runId: cancelledRun!.id })
+      .where(eq(agentWakeupRequests.companyId, companyId));
+    expect(await waiting()).toEqual([card!.id]);
     await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
 
     const otherAgentId = randomUUID();
@@ -1618,15 +1633,27 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(await waiting()).toEqual([]);
   }, 60_000);
 
-  it("cancels a re-woken acceptance whose plan was decomposed before the run started", async () => {
+  it.each([
+    ["cancels a re-woken acceptance whose plan was decomposed before the run started", null, "cancelled"],
+    ["cancels a retry of a re-woken run that did not decompose the plan", "other", "cancelled"],
+    ["runs a retry of the run that decomposed the plan", "owner", "succeeded"],
+  ])("%s", async (_name, retryOf, status) => {
     const issueId = randomUUID();
     const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9801" }]);
-    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const revisionId = await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
     const [card] = await db
       .select()
       .from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, issueId));
-    const revisionId = (card!.payload as unknown as { target: { revisionId: string } }).target.revisionId;
+    const earlierRun = async () => {
+      const [row] = await db
+        .insert(heartbeatRuns)
+        .values({ companyId, agentId, status: "failed", contextSnapshot: { issueId } })
+        .returning();
+      return row!.id;
+    };
+    const ownerRunId = await earlierRun();
+    const retryOfRunId = retryOf === "owner" ? ownerRunId : retryOf === "other" ? await earlierRun() : null;
     await db.insert(issuePlanDecompositions).values({
       companyId,
       sourceIssueId: issueId,
@@ -1636,6 +1663,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       completedAt: new Date(),
       requestFingerprint: "done",
       ownerAgentId: agentId,
+      ownerRunId,
     });
     const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
     const acceptance = {
@@ -1644,24 +1672,29 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       interactionKind: "request_confirmation",
       interactionStatus: "accepted",
     };
-    const run = await heartbeat.wakeup(agentId, {
-      source: "automation",
-      triggerDetail: "system",
-      reason: "issue_commented",
-      payload: { ...acceptance, mutation: "interaction" },
-      contextSnapshot: {
-        ...acceptance,
-        taskId: issueId,
-        wakeReason: "issue_commented",
-        source: "issue.accepted_plan_decomposition",
-      },
-    });
+    // The retry link has to be on the row before it is claimed, so queue it directly.
+    const [run] = await db
+      .insert(heartbeatRuns)
+      .values({
+        companyId,
+        agentId,
+        status: "queued",
+        invocationSource: "automation",
+        retryOfRunId,
+        contextSnapshot: {
+          ...acceptance,
+          taskId: issueId,
+          wakeReason: "issue_commented",
+          source: "issue.accepted_plan_decomposition",
+          rewokenPlanRevisionId: revisionId,
+        },
+      })
+      .returning();
+    await heartbeat.resumeQueuedRuns();
     await vi.waitFor(async () => {
-      expect(await heartbeat.getRun(run!.id)).toMatchObject({
-        status: "cancelled",
-        errorCode: "accepted_plan_already_decomposed",
-      });
+      expect((await heartbeat.getRun(run!.id))?.status).toBe(status);
     }, { timeout: 30_000 });
-    expect(adapterExecute).not.toHaveBeenCalled();
+    expect((await heartbeat.getRun(run!.id))?.errorCode ?? null)
+      .toBe(status === "cancelled" ? "accepted_plan_already_decomposed" : null);
   }, 60_000);
 });
