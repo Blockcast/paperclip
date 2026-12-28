@@ -302,7 +302,7 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
-// A repository file can sit under such a directory name. A path with dot segments stays a variable write.
+// A repository file can sit under such a directory name, or `labels`. Dot segments do not get the exemption.
 const CONTENTS_ENDPOINT =
   /^(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)[^/]+\/(?!(?:\.|%2e){1,2}\/)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
@@ -838,7 +838,7 @@ export function scrubGitHubCliInvocation(
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
   const endpoint = commandName === "api" ? (positionals[0]?.split(/[?#]/)[0] ?? "") : "";
-  const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint);
+  const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint);
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const storesValue =

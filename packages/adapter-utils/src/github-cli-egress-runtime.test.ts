@@ -1473,6 +1473,31 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.seen).toContain("value=two");
   });
 
+  it.each(["repos/o/r/contents/labels/bug.yml", "https://api.github.com/repos/o/r/contents/.github/labels"])(
+    "rewrites, not refuses, a repository file under a labels directory: %s",
+    (path) => {
+      const file = JSON.stringify({ message: "m", committer: { name: syntheticCredential, email: "a@b.c" } });
+      const result = run((d) => ["api", "-X", "PUT", path, "--input", body(d)], { file });
+
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain("refusing to rewrite GitHub repository content");
+      expect(result.seen).not.toBeNull();
+      expect(result.seen).not.toContain(syntheticCredential);
+    },
+  );
+
+  it.each(["repos/o/r/labels", "repos/o/r/issues/1/labels", "repos/o/contents/labels/bug"])(
+    "still refuses a label name on a label endpoint: %s",
+    (path) => {
+      const result = run((d) => ["api", path, "--input", body(d)], {
+        file: JSON.stringify({ name: syntheticCredential }),
+      });
+
+      expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+      expect(result.seen).toBeNull();
+    },
+  );
+
   // `gh` takes each of these `--help`s as a value or a name, so it still reads stdin.
   it.each([
     "variable set NAME -e --help",
