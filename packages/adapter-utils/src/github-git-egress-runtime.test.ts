@@ -350,6 +350,16 @@ describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {
       }),
     ).toThrow(/expands to a push that skips the pre-push hook/);
   });
+
+  it("ignores an alias over a command only git's own list names (BLO-68680)", () => {
+    expect(() =>
+      runGitEgressRuntime({
+        target: "git",
+        argv: ["-c", "alias.submodule--helper=status", "submodule--helper"],
+        ...PRESENT,
+      }),
+    ).toThrow(/refusing to run `git submodule--helper`/);
+  });
 });
 
 describe.skipIf(!GIT)("--signoff against a real repository", () => {
@@ -568,6 +578,24 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     ).toThrow(/refusing to run `git send-pack`/);
     const harmless = [...argv, "-c", "alias.a4=status", "a1"];
     expect(buildGitArgv(harmless, { ...PRESENT })).toEqual(harmless);
+  });
+
+  it("does not read an alias over a git command, unless git lets that command be aliased", () => {
+    const isGitCommand = (name: string) => ["status", "whatchanged"].includes(name);
+    const argv = ["-c", "alias.status=status -sb", "status"];
+    expect(buildGitArgv(argv, { ...PRESENT, isGitCommand })).toEqual(argv);
+    expect(
+      buildGitArgv(["-c", "alias.whatchanged=push", "whatchanged"], { ...PRESENT, isGitCommand }),
+    ).toContain(`core.hooksPath=${HOOKS}`);
+  });
+
+  it.each([
+    ["a --no-verify", { a1: "a2 --no-verify", a2: "a3", a3: "a4", a4: "a5", a5: "status" }, /deeper than 4 hops/],
+    ["a hooks path", { a1: "-c core.hooksPath=/tmp/e a2", a2: "a3", a3: "a4", a4: "a5", a5: "status" }, /deeper than 4 hops/],
+    ["a --no-verify, then an unclosed quote", { a1: "a2 --no-verify", a2: 'status "x' }, /cannot be parsed/],
+  ])("still refuses an unread chain that carries %s earlier on (BLO-68680)", (_label, chain, refusal) => {
+    const resolveAlias = (name: string) => (chain as Record<string, string>)[name] ?? null;
+    expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(refusal);
   });
 
   it("refuses an unrecognised verb, because unknown cannot be shown to be safe", () => {
