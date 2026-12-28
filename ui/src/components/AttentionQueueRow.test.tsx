@@ -10,6 +10,7 @@ import { issuesApi } from "../api/issues";
 import { ToastViewport } from "./ToastViewport";
 import { ToastProvider } from "../context/ToastContext";
 import { AttentionQueueRow } from "./AttentionQueueRow";
+import { queryKeys } from "../lib/queryKeys";
 
 import { accessApi, type CompanyJoinRequest } from "../api/access";
 vi.mock("@/lib/router", () => ({
@@ -51,11 +52,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function render(element: ReactElement) {
+function render(
+  element: ReactElement,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() =>
     root?.render(
       <ToastProvider>
@@ -195,6 +198,35 @@ describe("AttentionQueueRow", () => {
     });
 
     expect(el.textContent?.includes("Could not load the requested settings.")).toBe(shown);
+    list.mockRestore();
+  });
+
+  it("reports a refused list once, on the agent row, despite the inbox caching it as empty", async () => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockRejectedValue(new Error("forbidden"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    client.setQueryData(queryKeys.access.joinRequests("c1"), []);
+    const human = agentJoinItem();
+    human.subject.metadata = { requestType: "human" };
+    const el = render(
+      <>
+        {[agentJoinItem(), human].map((item, index) => (
+          <AttentionQueueRow
+            key={index}
+            item={item}
+            companyId="c1"
+            expanded
+            onToggleExpand={noop}
+            onDismiss={noop}
+          />
+        ))}
+      </>,
+      client,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(el.textContent?.split("Could not load the requested settings.").length).toBe(2);
     list.mockRestore();
   });
 

@@ -793,7 +793,8 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
   const isAgent = item.subject.metadata?.requestType === "agent";
   // The list endpoint requires the permission to approve, so the settings are not in the feed.
   const requests = useQuery({
-    queryKey: queryKeys.access.joinRequests(companyId),
+    // Own entry: Inbox and the sidebar badge cache a refusal as [] under the list key.
+    queryKey: [...queryKeys.access.joinRequests(companyId), "settings"],
     queryFn: () => accessApi.listJoinRequests(companyId),
     enabled: isAgent,
   });
@@ -803,7 +804,7 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
     <div className="flex flex-wrap gap-2">
       {request && <JoinRequestAgentSettings request={request} />}
       {/* Not for a request merely gone from the pending list, as it is right after Approve or Reject. */}
-      {!request && requests.isError && (
+      {isAgent && !request && requests.isError && (
         <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
       )}
       <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && !request)}>
