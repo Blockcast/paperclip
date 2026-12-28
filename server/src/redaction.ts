@@ -133,8 +133,8 @@ const ESCAPED_JSON_SECRET_FIELD_TEXT_RE = new RegExp(
   "gi",
 );
 const PRIVATE_KEY_HEADER_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-// No closing dashes, so a cut-off end marker still counts.
-const PRIVATE_KEY_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY/;
+// Any END marker but a complete one of another kind, so a cut-off key end still counts.
+const PRIVATE_KEY_END_RE = /-----END (?:[A-Z0-9 ]*PRIVATE KEY|(?![A-Z0-9 ]*-----))/;
 // Key body on the header's own line. No `+` or `\s*` here: both go quadratic on long runs.
 const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
 // The next line that holds more than escapes, tested for what the key rule would take after the header.

@@ -1618,6 +1618,15 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
     expect(output).toContain(REDACTED_EVENT_VALUE);
   });
 
+  it("treats a cut-off end marker as ending the key", () => {
+    const cut = marker("END").slice(0, "-----END PRIV".length);
+    const input = `APP_PRIVATE_KEY=${marker("BEGIN")}${body[0]}${cut}\nunrelated line\n${marker("END")}`;
+    const output = redactSensitiveText(input);
+
+    expect(output).not.toContain(body[0]);
+    expect(output).toContain("unrelated line");
+  });
+
   it("stays linear on a line with many headers before the end marker", () => {
     // About 1 MB: a lookahead from each header takes seconds here.
     const input = `APP_PRIVATE_KEY=${marker("BEGIN").repeat(40_000)}${marker("END").repeat(40_000)}`;
