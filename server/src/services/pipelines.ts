@@ -46,11 +46,8 @@ import {
 } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
-import {
-  buildRoutineRevisionSnapshot,
-  closeRoutineRunsForCancelledIssues,
-  routineService,
-} from "./routines.js";
+import { buildRoutineRevisionSnapshot, routineService } from "./routines.js";
+import { closeRoutineRunsForCancelledIssues } from "./routine-run-cancel.js";
 import { secretService } from "./secrets.js";
 import type { IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { heartbeatService, PIPELINE_STAGE_EXIT_CANCELLATION_REASON } from "./heartbeat.js";

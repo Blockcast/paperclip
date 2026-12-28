@@ -23,7 +23,7 @@ import {
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
-import { closeRoutineRunsForCancelledIssues } from "./routines.js";
+import { closeRoutineRunsForCancelledIssues } from "./routine-run-cancel.js";
 
 type IssueRow = typeof issues.$inferSelect;
 type HoldRow = typeof issueTreeHolds.$inferSelect;
