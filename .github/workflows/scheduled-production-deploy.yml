@@ -82,6 +82,9 @@
 #   deferred-min-interval -> ::notice:: + step summary, green. The last dispatch was
 #                         refused by the min-interval guard and 6h have not passed since
 #                         the refusal; a later hourly slot retries (BLO-57061).
+#   deferred-stale-lockfile -> ::notice:: + step summary, green. master's
+#                         pnpm-lock.yaml lags a manifest, so the build would fail;
+#                         a later hourly slot the same UTC day retries (BLO-68632).
 #
 # GUARD (1) NOW HAS A BOUNDED EXIT (PEN-3315)
 # -------------------------------------------
@@ -166,6 +169,8 @@ jobs:
     # skipped job needs no runner and releases the group immediately.
     if: ${{ github.repository == 'Blockcast/paperclip' && github.ref == 'refs/heads/master' }}
     runs-on: arc-paperclip-deploy
+    # Above the 15m floor for jobs that set up pnpm (BLO-28813).
+    timeout-minutes: 20
     steps:
       - name: Checkout
         id: checkout
@@ -205,8 +210,36 @@ jobs:
         with:
           node-version: 24
 
-      # The condition names EXACTLY what this step tolerates, which is setup-node
-      # and nothing else (PEN-4224 review).
+      - name: Set up pnpm
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-pnpm
+
+      # BLO-68632: docker.yml's build runs `pnpm install --frozen-lockfile`, which
+      # fails from a manifest merge until the chore/refresh-lockfile merge. Fails
+      # OPEN: only pnpm's own stale-lockfile codes defer the dispatch.
+      - name: Check master's lockfile against its manifests
+        id: lockfile
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          dir="$(mktemp -d)"
+          out=""
+          if git archive origin/master | tar x -C "$dir" \
+             && out="$(cd "$dir" && pnpm install --frozen-lockfile --lockfile-only --ignore-scripts 2>&1)"; then
+            echo "master's lockfile is current."
+          elif grep -qE 'ERR_PNPM_(OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)' <<<"$out"; then
+            printf '%s\n' "$out"
+            echo "::notice::master's pnpm-lock.yaml is stale."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$out"
+            echo "::warning::Could not check master's lockfile; treating it as current."
+          fi
+
+      # The condition names EXACTLY what this step tolerates, which is the tool
+      # setup and lockfile check above and nothing else (PEN-4224 review).
       #
       # `!cancelled()` rather than the default `success()`: moving setup-node
       # above this step put a new step on the production path, and under
@@ -237,6 +270,7 @@ jobs:
           # load (5-17min late on this repo's own history), and an hour check would
           # silently drop the day's dispatch whenever a 07:23 slot slipped to 08:xx.
           IS_DISPATCH_SLOT: ${{ github.event_name != 'schedule' || github.event.schedule == '23 7 * * *' }}
+          LOCKFILE_STALE: ${{ steps.lockfile.outputs.stale }}
         run: |
           set -euo pipefail
           MASTER_SHA="$(git rev-parse origin/master)"
@@ -372,6 +406,20 @@ jobs:
             DEAD_FATE="$(jq -r '.fate // "unknown"' "$DEAD_DISPATCH_JSON_PATH" 2>/dev/null || echo unknown)"
           fi
 
+          # BLO-68632: a slot earlier today deferred its dispatch for a stale
+          # lockfile and left this marker, so a sampling slot still owes it. A
+          # failed read means "no marker"; the next slot reads again.
+          if ! DEFERRED_IDS="$(gh api "repos/$REPO/actions/artifacts?name=deploy-deferred-stale-lockfile&per_page=100" \
+                --jq ".artifacts[] | select(.created_at | startswith(\"$(date -u +%F)\")) | .id")"; then
+            DEFERRED_IDS=""
+          fi
+          clear_deferred() {
+            for id in $DEFERRED_IDS; do
+              gh api -X DELETE "repos/$REPO/actions/artifacts/$id" \
+                || echo "::warning::Could not delete deferral marker $id; a later slot may dispatch again."
+            done
+          }
+
           # (1d) BLO-57061: the last dispatch was REFUSED by docker.yml's BLO-49140
           # minimum-interval guard (worker rolled < 6h ago), so it shipped nothing.
           # Only the daily slot dispatches, so without this one same-image worker
@@ -450,7 +498,7 @@ jobs:
           # defect — a 6h threshold evaluated once per 24h — while looking like a
           # tidy-up. .github/scripts/tests/scheduled-production-deploy-schedule.test.mjs
           # pins the order for that reason.
-          if [ "$IS_DISPATCH_SLOT" != "true" ] && [ "$RETRY_MIN_INTERVAL" != "true" ] && [ "$RETRY_BUILD_CANCELLED" != "true" ]; then
+          if [ "$IS_DISPATCH_SLOT" != "true" ] && [ "$RETRY_MIN_INTERVAL" != "true" ] && [ -z "$DEFERRED_IDS" ] && [ "$RETRY_BUILD_CANCELLED" != "true" ]; then
             # The dead-lane branch comes FIRST, because `checked-no-pending` is
             # exactly the false green it replaces. A sampling slot cannot
             # dispatch a replacement (that is guard (1b)'s whole purpose, and
@@ -573,6 +621,7 @@ jobs:
               echo
               echo "Production is already at \`master\` (\`$MASTER_SHA\`). No drift."
             } >> "$GITHUB_STEP_SUMMARY"
+            clear_deferred
             echo "outcome=up-to-date" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -585,6 +634,21 @@ jobs:
             # Dispatching is the safe reading — worst case a human declines it.
             AHEAD="?"
             echo "::warning::No successful deploy found in the last 20 dispatch runs; dispatching anyway."
+          fi
+
+          # (2b) BLO-68632: the build would fail on a stale lockfile, so defer.
+          if [ "${LOCKFILE_STALE:-}" = "true" ]; then
+            echo "::notice::Deferred: master's pnpm-lock.yaml is stale at $MASTER_SHA. A later hourly slot retries."
+            {
+              echo "### Deferred — master's pnpm-lock.yaml is stale"
+              echo
+              echo "\`docker.yml\`'s frozen install would fail at \`$MASTER_SHA\`, so nothing was dispatched."
+              echo "A later hourly slot today dispatches once the lockfile is current (see the \`chore/refresh-lockfile\` PR)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "$MASTER_SHA" > "$RUNNER_TEMP/deploy-deferred-stale-lockfile"
+            echo "lockfile_deferred=true" >> "$GITHUB_OUTPUT"
+            echo "outcome=deferred-stale-lockfile" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           gh workflow run docker.yml --repo "$REPO" --ref master -f target_sha="$MASTER_SHA" -f buildkit_ordinal="$BUILDKIT_ORDINAL"
@@ -609,7 +673,16 @@ jobs:
             echo "Dispatched \`docker.yml\` at \`$MASTER_SHA\` (\`$AHEAD\` commit(s) ahead of the last successful deploy)."
             echo "It targets \`paperclip-production\`. Whether it parks for approval depends on that environment's ratified reviewer set (\`RATIFIED_REVIEWERS\` in \`.github/scripts/check-production-environment-protection.mjs\`)."
           } >> "$GITHUB_STEP_SUMMARY"
+          clear_deferred
           echo "outcome=dispatched" >> "$GITHUB_OUTPUT"
+
+      - name: Mark today's dispatch as deferred
+        if: steps.dispatch.outputs.lockfile_deferred == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-deferred-stale-lockfile
+          path: ${{ runner.temp }}/deploy-deferred-stale-lockfile
+          retention-days: 1
 
       # The daily cadence exists to keep drift inside the 24h alert threshold.
       # A pending approval defeats it silently: guard (1) skips, the run reports
@@ -694,7 +767,9 @@ jobs:
       # claimed "the durable record exists to be annotated".
       - name: Supersede a stale pending deploy so the approvable head is current
         id: supersede
-        if: ${{ !cancelled() && steps.dispatch.outputs.outcome == 'skipped-pending' }}
+        # Not while the lockfile is stale (BLO-68632): that would cancel the
+        # pending run for a replacement whose build cannot succeed.
+        if: ${{ !cancelled() && steps.dispatch.outputs.outcome == 'skipped-pending' && steps.lockfile.outputs.stale != 'true' }}
         env:
           PENDING_JSON_PATH: ${{ runner.temp }}/pending-dispatches.json
           SUPERSEDE_AFTER_HOURS: ${{ vars.PENDING_DEPLOY_SUPERSEDE_HOURS || '48' }}
