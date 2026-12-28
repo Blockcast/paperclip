@@ -42541,6 +42541,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           (isConfirmedAdapterTimeout(adapterResult) ||
             !isSuccessfulAdapterResult(adapterResult) ||
             Boolean(adapterResult.silentFailure));
+        // A throw before the finalize path builds the full verdict must still keep the adapter's.
+        if (resultFailed && adapterResult) {
+          failedVerdict = {
+            outcome: isConfirmedAdapterTimeout(adapterResult) ? "timed_out" : "failed",
+            errorCode: adapterResult.errorCode ?? null,
+            resultJson: mergeAdapterRecoveryMetadata({
+              resultJson: sanitizeRunResultJsonForStorage(
+                stripAdapterProviderCapacityResetMetadata(adapterResult.resultJson),
+              ),
+              errorFamily: adapterResult.errorFamily,
+              retryNotBefore: adapterResult.retryNotBefore,
+            }),
+          };
+        }
         // A live Job from the original launch still authenticates with this run's tokens.
         if (!reattachRefusal() && !(reattachingJob && !adapterReturned)) await revokeRunGatewayTokens();
       }
