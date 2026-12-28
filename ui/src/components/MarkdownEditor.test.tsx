@@ -512,6 +512,12 @@ describe("MarkdownEditor", () => {
     { name: "before more words on the line", at: "Done.|     Next one", value: "Done.\n\n@\n\nNext one" },
     { name: "in a list whose later item has a deeper one", at: "* a|\n* b\n  * c\n* d", value: "* a\n\n@\n\n* b\n  * c\n* d" },
     { name: "inside a word of a numbered list", at: "1. a|b\n2. c\n\nEnd", value: "1. ab\n2. c\n\n@\n\nEnd" },
+    { name: "inside a bold word of a list", at: "1. **a**|**b**\n2. c", value: "1. **ab**\n2. c\n\n@" },
+    { name: "inside an italic word of a list", at: "* *a*|*b*\n* c", value: "* *ab*\n* c\n\n@" },
+    { name: "inside a bold, italic and struck word", at: "* ~~***a***~~|~~***b***~~\n* c", value: "* ~~***ab***~~\n* c\n\n@" },
+    { name: "where italic ends inside bold", at: "* **a *b***|**c**\n* d", value: "* **a *b*c**\n* d\n\n@" },
+    { name: "between bold and italic", at: "* **a**|*b*\n* c", value: "* **a***b*\n* c\n\n@" },
+    { name: "after a star that is text", at: "* a\\*|*b*\n* c", value: "* a\\**b*\n* c\n\n@" },
     { name: "before an indented block", at: "One|\n\n    code\n\nEnd", value: "One\n\n    code\n\n@\n\nEnd" },
     { name: "in a quote", at: "> a|\n>\n> b", value: "> a\n\n@\n\n>\n> b" },
   ])("keeps pasted markdown that the rich editor refuses, $name", async ({ at, value }) => {
@@ -538,6 +544,8 @@ describe("MarkdownEditor", () => {
       container.querySelector('[data-testid="mdx-editor"]')!.dispatchEvent(event);
     });
 
+    // The real export writes any character but punctuation as `&#x…;` next to some marks, and the marker is not found then.
+    expect(mdxEditorMockState.insertMarkdown.mock.lastCall![0]).toMatch(/^\p{P}.*\p{P}$/u);
     const raw = container.querySelector("textarea")!;
     const expected = value.replace("@", () => text);
     expect(raw.value).toBe(expected);
