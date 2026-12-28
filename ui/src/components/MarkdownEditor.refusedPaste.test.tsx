@@ -24,7 +24,7 @@ afterEach(() => {
 
 const PASTED = "text[^1]\n\n[^1]: note\n- x";
 
-/** Pastes markdown the editor refuses in the text `at`, at the `|`. Gives the saved value. */
+/** Pastes markdown the editor refuses in the text `at`, at the `|`. Gives the saved value and the text left in the editor. */
 async function pasteAt(body: string, at: string) {
   const onChange = vi.fn();
   function Host() {
@@ -35,6 +35,9 @@ async function pasteAt(body: string, at: string) {
   await act(async () => root.render(<ThemeProvider><Host /></ThemeProvider>));
   const editable = container.querySelector<HTMLElement>('[contenteditable="true"]')!;
   const editor = getNearestEditorFromDOMNode(editable)!;
+  // Not the root's own text, which Lexical keeps in a cache once the editor is closed.
+  const text = () => editor.getEditorState().read(() => $getRoot().getAllTextNodes().map((node) => node.getTextContent()).join("|"));
+  const textBefore = text();
   await act(async () => editable.focus());
   await act(async () => {
     editor.update(() => {
@@ -55,7 +58,7 @@ async function pasteAt(body: string, at: string) {
   await act(async () => { editable.dispatchEvent(event); });
   const raw = container.querySelector("textarea");
   await act(async () => root.unmount());
-  return { calls: onChange.mock.calls, raw: raw?.value };
+  return { calls: onChange.mock.calls, raw: raw?.value, textKept: text() === textBefore };
 }
 
 it.each([
@@ -71,6 +74,9 @@ it.each([
   { value: "* a\\**b*\n* c\n\n@", at: "a*|" },
   { value: "* \\# a\n* c\n\n@", at: "|# a" },
   { value: "* **a b**\n* c\n\n@", at: "a| b" },
+  // Text that the markdown shortcuts would format if taking the marker out counted as typing.
+  { value: "* run \\_\\_init\\_\\_\n* c\n\n@", at: "run| __init__" },
+  { value: "* run \\*x\\*\n* c\n\n@", at: "run| *x*" },
   { value: "* a [bc](https://e.org) d\n* e\n\n@", at: "b|c" },
   { value: "1. ab\n2. c\n\n@\n\nEnd", at: "a|b" },
   { value: "* a\n  * b\n    * c\n\n@\n\nEnd", at: "b|" },
@@ -79,5 +85,5 @@ it.each([
   { value: "**ab** c\nd\n\n@\n\nEnd", at: "a|b" },
 ])("puts refused markdown pasted at $at where @ is in $value and leaves the rest as it was", async ({ value, at }) => {
   const expected = value.replace("@", PASTED);
-  expect(await pasteAt(value.replace("\n\n@", ""), at)).toEqual({ calls: [[expected]], raw: expected });
+  expect(await pasteAt(value.replace("\n\n@", ""), at)).toEqual({ calls: [[expected]], raw: expected, textKept: true });
 });

@@ -34,7 +34,7 @@ import {
   thematicBreakPlugin,
   type RealmPlugin,
 } from "@mdxeditor/editor";
-import { $getRoot, getNearestEditorFromDOMNode } from "lexical";
+import { $getRoot, getNearestEditorFromDOMNode, HISTORIC_TAG } from "lexical";
 import {
   buildAgentMentionHref,
   buildIssueReferenceHref,
@@ -168,14 +168,17 @@ function splitAtRefusedMarkdownMarker(source: string): { before: string | null; 
   return { before: null, after: nextBlock < 0 ? "" : tail.slice(nextBlock) };
 }
 
-/** Lexical joins the text on both sides of the marker, and the editor reports the result as a change. */
+/**
+ * Lexical joins the text on both sides of the marker, and the editor reports the result as a change. The tag keeps the
+ * markdown shortcuts from reading that as typing: they would format text such as `__init__`.
+ */
 function removeRefusedMarkdownMarker(editable: Element | null | undefined) {
   getNearestEditorFromDOMNode(editable ?? null)?.update(() => {
     for (const node of $getRoot().getAllTextNodes()) {
       const text = node.getTextContent();
       if (text.includes(REFUSED_MARKDOWN_MARKER)) node.setTextContent(text.replace(REFUSED_MARKDOWN_MARKER, ""));
     }
-  });
+  }, { tag: HISTORIC_TAG });
 }
 
 /** Puts `markdown` between the two as blocks of its own. */
@@ -1387,9 +1390,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
             const refused = insertedMarkdownRef.current;
             const pendingAfter = afterRefusedRef.current;
             if (refused !== null && (pendingAfter !== null || next.includes(REFUSED_MARKDOWN_MARKER))) {
+              // Should the end of the text differ without the marker, the insert goes last and nothing is cut.
+              const rest = pendingAfter !== null && next.endsWith(pendingAfter) ? pendingAfter : "";
               const { before, after } = pendingAfter === null
                 ? splitAtRefusedMarkdownMarker(next)
-                : { before: next.slice(0, next.length - pendingAfter.length), after: pendingAfter };
+                : { before: next.slice(0, next.length - rest.length), after: rest };
               if (before === null) {
                 afterRefusedRef.current = after;
                 removeRefusedMarkdownMarker(containerRef.current?.querySelector('[contenteditable="true"]'));
