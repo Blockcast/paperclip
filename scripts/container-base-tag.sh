@@ -50,6 +50,7 @@ case "${1:-}" in
       printf 'ffmpeg-image=%s\n' "$ffmpeg_image"
       for file in \
         Dockerfile.agent-toolchain \
+        scripts/copy-publisher-libs.sh \
         scripts/paperclip-sccache.sh \
         scripts/smoke/agent-browser-screenshot.sh; do
         printf 'file=%s\n' "$file"

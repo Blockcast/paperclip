@@ -532,32 +532,11 @@ ENV CARGO_HOME=/home/node/.cargo
 # includes the digest in the toolchain image tag, and passes the digest-pinned
 # reference here. A successful FFmpeg publish therefore rolls the stable
 # toolchain once without forcing every source commit to rebuild it.
-# The agent base image is Debian trixie, but ffmpeg-publisher is built on
-# debian:bookworm-slim (FFmpeg/Dockerfile: `FROM debian:bookworm-slim AS runtime`),
-# so its ffmpeg binary is dynamically linked against the bookworm codec sonames.
-# Most are soname-stable on trixie (libx264.so.164, libaom.so.3, libopus.so.0,
-# libfreetype.so.6, libharfbuzz.so.0, libfontconfig.so.1, libgomp.so.1,
-# libssl.so.3) and resolve from trixie apt. Two drifted: trixie ships
-# libx265.so.215 / libvpx.so.9, not the .199 / .7 the binary needs (apt fails
-# with "Unable to locate package libx265-199 / libvpx7" — BLO-8790). Copy those
-# two .so files straight from the publisher image so the binary's ABI is
-# satisfied regardless of the base distro's codec versions. libnuma1 is
-# libx265.so.199's transitive dep and is not otherwise pulled in.
-#
-# BLO-33389: the :stable publisher tag later moved to a trixie-built ffmpeg linking
-# libx265.so.215 / libvpx.so.9. Install those from apt too so either publisher
-# base loads (the .199/.7 copies below stay for the bookworm-built digest).
-# Master @ b6d766945 (2026-11-29): the publisher moved again and now also links
-# libkvazaar.so.7 (ldd "not found"); libkvazaar7 on trixie ships that soname.
-#
-# 2026-12-17: fourth drift, libSvtAv1Enc.so.2 (run 49961439333); libsvtav1enc2 on trixie ships it.
-# 2026-12-27: libva.so.2 and libva-drm.so.2 (run 52207278611); libva2 and libva-drm2 ship them.
-#
-# libsrt.so.1.5 is a THIRD drift, missed when this stage was written: trixie
-# ships libsrt.so.1.5 only via libsrt1.5-openssl/libsrt1.5-gnutls, and neither
-# is installed here, so the copied binary could not load at all. Copy it from
-# the publisher like the other two rather than apt-installing, so the TLS
-# backend matches the one the binary was linked against.
+# The agent base image is Debian trixie; ffmpeg-publisher may be built on bookworm or
+# trixie and its library set moves with its floating tag. The apt list below is preferred
+# (Debian security updates) but need not be complete: scripts/copy-publisher-libs.sh copies
+# whatever ldd still reports missing from the publisher image itself. Do not add a library
+# here just to get a build green (BLO-33389, BLO-68473).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
        libx264-164 libaom3 libopus0 libnuma1 \
@@ -565,21 +544,17 @@ RUN apt-get update \
        libx265-215 libvpx9 libkvazaar7 libsvtav1enc2 libva2 libva-drm2 \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg-publisher \
-     /usr/lib/x86_64-linux-gnu/libx265.so.199* /usr/lib/x86_64-linux-gnu/
-COPY --from=ffmpeg-publisher \
-     /usr/lib/x86_64-linux-gnu/libvpx.so.7*   /usr/lib/x86_64-linux-gnu/
-COPY --from=ffmpeg-publisher \
-     /usr/lib/x86_64-linux-gnu/libsrt.so.1.5* /usr/lib/x86_64-linux-gnu/
-RUN ldconfig
-COPY --from=ffmpeg-publisher \
      /usr/local/bin/ffmpeg  /usr/local/bin/ffmpeg
 COPY --from=ffmpeg-publisher \
      /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+RUN --mount=type=bind,from=ffmpeg-publisher,target=/publisher \
+    --mount=type=bind,source=scripts/copy-publisher-libs.sh,target=/tmp/copy-publisher-libs.sh \
+    sh /tmp/copy-publisher-libs.sh /publisher /usr/local/lib /usr/local/bin/ff*
 # Prove every copied binary actually EXECUTES before asserting on muxer output.
 # The muxer grep alone cannot tell "ffmpeg ran and lacks moq_mmt" apart from
 # "ffmpeg never started", because a dynamic-linker error also produces output
 # with no moq_mmt in it. That ambiguity cost five days: the missing
-# libsrt.so.1.5 above surfaced as 'moq_mmt muxer missing from copied ffmpeg'
+# libsrt.so.1.5 once surfaced as 'moq_mmt muxer missing from copied ffmpeg'
 # on every build from 2026-08-04 onward, while the publisher image had the
 # muxer the whole time. Print what actually happened instead of swallowing it.
 #
@@ -599,8 +574,7 @@ RUN set -eu; \
         echo "$out"; \
         echo "--- ldd $bin ---"; \
         ldd "$bin" 2>&1 || true; \
-        echo "HINT: the publisher is bookworm-based; copy any 'not found' .so from"; \
-        echo "      ffmpeg-publisher above, as done for libx265/libvpx/libsrt."; \
+        echo "HINT: missing libraries are copied above; this is likely a glibc or symbol-version mismatch."; \
         exit 1; \
       fi; \
     done; \
