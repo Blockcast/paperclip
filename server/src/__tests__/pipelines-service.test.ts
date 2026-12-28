@@ -189,6 +189,18 @@ describeEmbeddedPostgres("pipelineService", () => {
     }
   }
 
+  // Holds the first writer inside its transaction before it records a matching event, then starts the second.
+  async function raceAtEvent(when: string, first: () => Promise<unknown>, second: () => Promise<unknown>) {
+    await db.execute(sql`create function pause_event() returns trigger language plpgsql as $$ begin perform pg_sleep(1); return new; end $$`);
+    await db.execute(sql.raw(`create trigger pause_event before insert on pipeline_case_events
+      for each row when (${when}) execute function pause_event()`));
+    try {
+      await Promise.all([first(), new Promise((resolve) => setTimeout(resolve, 300)).then(second)]);
+    } finally {
+      await db.execute(sql`drop function pause_event cascade`);
+    }
+  }
+
   async function seedLinkedIssue(input: {
     companyId: string;
     caseId: string;
@@ -1156,6 +1168,115 @@ describeEmbeddedPostgres("pipelineService", () => {
 
     const [moved] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, root.id));
     expect(moved!.terminalKind).toBe("done");
+  });
+
+  async function seedTree(config: Record<string, unknown> = {}) {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "tree",
+      name: "Tree",
+      actor: userActor,
+      stages: [
+        { key: "intake", name: "Intake", kind: "open", config },
+        { key: "doomed", name: "Doomed", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const stages = await svc.listStages(company.id, pipeline.id);
+    const ingest = async (caseKey: string, parentCaseId?: string, stageKey?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, stageKey, actor: userActor })).case;
+    const finish = async (caseId: string) => {
+      const [row] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, caseId));
+      await svc.transitionCase({ companyId: company.id, caseId, toStageKey: "done", expectedVersion: row!.version, actor: userActor });
+    };
+    return { company, pipeline, doomed: stages.find((stage) => stage.key === "doomed")!, ingest, finish };
+  }
+
+  it("auto-advances an item while a new child is ingested under it", async () => {
+    const { ingest, finish } = await seedTree({ autoAdvanceOnChildrenTerminal: "done" });
+    const root = await ingest("root");
+    const child = await ingest("child", root.id);
+    const grandchild = await ingest("grandchild", child.id);
+    await finish(child.id);
+
+    await raceAtEvent(
+      `new.type = 'children_terminal' and new.case_id = '${root.id}'`,
+      () => finish(grandchild.id),
+      () => ingest("late", root.id),
+    );
+
+    const [advanced] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, root.id));
+    expect(advanced).toMatchObject({ terminalKind: "done", childCount: 2 });
+  });
+
+  it("deletes a stage while an item finishes beside the ones being moved", async () => {
+    const { company, pipeline, doomed, ingest, finish } = await seedTree();
+    const root = await ingest("root");
+    const branches = [];
+    for (const key of ["a", "b"]) {
+      const branch = await ingest(`branch-${key}`, root.id);
+      const mid = await ingest(`mid-${key}`, branch.id);
+      await ingest(`moved-${key}`, mid.id, "doomed");
+      branches.push({ branch, mid });
+    }
+    const beside = await ingest("beside", branches[1]!.branch.id);
+
+    await raceAtEvent(
+      `new.type = 'children_terminal' and new.case_id = '${branches[1]!.mid.id}'`,
+      async () => {
+        const stages = await svc.listStages(company.id, pipeline.id);
+        const done = stages.find((stage) => stage.key === "done")!;
+        await svc.deleteStage({ companyId: company.id, pipelineId: pipeline.id, stageId: doomed.id, moveCasesToStageId: done.id });
+      },
+      () => finish(beside.id),
+    );
+
+    for (const { mid } of branches) {
+      const events = await svc.listCaseEvents(company.id, mid.id);
+      expect(events.filter((event) => event.type === "children_terminal")).toHaveLength(1);
+    }
+  });
+
+  it("retries an item while one of its grandchildren finishes", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Retry beside a finish");
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "retry-finish",
+      name: "Retry finish",
+      actor: userActor,
+      stages: [
+        { key: "build", name: "Build", kind: "working", config: { onEnter: { type: "run_routine", id: "build", routineId: routine.id } } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const root = await ingest("root");
+    const [attempt] = await db.select().from(pipelineAutomationExecutions).where(eq(pipelineAutomationExecutions.caseId, root.id));
+    const child = await ingest("child", root.id);
+    await db.update(pipelineCases).set({ automationAttemptId: attempt!.id }).where(eq(pipelineCases.id, child.id));
+    const grandchild = await ingest("grandchild", child.id);
+    const [current] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, root.id));
+
+    await raceAtEvent(
+      `new.type = 'transitioned' and new.case_id = '${grandchild.id}'`,
+      () => svc.transitionCase({ companyId: company.id, caseId: grandchild.id, toStageKey: "done", expectedVersion: grandchild.version, actor: userActor }),
+      () => svc.retryStageAutomation({
+        companyId: company.id,
+        caseId: root.id,
+        scope: "current_stage",
+        expectedVersion: current!.version,
+        cleanup: { retireDirectChildren: true, retireDescendants: true, cancelLinkedAutomationIssues: false },
+        actor: userActor,
+      }),
+    );
+
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.retiredReason, "automation_retry"));
+    expect(rows.map((row) => row.id).sort()).toEqual([child.id, grandchild.id].sort());
   });
 
   it("auto-advances a parent when all descendants are terminal", async () => {
