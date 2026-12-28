@@ -10770,15 +10770,22 @@ export function recoveryService(
             return;
           }
 
-          const { consecutive } = await summarizeRecentContinuationRetries(
+          const failureCode = postResolutionClassification?.errorCode ?? null;
+          const waitingOnReview = failureCode === CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE;
+          const { consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
             issue.companyId,
             issue.id,
             agentId,
-            CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE,
+            failureCode,
             acceptedInteractionResolvedAt,
           );
-          if (consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS && latestPostResolutionRun) {
-            const resolved = await resolveContinuationWaitingOnReview(issue, adoptionHandoverLockGuard);
+          // Other cancellations are control-plane decisions, not evidence that a retry would fail again.
+          if (
+            consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS && latestPostResolutionRun &&
+            (waitingOnReview || latestPostResolutionRun.status !== "cancelled")
+          ) {
+            const resolved = waitingOnReview &&
+              await resolveContinuationWaitingOnReview(issue, adoptionHandoverLockGuard);
             if (resolved) {
               result.waitingOnReviewResolved += 1;
               result.issueIds.push(issue.id);
@@ -10801,8 +10808,9 @@ export function recoveryService(
               latestRun: latestPostResolutionRun,
               comment:
                 `Paperclip stopped requeueing accepted interaction \`${acceptedContinuationInteraction.id}\` after ` +
-                `${consecutive} consecutive continuation wakes were cancelled while waiting on review. ` +
-                "Moving the issue to `blocked` so the missing execution path is visible for intervention.",
+                `${consecutive} consecutive continuation wakes ended with \`${failureCode ?? "no error code"}\`. ` +
+                "Moving the issue to `blocked` so the missing execution path is visible for intervention." +
+                (waitingOnReview ? "" : summarizeRunFailureForIssueComment(latestPostResolutionRun) ?? ""),
             });
             if (updated) {
               result.escalated += 1;
@@ -10810,6 +10818,16 @@ export function recoveryService(
             } else {
               result.skipped += 1;
             }
+            return;
+          }
+
+          // A transient outage must not spend the whole budget in back-to-back sweeps.
+          const backoffMs = postResolutionClassification?.baseBackoffMs ?? 0;
+          if (
+            backoffMs > 0 && consecutive > 0 && latestFinishedAt &&
+            Date.now() - latestFinishedAt.getTime() < backoffMs * 2 ** (consecutive - 1)
+          ) {
+            result.skipped += 1;
             return;
           }
 
