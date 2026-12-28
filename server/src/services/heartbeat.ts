@@ -39125,6 +39125,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         return write(Object.fromEntries(Object.entries(payload).filter(([key]) => kept.includes(key))));
       }
     };
+    // A k8s create call failed in this run and no later launch has settled it, so its Job may exist.
+    let jobCreateFailed = false;
     const revokeRunGatewayTokens = async () => {
       try {
         await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
@@ -42226,7 +42228,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // throttle. A replacement launch that fails before its pod runs is
             // finalized with THIS verdict, not the launch failure's.
             let lastInRunThrottleResult: Awaited<ReturnType<typeof adapter.execute>> | null = null;
-            let jobCreateFailed = false;
             while (true) {
               const executionReservation = externalRuntimeReservation;
               if (executionReservation) {
@@ -43560,7 +43561,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (await leaveReattachRunning(err, lastOutputFlushAt)) return;
         await revokeRunGatewayTokens();
       }
-      const message = redactCurrentUserText(
+      const failureMessage = redactCurrentUserText(
         // BLO-19085: a drizzle write failure's `message` is the "Failed query"
         // wrapper with every bind param inlined — the agent's whole stdout
         // stream — while the SQLSTATE that actually explains it hangs off
@@ -43574,12 +43575,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             : "Unknown adapter failure",
         await getCurrentUserRedactionOptions(),
       );
+      // BLO-68311: a relaunch that throws needs the same marker as one that returns a refusal.
+      const message = jobCreateFailed
+        ? `An earlier Job create in this run may have landed, so it is not retried as a new run: ${failureMessage}`
+        : failureMessage;
       const workspaceValidationFailure = isWorkspaceValidationFailure(err) ? err : null;
       const configurationIncompleteFailure = isConfigurationIncompleteFailure(err) ? err : null;
       const recordedResponsibleUserDenialCode =
         normalizeResponsibleUserDenialCode((await getRun(run.id).catch(() => null))?.errorCode);
       const failureErrorCode =
-        workspaceValidationFailure?.code
+        (jobCreateFailed ? "k8s_job_create_failed" : null)
+        ?? workspaceValidationFailure?.code
         ?? configurationIncompleteFailure?.code
         ?? recordedResponsibleUserDenialCode
         // PEN-5424: the run log is opened BEFORE the adapter is spawned, so

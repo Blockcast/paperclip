@@ -476,6 +476,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       retried: false,
     },
     {
+      name: "the relaunch after a 504 Job create throws",
+      attempts: [createFailed, { throws: "HTTP-Code: 503 Message: Service Unavailable" }],
+      retried: false,
+    },
+    {
       name: "the failure was before the create call",
       attempts: [{ ...createFailed, errorMessage: "HTTP-Code: 504 Message: Gateway Timeout" }, guardUnreachable],
       retried: true,
@@ -526,6 +531,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
 
     mockAdapterExecute.mockImplementation(async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
       const attempt = attempts[mockAdapterExecute.mock.calls.length - 1]!;
+      if ("throws" in attempt) throw new Error(attempt.throws);
       if ("launches" in attempt) {
         await ctx.onMeta?.({ adapterType: "claude_k8s", command: "kubectl job/agent-claude-relaunched" });
         await ctx.onExternalRuntimeLaunched?.({ jobName: "agent-claude-relaunched", jobUid: "job-uid-relaunched" });
