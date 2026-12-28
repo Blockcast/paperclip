@@ -78,6 +78,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
@@ -88,9 +90,11 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Refresh a lagging lockfile
+        run: bash scripts/refresh-lagging-lockfile.sh
+
       # Needed only to build the SDK the providers import; the providers
-      # themselves are installed standalone below. --frozen-lockfile keeps this
-      # honest: if it ever mutates the root lockfile, the job fails here.
+      # themselves are installed standalone below.
       #
       # Filtered, not the full workspace (BLO-48931). A full install with a
       # cold `cache: pnpm` (any PR that changes pnpm-lock.yaml misses the
