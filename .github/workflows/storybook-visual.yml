@@ -44,6 +44,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
@@ -56,6 +58,10 @@ jobs:
 
       - name: Set up GHA-backed sccache
         uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Refresh a lagging lockfile
+        if: github.event_name == 'pull_request'
+        run: bash scripts/refresh-lagging-lockfile.sh
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

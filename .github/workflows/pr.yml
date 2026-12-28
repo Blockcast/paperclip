@@ -908,6 +908,11 @@ jobs:
         run: node --test ./scripts/__tests__/ci-cache-routing.test.mjs
         timeout-minutes: 1
 
+      - name: Test lagging-lockfile refresh for PR lanes (BLO-68579)
+        if: ${{ !cancelled() }}
+        run: node --test ./scripts/__tests__/refresh-lagging-lockfile.test.mjs
+        timeout-minutes: 5
+
       # Runs the action's own `run:` body against a stubbed curl, so the branch
       # that decides whether to trust a restored cache entry is asserted rather
       # than read. Offline: the fixtures are built in the test and the pin is
