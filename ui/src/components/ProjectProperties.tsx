@@ -281,12 +281,10 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
     enabled: !!selectedCompanyId && environmentsEnabled,
   });
 
-  // The legacy column can name a goal the goals list lacks; sending that id back gets the save refused.
-  const legacyGoalId = allGoals?.find((g) => g.id === project.goalId)?.id;
   const linkedGoalIds = project.goalIds.length > 0
     ? project.goalIds
-    : legacyGoalId
-      ? [legacyGoalId]
+    : project.goalId
+      ? [project.goalId]
       : [];
 
   const linkedGoals = project.goals.length > 0
@@ -371,7 +369,11 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
 
   const addGoal = (goalId: string) => {
     if ((!onUpdate && !onFieldUpdate) || linkedGoalIds.includes(goalId)) return;
-    commitField("goals", { goalIds: [...linkedGoalIds, goalId] });
+    // The legacy column can name a goal the goals list lacks; sending that id back gets the save refused.
+    const keptGoalIds = project.goalIds.length > 0
+      ? linkedGoalIds
+      : linkedGoalIds.filter((id) => allGoals?.some((g) => g.id === id));
+    commitField("goals", { goalIds: [...keptGoalIds, goalId] });
     setGoalOpen(false);
   };
 
