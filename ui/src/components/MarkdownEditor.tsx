@@ -769,8 +769,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
     const scheduleCheck = () => {
       window.clearTimeout(timeoutId);
       timeoutId = window.setTimeout(() => {
-        const editable = container.querySelector('[contenteditable="true"]');
+        const editable = container.querySelector(".paperclip-mdxeditor-content");
         if (!(editable instanceof HTMLElement)) return;
+        // Unless read-only, content that is not editable yet is still loading.
+        if (!readOnly && editable.getAttribute("contenteditable") !== "true") return;
         const activeElement = document.activeElement;
         if (activeElement === editable || editable.contains(activeElement)) return;
         if (isRichEditorDomEmpty(editable, editorValue, placeholder)) {
@@ -795,7 +797,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       window.clearTimeout(timeoutId);
       observer.disconnect();
     };
-  }, [editorValue, placeholder, richEditorError]);
+  }, [editorValue, placeholder, readOnly, richEditorError]);
 
   // Whether the image plugin should be included (boolean is stable across renders
   // as long as the handler presence doesn't toggle)
@@ -911,7 +913,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
 
   // Mention detection: listen for selection changes and input events
   const checkMention = useCallback(() => {
-    if (!containerRef.current || isSelectionInsideCodeLikeElement(containerRef.current)) {
+    if (readOnly || !containerRef.current || isSelectionInsideCodeLikeElement(containerRef.current)) {
       mentionStateRef.current = null;
       skillEnterArmedRef.current = false;
       setMentionState(null);
@@ -946,7 +948,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       setMentionIndex(0);
     }
     setMentionState(result);
-  }, [mentions, slashCommands.length]);
+  }, [mentions, readOnly, slashCommands.length]);
 
   useEffect(() => {
     if ((!mentions || mentions.length === 0) && slashCommands.length === 0) return;
@@ -1054,7 +1056,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       }
 
       const restoreSelection = (attemptsRemaining: number) => {
-        const editable = containerRef.current?.querySelector('[contenteditable="true"]');
+        const editable = containerRef.current?.querySelector(".paperclip-mdxeditor-content");
         if (!(editable instanceof HTMLElement)) return;
 
         decorateProjectMentions();

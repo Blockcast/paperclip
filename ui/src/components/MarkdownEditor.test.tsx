@@ -53,6 +53,7 @@ vi.mock("@mdxeditor/editor", async () => {
       onError,
       className,
       contentEditableClassName,
+      readOnly,
       suppressHtmlProcessing,
     }: {
       markdown: string;
@@ -62,6 +63,7 @@ vi.mock("@mdxeditor/editor", async () => {
       suppressHtmlProcessing?: boolean;
       className?: string;
       contentEditableClassName?: string;
+      readOnly?: boolean;
     },
     forwardedRef: React.ForwardedRef<{ setMarkdown: (value: string) => void; focus: () => void } | null>,
   ) {
@@ -120,7 +122,7 @@ vi.mock("@mdxeditor/editor", async () => {
         ref={editableRef}
         data-testid="mdx-editor"
         className={`${className ?? ""} ${contentEditableClassName ?? ""}`}
-        contentEditable={!mdxEditorMockState.notEditableYet}
+        contentEditable={!readOnly && !mdxEditorMockState.notEditableYet}
         suppressContentEditableWarning
       >
         {content || placeholder || ""}
@@ -607,6 +609,53 @@ describe("MarkdownEditor", () => {
     expect(textarea?.value).toBe("Affected versions: <= v0.3.1");
     expect(container.textContent).toContain("Rich editor unavailable for this markdown");
     expect(handleChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("falls back to a read-only raw textarea when a read-only editor loads empty", async () => {
+    mdxEditorMockState.emitMountSilentEmptyState = true;
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(<MarkdownEditor value="Body" onChange={() => {}} readOnly />);
+    });
+    await flushReact();
+
+    const textarea = container.querySelector("textarea");
+    expect(textarea?.value).toBe("Body");
+    expect(textarea?.readOnly).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("does not open the mention menu in a read-only editor", async () => {
+    const root = createRoot(container);
+    const project: MentionOption = {
+      id: "project:project-123",
+      kind: "project",
+      name: "Paperclip App",
+      projectId: "project-123",
+    };
+    const menuAfterCaretMove = async (readOnly: boolean) => {
+      await act(async () => {
+        root.render(<MarkdownEditor value="@Pap" onChange={() => {}} mentions={[project]} readOnly={readOnly} />);
+      });
+      await flushReact();
+      window.getSelection()?.collapse(container.querySelector(".paperclip-mdxeditor-content")!.firstChild, 4);
+      act(() => {
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await flushReact();
+      return document.body.querySelector('[data-testid="mention-autocomplete-menu"]');
+    };
+
+    expect(await menuAfterCaretMove(true)).toBeNull();
+    expect(await menuAfterCaretMove(false)).not.toBeNull();
 
     await act(async () => {
       root.unmount();
