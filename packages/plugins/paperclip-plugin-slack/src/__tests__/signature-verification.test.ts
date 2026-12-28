@@ -252,7 +252,7 @@ describe("Slack interactivity signature verification", () => {
   const INTERACTIVITY_JSON = JSON.stringify({
     type: "block_actions",
     user: { id: "U_TEST" },
-    response_url: "https://hooks.slack.test/r",
+    response_url: "https://hooks.slack.com/r",
     actions: [{ action_id: "approval_approve", value: "appr-1" }],
   });
   const INTERACTIVITY_RAW = `payload=${encodeURIComponent(INTERACTIVITY_JSON)}`;
@@ -307,6 +307,55 @@ describe("Slack interactivity signature verification", () => {
     expect(call![1].bodyFp).toBe(
       createHash("sha256").update("{}").digest("hex").slice(0, 12),
     );
+  });
+});
+
+describe("Slack commands and buttons", () => {
+  it.each([WEBHOOK_KEYS.slashCommand, WEBHOOK_KEYS.interactivity])(
+    "needs a signature on %s whatever type the body names",
+    async (endpointKey) => {
+      const { ctx } = makeContext({ slackSigningSecretRef: SIGNING_REF });
+      await plugin.definition.setup?.(ctx as any);
+
+      await plugin.definition.onWebhook?.({
+        companyId: COMPANY,
+        endpointKey,
+        headers: {},
+        rawBody: "type=url_verification&command=/clip&text=help&response_url=https://hooks.slack.com/r",
+        parsedBody: { type: "url_verification", command: "/clip", text: "help" },
+        requestId: "req-typed-1",
+      } as any);
+
+      expect(rejectionCall(ctx)?.[1].reason).toBe("missing_headers");
+      expect(ctx.http.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["https://hooks.slack.com/commands/1", 1],
+    ["https://example.com/", 0],
+    ["http://hooks.slack.com/", 0],
+    ["https://hooks.slack.com:8443/", 0],
+    ["https://hooks.slack.com.example.com/", 0],
+    ["https://hooks.slack.com@example.com/", 0],
+    ["no address", 0],
+  ])("answers a signed command at %s: %i request(s)", async (responseUrl, requests) => {
+    const { ctx } = makeContext({ slackSigningSecretRef: SIGNING_REF });
+    await plugin.definition.setup?.(ctx as any);
+
+    const ts = nowTs();
+    const rawBody = new URLSearchParams({
+      command: "/clip",
+      text: "help",
+      response_url: responseUrl,
+    }).toString();
+    await fireWebhook(ctx, {
+      "x-slack-request-timestamp": ts,
+      "x-slack-signature": sign(SIGNING_SECRET, ts, rawBody),
+    }, rawBody);
+
+    expect(rejectionCall(ctx)).toBeUndefined();
+    expect(ctx.http.fetch).toHaveBeenCalledTimes(requests);
   });
 });
 

@@ -121,6 +121,7 @@
     "src/__tests__/pipeline-stage-workspace-runtime-authz.test.ts",
     "src/__tests__/plugin-database.test.ts",
     "src/__tests__/plugin-holder-forward.test.ts",
+    "src/__tests__/plugin-host-fetch-address.test.ts",
     "src/__tests__/pod-log-sweeper.test.ts",
     "src/__tests__/pr-comment-review-gate.test.ts",
     "src/__tests__/pr-reconciler-work-product-repair.test.ts",

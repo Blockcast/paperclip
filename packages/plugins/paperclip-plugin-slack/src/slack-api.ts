@@ -154,12 +154,20 @@ export async function openModal(
   return body;
 }
 
+/** A `response_url` comes with the request. Slack only hands out addresses on this host. */
+function isSlackResponseUrl(ctx: SlackCtx, responseUrl: string): boolean {
+  if (URL.canParse(responseUrl) && new URL(responseUrl).origin === "https://hooks.slack.com") return true;
+  ctx.logger.warn("Ignored a response_url that is not Slack's");
+  return false;
+}
+
 export async function respondToAction(
   ctx: SlackCtx,
   token: string,
   responseUrl: string,
   message: SlackMessage,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!isSlackResponseUrl(ctx, responseUrl)) return { ok: false, error: "invalid_response_url" };
   const response = await fetchWithRetry(ctx, responseUrl, {
     method: "POST",
     headers: {
@@ -184,6 +192,7 @@ export async function respondEphemeral(
   responseUrl: string,
   message: SlackMessage,
 ): Promise<void> {
+  if (!isSlackResponseUrl(ctx, responseUrl)) return;
   await fetchWithRetry(ctx, responseUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
