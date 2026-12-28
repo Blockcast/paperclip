@@ -546,7 +546,12 @@ describe("IssuesList", () => {
     });
   });
 
-  it("uses workspace group defaults when creating an issue from a grouped section", async () => {
+  it.each([
+    ["active", { executionWorkspaceId: "execution-workspace-1", executionWorkspaceMode: "reuse_existing" }],
+    // A run cannot use a closed workspace, and the page issue's own one is not what was clicked.
+    ["archived", {}],
+    ["cleanup_failed", {}],
+  ])("uses workspace group defaults when creating an issue from a grouped section (%s workspace)", async (status, reuse) => {
     localStorage.setItem(
       "paperclip:test-issues:company-1",
       JSON.stringify({ groupBy: "workspace", sortField: "updated", sortDir: "desc" }),
@@ -557,6 +562,7 @@ describe("IssuesList", () => {
         id: "execution-workspace-1",
         name: "Feature Branch",
         mode: "isolated_workspace",
+        status,
         projectWorkspaceId: "project-workspace-1",
       },
     ]);
@@ -582,6 +588,7 @@ describe("IssuesList", () => {
         agents={[]}
         projects={[project]}
         viewStateKey="paperclip:test-issues"
+        baseCreateIssueDefaults={{ executionWorkspaceId: "workspace-a", executionWorkspaceMode: "reuse_existing" }}
         onUpdateIssue={() => undefined}
       />,
       container,
@@ -599,8 +606,7 @@ describe("IssuesList", () => {
     });
 
     expect(dialogState.openNewIssue).toHaveBeenCalledWith({
-      executionWorkspaceId: "execution-workspace-1",
-      executionWorkspaceMode: "reuse_existing",
+      ...reuse,
       projectId: "project-1",
       projectWorkspaceId: "project-workspace-1",
     });

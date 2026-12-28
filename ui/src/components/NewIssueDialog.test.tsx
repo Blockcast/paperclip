@@ -835,6 +835,42 @@ describe("NewIssueDialog", () => {
     act(() => unknown.root.unmount());
   });
 
+  it("submits a reuse only once the list has told the workspace's mode", async () => {
+    mockProjectsApi.list.mockResolvedValue([
+      { id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: { enabled: true, defaultMode: "shared_workspace" } },
+    ]);
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: true });
+    let fail!: (error: Error) => void;
+    mockExecutionWorkspacesApi.listSummaries.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    mockExecutionWorkspacesApi.listSummaries.mockResolvedValue([
+      { id: "workspace-1", name: "Feature", mode: "isolated_workspace", status: "active", branchName: "feature", cwd: null, projectWorkspaceId: null, lastUsedAt: new Date("2026-12-28T00:00:00.000Z") },
+    ]);
+    dialogState.newIssueDefaults = {
+      title: "New task", projectId: "project-1", executionWorkspaceId: "workspace-1", executionWorkspaceMode: "reuse_existing",
+    };
+    const { root } = renderDialog(container);
+    const button = (label: string) => Array.from(container.querySelectorAll("button")).find((entry) => entry.textContent?.includes(label));
+
+    await waitForAssertion(() => expect(container.textContent).toContain("Loading workspaces..."));
+    expect(button("Create Task")!.disabled).toBe(true);
+    await act(async () => fail(new Error("503")));
+    await waitForAssertion(() => expect(button("Retry")).toBeDefined());
+    expect(container.textContent).toContain("Workspaces failed to load.");
+    expect(button("Create Task")!.disabled).toBe(true);
+
+    await act(async () => button("Retry")!.click());
+    await waitForAssertion(() => expectSubmitEnabled(button("Create Task")!));
+    expect(button("Retry")).toBeUndefined();
+    await act(async () => button("Create Task")!.click());
+    await flushReact();
+    expect(mockIssuesApi.create.mock.calls[0]?.[1]).toMatchObject({
+      executionWorkspacePreference: "reuse_existing",
+      executionWorkspaceId: "workspace-1",
+      executionWorkspaceSettings: { mode: "isolated_workspace" },
+    });
+    act(() => root.unmount());
+  });
+
   it("applies project and execution workspace defaults for normal new issues", async () => {
     mockProjectsApi.list.mockResolvedValue([
       {
