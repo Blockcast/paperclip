@@ -1489,12 +1489,16 @@ describe("execute — per-run Secret lifecycle", () => {
   });
 
   // Runs to completion with one Kubernetes call that never settles.
-  async function executeWithHungCall(hung: ReturnType<typeof vi.fn>, ctx = makeCtx()) {
+  async function executeWithHungCall(
+    hung: ReturnType<typeof vi.fn>,
+    ctx = makeCtx(),
+    pending: Promise<unknown> = new Promise(() => {}),
+  ) {
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
     hung.mockImplementation(() => {
       markStarted();
-      return new Promise(() => {});
+      return pending;
     });
     const resultPromise = execute(ctx);
     await started;
@@ -1519,8 +1523,28 @@ describe("execute — per-run Secret lifecycle", () => {
       batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
       const result = await executeWithHungCall(batchApi.createNamespacedJob);
       expect(result.errorCode).toBe("k8s_job_create_failed");
-      expect(result.errorMessage).toContain("timed out after 60s");
+      expect(result.errorMessage).toContain("timed out after 75s");
       expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deletes a Job that lands after its create timed out", async () => {
+    vi.useFakeTimers();
+    try {
+      const { batchApi } = mockApis();
+      let land!: (job: unknown) => void;
+      const pending = new Promise((resolve) => { land = resolve; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+      expect(batchApi.deleteNamespacedJob).not.toHaveBeenCalled();
+
+      land({ metadata: { uid: "late-uid" } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(batchApi.deleteNamespacedJob).toHaveBeenCalledWith(expect.objectContaining({
+        body: { propagationPolicy: "Background", preconditions: { uid: "late-uid" } },
+      }));
     } finally {
       vi.useRealTimers();
     }
