@@ -37,6 +37,7 @@ export const OPENAI_PRICING_USD_PER_MTOK: Record<
   "openai/gpt-5.5": { input: 5.0, cachedInput: 0.5, output: 30.0 },
   "openai/gpt-5.4": { input: 2.5, cachedInput: 0.25, output: 15.0 },
   "openai/gpt-5.4-mini": { input: 0.75, cachedInput: 0.075, output: 4.5 },
+  // gpt-5.2-codex: not listed on models.dev. UNVERIFIED estimate.
   "openai/gpt-5.2-codex": { input: 1.5, cachedInput: 0.15, output: 6.0 },
   // --- BLO-9102: in-use ∪ advertised models previously missing (→ $0). ---
   // gpt-5.3-codex: the observed $0 hole. models.dev rate, checked 2026-12-28.

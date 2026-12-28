@@ -42,6 +42,7 @@ describe("opencode_local parser", () => {
       inputTokens: 150,
       cachedInputTokens: 30,
       outputTokens: 65,
+      cacheCreationInputTokens: 0,
     });
     expect(parsed.costUsd).toBeCloseTo(0.003, 6);
     expect(parsed.errorMessage).toBe("model access denied");

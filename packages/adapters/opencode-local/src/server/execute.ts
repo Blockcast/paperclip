@@ -977,8 +977,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       };
 
       if (attempt.proc.timedOut) {
+        // With no step finished, zeros would read on the server as "never reached the model": send no measurement.
+        const measured = attempt.parsed.costUsd > 0 || Object.values(attempt.parsed.usage).some((tokens) => tokens > 0);
         return {
           ...spend,
+          ...(measured ? {} : { usage: undefined, costUsd: undefined }),
           exitCode: attempt.proc.exitCode,
           signal: attempt.proc.signal,
           timedOut: true,
