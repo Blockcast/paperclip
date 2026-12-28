@@ -1869,6 +1869,9 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
 // than escalating it as stranded.
 const CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE = "issue_continuation_waiting_on_review";
 const INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS = 3;
+// Backstop for cancellations, which do not spend the failure budget above. At most the streak query's row limit.
+const INTERACTION_CONTINUATION_CHAIN_MAX_RUNS = 10;
+const isControlPlaneStop = (status: string | null | undefined) => status === "cancelled" || status === "interrupted";
 
 // BLO-16182: `process_lost` has two automatic retry engines — the continuation
 // sweep (which dispatches runs with retryReason `issue_continuation_needed`) and
@@ -3160,6 +3163,10 @@ export function recoveryService(
 
     let consecutive = 0;
     let latestFinishedAt: Date | null = null;
+    // Whole-chain totals, which unlike `consecutive` survive a change of error code.
+    let chainRuns = 0;
+    let chainFailures = 0;
+    let sameCode = true;
     for (const row of rows) {
       const ctx = parseObject(row.contextSnapshot);
       const retryReason = readNonEmptyString(ctx.retryReason);
@@ -3185,15 +3192,15 @@ export function recoveryService(
         break;
       }
 
-      const rowErrorCode = readNonEmptyString(row.errorCode);
-      if (errorCodeToMatch !== rowErrorCode) {
-        break;
-      }
+      chainRuns += 1;
+      if (!isControlPlaneStop(row.status)) chainFailures += 1;
+      sameCode &&= errorCodeToMatch === readNonEmptyString(row.errorCode);
+      if (!sameCode) continue;
 
       consecutive += 1;
       if (latestFinishedAt === null) latestFinishedAt = row.finishedAt ?? null;
     }
-    return { consecutive, latestFinishedAt };
+    return { consecutive, latestFinishedAt, chainRuns, chainFailures };
   }
 
   // PEN-3636: the issue-id expressions and the non-issue, non-agent terms of the three
@@ -10804,7 +10811,7 @@ export function recoveryService(
 
           const failureCode = postResolutionClassification?.errorCode ?? null;
           const waitingOnReview = failureCode === CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE;
-          let { consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
+          let summary = await summarizeRecentContinuationRetries(
             issue.companyId,
             issue.id,
             agentId,
@@ -10812,11 +10819,14 @@ export function recoveryService(
             acceptedInteractionResolvedAt,
             acceptedContinuationInteraction.id,
           );
-          // Other cancellations are control-plane decisions, not evidence that a retry would fail again.
-          if (
-            consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS && latestPostResolutionRun &&
-            (waitingOnReview || latestPostResolutionRun.status !== "cancelled")
-          ) {
+          // Cancellations and interruptions (deploys, worker crashes) are control-plane decisions, not
+          // evidence that a retry would fail again, so they only count toward the much higher chain ceiling.
+          const controlPlaneStopped = isControlPlaneStop(latestPostResolutionRun?.status) && !waitingOnReview;
+          const continuationCapReached = (c: typeof summary) =>
+            (waitingOnReview && c.consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS) ||
+            c.chainFailures >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS ||
+            c.chainRuns >= INTERACTION_CONTINUATION_CHAIN_MAX_RUNS;
+          if (latestPostResolutionRun && continuationCapReached(summary)) {
             const resolved = waitingOnReview &&
               await resolveContinuationWaitingOnReview(issue, adoptionHandoverLockGuard);
             if (resolved) {
@@ -10834,12 +10844,12 @@ export function recoveryService(
               await requeueAfterStaleUnblock(latestPostResolutionRun);
               return;
             }
-            // The gate only covers "nothing has run since the unblock", so the cap must also be
+            // The gate only covers "nothing has run since the unblock", so the caps must also be
             // reached counting from the unblock alone; otherwise requeue on that smaller count.
             // A run already in flight at the unblock is pre-unblock, as in the gate above.
             const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id, { includeRouteWrites: true });
             if (unblockedAt && unblockedAt > acceptedInteractionResolvedAt) {
-              ({ consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
+              summary = await summarizeRecentContinuationRetries(
                 issue.companyId,
                 issue.id,
                 agentId,
@@ -10847,9 +10857,9 @@ export function recoveryService(
                 acceptedInteractionResolvedAt,
                 acceptedContinuationInteraction.id,
                 unblockedAt,
-              ));
+              );
             }
-            if (consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS) {
+            if (continuationCapReached(summary)) {
               const updated = await escalateStrandedAssignedIssue({
                 expectedLockOwnerState: adoptionHandoverLockGuard,
                 issue,
@@ -10857,7 +10867,7 @@ export function recoveryService(
                 latestRun: latestPostResolutionRun,
                 comment:
                   `Paperclip stopped requeueing accepted interaction \`${acceptedContinuationInteraction.id}\` after ` +
-                  `${consecutive} consecutive continuation wakes ended with \`${failureCode ?? "no error code"}\`. ` +
+                  `${summary.chainRuns} consecutive continuation wakes did not succeed (latest: \`${failureCode ?? "no error code"}\`). ` +
                   "Moving the issue to `blocked` so the missing execution path is visible for intervention." +
                   (waitingOnReview ? "" : summarizeRunFailureForIssueComment(latestPostResolutionRun) ?? ""),
               });
@@ -10871,13 +10881,16 @@ export function recoveryService(
             }
           }
 
-          // A passing fault must not spend the whole budget in back-to-back sweeps.
-          const backoffMs = postResolutionClassification && latestPostResolutionRun?.status !== "cancelled"
-            ? INTERACTION_CONTINUATION_FAILURE_BASE_BACKOFF_MS
-            : postResolutionClassification?.baseBackoffMs ?? 0;
+          const { consecutive, chainFailures, latestFinishedAt } = summary;
+          // A passing fault must not spend the whole budget in back-to-back sweeps. Cancellations get a
+          // flat delay: doubling over the longer chain ceiling would park the issue for days.
+          const backoffMs = !postResolutionClassification || waitingOnReview
+            ? 0
+            : INTERACTION_CONTINUATION_FAILURE_BASE_BACKOFF_MS *
+              (controlPlaneStopped ? 1 : 2 ** Math.max(0, Math.min(consecutive, chainFailures) - 1));
           if (
-            backoffMs > 0 && consecutive > 0 && latestFinishedAt &&
-            Date.now() - latestFinishedAt.getTime() < backoffMs * 2 ** (consecutive - 1)
+            backoffMs > 0 && latestFinishedAt &&
+            Date.now() - latestFinishedAt.getTime() < backoffMs
           ) {
             result.skipped += 1;
             return;
