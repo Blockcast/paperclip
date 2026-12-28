@@ -10,7 +10,12 @@ const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
 // How a quoted value opens in serialized or repr'd text. An odd run of up to 63 backslashes always
 // escapes the quote. An even or longer run may not, so a delimiter after the quote means it closed a string.
 const ESCAPED_OPENER = String.raw`(?:\\\\){0,31}\\["']|(?:(?:\\\\){1,31}|\\{64,})["'](?![\s,\]}:])`;
-const UNQUOTED_VALUE = `(?:${ESCAPED_OPENER})?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
+// Fails a value that opens on an escaped quote with a second secret name and value behind it:
+// taking that name would leave its value for no rule. A delimiter after quotes closed a string.
+const NEXT_NAME = SECRET_NAME_PATTERN.replace(/\*/g, "{0,64}");
+const NOT_A_NEXT_SECRET =
+  String.raw`(?!\\+["'](?:-{1,2}${NEXT_NAME}\s+|${NEXT_NAME}\s*=\s*)(?:[^\s"'=\\` + "`" + String.raw`]|["'\\]+[^\s"'=\\,\]}:` + "`]))";
+const UNQUOTED_VALUE = `${NOT_A_NEXT_SECRET}(?:${ESCAPED_OPENER})?(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   String.raw`(\B-{1,2}${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\2)`,

@@ -249,6 +249,25 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     },
   );
 
+  const one = "\\";
+  it.each(
+    [one, two].flatMap((slashes) => [
+      [`run --token ${slashes}"--password `, ""],
+      [`run --token ${slashes}"PASSWORD="`, `"`],
+      [`Authorization: Bearer ${slashes}"--password `, ""],
+      [`TOKEN=${slashes}"--password=`, ""],
+    ]),
+  )("handles an escaped quote before another name, case %#", (before, after) => {
+    expect(redactCommandText(`${before}${value}${after}`)).toBe(`${before}${masked}${after}`);
+    const line = JSON.stringify([`${before}${value}${after}`]);
+    expect(redactCommandText(line)).not.toContain(value);
+    expect(() => JSON.parse(redactCommandText(line))).not.toThrow();
+  });
+
+  it("still masks a quoted secret that only looks like an assignment", () => {
+    expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
+  });
+
   it("stays linear on long backslash runs", () => {
     for (const opener of [63, 100_000]) {
       const input = `TOKEN=${"\\".repeat(opener)}"${"\\".repeat(400_000)}`;

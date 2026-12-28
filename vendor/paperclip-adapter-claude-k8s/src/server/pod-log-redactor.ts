@@ -94,7 +94,12 @@ const SECRET_NAME_PATTERN =
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
 const ESCAPED_OPENER = "(?:\\\\\\\\){0,31}\\\\[\"']|(?:(?:\\\\\\\\){1,31}|\\\\{64,})[\"'](?![\\s,\\]}:])";
-const UNQUOTED_VALUE = "(?:" + ESCAPED_OPENER + ")?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
+// Fails a value that opens on an escaped quote with a second secret name and value behind it:
+// taking that name would leave its value for no rule. A delimiter after quotes closed a string.
+const NEXT_NAME = SECRET_NAME_PATTERN.replace(/\*/g, "{0,64}");
+const NOT_A_NEXT_SECRET =
+  "(?!\\\\+[\"'](?:-{1,2}" + NEXT_NAME + "\\s+|" + NEXT_NAME + "\\s*=\\s*)(?:[^\\s\"'\\x60=\\\\]|[\"'\\\\]+[^\\s\"'\\x60=\\\\,\\]}:]))";
+const UNQUOTED_VALUE = NOT_A_NEXT_SECRET + "(?:" + ESCAPED_OPENER + ")?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
 const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
   "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
