@@ -798,16 +798,28 @@ exit 1`;
   );
 
   it.skipIf(process.platform !== "linux")(
-    "stops the pg_dump that a waiting wrapper started when the backup file cannot be written",
+    "stops every pg_dump a waiting wrapper started when the backup file cannot be written",
     async () => {
       const connectionString = await createTempDatabase();
-      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", 'sleep 30 &\necho $! >"$0.pid"\nwait', async (backupDir) => {
-        const pidFile = path.join(backupDir, "fake.pid");
-        const kill = ChildProcess.prototype.kill;
-        // Hold the kill until the wrapper has started its child, or there is nothing to leave behind.
-        const spy = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess, signal) {
-          while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, "utf8").endsWith("\n")) {}
-          return kill.call(this, signal);
+      const script = 'sleep 30 &\na=$!\nsleep 30 &\necho "$a $!" >"$0.pids"\nwait';
+      await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (backupDir) => {
+        const pidFile = path.join(backupDir, "fake.pids");
+        const realKill = process.kill.bind(process);
+        const signals: Array<string | number | undefined> = [];
+        let spared: number | undefined;
+        const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+          // Hold the first stop until the wrapper has started its children, or there is nothing to leave behind.
+          const deadline = Date.now() + 10_000;
+          while (signals.length === 0 && Date.now() < deadline) {
+            if (fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n")) break;
+          }
+          signals.push(signal);
+          // Refuse the first kill: the other child must still get its own.
+          if (signal === "SIGKILL" && spared === undefined) {
+            spared = pid;
+            throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+          }
+          return realKill(pid, signal);
         });
         try {
           await expect(
@@ -819,12 +831,21 @@ exit 1`;
               filenamePrefix: "x".repeat(234),
             }),
           ).rejects.toThrow("ENAMETOOLONG");
+          // The wrapper and both children are stopped before either child is killed.
+          expect(signals).toEqual(["SIGSTOP", "SIGSTOP", "SIGSTOP", "SIGKILL", "SIGKILL"]);
+          const other = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number).find((pid) => pid !== spared);
+          await vi.waitFor(
+            () => {
+              // Gone, or a zombie waiting for init to reap it.
+              const stat = `/proc/${other}/stat`;
+              expect(!fs.existsSync(stat) || fs.readFileSync(stat, "utf8").includes(") Z ")).toBe(true);
+            },
+            { timeout: 5_000 },
+          );
         } finally {
           spy.mockRestore();
+          if (spared !== undefined) realKill(spared, "SIGKILL");
         }
-        const stat = `/proc/${fs.readFileSync(pidFile, "utf8").trim()}/stat`;
-        // Gone, or a zombie waiting for init to reap it.
-        expect(!fs.existsSync(stat) || fs.readFileSync(stat, "utf8").includes(") Z ")).toBe(true);
       });
     },
     60_000,

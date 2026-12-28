@@ -74,6 +74,7 @@ const BACKUP_CLI_PIPE_GRACE_MS = 5_000;
 const BACKUP_CLI_IDLE_TICKS = 5;
 // shortcut: a wrapper whose pg_dump is still writing 60 ticks after it exits fails the dump; raise if one must.
 const BACKUP_CLI_DRAIN_MAX_TICKS = 60;
+const BACKUP_CLI_STOP_WAIT_MS = 100;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -317,17 +318,49 @@ function killWithDescendants(child: ReturnType<typeof spawn>): void {
 }
 
 function killDescendants(pid: number): void {
+  const found: number[] = [];
+  stopTree(pid, found);
+  // Only once the whole tree is stopped: killing one sibling can hand another the EOF it would act on.
+  for (const id of found) signalIfPossible(id, "SIGKILL");
+}
+
+// Stops `pid` and everything below it, and collects the descendants deepest first.
+function stopTree(pid: number, found: number[]): void {
+  // Stop first, so a shell cannot run its next command when its child dies.
+  signalIfPossible(pid, "SIGSTOP");
+  let tids: string[];
   try {
-    // Stop first, so a shell cannot run its next command when its child dies.
-    process.kill(pid, "SIGSTOP");
-    for (const tid of readdirSync(`/proc/${pid}/task`)) {
-      for (const id of readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8").split(" ").filter(Boolean)) {
-        killDescendants(Number(id));
-        process.kill(Number(id), "SIGKILL");
-      }
-    }
+    tids = readdirSync(`/proc/${pid}/task`);
   } catch {
-    // Already gone, or no /proc.
+    return; // Already gone, or no /proc.
+  }
+  for (const tid of tids) {
+    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`)) {
+      stopTree(id, found);
+      found.push(id);
+    }
+  }
+}
+
+// SIGSTOP is asynchronous and a fork under way can still finish, so read `children` once the thread has stopped.
+function readStoppedChildren(task: string): number[] {
+  try {
+    // The deadline covers a thread that cannot stop (uninterruptible sleep, or not ours to signal).
+    const deadline = Date.now() + BACKUP_CLI_STOP_WAIT_MS;
+    let stat: string;
+    do stat = readFileSync(`${task}/stat`, "utf8");
+    while (!"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);
+    return readFileSync(`${task}/children`, "utf8").split(" ").filter(Boolean).map(Number);
+  } catch {
+    return []; // Already gone.
+  }
+}
+
+function signalIfPossible(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Already gone, or not ours to signal; the rest of the tree still gets its turn.
   }
 }
 
