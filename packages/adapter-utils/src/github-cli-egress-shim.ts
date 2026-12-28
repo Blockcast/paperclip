@@ -303,9 +303,9 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
 // A repository file can sit under such a directory name, or `labels`. Dot segments get no exemption, nor does a
-// branch placeholder as owner or repo: `gh` fills it in with any `/` and `#` the branch name has.
+// branch placeholder anywhere in the path or host: `gh` fills it in with any `/`, `#` and `%2e` the branch name has.
 const CONTENTS_ENDPOINT =
-  /^(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/|[^/]*(?:\{|:)branch)[^/]+\/(?!(?:\.|%2e){1,2}\/|[^/]*(?:\{|:)branch)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
+  /^(?![^?#]*(?:\{|:)branch)(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)[^/]+\/(?!(?:\.|%2e){1,2}\/)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
 // These hand what follows `--` to ssh, scp or git, and take no authored text.
 const PASSTHROUGH_COMMANDS = /^((codespace|cs) (ssh|cp)|(repo|gist) clone|repo fork)$/;
