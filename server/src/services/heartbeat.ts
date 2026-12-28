@@ -38865,6 +38865,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       await releaseExternalRuntimeReservation(db, { runId: run.id, reason: "worktree_claim_deferred", now });
     }
 
+    // Either refusal can follow an earlier branch claim, and a queued holder counts as live.
+    // Released before the re-queue, so a failure in between cannot leave a queued holder.
+    await releaseBranchRunClaim(db, {
+      runId: run.id,
+      reason: worktreePath ? "worktree_claim_deferred" : "branch_claim_deferred",
+    });
+
     const deferredRun = await db
       .update(heartbeatRuns)
       .set({
@@ -38895,10 +38902,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .then((rows) => rows[0] ?? null);
     if (!deferredRun) return null;
 
-    // A later worktree claim can refuse after the branch claim, and a queued run must not hold the branch.
-    if (worktreePath) {
-      await releaseBranchRunClaim(db, { runId: run.id, reason: "worktree_claim_deferred" });
-    }
     await setWakeupStatus(deferredRun.wakeupRequestId, "queued", {
       claimedAt: null,
       finishedAt: null,

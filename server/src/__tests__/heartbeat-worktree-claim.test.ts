@@ -347,6 +347,42 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     expect(claim!.executionWorkspaceId).toBe(created!.id);
   }, 120_000);
 
+  it("holds no first branch while it waits for a second one (BLO-67844)", async () => {
+    const { companyId, agentId, issueId, wake } = await seedIsolatedIssue();
+    const first = await wake();
+    await vi.waitFor(async () => {
+      expect(await heartbeat.getRun(first!.id)).toMatchObject({ status: "succeeded" });
+    }, { timeout: 30_000 });
+    const [row] = await db.select().from(executionWorkspaces);
+    await seedBranchHolder(
+      companyId,
+      issueId,
+      computeBranchClaimKey({ repoUrl: row!.repoUrl, branchName: row!.branchName! }),
+    );
+    const run = await wake();
+    await expectDeferred(run!.id);
+    // As if this run had claimed another branch before the refusal.
+    await acquireBranchRunClaim(db, {
+      companyId,
+      branchKey: "repo#first",
+      executionWorkspaceId: null,
+      issueId,
+      runId: run!.id,
+      agentId,
+    });
+
+    await retryDeferred(run!.id);
+    await vi.waitFor(async () => {
+      expect((await heartbeat.getRun(run!.id))!.contextSnapshot)
+        .toHaveProperty("paperclipBranchClaimRetryAttempt", 2);
+    }, { timeout: 30_000 });
+    await heartbeat.drainInFlightExecutions();
+
+    expect((await heartbeat.getRun(run!.id))!.status).toBe("queued");
+    // Another run can take the first branch; this throws while the queued run still holds it.
+    await seedBranchHolder(companyId, issueId, "repo#first");
+  }, 120_000);
+
   it.each(["on its workspace row", "on a new workspace row"] as const)(
     "waits for the collector before it takes a worktree up again %s",
     async (how) => {
