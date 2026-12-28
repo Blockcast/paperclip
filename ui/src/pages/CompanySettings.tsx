@@ -427,7 +427,7 @@ export function CompanySettings() {
   });
 
   const environmentProbeMutation = useMutation({
-    mutationFn: async (environmentId: string) => await environmentsApi.probe(environmentId),
+    mutationFn: async (environmentId: string) => await environmentsApi.probe(environmentId, selectedCompanyId),
     onSuccess: (probe, environmentId) => {
       setProbeResults((current) => ({
         ...current,
@@ -933,7 +933,7 @@ export function CompanySettings() {
                               const auth =
                                 typeof environment.config.kubeconfigSecretRef === "string" &&
                                   (environment.config.kubeconfigSecretRef as string).length > 0
-                                  ? `kubeconfig: ${environment.config.kubeconfigSecretRef as string}`
+                                  ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === environment.config.kubeconfigSecretRef)?.name ?? "unlisted secret"}`
                                   : "in-cluster auth";
                               return `${ns} · ${auth}`;
                             })()}
@@ -1198,12 +1198,10 @@ export function CompanySettings() {
                   </div>
                   <Field
                     label="Kubeconfig secret"
-                    hint="Name of a Paperclip secret holding a kubeconfig YAML. Required unless 'In-cluster auth' is on."
+                    hint="Paperclip secret holding a kubeconfig YAML. Required unless 'In-cluster auth' is on."
                   >
-                    <input
+                    <select
                       className="w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none disabled:opacity-50"
-                      type="text"
-                      placeholder="kubeconfig-prod"
                       value={environmentForm.k8sKubeconfigSecretRef}
                       disabled={environmentForm.k8sUseInClusterAuth}
                       onChange={(e) =>
@@ -1211,7 +1209,17 @@ export function CompanySettings() {
                           ...current,
                           k8sKubeconfigSecretRef: e.target.value,
                         }))}
-                    />
+                    >
+                      <option value="">Select a secret</option>
+                      {environmentForm.k8sKubeconfigSecretRef
+                      && !(secrets ?? []).some((secret) => secret.id === environmentForm.k8sKubeconfigSecretRef) ? (
+                        // Never print the stored value: it may be a pasted credential.
+                        <option value={environmentForm.k8sKubeconfigSecretRef}>Saved value is not a listed secret</option>
+                      ) : null}
+                      {(secrets ?? []).map((secret) => (
+                        <option key={secret.id} value={secret.id}>{secret.name}</option>
+                      ))}
+                    </select>
                   </Field>
                   <Field label="Namespace" hint="Namespace where adapter pods are scheduled. Defaults to the driver's configured namespace.">
                     <input

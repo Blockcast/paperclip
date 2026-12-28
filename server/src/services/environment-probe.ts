@@ -190,6 +190,11 @@ export async function probeEnvironment(
     });
   }
 
+  // k8s returned above on `environment.driver`; this narrows `parsed` to SSH.
+  if (parsed.driver === "k8s") {
+    return await probeK8sEnvironment(db, environment, resolvedCompanyId);
+  }
+
   try {
     const { remoteCwd } = await ensureSshWorkspaceReady(parsed.config);
 
@@ -264,11 +269,11 @@ async function probeK8sEnvironment(
       return {
         ok: false,
         driver: "k8s",
-        summary: `k8s probe failed: companyId is required to resolve kubeconfig secret '${secretRef}'.`,
+        // No ref here: it may be a mispasted credential, and this summary reaches every company's activity log.
+        summary: "k8s probe failed: companyId is required to resolve the kubeconfig secret.",
         details: {
           error: "companyId is required for kubeconfig secret resolution",
           stage: "secret-resolution",
-          secretRef,
           namespace,
           authMode,
         },

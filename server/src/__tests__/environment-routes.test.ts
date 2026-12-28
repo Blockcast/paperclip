@@ -582,6 +582,66 @@ describe("environment routes", () => {
     expect(res.body.error).toContain("Board access required");
   });
 
+  describe("k8s environments", () => {
+    const secretId = "11111111-1111-1111-1111-111111111111";
+    const k8sEnvironment = () => ({
+      ...createEnvironment(),
+      driver: "k8s" as const,
+      config: { kubeconfigSecretRef: secretId },
+    });
+    const boardApp = () => createApp({ type: "board", userId: "user-1", source: "local_implicit" });
+
+    it("creates one", async () => {
+      mockEnvironmentService.create.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp())
+        .post("/api/companies/company-1/environments")
+        .send({ name: "Cluster", driver: "k8s", config: { kubeconfigSecretRef: secretId } });
+
+      expect(res.status).toBe(201);
+    });
+
+    it("updates one", async () => {
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+      mockEnvironmentService.update.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp())
+        .patch("/api/environments/env-1?companyId=company-1")
+        .send({ config: { namespace: "agents" } });
+
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ["with a companyId", "?companyId=company-1"],
+      ["without a companyId", ""],
+    ])("probes one %s", async (_label, query) => {
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+      mockProbeEnvironment.mockResolvedValue({ ok: true, driver: "k8s", summary: "ok", details: {} });
+
+      const res = await request(boardApp()).post(`/api/environments/env-1/probe${query}`).send({});
+
+      expect(res.status).toBe(200);
+    });
+
+    it("does not echo the saved ref when probing without a companyId", async () => {
+      mockEnvironmentService.getById.mockResolvedValue({
+        ...k8sEnvironment(),
+        config: { kubeconfigSecretRef: "pasted-value" },
+      });
+      const actual = await vi.importActual<typeof import("../services/environment-probe.js")>(
+        "../services/environment-probe.js",
+      );
+      mockProbeEnvironment.mockImplementation(actual.probeEnvironment);
+
+      const res = await request(boardApp()).post("/api/environments/env-1/probe").send({});
+
+      expect(res.status).toBe(200);
+      expect(res.text).not.toContain("pasted-value");
+      expect(JSON.stringify(mockLogActivity.mock.calls.map((call) => call[1]))).not.toContain("pasted-value");
+    });
+  });
+
   it("creates an environment and logs activity", async () => {
     const environment = createEnvironment();
     mockEnvironmentService.create.mockResolvedValue(environment);
