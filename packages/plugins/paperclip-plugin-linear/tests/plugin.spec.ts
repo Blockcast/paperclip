@@ -4079,6 +4079,7 @@ describe("paperclip-plugin-linear", () => {
         await harness.performAction(action, { companyId: "comp-1" }, asUser);
 
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("deleted Paperclip project proj-dead"));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("syncDirection=paperclip-to-linear"));
         expect(createProject).not.toHaveBeenCalled();
         expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
         expect(syncModule.createProjectLink).not.toHaveBeenCalled();
@@ -4253,6 +4254,7 @@ describe("paperclip-plugin-linear", () => {
 
       it("milestone reconcile does not create a Paperclip milestone for a paperclip-to-linear project", async () => {
         await connect();
+        harness.seed({ projects: [{ id: "proj-1", companyId: "comp-1", name: "Roadmap" } as never] });
         await seedLink(STATE_KEYS.projectLinkPrefix, "proj-1", {
           linearProjectId: "lin-proj-1",
           linearProjectName: "Roadmap",
@@ -4270,6 +4272,7 @@ describe("paperclip-plugin-linear", () => {
 
       it("milestone reconcile recreates the milestone of a deleted project", async () => {
         await connect();
+        harness.seed({ projects: [{ id: "proj-1", companyId: "comp-1", name: "Roadmap" } as never] });
         await seedLink(STATE_KEYS.projectLinkPrefix, "proj-1", {
           linearProjectId: "lin-proj-1",
           linearProjectName: "Roadmap",
@@ -4293,6 +4296,24 @@ describe("paperclip-plugin-linear", () => {
           expect.anything(),
           expect.objectContaining({ paperclipProjectId: "proj-1", linearMilestoneId: "lin-ms-1" }),
         );
+      });
+
+      it("milestone reconcile skips a link left behind for a deleted project", async () => {
+        await connect();
+        await seedLink(STATE_KEYS.projectLinkPrefix, "proj-dead", {
+          paperclipProjectId: "proj-dead",
+          linearProjectId: "lin-proj-1",
+          linearProjectName: "Roadmap",
+          syncDirection: "bidirectional",
+        });
+        const { listProjectMilestones } = await import("../src/linear.js");
+        vi.mocked(listProjectMilestones).mockClear();
+        const create = vi.spyOn(harness.ctx.milestones, "create");
+
+        await harness.performAction(ACTION_KEYS.reconcileMilestones, { companyId: "comp-1" });
+
+        expect(listProjectMilestones).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
       });
 
       it.each(["update", "remove"])("a project %s webhook leaves another company's linked project alone", async (action) => {
@@ -6969,6 +6990,7 @@ describe("paperclip-plugin-linear", () => {
         { scopeKind: "instance", stateKey: STATE_KEYS.companyId },
         "comp-reconcile",
       );
+      h.seed({ projects: [{ id: "pc-proj-A", companyId: "comp-reconcile", name: "Project A" } as never] });
       // A project link: lin-proj-A ↔ pc-proj-A (needed for Phase 1 / Phase 2 iteration)
       await h.ctx.state.set(
         { scopeKind: "instance", stateKey: `${STATE_KEYS.projectLinkPrefix}pc-proj-A` },
