@@ -484,9 +484,9 @@ jobs:
                && REFUSED_EPOCH="$(date -u -d "$REFUSED_AT" +%s 2>/dev/null)" \
                && [ "$(( ${NOW_EPOCH:-$(date -u +%s)} - REFUSED_EPOCH ))" -ge "${MIN_INTERVAL_SECONDS:-21600}" ]; then
               RETRY_MIN_INTERVAL=true
-              echo "::notice::Retrying the dispatch: run $REFUSED_ID was refused by the BLO-49140 minimum-interval guard and paperclip-0 is now past the interval (BLO-57061)."
+              echo "::notice::Eligible to retry the dispatch: run $REFUSED_ID was refused by the BLO-49140 minimum-interval guard and paperclip-0 is now past the interval (BLO-57061)."
               {
-                echo "### Retrying a dispatch refused by the minimum-interval guard"
+                echo "### Eligible to retry a dispatch refused by the minimum-interval guard"
                 echo
                 echo "\`docker.yml\` run \`$REFUSED_ID\` was refused at \`Minimum interval since last roll (BLO-49140)\`."
                 echo "paperclip-0 is now past the interval, so this slot (run \`$GITHUB_RUN_ID\`) is eligible to re-dispatch (BLO-57061). A later guard can still hold it."
@@ -522,9 +522,9 @@ jobs:
             CANCELLED_ID="$(jq -r '.run.databaseId // "unknown"' "$DEAD_DISPATCH_JSON_PATH")"
             RETRY_BUILD_CANCELLED=true
             BUILDKIT_ORDINAL=0
-            echo "::notice::Retrying the dispatch: run $CANCELLED_ID's build-and-push timed out before deploy, so nothing shipped. Re-dispatching once on BuildKit ordinal 0 (BLO-57091)."
+            echo "::notice::Eligible to re-dispatch once: run $CANCELLED_ID's build-and-push timed out before deploy, so nothing shipped. The retry would use BuildKit ordinal 0 (BLO-57091)."
             {
-              echo "### Retrying a dispatch whose build was cancelled"
+              echo "### Eligible to retry a dispatch whose build was cancelled"
               echo
               echo "\`docker.yml\` run \`$CANCELLED_ID\` ended with \`build-and-push\` cancelled or timed out and \`deploy\` never run."
               echo "This slot (run \`$GITHUB_RUN_ID\`) is eligible to re-dispatch once with \`buildkit_ordinal=0\` (BLO-57091). A later guard can still hold it."
