@@ -1366,9 +1366,12 @@ function isFullEnvDump(command) {
 // and a commit message that mentions a push are data, and the old text regex
 // both false-matched them and missed gh api writes and gh pr merge.
 const GIT_VALUE_OPTS = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source", "--shallow-file"];
+// git stops reading global options at these and runs help or version instead.
+const GIT_STOP_OPTS = ["--help", "-h", "--version", "-v"];
 function gitSubcommand(words, i) {
   for (let j = i + 1; j < words.length; j += 1) {
     if (GIT_VALUE_OPTS.indexOf(words[j]) !== -1) { j += 1; continue; }
+    if (GIT_STOP_OPTS.indexOf(words[j]) !== -1) return null;
     if (words[j][0] !== "-") return words[j];
   }
   return null;
@@ -1391,8 +1394,16 @@ function ghApiWrites(args) {
 // cannot see into, so a command line that invokes one falls back to the
 // pre-BLO-46113 text match. False positives cost one lock lookup, never a block.
 const INTERPRETER_BASENAMES = ["python", "python3", "node", "ruby", "php", "perl"];
+// An option value whose quoted parts may hold spaces; the quotes may be backslash-escaped.
+const QUOTED_VALUE = /(?:\\?"[^"\n]*"|\\?'[^'\n]*'|\\[^"'\n]|[^\s"'\\])+/.source;
 // A value never starts with "-", so each token matches one way and cannot backtrack exponentially.
-const OUTWARD_TEXT_RE = new RegExp("(?:^|[^\\w-])git(?:\\s+(?:" + GIT_VALUE_OPTS.join("|") + ")\\s+(?!-)\\S+|\\s+-[\\w-]+(?:=\\S+)?)*\\s+push\\b|(?:^|[^\\w-])gh\\s+pr\\s+(?:create|merge)\\b");
+function outwardTextRe(value) {
+  const stop = "(?!(?:" + GIT_STOP_OPTS.join("|") + ")(?![\\w-]))";
+  return new RegExp("(?:^|[^\\w-])git(?:\\s+(?:" + GIT_VALUE_OPTS.join("|") + ")\\s+(?!-)" + value + "|\\s+" + stop + "-[\\w-]+(?:=" + value + ")?)*\\s+push\\b|(?:^|[^\\w-])gh\\s+pr\\s+(?:create|merge)\\b");
+}
+// Two patterns, not one alternation: a value both could match would backtrack exponentially.
+// The bare one still reads a value holding an unpaired quote.
+const OUTWARD_TEXT_RES = [outwardTextRe("\\S+"), outwardTextRe(QUOTED_VALUE)];
 function outwardWords(words, depth) {
   const wrapped = words.some((w) => COMMAND_POSITION_WRAPPERS.indexOf(basename(w)) !== -1);
   for (let i = 0; i < words.length; i += 1) {
@@ -1415,7 +1426,7 @@ function isOutward(command, depth) {
   const lexed = lexShell(command);
   for (const words of lexed.commands) if (outwardWords(words, depth)) return true;
   const interpreted = lexed.commands.some((words) => words.some((w) => INTERPRETER_BASENAMES.indexOf(basename(w)) !== -1));
-  if (interpreted && OUTWARD_TEXT_RE.test(command)) return true;
+  if (interpreted && OUTWARD_TEXT_RES.some((re) => re.test(command))) return true;
   for (const body of lexed.nested) if (body.trim() && isOutward(body, depth + 1)) return true;
   for (const body of lexed.heredocs) {
     for (const inner of lexShell(body).nested) if (inner.trim() && isOutward(inner, depth + 1)) return true;
