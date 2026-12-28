@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
 import { afterEach, afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { issueService } from "../services/issues.js";
 import { HttpError } from "../errors.js";
 
@@ -43,7 +43,7 @@ describeEmbeddedPostgres("issue title/description compare-and-set (PEN-5876)", (
   });
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE issue_field_revisions, issues, heartbeat_runs, agents, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

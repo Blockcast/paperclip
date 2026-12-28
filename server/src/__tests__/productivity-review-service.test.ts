@@ -25,6 +25,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   ISSUE_PRODUCTIVITY_REVIEW_TRIGGERS,
   ISSUE_STATUS_ADJUDICATION_DOCUMENT_KEY,
@@ -114,7 +115,7 @@ describeEmbeddedPostgres("productivity review service", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await db.delete(plugins);
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

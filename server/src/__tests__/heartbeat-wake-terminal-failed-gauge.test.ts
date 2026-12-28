@@ -39,6 +39,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 
 // BLO-51129: the publisher asks GitHub whether an unresolved pr_review row
 // needs action. Keyed `owner/repo#n` (lowercased); an unlisted PR reads as a
@@ -89,7 +90,7 @@ describeEmbeddedPostgres("terminal-failed wake gauge (BLO-20255)", () => {
   });
 
   afterEach(async () => {
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   beforeEach(() => {

@@ -76,6 +76,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   GITHUB_REVIEW_REQUEST_DELIVERY_METRIC,
   GITHUB_REVIEW_REQUEST_SUPPRESSION_METRIC,
@@ -3353,14 +3354,14 @@ describeEmbeddedPostgres("github-webhook route", () => {
     await db.execute(sql.raw(
       `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
     ));
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {
     await db.execute(sql.raw(
       `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
     ));
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
     await tempDb?.cleanup();
   });
 

@@ -14,6 +14,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   __resetMetricsForTest,
   renderMetrics,
@@ -68,9 +69,7 @@ describeEmbeddedPostgres("refreshWorkspaceReuseRefusalMetrics (PEN-3633)", () =>
   }, 120_000);
 
   afterEach(async () => {
-    await db.execute(
-      sql`TRUNCATE TABLE heartbeat_runs, issues, project_workspaces, projects, agents, companies CASCADE`,
-    );
+    await truncateCompanyScopedTestState(db);
     __resetMetricsForTest();
   });
 

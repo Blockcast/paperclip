@@ -12,7 +12,7 @@ type Heartbeat = ReturnType<typeof heartbeatService>;
 
 export type CleanupHeartbeatTestStateOptions = {
   /**
-   * Tables to TRUNCATE alongside "companies". The companies cascade covers
+   * Tables to wipe alongside "companies". The companies cascade covers
    * every company-scoped table by FK. Singleton tables that aren't
    * company-scoped (e.g. "instance_settings") must be listed here.
    */
@@ -51,15 +51,16 @@ export type CleanupHeartbeatTestStateOptions = {
  *      dispatcher fires `void executeRun(...)` as fire-and-forget; the
  *      drain awaits those spawned promises (including recursive
  *      dispatches) so postRun lifecycle hooks finish their writes
- *      BEFORE the TRUNCATE.
+ *      BEFORE the wipe.
  *
  *   3. Delegate to `truncateCompanyScopedTestState`, which takes a
- *      transaction-scoped advisory lock and then `TRUNCATE TABLE "companies",
- *      <extras> CASCADE`. The lock serializes destructive cleanup across Vitest
- *      processes sharing a database, preventing concurrent CASCADE lock walks
- *      from deadlocking. The single TRUNCATE still avoids the per-table
- *      ordering races that surfaced as "delete from companies violates ... FK
- *      on document_revisions" in dep-sched (master verify_canary run
+ *      transaction-scoped advisory lock and then wipes every table that
+ *      `TRUNCATE TABLE "companies", <extras> CASCADE` would reach. The lock
+ *      serializes destructive cleanup across Vitest processes sharing a
+ *      database, preventing concurrent lock walks from deadlocking. Locking
+ *      all tables before the first delete avoids the per-table ordering races
+ *      that surfaced as "delete from companies violates ... FK on
+ *      document_revisions" in dep-sched (master verify_canary run
  *      26136174642). Suites with no heartbeat service to drain can call that
  *      helper directly.
  *

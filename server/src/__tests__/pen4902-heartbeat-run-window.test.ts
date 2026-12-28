@@ -14,7 +14,6 @@
 // boundary cases below are the only place that difference is written down
 // executably.
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -22,6 +21,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -66,7 +66,7 @@ describeEmbeddedPostgres("company heartbeat-run window (PEN-4902)", () => {
   });
 
   afterEach(async () => {
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

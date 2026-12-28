@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { companies, createDb, issueWorkProducts, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { buildPullRequestWorkProductFields } from "../services/pull-request-work-products.js";
 import { workProductService } from "../services/work-products.js";
 
@@ -38,7 +39,7 @@ describeEmbeddedPostgres("PR work-product upsert: merge-queue events", () => {
   });
 
   afterEach(async () => {
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

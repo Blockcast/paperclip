@@ -17,6 +17,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { CAPACITY_ESCALATION_AFTER_MS, heartbeatService } from "../services/heartbeat.js";
 import {
   CCROTATE_CAPACITY_MAX_PARK_MS,
@@ -178,7 +179,7 @@ describeEmbeddedPostgres("heartbeat ccrotate capacity-defer → scheduled retry"
   });
 
   afterEach(async () => {
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

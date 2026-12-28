@@ -16,7 +16,7 @@
  * genuinely task-less runs consult the inbox at all.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   agents,
@@ -32,6 +32,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { __resetQuotaExhaustedHookStateForTesting } from "../services/quota-exhausted-hook.js";
 import type {
@@ -91,7 +92,7 @@ describeEmbeddedPostgres("quota-recovery wake task scoping (BLO-28992)", () => {
   afterEach(async () => {
     delete process.env.PAPERCLIP_QUOTA_HOOK_ALLOW_ENV;
     delete process.env.PAPERCLIP_QUOTA_EXHAUSTED_CMD;
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

@@ -6,6 +6,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { heartbeatService } from "../services/heartbeat.js";
 
 // NOTE: deliberately does NOT mock ../adapters/index.ts. In the test process no
@@ -36,8 +37,7 @@ describeEmbeddedPostgres("heartbeat adapter-resolution guard", () => {
     db = createDb(tempDb.connectionString);
   });
   afterEach(async () => {
-    const { sql } = await import("drizzle-orm");
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
   });
   afterAll(async () => {
     await tempDb?.cleanup();
