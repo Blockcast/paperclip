@@ -1522,6 +1522,126 @@ describe("execute — per-run Secret lifecycle", () => {
     }
   });
 
+  // Runs to completion with one Kubernetes call that never settles.
+  async function executeWithHungCall(
+    hung: ReturnType<typeof vi.fn>,
+    ctx = makeCtx(),
+    pending: Promise<unknown> = new Promise(() => {}),
+  ) {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    hung.mockImplementation(() => {
+      markStarted();
+      return pending;
+    });
+    const resultPromise = execute(ctx);
+    await started;
+    await vi.advanceTimersByTimeAsync(120_000);
+    return resultPromise;
+  }
+
+  function mockApis() {
+    mockManifestWithSecrets();
+    const batchApi = makeBatchApi();
+    const coreApi = makeCoreApi();
+    vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
+    vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
+    return { batchApi, coreApi };
+  }
+
+  it("gives up on a hung Job create, keeping the Secrets the late Job would need", async () => {
+    vi.useFakeTimers();
+    try {
+      const { batchApi, coreApi } = mockApis();
+      // A 404 proves nothing while the create is still in flight.
+      batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
+      const result = await executeWithHungCall(batchApi.createNamespacedJob);
+      expect(result.errorCode).toBe("k8s_job_create_failed");
+      expect(result.errorMessage).toContain("timed out after 75s");
+      expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deletes a Job that lands after its create timed out", async () => {
+    vi.useFakeTimers();
+    try {
+      const { batchApi } = mockApis();
+      let land!: (job: unknown) => void;
+      const pending = new Promise((resolve) => { land = resolve; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+      expect(batchApi.deleteNamespacedJob).not.toHaveBeenCalled();
+
+      land({ metadata: { uid: "late-uid" } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(batchApi.deleteNamespacedJob).toHaveBeenCalledWith(expect.objectContaining({
+        body: { propagationPolicy: "Background", preconditions: { uid: "late-uid" } },
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs a timed-out Job create that fails late, naming the Job", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { batchApi } = mockApis();
+      let fail!: (err: Error) => void;
+      const pending = new Promise((_resolve, reject) => { fail = reject; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+
+      fail(new Error("socket hang up"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${NAMESPACE}/${JOB_NAME} failed late`));
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on a hung Secret delete while cleaning up after a failed Job create", async () => {
+    vi.useFakeTimers();
+    try {
+      const { batchApi, coreApi } = mockApis();
+      batchApi.createNamespacedJob.mockRejectedValue(new Error("quota exceeded"));
+      batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
+      expect((await executeWithHungCall(coreApi.deleteNamespacedSecret)).errorCode).toBe("k8s_job_create_failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on a hung ownerReference patch and still waits for the Job", async () => {
+    vi.useFakeTimers();
+    try {
+      const { coreApi } = mockApis();
+      const ctx = makeCtx();
+      await executeWithHungCall(coreApi.patchNamespacedSecret, ctx);
+      expect(ctx.onLog).toHaveBeenCalledWith("stdout", expect.stringContaining("Created K8s Job"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["deleteNamespacedJob", "deleteNamespacedSecret"] as const)(
+    "gives up on a hung %s while removing an unacknowledged Job",
+    async (call) => {
+      vi.useFakeTimers();
+      try {
+        const { batchApi, coreApi } = mockApis();
+        batchApi.createNamespacedJob.mockResolvedValue({ metadata: {} });
+        const hung = call === "deleteNamespacedJob" ? batchApi[call] : coreApi[call];
+        expect((await executeWithHungCall(hung)).errorCode).toBe("k8s_job_identity_unacknowledged");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   // The server retries a gateway timeout under the same run id, after a create that may have landed.
   it.each([
     ["launches", false],
