@@ -53,6 +53,18 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
+// Once the pid is gone the parent has seen `exit`, so its pipe graces are armed.
+function isReaped(pidFile: string): boolean {
+  const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : 0;
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 describe("createBufferedTextFileWriter", () => {
   it("preserves line boundaries across buffered flushes", async () => {
     const tempDir = createTempDir("paperclip-buffered-writer-");
@@ -639,14 +651,7 @@ exit 1`;
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
         const pidFile = path.join(dir, "fake.pid");
         const poll = setInterval(() => {
-          const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : 0;
-          if (!pid) return;
-          try {
-            process.kill(pid, 0);
-            return;
-          } catch {
-            // Reaped, so the parent has seen `exit` and the grace timer is armed.
-          }
+          if (!isReaped(pidFile)) return;
           clearInterval(poll);
           // Blocking from the check phase makes due timers run before the pipe is polled.
           setImmediate(() => {
@@ -725,33 +730,52 @@ exit 1`;
   );
 
   it.skipIf(process.platform === "win32").each([
-    { when: "from the start", tailAfterSec: 1, stallAfterMs: 300, stallMs: 6_000 },
-    { when: "across the last silent tick", tailAfterSec: 4.8, stallAfterMs: 4_300, stallMs: 1_500 },
+    // Longer than the grace, yet it costs one tick: the drain counts ticks, not elapsed time.
+    { when: "from the start", ticksBefore: 0, stallMs: 6_000 },
+    // The late last tick runs before the pipe is polled, so only the setImmediate re-check keeps the output.
+    { when: "across the last silent tick", ticksBefore: 4, stallMs: 0 },
   ])(
     "keeps pg_dump output still unread when the event loop stalls $when",
-    async ({ tailAfterSec, stallAfterMs, stallMs }) => {
+    async ({ ticksBefore, stallMs }) => {
       const connectionString = await createTempDatabase();
-      const script = `echo partial\n(sleep ${tailAfterSec}; echo tail) &\ntouch "$0.exiting"`;
+      // `tail` is written only once the loop is stalled, so it cannot be read before the stall.
+      const script = `echo partial
+echo $$ > "$0.pid"
+(while [ -e "$0" ] && [ ! -e "$0.stalled" ]; do sleep 0.05; done; echo tail; touch "$0.written") 2>/dev/null &`;
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
-        const poll = setInterval(() => {
-          if (!fs.existsSync(path.join(dir, "fake.exiting"))) return;
-          clearInterval(poll);
-          // Blocking from the check phase makes due timers run before the pipe is polled.
-          setTimeout(
-            () => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stallMs)),
-            stallAfterMs,
-          );
-        }, 20);
+        // Only the drain interval is faked, so the test chooses which tick the stall lands on.
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         try {
-          const { backupFile } = await runDatabaseBackup({
+          const backup = runDatabaseBackup({
             connectionString,
             backupDir: dir,
             retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
             backupEngine: "pg_dump",
           });
+          backup.catch(() => {}); // Awaited below.
+          for (let i = 0; i < 500 && !isReaped(path.join(dir, "fake.pid")); i += 1) await sleep(20);
+          // Without this the drain may not be armed yet, and both cases would pass untested.
+          expect(isReaped(path.join(dir, "fake.pid"))).toBe(true);
+          // Lets `partial` be read first, as a later read would reset the silent ticks.
+          await sleep(50);
+          // One fake timer per tick, whatever the drain's period.
+          for (let i = 0; i < ticksBefore; i += 1) vi.advanceTimersToNextTimer();
+
+          // No await from here to the last tick, so the pipe is not polled in between.
+          fs.writeFileSync(path.join(dir, "fake.stalled"), "");
+          const stalledAt = Date.now();
+          const written = path.join(dir, "fake.written");
+          while (Date.now() - stalledAt < stallMs || (!fs.existsSync(written) && Date.now() - stalledAt < 30_000)) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          }
+          // The one late tick a stalled loop delivers.
+          vi.advanceTimersToNextTimer();
+
+          const { backupFile } = await backup;
           expect(gunzipSync(fs.readFileSync(backupFile)).toString()).toBe("partial\ntail\n");
         } finally {
-          clearInterval(poll);
+          vi.useRealTimers();
         }
       });
     },
