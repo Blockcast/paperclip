@@ -786,6 +786,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       subtree: true,
       childList: true,
       characterData: true,
+      // Lexical 0.54 makes the content editable after mount, which may be the only later change.
+      attributeFilter: ["contenteditable"],
     });
 
     return () => {
@@ -868,7 +870,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   }, [editorValue]);
 
   const decorateProjectMentions = useCallback(() => {
-    const editable = containerRef.current?.querySelector('[contenteditable="true"]');
+    const editable = containerRef.current?.querySelector(".paperclip-mdxeditor-content");
     if (!editable) return;
     const links = editable.querySelectorAll("a");
     for (const node of links) {
@@ -998,12 +1000,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   }, [mentionActive]);
 
   useEffect(() => {
-    const editable = containerRef.current?.querySelector('[contenteditable="true"]');
-    if (!editable) return;
+    // Observe the wrapper: Lexical may not have made the content editable yet when this runs.
+    const container = containerRef.current;
+    if (!container) return;
     let frameId: number | null = null;
     let disposed = false;
     const observe = () => {
-      observer.observe(editable, {
+      observer.observe(container, {
         subtree: true,
         childList: true,
         characterData: true,

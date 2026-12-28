@@ -21,6 +21,7 @@ const mdxEditorMockState = vi.hoisted(() => ({
   emitMountEmptyReset: false,
   emitMountParseError: false,
   emitMountSilentEmptyState: false,
+  notEditableYet: false,
   throwOnRender: false,
   markdownValues: [] as string[],
   suppressHtmlProcessingValues: [] as boolean[],
@@ -50,6 +51,7 @@ vi.mock("@mdxeditor/editor", async () => {
       onChange,
       onError,
       className,
+      contentEditableClassName,
       suppressHtmlProcessing,
     }: {
       markdown: string;
@@ -58,6 +60,7 @@ vi.mock("@mdxeditor/editor", async () => {
       onError?: (error: unknown) => void;
       suppressHtmlProcessing?: boolean;
       className?: string;
+      contentEditableClassName?: string;
     },
     forwardedRef: React.ForwardedRef<{ setMarkdown: (value: string) => void; focus: () => void } | null>,
   ) {
@@ -114,8 +117,8 @@ vi.mock("@mdxeditor/editor", async () => {
       <div
         ref={editableRef}
         data-testid="mdx-editor"
-        className={className}
-        contentEditable
+        className={`${className ?? ""} ${contentEditableClassName ?? ""}`}
+        contentEditable={!mdxEditorMockState.notEditableYet}
         suppressContentEditableWarning
       >
         {content || placeholder || ""}
@@ -226,6 +229,7 @@ describe("MarkdownEditor", () => {
     mdxEditorMockState.emitMountEmptyReset = false;
     mdxEditorMockState.emitMountParseError = false;
     mdxEditorMockState.emitMountSilentEmptyState = false;
+    mdxEditorMockState.notEditableYet = false;
     mdxEditorMockState.throwOnRender = false;
     mdxEditorMockState.markdownValues = [];
     mdxEditorMockState.suppressHtmlProcessingValues = [];
@@ -317,11 +321,16 @@ describe("MarkdownEditor", () => {
       });
 
       await flushReact();
-      const editable = container.querySelector('[contenteditable="true"]');
-      expect(editable).not.toBeNull();
-      const mentionObserverCountAfterInitialRender = MockMutationObserver.instances.filter(
-        (observer) => observer.observe.mock.calls.some(([target]) => target === editable),
-      ).length;
+      const wrapper = container.querySelector(".paperclip-mdxeditor-scope");
+      expect(wrapper).not.toBeNull();
+      // The health observer watches the same wrapper; only it sets an attributeFilter.
+      const mentionObservers = () => MockMutationObserver.instances.filter(
+        (observer) => observer.observe.mock.calls.some(
+          ([target, options]) => target === wrapper && !options?.attributeFilter,
+        ),
+      );
+      const mentionObserverCountAfterInitialRender = mentionObservers().length;
+      expect(mentionObserverCountAfterInitialRender).toBeGreaterThan(0);
 
       await act(async () => {
         root.render(
@@ -337,18 +346,50 @@ describe("MarkdownEditor", () => {
 
       // A separate rich-editor health observer is expected to recreate when the
       // controlled value changes. This assertion only covers the mention
-      // decoration observer that attaches to the editable element itself.
-      expect(
-        MockMutationObserver.instances.filter(
-          (observer) => observer.observe.mock.calls.some(([target]) => target === editable),
-        ),
-      ).toHaveLength(mentionObserverCountAfterInitialRender);
+      // decoration observer.
+      expect(mentionObservers()).toHaveLength(mentionObserverCountAfterInitialRender);
     } finally {
       await act(async () => {
         root.unmount();
       });
       vi.stubGlobal("MutationObserver", originalMutationObserver);
     }
+  });
+
+  it("handles content that only becomes editable after mount", async () => {
+    mdxEditorMockState.notEditableYet = true;
+    mdxEditorMockState.emitMountSilentEmptyState = true;
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(<MarkdownEditor value="Body" onChange={() => {}} placeholder="Markdown body" />);
+    });
+    await flushReact();
+
+    const content = container.querySelector(".paperclip-mdxeditor-content")!;
+    const link = document.createElement("a");
+    link.href = "agent://a1";
+    await act(async () => {
+      content.appendChild(link);
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(link.dataset.mentionKind).toBe("agent");
+
+    // An editor that turns editable while still empty must still reach the raw fallback.
+    link.remove();
+    await flushReact();
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => {
+      content.setAttribute("contenteditable", "true");
+    });
+    await flushReact();
+    expect(container.querySelector("textarea")).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 
   it("converts advisory-style html image tags to markdown image syntax before mounting the editor", async () => {
