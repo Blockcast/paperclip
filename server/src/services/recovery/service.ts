@@ -3113,6 +3113,16 @@ export function recoveryService(
           eq(heartbeatRuns.companyId, companyId),
           eq(heartbeatRuns.agentId, agentId),
           sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issueId}`,
+          // Drop unrelated runs so they cannot break an interaction chain's streak. A stale-unblock
+          // requeue stays in: it carries no chain key, so it resets the count after an operator unblock.
+          ...(interactionId
+            ? [sql`(coalesce(
+                ${heartbeatRuns.contextSnapshot} ->> 'continuationRecoveryInteractionId',
+                case when ${heartbeatRuns.contextSnapshot} ->> 'source' = 'issue.interaction_continuation_recovery'
+                  then ${heartbeatRuns.contextSnapshot} ->> 'interactionId' end
+              ) = ${interactionId}
+              or ${heartbeatRuns.contextSnapshot} ->> 'source' = 'issue.stale_unblock_recovery')`]
+            : []),
           ...(since ? [or(gte(heartbeatRuns.createdAt, since), gte(heartbeatRuns.finishedAt, since))] : []),
         ),
       )
