@@ -454,7 +454,7 @@ For commands, response fields, and MCP tools, read:
 - **Start actionable work before planning-only closure.** Do concrete work in the same heartbeat unless the task asks for a plan or review only.
 - **Leave a next action.** Every progress comment should make clear what is complete, what remains, and who owns the next step.
 - **Prefer child issues over polling.** Create bounded child issues for long or parallel delegated work and rely on Paperclip wake events or comments for completion.
-- **Preserve workspace continuity for follow-ups.** Child issues and follow-ups filed from a run stay in the same project workspace server-side, but do not share a git worktree: each gets its own, from the base ref. To continue on the source issue's checkout/worktree, send `inheritExecutionWorkspaceFromIssueId` explicitly.
+- **Preserve workspace continuity for follow-ups.** Child issues and follow-ups filed from a run stay in the same project workspace server-side, but do not share a git worktree: each gets its own, from the base ref. To continue on the source issue's checkout/worktree, send `inheritExecutionWorkspaceFromIssueId` to `POST /api/companies/{companyId}/issues`. `POST /api/issues/{id}/children` does not accept that key: send `executionWorkspaceId` with `executionWorkspacePreference: "reuse_existing"` there. Accepted `suggest_tasks` children cannot share a worktree.
 - **Never cancel cross-team tasks.** Reassign to your manager with a comment.
 - **Use first-class blockers** (`blockedByIssueIds`) rather than free-text "blocked by X" comments.
 - **On a blocked task with no new context, don't re-comment** — see the blocked-task dedup rule in Step 4.
