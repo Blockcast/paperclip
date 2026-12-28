@@ -5646,9 +5646,9 @@ describeEmbeddedPostgres("productivity review service", () => {
   // permanently preempt. Coalescing to `createdAt` makes the key a strict FIFO
   // and closes it.
   // BLO-57547: the candidate loop stops at its wall-clock budget, and every
-  // candidate it did not reach gets its pre-pass watermark back -- including a
-  // NULL one -- so it is not pushed to the back of the FIFO unscanned.
-  it("restores the watermark of candidates the loop budget did not reach (BLO-57547)", async () => {
+  // candidate it did not reach keeps its watermark -- including a NULL one --
+  // so it is not pushed to the back of the FIFO unscanned.
+  it("leaves the watermark of candidates the loop budget did not reach (BLO-57547)", async () => {
     const now = new Date("2026-04-28T12:00:00.000Z");
     const seeded = await seedAssignedIssue({ status: "in_progress", startedAt: new Date(now.getTime() - 60 * 1000) });
     const priorA = new Date("2026-04-20T00:00:00.000Z");
@@ -5697,6 +5697,43 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(scannedAt.get(seeded.issueId)).toBe(now.toISOString());
     expect(scannedAt.get(extra[0]!.id)).toBe(priorB.toISOString());
     expect(scannedAt.get(extra[1]!.id)).toBeNull();
+  }, 120_000);
+
+  it("does not mark unreached candidates as scanned when a pass dies midway (BLO-65713)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({ status: "in_progress", startedAt: new Date(now.getTime() - 60 * 1000) });
+    await db
+      .update(issues)
+      .set({ productivityScannedAt: new Date("2026-04-20T00:00:00.000Z") })
+      .where(eq(issues.id, seeded.issueId));
+    const unreachedId = randomUUID();
+    await db.insert(issues).values({
+      id: unreachedId,
+      companyId: seeded.companyId,
+      title: "Unreached",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: seeded.coderId,
+      originKind: "manual",
+      issueNumber: 20_000,
+      identifier: `${seeded.issuePrefix}-20000`,
+      createdAt: new Date("2026-04-22T00:00:00.000Z"),
+    });
+
+    const service = productivityReviewService(db, {
+      beforeCollectEvidence: () => {
+        throw new Error("boom");
+      },
+    });
+    await expect(service.reconcileProductivityReviews({ now, companyId: seeded.companyId })).rejects.toThrow("boom");
+
+    const rows = await db
+      .select({ id: issues.id, productivityScannedAt: issues.productivityScannedAt })
+      .from(issues)
+      .where(inArray(issues.id, [seeded.issueId, unreachedId]));
+    const scannedAt = new Map(rows.map((row) => [row.id, row.productivityScannedAt?.toISOString() ?? null]));
+    expect(scannedAt.get(seeded.issueId)).toBe(now.toISOString());
+    expect(scannedAt.get(unreachedId)).toBeNull();
   }, 120_000);
 
   it("re-reaches an already-scanned issue under a sustained influx of never-scanned rows (BLO-30303)", async () => {
