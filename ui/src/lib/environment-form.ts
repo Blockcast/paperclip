@@ -130,6 +130,26 @@ function trimToOptional(value: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const K8S_FORM_CONFIG_KEYS = [
+  "kubeconfigSecretRef",
+  "namespace",
+  "serviceAccountName",
+  "workspaceVolumeClaim",
+  "workspaceMountPath",
+  "secretsNamespace",
+  "imagePullPolicy",
+  "nodeSelector",
+  "labels",
+  "tolerations",
+  "resources",
+  "providers",
+] as const satisfies readonly (keyof K8sEnvironmentConfigPayload)[];
+
+/** An update merges over the saved config, so a blanked field has to be sent as `null`. */
+export function clearBlankK8sConfigKeys(config: object): Record<string, unknown> {
+  return { ...Object.fromEntries(K8S_FORM_CONFIG_KEYS.map((key) => [key, null])), ...config };
+}
+
 /**
  * Build the nested `config` object the server expects for a k8s environment.
  *

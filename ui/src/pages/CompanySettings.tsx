@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import {
   buildK8sEnvironmentConfig,
+  clearBlankK8sConfigKeys,
   parseTolerationsJson,
   readProviderExtras,
 } from "../lib/environment-form";
@@ -338,11 +339,14 @@ export function CompanySettings() {
     enabled: Boolean(selectedCompanyId) && environmentsEnabled,
   });
 
-  const { data: secrets } = useQuery({
+  const { data: secrets, error: secretsError } = useQuery({
     queryKey: selectedCompanyId ? ["company-secrets", selectedCompanyId] : ["company-secrets", "none"],
     queryFn: () => secretsApi.list(selectedCompanyId!),
     enabled: Boolean(selectedCompanyId),
   });
+  const unknownSecretLabel = secrets
+    ? "unlisted secret"
+    : secretsError ? "secrets failed to load" : "loading secrets…";
 
   const generalDirty =
     !!selectedCompany &&
@@ -400,7 +404,14 @@ export function CompanySettings() {
       const body = buildEnvironmentPayload(form);
 
       if (editingEnvironmentId) {
-        return await environmentsApi.update(editingEnvironmentId, body);
+        // k8s has no secret binding on older rows, so the server cannot infer the company.
+        return form.driver === "k8s"
+          ? await environmentsApi.update(
+              editingEnvironmentId,
+              { ...body, config: clearBlankK8sConfigKeys(body.config) },
+              selectedCompanyId,
+            )
+          : await environmentsApi.update(editingEnvironmentId, body);
       }
 
       return await environmentsApi.create(selectedCompanyId!, body);
@@ -933,7 +944,7 @@ export function CompanySettings() {
                               const auth =
                                 typeof environment.config.kubeconfigSecretRef === "string" &&
                                   (environment.config.kubeconfigSecretRef as string).length > 0
-                                  ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === environment.config.kubeconfigSecretRef)?.name ?? "unlisted secret"}`
+                                  ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === environment.config.kubeconfigSecretRef)?.name ?? unknownSecretLabel}`
                                   : "in-cluster auth";
                               return `${ns} · ${auth}`;
                             })()}
@@ -1214,7 +1225,9 @@ export function CompanySettings() {
                       {environmentForm.k8sKubeconfigSecretRef
                       && !(secrets ?? []).some((secret) => secret.id === environmentForm.k8sKubeconfigSecretRef) ? (
                         // Never print the stored value: it may be a pasted credential.
-                        <option value={environmentForm.k8sKubeconfigSecretRef}>Saved value is not a listed secret</option>
+                        <option value={environmentForm.k8sKubeconfigSecretRef}>
+                          {secrets ? "Saved value is not a listed secret" : `Saved secret (${unknownSecretLabel})`}
+                        </option>
                       ) : null}
                       {(secrets ?? []).map((secret) => (
                         <option key={secret.id} value={secret.id}>{secret.name}</option>

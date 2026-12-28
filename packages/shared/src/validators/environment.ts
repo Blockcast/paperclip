@@ -123,7 +123,11 @@ export const updateEnvironmentSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    applyDriverConfigValidation(ctx, value.driver, value.config);
+    // On update a null k8s key means "clear the saved value".
+    const config = value.driver === "k8s" && value.config
+      ? Object.fromEntries(Object.entries(value.config).filter(([, entry]) => entry !== null))
+      : value.config;
+    applyDriverConfigValidation(ctx, value.driver, config);
   });
 export type UpdateEnvironment = z.infer<typeof updateEnvironmentSchema>;
 

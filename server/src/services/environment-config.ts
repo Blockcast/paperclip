@@ -27,6 +27,7 @@ import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import {
   collectSecretRefPaths,
   isUuidSecretRef,
+  PG_UUID_RE,
   readConfigValueAtPath,
   writeConfigValueAtPath,
 } from "./json-schema-secret-refs.js";
@@ -330,6 +331,12 @@ export async function collectEnvironmentSecretRefs(input: {
       versionSelector: parsed.config.privateKeySecretRef.version ?? "latest",
     }];
   }
+  if (parsed.driver === "k8s") {
+    const ref = parsed.config.kubeconfigSecretRef?.trim();
+    return ref && PG_UUID_RE.test(ref)
+      ? [{ secretId: ref, configPath: "kubeconfigSecretRef", versionSelector: "latest" }]
+      : [];
+  }
   if (parsed.driver === "sandbox" && parsed.config.provider !== "fake") {
     const schema = await getSandboxProviderConfigSchema(input.db, parsed.config.provider);
     const refs: Array<{ secretId: string; configPath: string; versionSelector?: SecretVersionSelector }> = [];
@@ -565,10 +572,18 @@ export async function normalizeEnvironmentConfigForPersistence(input: {
     })) };
   }
 
-  return normalizeEnvironmentConfig({
+  const config = normalizeEnvironmentConfig({
     driver: input.driver,
     config: input.config,
   });
+  if (input.driver === "k8s") {
+    // Reject a deleted or other-company secret now; the binding sync runs after the row is written.
+    const ref = (config as K8sEnvironmentConfig).kubeconfigSecretRef?.trim();
+    if (ref && PG_UUID_RE.test(ref)) {
+      await secretService(input.db).assertSecretInCompany(input.companyId, ref);
+    }
+  }
+  return config;
 }
 
 export async function resolveEnvironmentDriverConfigForRuntime(

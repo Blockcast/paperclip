@@ -370,6 +370,31 @@ describeEmbeddedPostgres("secretService", () => {
     });
   });
 
+  it("keeps an environment's env bindings when its config has no secret refs", async () => {
+    const companyId = await seedCompany();
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: `env-var-${randomUUID()}`,
+      provider: "local_encrypted",
+      value: "one",
+    });
+    const target = { targetType: "environment" as const, targetId: "env-2" };
+    await svc.syncEnvBindingsForTarget(companyId, target, {
+      API_KEY: { type: "secret_ref", secretId: secret.id, version: "latest" },
+    });
+    await svc.syncSecretRefsForTarget(companyId, target, [
+      { secretId: secret.id, configPath: "kubeconfigSecretRef" },
+    ]);
+
+    await svc.syncSecretRefsForTarget(companyId, target, []);
+
+    const bindings = await db
+      .select()
+      .from(companySecretBindings)
+      .where(eq(companySecretBindings.targetId, target.targetId));
+    expect(bindings.map((binding) => binding.configPath)).toEqual(["env.API_KEY"]);
+  });
+
   it("reports reference counts and resolves binding target labels", async () => {
     const companyId = await seedCompany();
     const svc = secretService(db);

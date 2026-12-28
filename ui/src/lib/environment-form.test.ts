@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildK8sEnvironmentConfig,
+  clearBlankK8sConfigKeys,
   parseAccountsList,
   parseKeyValueLines,
   parseTolerationsJson,
@@ -58,6 +59,15 @@ describe("parseTolerationsJson", () => {
 
   it("returns null sentinel when value is not an array", () => {
     expect(parseTolerationsJson('{"key":"foo"}')).toBeNull();
+  });
+});
+
+describe("clearBlankK8sConfigKeys", () => {
+  it("nulls every key the form left out and keeps the ones it set", () => {
+    const cleared = clearBlankK8sConfigKeys({ namespace: "agents" });
+    expect(cleared.namespace).toBe("agents");
+    expect(cleared.kubeconfigSecretRef).toBeNull();
+    expect(cleared.resources).toBeNull();
   });
 });
 

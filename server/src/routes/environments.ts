@@ -209,7 +209,7 @@ export function environmentRoutes(
   async function resolveEnvironmentSecretContextCompanyId(
     req: Request,
     environmentId: string,
-    options: { required: boolean },
+    options: { required: boolean; preferBound?: boolean },
   ): Promise<string | null> {
     const routeCompanyId =
       typeof req.params.companyId === "string" && req.params.companyId.trim().length > 0
@@ -221,6 +221,8 @@ export function environmentRoutes(
       targetType: "environment",
       targetId: environmentId,
     });
+    // The environment list is instance-wide, so the caller's selected company may not own the secrets.
+    if (options.preferBound && bindingCompanyIds.length === 1) return bindingCompanyIds[0] ?? null;
     if (routeCompanyId && bindingCompanyIds.length > 0 && !bindingCompanyIds.includes(routeCompanyId)) {
       throw conflict("Environment secret bindings already use a different company context.");
     }
@@ -744,6 +746,10 @@ export function environmentRoutes(
         : req.body.driver !== undefined && req.body.driver !== existing.driver
           ? {}
           : existing.config;
+    // The merge keeps omitted keys, so a k8s client clears one by sending null.
+    const clearedConfigSource = nextDriver === "k8s"
+      ? Object.fromEntries(Object.entries(parseObject(configSource)).filter(([, value]) => value !== null))
+      : configSource;
     const patch = {
       ...req.body,
       ...(req.body.envVars !== undefined
@@ -763,7 +769,7 @@ export function environmentRoutes(
               environmentName: nextName,
               driver: nextDriver,
               secretProvider: getConfiguredSecretProvider(),
-              config: configSource,
+              config: clearedConfigSource,
               actor: {
                 agentId: actor.agentId,
                 userId: actor.actorType === "user" ? actor.actorId : null,
@@ -885,7 +891,10 @@ export function environmentRoutes(
       return;
     }
     const actor = getActorInfo(req);
-    const companyIdForSecrets = await resolveEnvironmentSecretContextCompanyId(req, environment.id, { required: false });
+    const companyIdForSecrets = await resolveEnvironmentSecretContextCompanyId(req, environment.id, {
+      required: false,
+      preferBound: true,
+    });
     const companyIdForProbe = companyIdForSecrets
       ?? (environment.driver === "sandbox" ? await resolveCustomImageCompanyId(req) : null);
     if (!companyIdForSecrets) {

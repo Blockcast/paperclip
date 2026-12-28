@@ -64,6 +64,7 @@ const mockSecretService = vi.hoisted(() => ({
   syncEnvBindingsForTarget: vi.fn(),
   syncSecretRefsForTarget: vi.fn(),
   remove: vi.fn(),
+  assertSecretInCompany: vi.fn(),
 }));
 const mockValidatePluginEnvironmentDriverConfig = vi.hoisted(() => vi.fn());
 const mockValidatePluginSandboxProviderConfig = vi.hoisted(() => vi.fn());
@@ -256,6 +257,7 @@ describe("environment routes", () => {
     mockSecretService.syncEnvBindingsForTarget.mockReset();
     mockSecretService.syncSecretRefsForTarget.mockReset();
     mockSecretService.remove.mockReset();
+    mockSecretService.assertSecretInCompany.mockReset();
     mockSecretService.create.mockResolvedValue({
       id: "11111111-1111-1111-1111-111111111111",
     });
@@ -599,6 +601,39 @@ describe("environment routes", () => {
         .send({ name: "Cluster", driver: "k8s", config: { kubeconfigSecretRef: secretId } });
 
       expect(res.status).toBe(201);
+      expect(mockSecretService.syncSecretRefsForTarget).toHaveBeenCalledWith(
+        "company-1",
+        { targetType: "environment", targetId: "env-1" },
+        [{ secretId, configPath: "kubeconfigSecretRef", versionSelector: "latest" }],
+      );
+    });
+
+    it("does not save a ref to a secret the company cannot use", async () => {
+      mockSecretService.assertSecretInCompany.mockRejectedValue(new Error("nope"));
+
+      await request(boardApp())
+        .post("/api/companies/company-1/environments")
+        .send({ name: "Cluster", driver: "k8s", config: { kubeconfigSecretRef: secretId } });
+
+      expect(mockEnvironmentService.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["sending the driver", { driver: "k8s" }],
+      ["sending config only", {}],
+    ])("clears a saved key that is sent as null, %s", async (_label, extra) => {
+      mockEnvironmentService.getById.mockResolvedValue({
+        ...k8sEnvironment(),
+        config: { kubeconfigSecretRef: secretId, namespace: "agents" },
+      });
+      mockEnvironmentService.update.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp())
+        .patch("/api/environments/env-1?companyId=company-1")
+        .send({ ...extra, config: { kubeconfigSecretRef: null } });
+
+      expect(res.status).toBe(200);
+      expect(mockEnvironmentService.update.mock.calls[0]![1].config).toEqual({ namespace: "agents" });
     });
 
     it("updates one", async () => {
@@ -616,6 +651,7 @@ describe("environment routes", () => {
       ["with a companyId", "?companyId=company-1"],
       ["without a companyId", ""],
     ])("probes one %s", async (_label, query) => {
+      mockSecretService.listBindingCompanyIdsForTarget.mockResolvedValue(["company-1"]);
       mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
       mockProbeEnvironment.mockResolvedValue({ ok: true, driver: "k8s", summary: "ok", details: {} });
 
@@ -624,7 +660,26 @@ describe("environment routes", () => {
       expect(res.status).toBe(200);
     });
 
-    it("does not echo the saved ref when probing without a companyId", async () => {
+    it("asks for a companyId, not a 500, when an unbound one is probed without it", async () => {
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp()).post("/api/environments/env-1/probe").send({});
+
+      expect(res.status).toBe(422);
+    });
+
+    it("probes with the company that owns the secrets, not the selected one", async () => {
+      mockSecretService.listBindingCompanyIdsForTarget.mockResolvedValue(["company-1"]);
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+      mockProbeEnvironment.mockResolvedValue({ ok: true, driver: "k8s", summary: "ok", details: {} });
+
+      const res = await request(boardApp()).post("/api/environments/env-1/probe?companyId=company-2").send({});
+
+      expect(res.status).toBe(200);
+      expect(mockProbeEnvironment.mock.calls.at(-1)![2]).toMatchObject({ companyId: "company-1" });
+    });
+
+    it.each(["", "?companyId=company-1"])("does not echo a non-ID ref when probing%s", async (query) => {
       mockEnvironmentService.getById.mockResolvedValue({
         ...k8sEnvironment(),
         config: { kubeconfigSecretRef: "pasted-value" },
@@ -634,9 +689,10 @@ describe("environment routes", () => {
       );
       mockProbeEnvironment.mockImplementation(actual.probeEnvironment);
 
-      const res = await request(boardApp()).post("/api/environments/env-1/probe").send({});
+      const res = await request(boardApp()).post(`/api/environments/env-1/probe${query}`).send({});
 
       expect(res.status).toBe(200);
+      expect(mockSecretService.resolveSecretValue).not.toHaveBeenCalled();
       expect(res.text).not.toContain("pasted-value");
       expect(JSON.stringify(mockLogActivity.mock.calls.map((call) => call[1]))).not.toContain("pasted-value");
     });

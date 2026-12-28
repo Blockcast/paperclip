@@ -10,6 +10,7 @@ import {
 import os from "node:os";
 import { isBuiltinSandboxProvider, probeSandboxProvider } from "./sandbox-provider-runtime.js";
 import { probePluginEnvironmentDriver, probePluginSandboxProviderDriver } from "./plugin-environment-driver.js";
+import { PG_UUID_RE } from "./json-schema-secret-refs.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { parseObject } from "../adapters/utils.js";
 import { secretService } from "./secrets.js";
@@ -265,11 +266,20 @@ async function probeK8sEnvironment(
 
   let kubeconfigYaml: string | null = null;
   if (secretRef) {
+    // Return before any branch that reports the ref: a non-ID may be a mispasted credential.
+    if (!PG_UUID_RE.test(secretRef)) {
+      const error = "kubeconfigSecretRef is not a secret ID";
+      return {
+        ok: false,
+        driver: "k8s",
+        summary: `k8s probe failed: ${error}.`,
+        details: { error, stage: "secret-resolution", namespace, authMode },
+      };
+    }
     if (!companyId) {
       return {
         ok: false,
         driver: "k8s",
-        // No ref here: it may be a mispasted credential, and this summary reaches every company's activity log.
         summary: "k8s probe failed: companyId is required to resolve the kubeconfig secret.",
         details: {
           error: "companyId is required for kubeconfig secret resolution",
