@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useState } from "react";
+import { act, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { buildIssueReferenceHref, buildProjectMentionHref, buildRoutineMentionHref, buildSkillMentionHref } from "@paperclipai/shared";
@@ -11,6 +11,7 @@ import {
   isSameAutocompleteSession,
   issueMentionTitle,
   MarkdownEditor,
+  type MarkdownEditorRef,
   type MentionOption,
   placeCaretAfterMentionAnchor,
   shouldAcceptAutocompleteKey,
@@ -544,6 +545,28 @@ describe("MarkdownEditor", () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it.each([
+    { name: "after its block", without: "1. ab\n2. c\n\nEnd", value: "1. ab\n2. c\n\n[^1]: x\n\nEnd" },
+    { name: "last when the text after the block changed too", without: "1. ab\n2. c\n\nEND", value: "1. ab\n2. c\n\nEND\n\n[^1]: x" },
+  ])("puts refused markdown $name", async ({ without, value }) => {
+    const ref = createRef<MarkdownEditorRef>();
+    const onChange = vi.fn();
+    const root = createRoot(container);
+    await act(async () => root.render(<MarkdownEditor ref={ref} value="Body" onChange={onChange} />));
+    await flushReact();
+    mdxEditorMockState.insertMarkdown.mockImplementation((markdown: string) => {
+      if (markdown === "[^1]: x") mdxEditorMockState.onError?.({ error: "Unsupported footnote", source: markdown });
+      else mdxEditorMockState.onChange?.(`1. a${markdown}b\n2. c\n\nEnd`);
+    });
+    // The export with the marker, then the one without it, which the real editor sends on its own.
+    await act(async () => ref.current!.insertMarkdown("[^1]: x"));
+    expect(onChange).not.toHaveBeenCalled();
+    await act(async () => mdxEditorMockState.onChange?.(without));
+    expect(onChange.mock.calls).toEqual([[value]]);
+    mdxEditorMockState.insertMarkdown.mockReset();
+    await act(async () => root.unmount());
   });
 
   it("keeps scriptable pasted HTML inert in the rich editor", async () => {
