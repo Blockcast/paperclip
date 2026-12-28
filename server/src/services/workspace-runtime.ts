@@ -1624,6 +1624,20 @@ async function listRemoteBranchRefs(repoRoot: string, branchName: string): Promi
   return wanted.filter((ref, i) => firstMatches[i] === ref);
 }
 
+const recoveredFromKey = (branchName: string) => `branch.${branchName}.paperclipRecoveredFrom`;
+
+// Called only once realization has succeeded, so a retry after a failure still warns.
+async function takeRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string): Promise<string[]> {
+  const key = recoveredFromKey(branchName);
+  const recoveredFrom = await runGit(["config", "--get", key], repoRoot).catch(() => null);
+  if (!recoveredFrom) return [];
+  await runGit(["config", "--unset", key], repoRoot).catch(() => null);
+  // The tracking ref can outlive a branch already merged and deleted on the remote.
+  return [
+    `Execution workspace branch "${branchName}" had no local copy, so it was created from ${recoveredFrom}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
+  ];
+}
+
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
   const snapshot = parseObject(metadata?.baseRefSnapshot);
   const resolvedSha = snapshot.resolvedSha;
@@ -6131,6 +6145,7 @@ export async function realizeExecutionWorkspace(input: {
       branchName: effectiveBranchName,
       worktreePath: reusablePath,
       warnings: composeWarnings(
+        await takeRecoveryWarnings(repoRoot, effectiveBranchName, baseRef),
         extraWarnings,
         baseRefreshWarnings,
         baseDrift.warnings,
@@ -6244,7 +6259,6 @@ export async function realizeExecutionWorkspace(input: {
   }
 
   // `add -b` would recreate a branch only a remote carries from base, without its commits.
-  const recoveryWarnings: string[] = [];
   if (!await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`)) {
     const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 1) {
@@ -6254,26 +6268,21 @@ export async function realizeExecutionWorkspace(input: {
       );
     }
     if (remoteRefs.length === 1) {
+      // Recorded before the branch exists, so no later failure can lose it. `git branch -d` drops it too.
+      const sha = await resolveBaseRefSha(repoRoot, remoteRefs[0]!);
+      await runGit(["config", recoveredFromKey(branchName), `${remoteRefs[0]} at ${formatShortSha(sha)}`], repoRoot);
       // The `add -b` below then reports "already exists" and attaches this branch.
-      const recovered = await recordGitOperation(input.recorder, {
+      await recordGitOperation(input.recorder, {
         phase: "worktree_prepare",
         args: ["branch", branchName, remoteRefs[0]!],
         cwd: repoRoot,
         metadata: { repoRoot, branchName, remoteRef: remoteRefs[0] },
         successMessage: `Created branch ${branchName} from ${remoteRefs[0]}\n`,
         failureLabel: `git branch ${branchName}`,
-      }).then(() => true, (error) => {
+      }).catch((error) => {
         // A concurrent preparation can create it first.
         if (!gitErrorIncludes(error, "already exists")) throw error;
-        return false;
       });
-      if (recovered) {
-        const sha = await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
-        // The tracking ref can outlive a branch already merged and deleted on the remote.
-        recoveryWarnings.push(
-          `Execution workspace branch "${branchName}" had no local copy, so it was created from ${remoteRefs[0]} at ${formatShortSha(sha)}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
-        );
-      }
     }
   }
 
@@ -6326,7 +6335,9 @@ export async function realizeExecutionWorkspace(input: {
         failureLabel: `git worktree add ${worktreePath}`,
       });
       // An attached branch need not contain the current base tip.
-      createdBaseRefSha = await runGit(["merge-base", "HEAD", baseRef], worktreePath).catch(() => currentBaseRefSha);
+      // By SHA: a literal `HEAD` base would otherwise mean this worktree's own HEAD.
+      createdBaseRefSha = await runGit(["merge-base", "HEAD", currentBaseRefSha ?? baseRef], worktreePath)
+        .catch(() => currentBaseRefSha);
     } catch (attachError) {
       if (!gitErrorIncludes(attachError, "already checked out")) {
         throw attachError;
@@ -6336,7 +6347,7 @@ export async function realizeExecutionWorkspace(input: {
         throw attachError;
       }
       await input.claimWorktree?.(reusablePath, true);
-      return await reuseExistingWorktree(reusablePath, branchName, recoveryWarnings);
+      return await reuseExistingWorktree(reusablePath);
     }
   }
   // Claim the registration before any long-running provisioning: until the lock
@@ -6371,7 +6382,13 @@ export async function realizeExecutionWorkspace(input: {
     cwd: worktreePath,
     branchName,
     worktreePath,
-    warnings: composeWarnings(recoveryWarnings, baseRefreshWarnings, ownershipWarnings, submoduleWarnings, identityWarnings),
+    warnings: composeWarnings(
+      await takeRecoveryWarnings(repoRoot, branchName, baseRef),
+      baseRefreshWarnings,
+      ownershipWarnings,
+      submoduleWarnings,
+      identityWarnings,
+    ),
     created: true,
     baseRefSha: createdBaseRefSha,
   };
