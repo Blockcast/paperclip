@@ -665,7 +665,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const autocompleteOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const skillEnterArmedRef = useRef(false);
   const autocompleteSelectionHandledRef = useRef(false);
-  const mentionActive = mentionState !== null && (
+  const mentionActive = !readOnly && mentionState !== null && (
     (mentionState.trigger === "mention" && Boolean(mentions?.length))
     || (mentionState.trigger === "skill" && slashCommands.length > 0)
   );
@@ -913,7 +913,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
 
   // Mention detection: listen for selection changes and input events
   const checkMention = useCallback(() => {
-    if (readOnly || !containerRef.current || isSelectionInsideCodeLikeElement(containerRef.current)) {
+    if (!containerRef.current || isSelectionInsideCodeLikeElement(containerRef.current)) {
       mentionStateRef.current = null;
       skillEnterArmedRef.current = false;
       setMentionState(null);
@@ -948,7 +948,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       setMentionIndex(0);
     }
     setMentionState(result);
-  }, [mentions, readOnly, slashCommands.length]);
+  }, [mentions, slashCommands.length]);
 
   useEffect(() => {
     if ((!mentions || mentions.length === 0) && slashCommands.length === 0) return;
