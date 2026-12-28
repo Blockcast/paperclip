@@ -136,6 +136,23 @@ describeEmbeddedPostgres("project and goal references", () => {
     expect(restored!.archivedAt).toBeNull();
   });
 
+  it("refuses a plugin project update with a value HTTP PATCH rejects", async () => {
+    const projectId = await seedProject();
+    const update = (patch: Record<string, unknown>) =>
+      host().projects.update({ companyId: own.companyId, projectId, patch });
+    const stored = async () => (await db.select().from(projects).where(eq(projects.id, projectId)))[0];
+    const before = await stored();
+
+    for (const [field, value] of [["name", ""], ["status", "paused"], ["icon", "nope"]]) {
+      await expect(update({ description: "not written", [field!]: value })).rejects.toThrow(`"${field}"`);
+    }
+    expect(await stored()).toEqual(before);
+
+    const accepted = { name: "renamed", status: "in_progress", icon: "rocket" };
+    await update(accepted);
+    expect(await stored()).toMatchObject(accepted);
+  });
+
   it("checks goal references on plugin and HTTP create and update", async () => {
     const goalId = randomUUID();
     await db.insert(goals).values({ id: goalId, companyId: own.companyId, title: "child" });

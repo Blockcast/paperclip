@@ -1920,8 +1920,8 @@ export function buildHostServices(
               : []),
           ]);
         }
-        // Plugins send JSON; the timestamp column takes a Date. Same check as the HTTP route.
-        const archivedAt = updateProjectSchema.shape.archivedAt.parse(params.patch.archivedAt);
+        // Refuse what HTTP PATCH refuses. Plugins send JSON; the timestamp column takes a Date.
+        const { archivedAt } = updateProjectSchema.parse(params.patch);
         return (await projects.update(params.projectId, {
           ...params.patch,
           ...(archivedAt && { archivedAt: new Date(archivedAt) }),
