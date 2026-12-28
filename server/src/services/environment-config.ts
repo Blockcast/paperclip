@@ -15,7 +15,7 @@ import type {
   SshEnvironmentConfig,
 } from "@paperclipai/shared";
 import { k8sEnvironmentConfigSchema } from "@paperclipai/shared";
-import { unprocessable } from "../errors.js";
+import { HttpError, unprocessable } from "../errors.js";
 import { parseObject } from "../adapters/utils.js";
 import { secretService } from "./secrets.js";
 import {
@@ -579,8 +579,16 @@ export async function normalizeEnvironmentConfigForPersistence(input: {
   if (input.driver === "k8s") {
     // Reject a deleted or other-company secret now; the binding sync runs after the row is written.
     const ref = (config as K8sEnvironmentConfig).kubeconfigSecretRef?.trim();
-    if (ref && PG_UUID_RE.test(ref)) {
-      await secretService(input.db).assertSecretInCompany(input.companyId, ref);
+    if (ref) {
+      const hint = "Choose another saved secret, or send null to clear it.";
+      // Never echo the value: a mispasted credential lands here.
+      if (!PG_UUID_RE.test(ref)) throw unprocessable(`kubeconfigSecretRef is not a secret ID. ${hint}`);
+      try {
+        await secretService(input.db).assertSecretInCompany(input.companyId, ref);
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        throw new HttpError(error.status, `kubeconfigSecretRef: ${error.message}. ${hint}`, error.details);
+      }
     }
   }
   return config;

@@ -3685,7 +3685,7 @@ export function secretService(db: Db) {
                 eq(companySecretBindings.targetId, target.targetId),
               ),
             );
-        } else if (pathPrefixes.length > 0) {
+        } else if (target.targetType !== "environment" && pathPrefixes.length > 0) {
           for (const pathPrefix of pathPrefixes) {
             await tx
               .delete(companySecretBindings)
@@ -3709,7 +3709,8 @@ export function secretService(db: Db) {
                 eq(companySecretBindings.companyId, companyId),
                 eq(companySecretBindings.targetType, target.targetType),
                 eq(companySecretBindings.targetId, target.targetId),
-                // An environment's env.* bindings belong to syncEnvBindingsForTarget.
+                // An environment's refs are its whole config set, so a driver switch drops the old
+                // one. Its env.* bindings belong to syncEnvBindingsForTarget.
                 target.targetType === "environment"
                   ? notLike(companySecretBindings.configPath, "env.%")
                   : undefined,

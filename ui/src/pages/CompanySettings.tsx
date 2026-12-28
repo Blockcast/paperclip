@@ -11,6 +11,7 @@ import {
 import {
   buildK8sEnvironmentConfig,
   clearBlankK8sConfigKeys,
+  parseKeyValueLines,
   parseTolerationsJson,
   readProviderExtras,
 } from "../lib/environment-form";
@@ -654,6 +655,10 @@ export function CompanySettings() {
     ));
   }, [discoveredPluginSandboxProviders, environmentForm.driver, environmentForm.sandboxProvider]);
 
+  // A malformed line drops the whole box from the payload, which an update reads as "clear it".
+  const k8sNodeSelectorInvalid = parseKeyValueLines(environmentForm.k8sNodeSelector) === null;
+  const k8sLabelsInvalid = parseKeyValueLines(environmentForm.k8sLabels) === null;
+
   const environmentFormValid =
     environmentForm.name.trim().length > 0 &&
     (environmentForm.driver !== "ssh" ||
@@ -671,6 +676,8 @@ export function CompanySettings() {
         // Either in-cluster auth, or non-empty kubeconfig secret ref.
         (environmentForm.k8sUseInClusterAuth ||
           environmentForm.k8sKubeconfigSecretRef.trim().length > 0) &&
+        !k8sNodeSelectorInvalid &&
+        !k8sLabelsInvalid &&
         // Tolerations textarea must be empty or valid JSON array.
           parseTolerationsJson(environmentForm.k8sTolerations) !== null
       ));
@@ -1376,6 +1383,11 @@ export function CompanySettings() {
                             k8sNodeSelector: e.target.value,
                           }))}
                       />
+                      {k8sNodeSelectorInvalid ? (
+                        <div className="mt-1 text-xs text-destructive">
+                          Node selector lines must be key=value.
+                        </div>
+                      ) : null}
                     </Field>
                   </div>
                   <div className="md:col-span-2">
@@ -1387,6 +1399,11 @@ export function CompanySettings() {
                         onChange={(e) =>
                           setEnvironmentForm((current) => ({ ...current, k8sLabels: e.target.value }))}
                       />
+                      {k8sLabelsInvalid ? (
+                        <div className="mt-1 text-xs text-destructive">
+                          Label lines must be key=value.
+                        </div>
+                      ) : null}
                     </Field>
                   </div>
                   <div className="md:col-span-2">
