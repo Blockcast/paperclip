@@ -281,10 +281,12 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
     enabled: !!selectedCompanyId && environmentsEnabled,
   });
 
+  // The legacy column can name a goal the goals list lacks; sending that id back gets the save refused.
+  const legacyGoalId = allGoals?.find((g) => g.id === project.goalId)?.id;
   const linkedGoalIds = project.goalIds.length > 0
     ? project.goalIds
-    : project.goalId
-      ? [project.goalId]
+    : legacyGoalId
+      ? [legacyGoalId]
       : [];
 
   const linkedGoals = project.goals.length > 0

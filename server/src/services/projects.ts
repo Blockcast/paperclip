@@ -465,15 +465,19 @@ async function attachListMetrics(
 
 /** Sync the project_goals join table for a single project. */
 async function syncGoalLinks(db: Db, projectId: string, companyId: string, goalIds: string[]) {
-  // Delete existing links
-  await db.delete(projectGoals).where(eq(projectGoals.projectId, projectId));
+  // One transaction, so a failed insert keeps the old links.
+  await db.transaction(async (tx) => {
+    // Delete existing links
+    await tx.delete(projectGoals).where(eq(projectGoals.projectId, projectId));
 
-  // Insert new links
-  if (goalIds.length > 0) {
-    await db.insert(projectGoals).values(
-      goalIds.map((goalId) => ({ projectId, goalId, companyId })),
-    );
-  }
+    // Insert new links. A repeated id (in either letter case) makes one link.
+    if (goalIds.length > 0) {
+      await tx
+        .insert(projectGoals)
+        .values(goalIds.map((goalId) => ({ projectId, goalId, companyId })))
+        .onConflictDoNothing();
+    }
+  });
 }
 
 /** Resolve goalIds from input, handling the legacy goalId field. */
