@@ -1607,6 +1607,10 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
       "sharing its closing dashes with a certificate on its header line",
       `APP_PRIVATE_KEY=${marker("BEGIN")}BEGIN CERTIFICATE-----MIIB-----END CERTIFICATE-----\n${body.join("\n")}\n${marker("END")}`,
     ],
+    [
+      "an end marker sharing its dashes with a second header on the header line",
+      `APP_PRIVATE_KEY=${marker("BEGIN")}END PRIVATE KEY${marker("BEGIN")} ${marker("END").replace("PRIVATE KEY", "RSA PRIVATE KEY")}\n${body.join("\n")}\n${marker("END")}`,
+    ],
   ])("masks the whole block when it is %s", (_label, input) => {
     const output = redactSensitiveText(input);
 
