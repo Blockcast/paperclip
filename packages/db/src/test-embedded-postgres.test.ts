@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import postgres from "postgres";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   copyEmbeddedPostgresTemplate,
   embeddedPostgresTemplateKey,
   ensureEmbeddedPostgresTemplate,
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
 } from "./test-embedded-postgres.js";
 
 const savedEnv = {
@@ -149,4 +152,18 @@ describe("embedded Postgres test template", () => {
     expect(fs.readdirSync(dataDir)).toEqual(["base"]);
     expect(fs.readFileSync(path.join(dataDir, "base", "1", "1259"), "utf8")).toBe("pg_class");
   });
+
+  it("starts without a Unix socket, so that no start waits for the disk under /tmp", async (context) => {
+    if (!(await getEmbeddedPostgresTestSupport()).supported) return context.skip();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const database = await startEmbeddedPostgresTestDatabase("paperclip-pg-no-socket-");
+    const sql = postgres(database.connectionString, { max: 1 });
+    try {
+      const [row] = await sql`SHOW unix_socket_directories`;
+      expect(row).toEqual({ unix_socket_directories: "" });
+    } finally {
+      await sql.end();
+      await database.cleanup();
+    }
+  }, 120_000);
 });
