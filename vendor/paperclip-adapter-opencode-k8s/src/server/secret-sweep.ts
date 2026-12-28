@@ -31,17 +31,15 @@ const unless404 = <T>(fallback: T) => (err: unknown): T => {
   throw err;
 };
 
-const K8S_CONCURRENCY_GUARD_TIMEOUT_MS = 15_000;
+export const K8S_CALL_TIMEOUT_MS = 15_000;
 
-// The hung call is abandoned, not cancelled.
-export async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): Promise<T> {
+// The hung call is abandoned, not cancelled: a write may still land. `timedOut` marks that case.
+export async function withK8sTimeout<T>(operation: Promise<T>, ms = K8S_CALL_TIMEOUT_MS): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
-      reject(new Error(
-        `Kubernetes Job concurrency guard timed out after ${K8S_CONCURRENCY_GUARD_TIMEOUT_MS / 1000}s`,
-      ));
-    }, K8S_CONCURRENCY_GUARD_TIMEOUT_MS);
+      reject(Object.assign(new Error(`Kubernetes API call timed out after ${ms / 1000}s`), { timedOut: true }));
+    }, ms);
   });
   try {
     return await Promise.race([operation, deadline]);
@@ -52,7 +50,7 @@ export async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): 
 
 // Throws on a timeout, and on anything but a success or a 404. Bounded: callers hold the creation mutex.
 export const jobExists = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
-  withK8sConcurrencyGuardTimeout(batchApi.readNamespacedJob({ name: jobName, namespace }))
+  withK8sTimeout(batchApi.readNamespacedJob({ name: jobName, namespace }))
     .then(() => true, unless404(false));
 
 // Only a 404 proves the Job is gone.
@@ -73,7 +71,7 @@ export async function createRunSecret(
 ): Promise<void> {
   const { name, namespace, labels } = body.metadata as { name: string; namespace: string; labels?: Record<string, string> };
   try {
-    const secret = await coreApi.createNamespacedSecret({ namespace, body });
+    const secret = await withK8sTimeout(coreApi.createNamespacedSecret({ namespace, body }));
     created.set(name, secret.metadata?.uid);
   } catch (err) {
     if (statusOf(err) !== 409) throw err;
@@ -83,8 +81,15 @@ export async function createRunSecret(
       if (await jobIsGone(batchApi, jobName, namespace)) throw readErr;
       throw Object.assign(readErr as object, { runHasJob: true });
     };
+    // A 409 from a write below means another execution holds this Secret, and may create the Job.
+    const contended = (writeErr: unknown): never => {
+      if (statusOf(writeErr) === 409) Object.assign(writeErr as object, { runHasJob: true });
+      throw writeErr;
+    };
     // Read errors propagate: the server's same-run retry matches on a timeout's text, not on a 409.
-    const found = (await coreApi.readNamespacedSecret({ name, namespace }).catch(unless404(undefined)).catch(unproven))?.metadata;
+    const found = (await withK8sTimeout(coreApi.readNamespacedSecret({ name, namespace }))
+      .catch(unless404(undefined))
+      .catch(unproven))?.metadata;
     if (found) {
       const sameRun = ["paperclip.io/run-id", "paperclip.io/adapter-type"].every(
         (key) => labels?.[key] !== undefined && found.labels?.[key] === labels[key],
@@ -96,11 +101,15 @@ export async function createRunSecret(
       throw Object.assign(err as object, { runHasJob: true });
     }
     if (found) {
-      await coreApi
-        .deleteNamespacedSecret({ name, namespace, body: { preconditions: { resourceVersion: found.resourceVersion } } })
-        .catch(unless404(undefined));
+      await withK8sTimeout(coreApi.deleteNamespacedSecret({
+        name,
+        namespace,
+        body: { preconditions: { resourceVersion: found.resourceVersion } },
+      }))
+        .catch(unless404(undefined))
+        .catch(contended);
     }
-    await coreApi.createNamespacedSecret({ namespace, body });
+    await withK8sTimeout(coreApi.createNamespacedSecret({ namespace, body })).catch(contended);
   }
 }
 

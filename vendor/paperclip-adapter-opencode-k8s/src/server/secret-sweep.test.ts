@@ -139,6 +139,38 @@ describe("createRunSecret", () => {
     vi.useRealTimers();
   });
 
+  const leftover = () => Promise.resolve({ metadata: { labels } });
+
+  it.each(["delete", "recreate"])("does not invite a retry when the %s finds another writer (409)", async (step) => {
+    const coreApi = {
+      createNamespacedSecret: vi.fn().mockRejectedValue(exists),
+      readNamespacedSecret: vi.fn(leftover),
+      deleteNamespacedSecret: vi.fn(step === "delete" ? reject(exists) : () => Promise.resolve({})),
+    };
+    await expect(
+      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(gone) } as never, body, new Map()),
+    ).rejects.toMatchObject({ code: 409, runHasJob: true });
+    expect(coreApi.createNamespacedSecret).toHaveBeenCalledTimes(step === "delete" ? 1 : 2);
+  });
+
+  it.each(["create", "read", "delete", "recreate"])("does not wait on a hung Secret %s", async (step) => {
+    vi.useFakeTimers();
+    const hang = () => new Promise(() => {});
+    const coreApi = {
+      createNamespacedSecret: vi.fn()
+        .mockImplementationOnce(step === "create" ? hang : reject(exists))
+        .mockImplementation(hang),
+      readNamespacedSecret: vi.fn(step === "read" ? hang : leftover),
+      deleteNamespacedSecret: vi.fn(step === "delete" ? hang : () => Promise.resolve({})),
+    };
+    const outcome = expect(
+      createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(gone) } as never, body, new Map()),
+    ).rejects.toMatchObject({ message: "Kubernetes API call timed out after 15s" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await outcome;
+    vi.useRealTimers();
+  });
+
   it.each([
     ["read", reject(Object.assign(new Error("not found"), { code: 404 })), () => Promise.resolve({})],
     ["delete", () => Promise.resolve({ metadata: { labels } }), gone],
