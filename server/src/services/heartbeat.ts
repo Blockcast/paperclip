@@ -23177,7 +23177,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       return { outcome: "retry_exhausted" as const, queuedRun: null };
     }
 
-    if (!shouldRequireIssueCommentForWake(contextSnapshot)) {
+    if (
+      !shouldRequireIssueCommentForWake(contextSnapshot) ||
+      // A follow-up run would delete the Job this run may have created.
+      isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)
+    ) {
       if (run.issueCommentStatus !== "not_applicable") {
         await patchRunIssueCommentStatus(run.id, {
           issueCommentStatus: "not_applicable",
@@ -44915,10 +44919,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           );
         }
 
+        const jobMayExist = isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error);
         const shouldBlockReviewRecovery =
           !recoveryAgentInvokable ||
           !recoveryAgent ||
-          isExecutionReviewParticipantRecoveryRun(run);
+          isExecutionReviewParticipantRecoveryRun(run) ||
+          jobMayExist;
         if (shouldBlockReviewRecovery) {
           return completePromotion(
             {
@@ -44927,7 +44933,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               previousStatus: issue.status,
               comment: buildExecutionReviewParticipantRecoveryComment({ latestRun: run, issueId: issue.id }),
               recoveryCause: EXECUTION_REVIEW_PARTICIPANT_RECOVERY_CAUSE,
-              recoveryOwnerAgentId: currentParticipant.agentId,
+              // Waking the participant would delete the Job, so leave the owner to the manager ladder.
+              recoveryOwnerAgentId: jobMayExist ? undefined : currentParticipant.agentId,
               expectedReviewStage: {
                 stageId: runStageId,
                 participantAgentId: run.agentId,
@@ -45058,6 +45065,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         isNonRetryablePrReviewTerminalOutcome(run) ||
         isWorkspaceValidationFailedRun(run) ||
         isConfigurationIncompleteFailedRun(run) ||
+        isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error) ||
         (didAutomaticRecoveryFail(run, retryReason) && !capacityPark);
       if (shouldBlockImmediately) {
         const workspaceValidationFailure = isWorkspaceValidationFailedRun(run);
