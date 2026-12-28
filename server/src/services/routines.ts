@@ -537,6 +537,11 @@ function isSubHourlyCronExpression(expression: string, timeZone: string, after: 
   return true;
 }
 
+// shortcut: assumes a plugin-operation issue's originId is the routine id (the default); a template originId override is not matched.
+function routineExecutionOriginCondition() {
+  return sql`(${issues.originKind} = 'routine_execution' or ${issues.originKind} ~ '^plugin:[^:]+:operation(:|$)')`;
+}
+
 function normalizeWebhookTimestampMs(rawTimestamp: string) {
   const parsed = Number(rawTimestamp);
   if (!Number.isFinite(parsed)) return null;
@@ -1413,7 +1418,7 @@ export function routineService(
       .where(
         and(
           eq(issues.companyId, companyId),
-          eq(issues.originKind, "routine_execution"),
+          routineExecutionOriginCondition(),
           inArray(issues.originId, routineIds),
           inArray(issues.status, OPEN_ISSUE_STATUSES),
           visibleIssueCondition(),
@@ -1451,7 +1456,7 @@ export function routineService(
         .where(
           and(
             eq(issues.companyId, companyId),
-            eq(issues.originKind, "routine_execution"),
+            routineExecutionOriginCondition(),
             inArray(issues.originId, missingRoutineIds),
             inArray(issues.status, OPEN_ISSUE_STATUSES),
             visibleIssueCondition(),

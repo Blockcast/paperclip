@@ -74,6 +74,7 @@ import {
 } from "./plugin-fencing.js";
 import { pluginManagedAgentService } from "./plugin-managed-agents.js";
 import { pluginManagedRoutineService } from "./plugin-managed-routines.js";
+import { routineService } from "./routines.js";
 import { pluginManagedSkillService } from "./plugin-managed-skills.js";
 import {
   assertConfiguredLocalFolder,
@@ -2243,6 +2244,8 @@ export function buildHostServices(
           actorAgentId,
           actorUserId,
         })) as Issue;
+        // The host write bypasses the issue routes, so close the routine run here.
+        await routineService(db).syncRunStatusForIssue(updated.id);
         await logPluginActivity({
           companyId,
           action: "issue.updated",

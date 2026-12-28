@@ -5297,5 +5297,26 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       expect((await readTrigger(trigger.id))?.lastResult).toBe("Execution issue completed");
       expect((await readRun(runId))?.status).toBe("completed");
     });
+
+    // BLO-68653: a plugin can patch `originRunId`, so the sync must only finalize a run that links back.
+    it("does not finalize a run that is not linked to the issue, and tolerates a non-uuid originRunId", async () => {
+      const { companyId, routine, svc, executionIssue } = await abortDispatchWithTrigger();
+      const foreignRunId = randomUUID();
+      await db.insert(routineRuns).values({
+        id: foreignRunId,
+        companyId,
+        routineId: routine.id,
+        triggerId: null,
+        source: "manual",
+        status: "issue_created",
+        triggeredAt: new Date(),
+      });
+
+      for (const originRunId of [foreignRunId, "not-a-uuid"]) {
+        await db.update(issues).set({ status: "done", originRunId }).where(eq(issues.id, executionIssue.id));
+        await expect(svc.syncRunStatusForIssue(executionIssue.id)).resolves.toBeNull();
+      }
+      expect((await readRun(foreignRunId))?.status).toBe("issue_created");
+    });
   });
 });

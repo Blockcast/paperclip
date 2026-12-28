@@ -665,7 +665,7 @@ import {
   UNMANAGED_BACKGROUND_TASK_STOP_REASON,
   writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
-import { extractSkillMentionIds, isUuidLike } from "@paperclipai/shared";
+import { extractSkillMentionIds, isPluginOperationIssueOriginKind, isUuidLike } from "@paperclipai/shared";
 import { evaluateCodexCredentialReadiness, resolveUseHostCodexHome } from "@paperclipai/adapter-codex-local/server";
 import { environmentService } from "./environments.js";
 import { parseExecutionPolicyBootstrapEnv } from "./execution-policy-bootstrap.js";
@@ -17695,7 +17695,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     issueContext: Awaited<ReturnType<typeof getIssueExecutionContext>> | null,
     queryDb: Pick<Db, "select"> = db,
   ) {
-    if (!issueContext || issueContext.originKind !== "routine_execution" || !issueContext.originId) {
+    if (
+      !issueContext ||
+      (issueContext.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issueContext.originKind)) ||
+      !issueContext.originId
+    ) {
       return { routineId: null, env: null, responsibleUserId: null };
     }
 
