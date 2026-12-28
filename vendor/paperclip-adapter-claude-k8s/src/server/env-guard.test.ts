@@ -1208,6 +1208,12 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     });
   });
 
+  it("scans a long run of options in an interpreter command without backtracking", { timeout: 10_000 }, async () => {
+    await withApi(foreign, async (vars) => {
+      expect((await run(`python3 -c "git${" --git-dir".repeat(22)} x"`, vars)).status).toBe(0);
+    });
+  });
+
   it("allows the push when nobody holds the lock", async () => {
     await withApi({ status: 200, body: { executionRunId: null } }, async (vars) => {
       expect((await run("git push", vars)).status).toBe(0);
