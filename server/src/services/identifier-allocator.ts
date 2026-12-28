@@ -294,7 +294,7 @@ async function getLinearConfigForCompany(
 
   // PAT path takes precedence (matches worker.ts:resolveToken).
   if (settingsTokenRef && settingsTeamId) {
-    // A non-ID would fail the query, whose error prints its parameters: a mispasted API key.
+    // Kept so the error names the bad setting; the lookup alone would only say "Secret not found".
     if (!PG_UUID_RE.test(settingsTokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
