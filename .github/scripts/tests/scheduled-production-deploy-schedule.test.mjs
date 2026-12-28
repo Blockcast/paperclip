@@ -1106,7 +1106,7 @@ function runRetryBlock({ fate, isDispatchSlot, refusedAgoSeconds, refusedAt, pre
 test('BLO-57061: a sampling slot re-dispatches once 6h have passed since the refusal, without kubectl', () => {
   const r = runRetryBlock({ fate: 'refused-min-interval', isDispatchSlot: 'false', refusedAgoSeconds: 6 * 3600 + 60 });
   assert.match(r.stdout, /RETRY=true/);
-  assert.match(r.stdout, /Retrying the dispatch: run 43571300881/);
+  assert.match(r.stdout, /Eligible to retry the dispatch: run 43571300881/);
   assert.doesNotMatch(r.outputs, /outcome=/);
   assert.doesNotMatch(code.slice(code.indexOf('RETRY_MIN_INTERVAL=false')), /kubectl .*get pod paperclip-0/,
     'the dispatch job has no kubeconfig; the retry must not read the cluster');
@@ -1135,7 +1135,7 @@ test('BLO-57061: any other fate, or the daily slot, leaves the existing flow unt
 test('BLO-57091: a cancelled build is re-dispatched once by a sampling slot, on ordinal 0', () => {
   const r = runRetryBlock({ fate: 'build-cancelled', isDispatchSlot: 'false', refusedAt: '', preceded: false });
   assert.match(r.stdout, /BC=true ORDINAL=0/);
-  assert.match(r.stdout, /Retrying the dispatch: run 43571300881's build-and-push timed out/);
+  assert.match(r.stdout, /Eligible to re-dispatch once: run 43571300881's build-and-push timed out/);
   assert.equal(r.outputs, '', 'falls through to the dispatch path, emitting no early outcome');
 });
 
