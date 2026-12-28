@@ -346,6 +346,28 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     });
   });
 
+  it("stops the newer run of a second cancel when Linear sends no event time", async () => {
+    const { linearId, state } = await seedWork("in_progress");
+    const cancel = { id: linearId, state: { type: "canceled" } };
+    await deliver("update", cancel);
+    const { issue } = await state();
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issue.id));
+    const newer = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: newer,
+      companyId,
+      agentId: issue.assigneeAgentId!,
+      status: "running",
+      invocationSource: "assignment",
+      contextSnapshot: { issueId: issue.id },
+    });
+
+    await deliver("update", { ...cancel, title: "canceled again" });
+
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, newer));
+    expect(run!.status).toBe("cancelled");
+  });
+
   it("drops only the never-started runs of an issue completed by an update", async () => {
     const { linearId, state } = await seedWork("in_progress");
 

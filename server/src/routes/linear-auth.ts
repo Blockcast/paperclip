@@ -1700,7 +1700,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       const [stop] = await db.select().from(pluginStateTable)
         .where(and(deliveries, eq(pluginStateTable.stateKey, stopKey)))
         .limit(1);
-      if (stop) await stopRuns(paperclipIssueId, stop.valueJson as string[], stopReason);
+      if (stop) {
+        await stopRuns(paperclipIssueId, stop.valueJson as string[], stopReason);
+        // Dropped once done: without an event time, a later close would share this key.
+        await db.delete(pluginStateTable).where(and(deliveries, eq(pluginStateTable.stateKey, stopKey)));
+      }
       // Drops the lock of a drained run.
       if (finished) await issueService(db).clearExecutionRunIfTerminal(paperclipIssueId);
 
