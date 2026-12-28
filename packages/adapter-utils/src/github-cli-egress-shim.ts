@@ -981,7 +981,10 @@ export function scrubGitHubCliInvocation(
     // GitHub decodes an endpoint, so check what it reads too: GraphQL escapes included, NULs dropped.
     const decoded = subcommand === "api" ? decodeEndpoint(name) : name;
     const unescaped = unescapeLiterals(decoded);
-    const readings = subcommand === "api" ? [name, decoded, unescaped, unescaped.replaceAll("\0", "")] : [name];
+    // A NUL can also break an escape apart, so drop them before unescaping too.
+    const rejoined = unescapeLiterals(decoded.replaceAll("\0", "")).replaceAll("\0", "");
+    const readings =
+      subcommand === "api" ? [name, decoded, unescaped, unescaped.replaceAll("\0", ""), rejoined] : [name];
     // An excerpt scrubs one reading, and can keep, still encoded, what only another sees: omit it then.
     const report = readings.every((text) => text === name)
       ? refuse
