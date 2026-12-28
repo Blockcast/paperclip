@@ -527,9 +527,98 @@ describe("paperclip agent Dockerfile", () => {
     expect(dockerfileToolchain).toContain("ARG FFMPEG_IMAGE=");
     expect(dockerfileToolchain).toContain("FROM ${FFMPEG_IMAGE} AS ffmpeg-publisher");
     expect(dockerfileToolchain).toContain("COPY --from=ffmpeg-publisher");
+    expect(dockerfileToolchain).toContain(
+      "sh /tmp/copy-publisher-libs.sh /publisher /usr/lib/x86_64-linux-gnu /usr/local/lib /usr/local/bin/ff*",
+    );
     expect(dockerfileToolchain).not.toContain(
       "COPY --from=registry.blockcast.net/blockcast/pim-multicast-gateway/ffmpeg-publisher:stable",
     );
+  });
+
+  it("copies from the publisher only the libraries ldd reports missing, transitively", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "publisher-libs-"));
+    try {
+      const [bin, dest, local, publisher] = ["bin", "dest", "local", "publisher"].map((d) => path.join(root, d));
+      const subdirs = ["usr/lib/sub dir/libp.so.3", "usr/local/lib/plugin", "usr/local/lib/x86_64-linux-gnu", "opt/only-in-publisher", "opt/links"].map((d) => `${publisher}/${d}`);
+      for (const dir of [bin, dest, local, ...subdirs]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      // liba is needed by the binary; libb only shows up once liba is in place.
+      writeFileSync(
+        `${bin}/ldd`,
+        `#!/bin/sh
+if [ ! -e "${dest}/liba.so.1" ]; then echo "	liba.so.1 => not found"
+elif [ ! -e "${local}/libb.so.2" ]; then echo "	libb.so.2 => not found"
+elif [ ! -e "${dest}/libp.so.3" ]; then echo "	libp.so.3 => not found"
+elif [ ! -e "${local}/libl.so.4" ] && [ ! -e "${dest}/libl.so.4" ]; then echo "	libl.so.4 => not found"
+elif [ ! -e "${dest}/libd.so.6" ]; then echo "	libd.so.6 => not found"
+elif [ -n "$WANT_PRIVATE" ]; then echo "	libq.so.5 => not found"
+else echo "	libc.so.6 => /lib/libc.so.6"; fi
+`,
+      );
+      writeFileSync(`${bin}/ldconfig`, "#!/bin/sh\n");
+      chmodSync(`${bin}/ldd`, 0o755);
+      chmodSync(`${bin}/ldconfig`, 0o755);
+      writeFileSync(`${publisher}/usr/lib/sub dir/libp.so.3.0`, "private");
+      // find meets the unusable directory of the same name first; the search goes on past it.
+      symlinkSync("../libp.so.3.0", `${publisher}/usr/lib/sub dir/libp.so.3/libp.so.3`);
+      writeFileSync(`${publisher}/usr/local/lib/libb.so.2`, "b");
+      writeFileSync(`${publisher}/usr/lib/libunused.so.1`, "u");
+      writeFileSync(`${publisher}/usr/lib/libb.so.2`, "distro");
+      // Nested under /usr/local/lib but not on the loader path, so /usr/lib wins.
+      writeFileSync(`${publisher}/usr/local/lib/plugin/liba.so.1`, "plugin");
+      writeFileSync(`${publisher}/usr/lib/liba.so.1`, "a");
+      // Links the loader rejects: ".." after a missing directory, and a slash after a file.
+      writeFileSync(`${publisher}/usr/local/lib/liba.bad`, "bad");
+      symlinkSync("nosuchdir/../liba.bad", `${publisher}/usr/local/lib/liba.so.1`);
+      symlinkSync("../liba.bad/", `${publisher}/usr/local/lib/x86_64-linux-gnu/liba.so.1`);
+      writeFileSync(`${publisher}/usr/local/lib/plugin/libq.so.5`, "q");
+      // Absolute links, to the file or to a directory on the way, resolve inside the publisher.
+      symlinkSync("/opt/links/current/libl.so.4", `${publisher}/usr/local/lib/libl.so.4`);
+      symlinkSync("/opt/only-in-publisher", `${publisher}/opt/links/current`);
+      writeFileSync(`${publisher}/opt/only-in-publisher/libl.so.4`, "linked");
+      writeFileSync(`${publisher}/usr/lib/libl.so.4`, "distro");
+      // A link from /usr/local/lib to a distro file lands where apt can replace it.
+      // Surplus ".." stops at the publisher root, as it would at the publisher's own "/".
+      symlinkSync(`${"../".repeat(20)}usr/lib/libd.so.6.0`, `${publisher}/usr/local/lib/libd.so.6`);
+      writeFileSync(`${publisher}/usr/lib/libd.so.6.0`, "d");
+      const run = (wantPrivate = "") =>
+        execFileSync("sh", [path.join(repoRoot, "scripts/copy-publisher-libs.sh"), publisher, dest, local, "ffmpeg"], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, WANT_PRIVATE: wantPrivate },
+          stdio: "pipe",
+        });
+
+      run();
+      expect(readFileSync(`${dest}/liba.so.1`, "utf8")).toBe("a");
+      expect(readFileSync(`${local}/libb.so.2`, "utf8")).toBe("b");
+      expect(readFileSync(`${dest}/libp.so.3`, "utf8")).toBe("private");
+      expect(() => readFileSync(`${dest}/libunused.so.1`)).toThrow();
+      expect(readFileSync(`${local}/libl.so.4`, "utf8")).toBe("linked");
+      expect(readFileSync(`${dest}/libd.so.6`, "utf8")).toBe("d");
+
+      // A private /usr/local library fails the build rather than being copied anywhere.
+      expect(() => run("1")).toThrow(/cannot satisfy libq\.so\.5/);
+      expect(() => readFileSync(`${local}/libq.so.5`)).toThrow();
+
+      // A link dangling inside the publisher is skipped, as its loader would.
+      rmSync(`${local}/libl.so.4`);
+      rmSync(`${publisher}/opt/only-in-publisher/libl.so.4`);
+      run();
+      expect(readFileSync(`${dest}/libl.so.4`, "utf8")).toBe("distro");
+
+      // A library the publisher does not have must fail the build, not loop.
+      rmSync(`${local}/libb.so.2`);
+      rmSync(`${publisher}/usr/local/lib/libb.so.2`);
+      rmSync(`${publisher}/usr/lib/libb.so.2`);
+      expect(run).toThrow(/cannot satisfy libb\.so\.2/);
+
+      // A failed ldd must not read as "nothing missing", and its reason must reach the log.
+      writeFileSync(`${bin}/ldd`, "#!/bin/sh\necho loader-said-why\nexit 1\n");
+      expect(run).toThrow(/loader-said-why/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("pins and smoke tests a local headless screenshot browser", () => {
@@ -578,6 +667,7 @@ describe("paperclip agent Dockerfile", () => {
     expect(changedRuntimeBaseTag).not.toBe(runtimeTag);
     expect(changedAptEpochTag).not.toBe(runtimeTag);
     expect(tagScript).toContain("scripts/smoke/opencode-responses-replay.mjs");
+    expect(tagScript).toContain("scripts/copy-publisher-libs.sh");
     expect(toolchainTag).toMatch(/^toolchain-[a-f0-9]{20}$/);
     expect(changedFfmpegTag).not.toBe(toolchainTag);
   });
