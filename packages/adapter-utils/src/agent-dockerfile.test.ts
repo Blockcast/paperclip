@@ -539,7 +539,7 @@ describe("paperclip agent Dockerfile", () => {
     const root = mkdtempSync(path.join(tmpdir(), "publisher-libs-"));
     try {
       const [bin, dest, local, publisher] = ["bin", "dest", "local", "publisher"].map((d) => path.join(root, d));
-      const subdirs = ["usr/lib/sub/libp.so.3", "usr/local/lib/plugin", "opt/only-in-publisher", "opt/links"].map((d) => `${publisher}/${d}`);
+      const subdirs = ["usr/lib/sub dir/libp.so.3", "usr/local/lib/plugin", "usr/local/lib/x86_64-linux-gnu", "opt/only-in-publisher", "opt/links"].map((d) => `${publisher}/${d}`);
       for (const dir of [bin, dest, local, ...subdirs]) {
         mkdirSync(dir, { recursive: true });
       }
@@ -559,15 +559,19 @@ else echo "	libc.so.6 => /lib/libc.so.6"; fi
       writeFileSync(`${bin}/ldconfig`, "#!/bin/sh\n");
       chmodSync(`${bin}/ldd`, 0o755);
       chmodSync(`${bin}/ldconfig`, 0o755);
-      writeFileSync(`${publisher}/usr/lib/sub/libp.so.3.0`, "private");
+      writeFileSync(`${publisher}/usr/lib/sub dir/libp.so.3.0`, "private");
       // find meets the unusable directory of the same name first; the search goes on past it.
-      symlinkSync("../libp.so.3.0", `${publisher}/usr/lib/sub/libp.so.3/libp.so.3`);
+      symlinkSync("../libp.so.3.0", `${publisher}/usr/lib/sub dir/libp.so.3/libp.so.3`);
       writeFileSync(`${publisher}/usr/local/lib/libb.so.2`, "b");
       writeFileSync(`${publisher}/usr/lib/libunused.so.1`, "u");
       writeFileSync(`${publisher}/usr/lib/libb.so.2`, "distro");
       // Nested under /usr/local/lib but not on the loader path, so /usr/lib wins.
       writeFileSync(`${publisher}/usr/local/lib/plugin/liba.so.1`, "plugin");
       writeFileSync(`${publisher}/usr/lib/liba.so.1`, "a");
+      // Links the loader rejects: ".." after a missing directory, and a slash after a file.
+      writeFileSync(`${publisher}/usr/local/lib/liba.bad`, "bad");
+      symlinkSync("nosuchdir/../liba.bad", `${publisher}/usr/local/lib/liba.so.1`);
+      symlinkSync("../liba.bad/", `${publisher}/usr/local/lib/x86_64-linux-gnu/liba.so.1`);
       writeFileSync(`${publisher}/usr/local/lib/plugin/libq.so.5`, "q");
       // Absolute links, to the file or to a directory on the way, resolve inside the publisher.
       symlinkSync("/opt/links/current/libl.so.4", `${publisher}/usr/local/lib/libl.so.4`);

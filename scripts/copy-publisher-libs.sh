@@ -15,6 +15,8 @@ resolve() {
   rest=$1
   hops=0
   while [ -n "$rest" ]; do
+    # As the loader does, refuse to step through a file: "x/.." or "file/" is an error.
+    [ -d "$src" ] || return 1
     part=${rest%%/*}
     case $rest in */*) rest=${rest#*/} ;; *) rest= ;; esac
     case $part in
@@ -49,10 +51,16 @@ while :; do
       src=
     done
     if [ -z "$src" ]; then
+      # Split on newlines only, without globbing, so a directory name with a space survives.
+      IFS='
+'
+      set -f
       for found in $(find "$publisher/usr/lib" -name "$lib"); do
         resolve "${found#"$publisher"}" && break
         src=
       done
+      unset IFS
+      set +f
     fi
     # apt may replace only what really is a distro file; the publisher's own builds stay under /usr/local.
     case $src in "$publisher"/usr/lib/* | "$publisher"/lib/*) to=$dest ;; *) to=$dest_local ;; esac

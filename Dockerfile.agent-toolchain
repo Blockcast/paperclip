@@ -538,9 +538,9 @@ ENV CARGO_HOME=/home/node/.cargo
 # whatever ldd still reports missing from the publisher image itself. Do not add a library
 # here just to get a build green (BLO-33389, BLO-68473). Distro copies go to the Debian library
 # directory, so a later apt install of the same library replaces them; the publisher's own
-# /usr/local/lib builds stay in /usr/local/lib, so apt cannot overwrite them. A library in one of its
-# private /usr/local subdirectories is never copied; the build fails only if nothing else supplies
-# that name.
+# /usr/local/lib builds stay in /usr/local/lib, so apt cannot overwrite them. Private /usr/local
+# subdirectories are not searched: a library there is copied only if the publisher links to it from a
+# searched place, and the build fails if nothing supplies the name.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
        libx264-164 libaom3 libopus0 libnuma1 \
