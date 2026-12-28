@@ -6,7 +6,7 @@ import express from "express";
 import request from "supertest";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, companySecrets, createDb, invites, joinRequests, type DbTransaction } from "@paperclipai/db";
+import { activityLog, companies, companyMemberships, companySecrets, createDb, invites, joinRequests, type DbTransaction } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { accessRoutes } from "../routes/access.js";
 import { errorHandler } from "../middleware/index.js";
@@ -156,7 +156,10 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     expect(await memberships(companyId)).toHaveLength(1);
   });
 
-  it("leaves the invite usable when a reused join fails to grant access", async () => {
+  it.each([
+    ["grant access", "principal_permission_grants", "false"],
+    ["log the approval", "activity_log", "action <> 'join.approved'"],
+  ])("leaves the invite usable when a reused join fails to %s", async (_step, table, check) => {
     const companyId = await createCompany();
     const userId = `user-${randomUUID()}`;
     const old = await createInvite(companyId, new Date());
@@ -164,7 +167,7 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
       inviteId: old.id,
       companyId,
       requestType: "human",
-      status: "approved",
+      status: "pending_approval",
       requestIp: "127.0.0.1",
       requestingUserId: userId,
     });
@@ -178,12 +181,12 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
     });
     const invite = await createInvite(companyId);
 
-    await db.execute(sql`alter table principal_permission_grants add constraint fail_grants check (false) not valid`);
+    await db.execute(sql.raw(`alter table ${table} add constraint fail_write check (${check}) not valid`));
     let failed;
     try {
       failed = await accept(userId, invite.token);
     } finally {
-      await db.execute(sql`alter table principal_permission_grants drop constraint fail_grants`);
+      await db.execute(sql.raw(`alter table ${table} drop constraint fail_write`));
     }
 
     expect(failed.status).toBe(500);
@@ -195,6 +198,10 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
 
     expect(retried.status).toBe(202);
     expect((await memberships(companyId))[0]!.status).toBe("active");
+    const logged = await db.select().from(activityLog).where(eq(activityLog.companyId, companyId));
+    // The failed attempt leaves no rows behind; the retry writes one of each.
+    expect(logged.map((row) => row.action).filter((a) => a.startsWith("join.")).sort())
+      .toEqual(["join.approved", "join.requested"]);
   });
 
   it("admits nobody when the invite is revoked mid-accept", async () => {
