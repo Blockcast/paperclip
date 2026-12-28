@@ -278,6 +278,10 @@ describe("programs a repository names under a key with a free part", () => {
     const head = git(repo, "rev-parse", "HEAD");
     git(repo, "update-ref", "refs/remotes/origin/main", head);
     git(repo, "config", "branch.sort", "signature:grade");
+    // The guarded default is `ssh-keygen`. The real one rejects the fake signature without reading
+    // the payload, which can kill git with SIGPIPE.
+    writeFileSync(path.join(root, "ssh-keygen"), "#!/bin/sh\ncat >/dev/null; exit 1\n", { mode: 0o755 });
+    env.PATH = `${root}:${env.PATH}`;
     const contains = ["branch", "-r", "--contains", head];
     const hostGpg = path.join(root, "host-gpg");
     const gpg = path.join(root, "repo-gpg");
