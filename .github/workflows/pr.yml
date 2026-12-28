@@ -2001,13 +2001,21 @@ jobs:
         run: node --test ./scripts/__tests__/vitest-flake-ledger.test.mjs
         timeout-minutes: 1
 
+      - name: Test regenerated-lockfile decision (BLO-68552)
+        if: ${{ !cancelled() }}
+        run: node --test ./scripts/__tests__/pr-regen-lockfile.test.mjs
+        timeout-minutes: 2
+
       - name: Validate dependency resolution when manifests change
         id: regen_lockfile
         if: ${{ !cancelled() }}
         run: |
           changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           manifest_pattern='(^|/)package\.json$|^pnpm-workspace\.yaml$|^\.npmrc$|^pnpmfile\.(cjs|js|mjs)$'
-          if printf '%s\n' "$changed" | grep -Eq "$manifest_pattern"; then
+          # BLO-68552: the lockfile is refreshed only after a manifest lands, so
+          # the base can be stale for a diff that touches no manifest.
+          if printf '%s\n' "$changed" | grep -Eq "$manifest_pattern" ||
+            ! pnpm install --lockfile-only --ignore-scripts --frozen-lockfile; then
             pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
             echo "regenerated=1" >> "$GITHUB_OUTPUT"
           else
@@ -4406,7 +4414,7 @@ jobs:
       # also requires a clean working tree, so any in-place lockfile churn
       # from `pnpm install --frozen-lockfile` must be reverted first — unless
       # the policy job uploaded a regenerated lockfile (manifest-changing
-      # PRs), in which case we stage the artifact-restored copy into an
+      # PRs, or a stale base lockfile), in which case we stage the artifact-restored copy into an
       # ephemeral local commit so release.sh sees a clean tree and its
       # workspace build sees a lockfile that matches the manifest.
       - name: Release canary dry run via release.sh internal build
