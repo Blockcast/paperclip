@@ -4463,7 +4463,8 @@ export function accessRoutes(
         .from(invites)
         .where(eq(invites.id, id))
         .then((rows) => rows[0]);
-      if (!current?.revokedAt) throw conflict("Invite already consumed");
+      if (!current) throw notFound("Invite not found");
+      if (!current.revokedAt) throw conflict("Invite already consumed");
       return res.json(redactInviteRecord(current));
     }
 

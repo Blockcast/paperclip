@@ -3423,7 +3423,8 @@ export function buildHostServices(
             .from(invites)
             .where(eq(invites.id, invite.id))
             .then((rows) => rows[0]);
-          if (!current?.revokedAt) throw new Error("Invite already consumed");
+          if (!current) throw new Error("Invite not found");
+          if (!current.revokedAt) throw new Error("Invite already consumed");
           return redactInvite(current);
         }
         await logPluginActivity({
