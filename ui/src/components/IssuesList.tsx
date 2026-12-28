@@ -868,6 +868,7 @@ export function IssuesList({
     const map = new Map<string, {
       name: string;
       mode: "shared_workspace" | "isolated_workspace" | "operator_branch" | "adapter_managed" | "cloud_sandbox";
+      closed: boolean;
       projectWorkspaceId: string | null;
       projectId: string | null;
     }>();
@@ -878,6 +879,7 @@ export function IssuesList({
       map.set(workspace.id, {
         name: workspace.name,
         mode: workspace.mode,
+        closed: workspace.status === "archived" || workspace.status === "cleanup_failed",
         projectWorkspaceId: workspace.projectWorkspaceId ?? null,
         projectId: projectWorkspace?.projectId ?? null,
       });
@@ -1523,8 +1525,14 @@ export function IssuesList({
         ) ?? null;
         const executionWorkspace = executionWorkspaceById.get(groupKey);
         if (executionWorkspace) {
-          defaults.executionWorkspaceId = groupKey;
-          defaults.executionWorkspaceMode = "reuse_existing";
+          if (executionWorkspace.closed) {
+            // A run cannot use it any more, and the base's workspace is not what was clicked.
+            delete defaults.executionWorkspaceId;
+            delete defaults.executionWorkspaceMode;
+          } else {
+            defaults.executionWorkspaceId = groupKey;
+            defaults.executionWorkspaceMode = "reuse_existing";
+          }
           if (executionWorkspace.projectWorkspaceId) defaults.projectWorkspaceId = executionWorkspace.projectWorkspaceId;
           const groupedProjectId = executionWorkspace.projectId
             ?? (executionWorkspace.projectWorkspaceId

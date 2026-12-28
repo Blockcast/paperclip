@@ -495,6 +495,7 @@ export function NewIssueDialog() {
     data: reusableExecutionWorkspaces,
     isLoading: reusableExecutionWorkspacesLoading,
     isError: reusableExecutionWorkspacesError,
+    refetch: refetchReusableExecutionWorkspaces,
   } = useQuery({
     queryKey: queryKeys.executionWorkspaces.summaryList(effectiveCompanyId!, {
       projectId,
@@ -991,7 +992,7 @@ export function NewIssueDialog() {
   function handleSubmit() {
     const currentTitle = titleRef.current.trim();
     const currentDescription = descriptionRef.current.trim();
-    if (!effectiveCompanyId || !currentTitle || createIssue.isPending || missingReusedWorkspace) return;
+    if (!effectiveCompanyId || !currentTitle || createIssue.isPending || reuseBlocker) return;
     const missingHeadings = RECOMMENDED_DESCRIPTION_HEADINGS.filter(
       (heading) => !hasDescriptionHeading(currentDescription, heading),
     );
@@ -1173,9 +1174,13 @@ export function NewIssueDialog() {
       ? newIssueDefaults.executionWorkspaceId
       : undefined;
   const reuseDefaultWorkspaceId = prefilledExecutionWorkspaceId || reusableParentExecutionWorkspace?.id || "";
-  const missingReusedWorkspace = currentProjectSupportsExecutionWorkspace
-    && executionWorkspaceMode === "reuse_existing"
-    && !selectedExecutionWorkspaceId;
+  const reusesWorkspace = currentProjectSupportsExecutionWorkspace && executionWorkspaceMode === "reuse_existing";
+  // The mode of the workspace goes with the task, and only the list tells it. An id the list leaves out is a shared one.
+  const reuseBlocker = !reusesWorkspace
+    ? null
+    : reusableExecutionWorkspaces
+      ? (selectedExecutionWorkspaceId ? null : "Choose a workspace.")
+      : reusableExecutionWorkspacesLoading ? "Loading workspaces..." : "Workspaces not loaded.";
   const parentExecutionWorkspaceLabel = newIssueDefaults.parentExecutionWorkspaceLabel ?? reusableParentExecutionWorkspace?.name;
   const isUsingParentExecutionWorkspace = isSubIssueMode && parentExecutionWorkspaceId
     ? executionWorkspaceMode === "reuse_existing" && selectedExecutionWorkspaceId === parentExecutionWorkspaceId
@@ -1864,6 +1869,14 @@ export function NewIssueDialog() {
                   disablePortal
                 />
               )}
+              {reusesWorkspace && !reusableExecutionWorkspaces && !reusableExecutionWorkspacesLoading ? (
+                <div className="flex items-center gap-2 text-(length:--text-micro)">
+                  <span className="text-destructive">Workspaces failed to load.</span>
+                  <Button type="button" variant="outline" size="xs" onClick={() => void refetchReusableExecutionWorkspaces()}>
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
               {executionWorkspaceMode === "reuse_existing" && selectedReusableExecutionWorkspace && (
                 <div className="text-(length:--text-micro) text-muted-foreground">
                   Reusing {selectedReusableExecutionWorkspace.name} from {selectedReusableExecutionWorkspace.branchName ?? selectedReusableExecutionWorkspace.cwd ?? "existing execution workspace"}.
@@ -2313,8 +2326,8 @@ export function NewIssueDialog() {
                   <Loader2 className="h-3 w-3 animate-spin" />
                   Creating issue...
                 </span>
-              ) : missingReusedWorkspace ? (
-                <span className="text-xs text-muted-foreground" role="status">Choose a workspace.</span>
+              ) : reuseBlocker ? (
+                <span className="text-xs text-muted-foreground" role="status">{reuseBlocker}</span>
               ) : createIssue.isError ? (
                 <span className="text-xs text-destructive">{createIssueErrorMessage}</span>
               ) : null}
@@ -2322,7 +2335,7 @@ export function NewIssueDialog() {
             <Button
               size="sm"
               className="min-w-(--sz-8_5rem) disabled:opacity-100"
-              disabled={!titleHasText || createIssue.isPending || missingReusedWorkspace}
+              disabled={!titleHasText || createIssue.isPending || Boolean(reuseBlocker)}
               onClick={handleSubmit}
               aria-busy={createIssue.isPending}
             >
