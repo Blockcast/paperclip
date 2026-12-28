@@ -500,14 +500,20 @@ describe("MarkdownEditor", () => {
   });
 
   it.each([
-    { name: "at the end", source: (marker: string) => `Body${marker}`, value: "Body\n\n## P\n\n[^1]: $& note", caret: 25 },
-    { name: "inside a word", source: (marker: string) => `Bo${marker}dy`, value: "Bo\n\n## P\n\n[^1]: $& note\n\ndy", caret: 23 },
-    { name: "before a paragraph", source: (marker: string) => `One${marker}\n\n    code`, value: "One\n\n## P\n\n[^1]: $& note\n\n    code", caret: 24 },
-    { name: "in an empty paragraph", source: (marker: string) => `Body\n\n${marker}`, value: "Body\n\n## P\n\n[^1]: $& note", caret: 25 },
-    { name: "into an empty text", source: (marker: string) => marker, value: "## P\n\n[^1]: $& note", caret: 19 },
-  ])("keeps pasted markdown that the rich editor refuses, $name", async ({ source, value, caret }) => {
+    { name: "at the end", at: "Body|", value: "Body\n\n@" },
+    { name: "inside a word", at: "Bo|dy", value: "Bo\n\n@\n\ndy" },
+    { name: "before a paragraph", at: "One|\n\nTwo", value: "One\n\n@\n\nTwo" },
+    { name: "in an empty paragraph", at: "Body\n\n|", value: "Body\n\n@" },
+    { name: "into an empty text", at: "|", value: "@" },
+    { name: "in a flat list", at: "* a|\n* b", value: "* a\n\n@\n\n* b" },
+    { name: "in a list with deeper items after it", at: "* a\n  * b|\n    * c\n\nEnd", value: "* a\n  * b\n    * c\n\n@\n\nEnd" },
+    { name: "inside a word of such a list", at: "* a\n  * b|b\n    * c", value: "* a\n  * bb\n    * c\n\n@" },
+    { name: "in such a list in a quote", at: "> * a\n>   * b|\n>     * c\n\nEnd", value: "> * a\n>   * b\n>     * c\n\n@\n\nEnd" },
+    { name: "in a quote", at: "> a|\n>\n> b", value: "> a\n\n@\n\n>\n> b" },
+  ])("keeps pasted markdown that the rich editor refuses, $name", async ({ at, value }) => {
     const root = createRoot(container);
-    const pasted = "## P\n\n[^1]: $& note\n";
+    const text = "## P\n\n[^1]: $& note";
+    const pasted = `${text}\n`;
     const onChange = vi.fn();
     function Host() {
       const [text, setText] = useState("Body");
@@ -519,7 +525,7 @@ describe("MarkdownEditor", () => {
     // MDXEditor reports what it cannot parse with the text itself, and leaves the document as it was.
     mdxEditorMockState.insertMarkdown.mockImplementation((markdown: string) => {
       if (markdown === pasted) mdxEditorMockState.onError?.({ error: "Unsupported footnote", source: markdown });
-      else mdxEditorMockState.onChange?.(source(markdown));
+      else mdxEditorMockState.onChange?.(at.replace("|", markdown));
     });
 
     const event = new Event("paste", { bubbles: true, cancelable: true });
@@ -529,10 +535,11 @@ describe("MarkdownEditor", () => {
     });
 
     const raw = container.querySelector("textarea")!;
-    expect(raw.value).toBe(value);
-    expect(onChange.mock.calls).toEqual([[value]]);
+    const expected = value.replace("@", () => text);
+    expect(raw.value).toBe(expected);
+    expect(onChange.mock.calls).toEqual([[expected]]);
     await vi.waitFor(() => expect(document.activeElement).toBe(raw));
-    expect(raw.selectionStart).toBe(caret);
+    expect(raw.selectionStart).toBe(value.indexOf("@") + text.length);
 
     mdxEditorMockState.insertMarkdown.mockReset();
     await act(async () => {

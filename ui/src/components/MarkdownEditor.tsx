@@ -147,11 +147,17 @@ function prepareMarkdownForEditor(value: string): string {
 /** Stands at the caret for markdown that the rich editor refuses, until the text itself is in the raw source. */
 const REFUSED_MARKDOWN_MARKER = "\uE000paperclip-refused-markdown\uE000";
 
-/** Puts `markdown` where the marker is, as blocks of its own. */
+/**
+ * Puts `markdown` where the marker is, as blocks of its own. If indented lines follow in the same block, they belong to
+ * a list around the marker and would turn into code on their own: the text then goes after that block.
+ */
 function replaceRefusedMarkdownMarker(source: string, markdown: string): { value: string; caret: number } {
-  const at = source.indexOf(REFUSED_MARKDOWN_MARKER);
-  const before = source.slice(0, at).trimEnd();
-  const after = source.slice(at + REFUSED_MARKDOWN_MARKER.length).replace(/^\s*\n/, "");
+  const [head, tail] = source.split(REFUSED_MARKDOWN_MARKER);
+  const nextBlock = tail.search(/\n[ \t]*\n(?=\S)/);
+  const restOfBlock = nextBlock < 0 ? tail : tail.slice(0, nextBlock);
+  const splitsList = /^(?:> ?)*[ \t]{2,}\S/m.test(restOfBlock);
+  const before = (splitsList ? head + restOfBlock : head).trimEnd();
+  const after = (splitsList ? tail.slice(restOfBlock.length) : tail).replace(/^\s*\n/, "");
   const upToCaret = `${before && `${before}\n\n`}${markdown.replace(/^\s*\n/, "").trimEnd()}`;
   return { value: `${upToCaret}${after && `\n\n${after}`}`, caret: upToCaret.length };
 }
