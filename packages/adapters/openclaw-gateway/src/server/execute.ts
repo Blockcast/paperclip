@@ -248,9 +248,8 @@ export function resolveAuthToken(config: Record<string, unknown>, headers: Recor
   const tokenHeader = headerMapGetIgnoreCase(headers, "x-openclaw-token");
   if (nonEmpty(tokenHeader)) return nonEmpty(tokenHeader);
 
-  const fromHeader = tokenFromAuthHeaders(headers);
-  // A rejected auth header must not swap in the server-wide token.
-  return fromHeader === undefined ? nonEmpty(process.env.OPENCLAW_TOKEN) : fromHeader;
+  // Adapter config is the only token source; never the server environment.
+  return tokenFromAuthHeaders(headers) ?? null;
 }
 
 function isSensitiveLogKey(key: string): boolean {
