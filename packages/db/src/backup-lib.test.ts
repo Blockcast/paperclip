@@ -610,13 +610,27 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     "keeps pg_dump stderr still unread when the event loop stalls past the grace",
     async () => {
       const connectionString = await createTempDatabase();
-      const script = `(sleep 1; echo boom >&2) >/dev/null &\ntouch "$0.exiting"\nexit 1`;
+      // `boom` is written only once the loop is stalled, so it cannot be read before the stall.
+      const script = `echo $$ > "$0.pid"
+(while [ -e "$0" ] && [ ! -e "$0.stalled" ]; do sleep 0.05; done; echo boom >&2) >/dev/null &
+exit 1`;
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (dir) => {
+        const pidFile = path.join(dir, "fake.pid");
         const poll = setInterval(() => {
-          if (!fs.existsSync(path.join(dir, "fake.exiting"))) return;
+          const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : 0;
+          if (!pid) return;
+          try {
+            process.kill(pid, 0);
+            return;
+          } catch {
+            // Reaped, so the parent has seen `exit` and the grace timer is armed.
+          }
           clearInterval(poll);
           // Blocking from the check phase makes due timers run before the pipe is polled.
-          setTimeout(() => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_000)), 300);
+          setImmediate(() => {
+            fs.writeFileSync(path.join(dir, "fake.stalled"), "");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_000);
+          });
         }, 20);
         try {
           await expect(
