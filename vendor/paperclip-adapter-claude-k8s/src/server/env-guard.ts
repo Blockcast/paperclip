@@ -1391,7 +1391,8 @@ function ghApiWrites(args) {
 // cannot see into, so a command line that invokes one falls back to the
 // pre-BLO-46113 text match. False positives cost one lock lookup, never a block.
 const INTERPRETER_BASENAMES = ["python", "python3", "node", "ruby", "php", "perl"];
-const OUTWARD_TEXT_RE = new RegExp("(?:^|[^\\w-])git(?:\\s+(?:" + GIT_VALUE_OPTS.join("|") + ")\\s+\\S+|\\s+--?[\\w-]+(?:=\\S+)?)*\\s+push\\b|(?:^|[^\\w-])gh\\s+pr\\s+(?:create|merge)\\b");
+// A value never starts with "-", so each token matches one way and cannot backtrack exponentially.
+const OUTWARD_TEXT_RE = new RegExp("(?:^|[^\\w-])git(?:\\s+(?:" + GIT_VALUE_OPTS.join("|") + ")\\s+(?!-)\\S+|\\s+-[\\w-]+(?:=\\S+)?)*\\s+push\\b|(?:^|[^\\w-])gh\\s+pr\\s+(?:create|merge)\\b");
 function outwardWords(words, depth) {
   const wrapped = words.some((w) => COMMAND_POSITION_WRAPPERS.indexOf(basename(w)) !== -1);
   for (let i = 0; i < words.length; i += 1) {
