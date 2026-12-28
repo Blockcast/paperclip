@@ -1251,10 +1251,13 @@ const OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * are git's to interpret, and a second implementation of them would disagree
  * with the push that is actually about to happen.
  *
+ * Only `<local ref>` can hold a space (it may be an expression), so the other
+ * three fields are read from the end. Other whitespace is part of a name.
+ *
  * A non-empty line that does not parse THROWS rather than being skipped. Git's
- * format is fixed and refs cannot contain whitespace, so this is not reachable
- * today — but skipping was the one fail-open shape left in a module that is
- * otherwise uniformly fail-closed, and it is the worst kind: `runPrePushHook`
+ * format is fixed, so this is not expected — but skipping was the one fail-open
+ * shape left in a module that is otherwise uniformly fail-closed, and it is the
+ * worst kind: `runPrePushHook`
  * treats an empty update list as a pass, so a line that silently failed to
  * parse would publish its ref unscanned rather than merely under-reporting.
  * Refusing costs nothing while the case stays unreachable, and holds if a
@@ -1262,14 +1265,13 @@ const OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  */
 export function parsePrePushInput(input: string): PrePushRefUpdate[] {
   const updates: PrePushRefUpdate[] = [];
-  for (const rawLine of input.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const parts = line.split(/\s+/);
+  for (const line of input.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split(" ");
     if (parts.length < 4) throw new GitEgressInputError(line);
-    const [localRef, localSha, remoteRef, remoteSha] = parts as [string, string, string, string];
+    const [localSha, remoteRef, remoteSha] = parts.slice(-3) as [string, string, string];
     if (!OBJECT_ID_RE.test(localSha) || !OBJECT_ID_RE.test(remoteSha)) throw new GitEgressInputError(line);
-    updates.push({ localRef, localSha, remoteRef, remoteSha });
+    updates.push({ localRef: parts.slice(0, -3).join(" "), localSha, remoteRef, remoteSha });
   }
   return updates;
 }
