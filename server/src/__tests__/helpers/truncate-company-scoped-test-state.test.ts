@@ -31,12 +31,12 @@ if (!embeddedPostgresSupport.supported) {
 
 // 157 tables and 784 indexes are rebuilt by one such TRUNCATE, and suites run it after every test.
 it("no suite truncates the companies cascade itself", () => {
-  const testsDir = fileURLToPath(new URL("..", import.meta.url));
-  const offenders = globSync("**/*.test.ts", { cwd: testsDir }).filter((file) =>
-    /sql(?:\.raw\()?\s*`\s*TRUNCATE TABLE [^`]*\bcompanies\b/.test(readFileSync(path.join(testsDir, file), "utf8")),
+  const srcDir = fileURLToPath(new URL("../..", import.meta.url));
+  const offenders = globSync("**/*.test.ts", { cwd: srcDir }).filter((file) =>
+    /sql(?:\.raw\()?\s*[`"']\s*TRUNCATE\s[^`]*\bcompanies\b/i.test(readFileSync(path.join(srcDir, file), "utf8")),
   );
   // It seeds 30k rows for a planner test, which TRUNCATE removes without leaving dead rows behind.
-  expect(offenders).toEqual(["queued-run-age-metrics.test.ts"]);
+  expect(offenders).toEqual(["__tests__/queued-run-age-metrics.test.ts"]);
 });
 
 /**

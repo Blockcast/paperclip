@@ -13,11 +13,12 @@ import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { activityLog, agents, agentWakeupRequests, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
+import { agents, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/index.js";
 import { issueRoutes } from "../routes/issues.js";
@@ -226,11 +227,9 @@ describeEmbeddedPostgres("issue create PR-review duplicate guard routes", () => 
   afterEach(async () => {
     // Issue creation enqueues the assignee wake fire-and-forget, so an
     // agent_wakeup_requests row can land *after* an ordered per-table delete
-    // and re-break the agents FK. TRUNCATE ... CASCADE is atomic and pulls in
-    // every referencing table, so cleanup can't lose that race.
-    await db.execute(
-      sql`truncate table ${activityLog}, ${issues}, ${heartbeatRuns}, ${agentWakeupRequests}, ${agents}, ${companies} cascade`,
-    );
+    // and re-break the agents FK. The helper locks every referencing table
+    // first, so cleanup can't lose that race.
+    await truncateCompanyScopedTestState(db);
     if (previousReviewerEnv === undefined) delete process.env.PAPERCLIP_PR_REVIEWER_AGENT_IDS;
     else process.env.PAPERCLIP_PR_REVIEWER_AGENT_IDS = previousReviewerEnv;
   });
