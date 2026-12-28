@@ -11,6 +11,8 @@ import {
   issueTreeHoldMembers,
   issueTreeHolds,
   issues,
+  routineRuns,
+  routines,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -41,6 +43,8 @@ describeEmbeddedPostgres("issueTreeControlService", () => {
     await db.delete(issueTreeHoldMembers);
     await db.delete(issueTreeHolds);
     await db.delete(issueComments);
+    await db.delete(routineRuns);
+    await db.delete(routines);
     await db.delete(issues);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
@@ -315,6 +319,15 @@ describeEmbeddedPostgres("issueTreeControlService", () => {
       },
     ]);
 
+    const routineId = randomUUID();
+    const fireRunId = randomUUID();
+    await db.insert(routines).values({ id: routineId, companyId, title: "Fire" });
+    await db.insert(routineRuns).values({ id: fireRunId, companyId, routineId, source: "schedule", status: "issue_created" });
+    await db
+      .update(issues)
+      .set({ originKind: "routine_execution", originId: routineId, originRunId: fireRunId })
+      .where(eq(issues.id, todoChildId));
+
     const svc = issueTreeControlService(db);
     const cancel = await svc.createHold(companyId, rootIssueId, {
       mode: "cancel",
@@ -330,6 +343,8 @@ describeEmbeddedPostgres("issueTreeControlService", () => {
 
     const cancelled = await svc.cancelIssueStatusesForHold(companyId, rootIssueId, cancel.hold.id);
     expect(cancelled.updatedIssueIds.sort()).toEqual([runningChildId, todoChildId].sort());
+    const [fireRun] = await db.select().from(routineRuns).where(eq(routineRuns.id, fireRunId));
+    expect(fireRun).toMatchObject({ status: "failed", completedAt: expect.any(Date) });
 
     const afterCancel = await db
       .select({ id: issues.id, status: issues.status })
