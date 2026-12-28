@@ -854,7 +854,8 @@ export function runGitEgressRuntime(options: {
       { encoding: "utf8", env, timeout: 10_000 },
     );
     if (result.error || result.status !== 0) return null;
-    const value = result.stdout.trim();
+    // Only the newline `config` appends: `.trim()` would also eat bytes git keeps.
+    const value = result.stdout.replace(/\n$/, "");
     return value.length > 0 ? value : null;
   };
 

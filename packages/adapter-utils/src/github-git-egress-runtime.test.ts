@@ -335,6 +335,17 @@ describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {
     ).toThrow(/expands to a push that skips the pre-push hook/);
   });
 
+  it("judges a file-based alias by the bytes git keeps", () => {
+    // To git the trailing U+00A0 is part of the verb.
+    const repo = tempDir("git-egress-");
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "config", "alias.st", "status\u00a0"]);
+
+    expect(() =>
+      runGitEgressRuntime({ target: "git", argv: ["-C", repo, "st"], ...PRESENT }),
+    ).toThrow();
+  });
+
   it("prefers a command-line definition over the repository's own", () => {
     // Git takes the command-line one; so must the guard, or a benign on-disk
     // alias masks a hostile command-line redefinition of the same name.

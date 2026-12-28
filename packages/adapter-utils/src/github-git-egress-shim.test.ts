@@ -19,6 +19,7 @@ import {
   scanAnnotatedTags,
   scanCommit,
   scanPrePushUpdates,
+  splitAliasExpansion,
   TAG_PEEL_LIMIT,
   type GitPushFinding,
   type GitReader,
@@ -131,6 +132,16 @@ describe("classifyGitInvocation", () => {
         name === "q" ? expansion : null,
       );
       expect(result.aliasBypass, label).toMatchObject({ alias: "q", reason });
+    }
+  });
+
+  it("splits an alias only on the whitespace git splits on", () => {
+    const jsWhitespace = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code))
+      .filter((char) => /\s/.test(char));
+    for (const char of jsWhitespace) {
+      const joined = `a${char}b`;
+      expect(splitAliasExpansion(joined), `U+${char.charCodeAt(0).toString(16)}`)
+        .toEqual(" \t\n\r".includes(char) ? ["a", "b"] : [joined]);
     }
   });
 

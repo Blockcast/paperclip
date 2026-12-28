@@ -426,7 +426,8 @@ export interface GitAliasBypass {
  * to `--no-verify`, skipped the hook, exited 0, and the ref landed on the
  * remote. The scanner never ran.
  *
- * Rules implemented, matching `split_cmdline`: single quotes are literal to the
+ * Rules implemented, matching `split_cmdline`: only space, tab, LF and CR split
+ * (git's `isspace`, narrower than `\s`); single quotes are literal to the
  * next single quote; double quotes run to the next unescaped double quote and
  * honour backslash escapes; a backslash outside quotes escapes the next
  * character; quoted and bare runs concatenate within one token (`"--no-ver"ify`
@@ -446,7 +447,7 @@ export function splitAliasExpansion(expansion: string): string[] | null {
   while (index < expansion.length) {
     const char = expansion[index]!;
 
-    if (/\s/.test(char)) {
+    if (/[ \t\n\r]/.test(char)) {
       if (started) {
         tokens.push(current);
         current = "";
