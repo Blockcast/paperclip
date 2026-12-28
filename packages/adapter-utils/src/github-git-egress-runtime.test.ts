@@ -221,6 +221,27 @@ describe("buildGitArgv", () => {
     expect(argv.indexOf(`core.hooksPath=${HOOKS}`)).toBeLessThan(argv.indexOf("push"));
   });
 
+  // Every option git's `handle_options` (git.c) reads with a separate value.
+  it.each([
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--attr-source",
+    "--shallow-file",
+  ])("judges the verb git runs after %s and its value", (option) => {
+    expect(() => buildGitArgv([option, "status", "send-pack"], { ...PRESENT })).toThrow(/send-pack/);
+    expect(buildGitArgv([option, "status", "push"], { ...PRESENT })).toEqual([
+      option,
+      "status",
+      "-c",
+      `core.hooksPath=${HOOKS}`,
+      "push",
+    ]);
+  });
+
   it("refuses a push that sets core.hooksPath itself", () => {
     for (const argv of [
       ["-c", "core.hooksPath=/tmp/empty", "push"],
