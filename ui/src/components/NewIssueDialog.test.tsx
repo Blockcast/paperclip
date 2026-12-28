@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { flushReact, waitForAssertion } from "@/test-utils/react";
 
+/** `onChange` of each entity selector on screen, by placeholder: the mock below draws no options to click. */
+const entityChange = vi.hoisted(() => new Map<string, (value: string) => void>());
+
 const dialogState = vi.hoisted(() => ({
   newIssueOpen: true,
   newIssueDefaults: {} as Record<string, unknown>,
@@ -202,8 +205,10 @@ vi.mock("./InlineEntitySelector", async () => {
         value: string;
         placeholder?: string;
         renderTriggerValue?: (option: { id: string; label: string } | null) => ReactNode;
+        onChange: (value: string) => void;
       }
-    >(function InlineEntitySelectorMock({ value, placeholder, renderTriggerValue }, ref) {
+    >(function InlineEntitySelectorMock({ value, placeholder, renderTriggerValue, onChange }, ref) {
+      if (placeholder) entityChange.set(placeholder, onChange);
       return (
         <button ref={ref} type="button">
           {(renderTriggerValue?.(value ? { id: value, label: value } : null) ?? value) || placeholder}
@@ -743,6 +748,7 @@ describe("NewIssueDialog", () => {
     const policy = { enabled: true, defaultMode: "shared_workspace" };
     mockProjectsApi.list.mockResolvedValue([
       { id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy },
+      { id: "project-2", name: "Beta", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy },
     ]);
     // The server leaves a shared workspace out of the reuse list.
     mockExecutionWorkspacesApi.listSummaries.mockResolvedValue([]);
@@ -774,7 +780,16 @@ describe("NewIssueDialog", () => {
 
     const shared = await open({ ...parent, executionWorkspaceMode: "reuse_existing", executionWorkspaceId: "workspace-1" });
     await shared.choose("isolated_workspace");
-    await shared.choose("reuse_existing");
+    expect(container.textContent).toContain("To share it, choose Reuse existing workspace.");
+    // Another project's workspace is not offered; back on the first project it is.
+    const changeProject = async (id: string) => {
+      await act(async () => entityChange.get("Project")!(id));
+      await flushReact();
+      await shared.choose("reuse_existing");
+    };
+    await changeProject("project-2");
+    expect(container.textContent).toContain("Choose a workspace.");
+    await changeProject("project-1");
     expect(container.textContent).toContain("Reusing the parent task workspace (Parent workspace).");
     expect(container.textContent).not.toContain("Choose an existing workspace");
     expectSubmitEnabled(shared.submit());
@@ -787,7 +802,21 @@ describe("NewIssueDialog", () => {
     act(() => shared.root.unmount());
     mockIssuesApi.create.mockClear();
 
+    // Opened from another workspace's group: that one is selected again, so the note must not promise the parent's.
+    const other = await open({ ...parent, executionWorkspaceMode: "reuse_existing", executionWorkspaceId: "0ther-workspace" });
+    await other.choose("isolated_workspace");
+    expect(container.textContent).toContain("the parent task workspace (Parent workspace).");
+    expect(container.textContent).not.toContain("To share it");
+    await other.choose("reuse_existing");
+    expect(container.textContent).toContain("Reusing Workspace 0ther-wo.");
+    act(() => other.root.unmount());
+
     const unknown = await open({ ...parent, executionWorkspaceMode: "isolated_workspace" });
+    // A failed create must not hide what is missing now.
+    mockIssuesApi.create.mockRejectedValueOnce(new Error("The server refused it."));
+    await act(async () => unknown.submit().click());
+    await waitForAssertion(() => expect(container.textContent).toContain("The server refused it."));
+    mockIssuesApi.create.mockClear();
     await unknown.choose("reuse_existing");
     expect(container.textContent).toContain("Choose a workspace.");
     expect(unknown.submit().disabled).toBe(true);
