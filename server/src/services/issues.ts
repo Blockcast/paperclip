@@ -12116,6 +12116,7 @@ export function issueService(db: Db) {
                 id: executionWorkspaces.id,
                 mode: executionWorkspaces.mode,
                 strategyType: executionWorkspaces.strategyType,
+                projectId: executionWorkspaces.projectId,
               })
               .from(executionWorkspaces)
               .where(eq(executionWorkspaces.id, workspaceSource.executionWorkspaceId))
@@ -12125,9 +12126,15 @@ export function issueService(db: Db) {
               // pinned to it. Unless the caller asked for this one, the new issue gets its own.
               const askedFor = Boolean(inheritExecutionWorkspaceFromIssueId) && !runDerivedWorkspaceInheritance;
               const ownWorktree = !askedFor && sourceWorkspace.strategyType === "git_worktree";
-              const mode = issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode);
+              // Only isolated_workspace keeps a worktree strategy: a shared_workspace source
+              // (agent-configured strategy) would otherwise land in the primary checkout.
+              const mode = ownWorktree
+                ? "isolated_workspace"
+                : issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode);
+              // The pinned workspace id used to supply a missing project.
+              issueData.projectId ??= sourceWorkspace.projectId;
               executionWorkspaceId = ownWorktree ? null : sourceWorkspace.id;
-              executionWorkspacePreference = ownWorktree ? (mode ?? null) : "reuse_existing";
+              executionWorkspacePreference = ownWorktree ? "isolated_workspace" : "reuse_existing";
               executionWorkspaceSettings = {
                 ...((workspaceSource.executionWorkspaceSettings as Record<string, unknown> | null | undefined) ?? {}),
                 mode,

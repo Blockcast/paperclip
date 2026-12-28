@@ -4041,6 +4041,51 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     });
   });
 
+  it("BLO-67460: gives a follow-up of a projectless issue on a shared-mode worktree its own isolated worktree", async () => {
+    const companyId = randomUUID();
+    const projectId = randomUUID();
+    const sourceIssueId = randomUUID();
+    const executionWorkspaceId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      defaultResponsibleUserId: "responsible-user",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
+    await db.insert(projects).values({ id: projectId, companyId, name: "Workspace project", status: "in_progress" });
+    // The shape an agent-level `workspaceStrategy` persists with no project policy.
+    await db.insert(executionWorkspaces).values({
+      id: executionWorkspaceId,
+      companyId,
+      projectId,
+      mode: "shared_workspace",
+      strategyType: "git_worktree",
+      name: "Issue worktree",
+      status: "active",
+      providerType: "git_worktree",
+      providerRef: `/tmp/${executionWorkspaceId}`,
+    });
+    await db.insert(issues).values({
+      id: sourceIssueId,
+      companyId,
+      title: "Source issue",
+      status: "in_progress",
+      priority: "medium",
+      executionWorkspaceId,
+      executionWorkspacePreference: "reuse_existing",
+    });
+
+    const followUp = await svc.create(companyId, { parentId: sourceIssueId, title: "Follow-up" });
+
+    expect(followUp.projectId).toBe(projectId);
+    expect(followUp.executionWorkspaceId).toBeNull();
+    expect(followUp.executionWorkspacePreference).toBe("isolated_workspace");
+    expect(followUp.executionWorkspaceSettings).toEqual({ mode: "isolated_workspace" });
+  });
+
   it("BLO-18760: defaults projectId to the assignee's sole led project when no other workspace signal is present", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();
