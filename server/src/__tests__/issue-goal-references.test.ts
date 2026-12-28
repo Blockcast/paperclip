@@ -115,4 +115,28 @@ describeEmbeddedPostgres("issue goal references", () => {
     await svc.update(followUp.id, { goalId: other.goalId });
     expect(await goalIdOf(followUp.id)).not.toBe(other.goalId);
   });
+
+  it("keeps a suitable goal when an update's id is dropped, and clears an unsuitable stored one", async () => {
+    const svc = issueService(db);
+    await seedIssue({ goalId: other.goalId });
+    const good = await seedIssue({ goalId: own.goalId });
+    await svc.update(good, { goalId: other.goalId });
+    expect(await goalIdOf(good)).toBe(own.goalId);
+    const bad = await seedIssue({ goalId: other.goalId });
+    await svc.update(bad, { goalId: other.goalId });
+    expect(await goalIdOf(bad)).not.toBe(other.goalId);
+  });
+
+  it("moves an issue off an unsuitable project goal with its project", async () => {
+    const issueId = await seedIssue({ projectId: await seedProject(other.goalId), goalId: other.goalId });
+    await issueService(db).update(issueId, { projectId: await seedProject(own.goalId) });
+    expect(await goalIdOf(issueId)).toBe(own.goalId);
+  });
+
+  it("reads a linked goal when the project's own goal is unsuitable", async () => {
+    const projectId = await seedProject(other.goalId);
+    await db.insert(projectGoals).values({ projectId, goalId: own.goalId, companyId: own.companyId });
+    const res = await request(app()).get(`/api/issues/${await seedIssue({ projectId })}`);
+    expect(res.body.goal?.id).toBe(own.goalId);
+  });
 });
