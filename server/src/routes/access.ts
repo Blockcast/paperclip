@@ -593,8 +593,9 @@ function tokenFromAuthorizationHeader(rawHeader: string | null): string | null {
 
 function isGatewayCredentialHeader([name, value]: [string, string]): boolean {
   const key = name.toLowerCase();
-  if (key === "authorization") return tokenFromAuthorizationHeader(value) !== null;
-  return key === "x-openclaw-token" || key === "x-openclaw-auth";
+  if (key === "x-openclaw-token") return true;
+  // An auth header the adapter rejects is not a new token, so it must not drop the saved one.
+  return (key === "authorization" || key === "x-openclaw-auth") && tokenFromAuthHeaders({ [key]: value }) != null;
 }
 
 function gatewayTokenFromHeaders(headers: Record<string, string>): string | null {
