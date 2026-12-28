@@ -619,7 +619,7 @@ describeEmbeddedPostgres("a run and the worktree collector", () => {
     const listed = await fs.realpath(elsewhere);
 
     await expect(realize(async (worktreePath) => {
-      if (worktreePath === listed) await writeFile(path.join(elsewhere, "..", "repo", ".git", "config"), "[", "utf8");
+      if (worktreePath === listed) await git("config", "core.repositoryFormatVersion", "99");
     })).rejects.toThrow("is not reusable");
   }, 120_000);
 

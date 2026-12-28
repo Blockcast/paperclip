@@ -708,13 +708,8 @@ describe("the rest of a command", () => {
     expect(await guardGitArgs(["config", "--get", "core.hooksPath"], repo)).toEqual(["config", "--get", "core.hooksPath"]);
   });
 
-  it("refuses bisect, which always runs hooks", async () => {
-    writeFileSync(path.join(repo, ".git/hooks/reference-transaction"), `#!/bin/sh\n${program("hook")}\n`, { mode: 0o755 });
-    git(repo, "bisect", "start");
-    git(repo, "bisect", "bad");
-    ran("hook");
-    git(repo, "-c", "core.hooksPath=/dev/null", "bisect", "reset", "HEAD");
-    expect(ran("hook")).toBe(true);
+  // Git 2.47 runs hooks for `git -c core.hooksPath=/dev/null bisect reset`, and 2.55 does not.
+  it("refuses bisect, which some versions of git run hooks for", async () => {
     await expect(guardGitArgs(["bisect", "reset", "HEAD"], repo)).rejects.toThrow(/bisect/);
   });
 
