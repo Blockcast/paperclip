@@ -326,6 +326,12 @@ function aliasBypassRefusal(bypass: GitAliasBypass): GitEgressRuntimeError {
     );
   }
 
+  if (reason === "subsection") {
+    return new GitEgressRuntimeError(
+      `paperclip-github-egress: refusing to run \`${alias}\` — it is defined with a subsection spelling, \`[alias "${alias}"] command\` or \`[alias ""] ${alias}\` (\`${expansion}\`), which this guard does not resolve. Run the underlying command directly, or define it only as \`alias.${alias}\`.`,
+    );
+  }
+
   const what =
     reason === "no-verify"
       ? "skips the pre-push hook with --no-verify"
@@ -604,7 +610,8 @@ export function buildGitArgv(
   if (
     classification.aliasBypass &&
     (classification.aliasBypass.reason === "unquotable" ||
-      classification.aliasBypass.reason === "alias-depth")
+      classification.aliasBypass.reason === "alias-depth" ||
+      classification.aliasBypass.reason === "subsection")
   ) {
     throw aliasBypassRefusal(classification.aliasBypass);
   }

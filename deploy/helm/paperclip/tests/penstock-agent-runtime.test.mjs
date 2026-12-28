@@ -80,15 +80,9 @@ test("production image packages the pinned launcher and Caveman proxy", () => {
     dockerfile,
     /COPY --from=penstock-agent-runtime \/opt\/penstock\/bin\/penstock-agent-runtime\.mjs/,
   );
-  assert.match(dockerfile, /ARG CAVEMAN_RELEASE=bin-v4\.1\.0/);
-  assert.match(
-    dockerfile,
-    /393b4e9b58f52eddcf77a24d32fd98aa0be011f8cff77498cf7ef55d9901195c/,
-  );
-  assert.match(
-    dockerfile,
-    /92ef7d4d1a1481642cb404d9fd7fa927f105bdaa8af04d1ccbcb95ce68230f64/,
-  );
+  const cavemanStage = dockerfile.split("AS caveman-proxy\n")[1].split("\nFROM ")[0];
+  assert.match(cavemanStage, /^ARG CAVEMAN_RELEASE=bin-v4\.1\.0\nARG commit=[0-9a-f]{40}\n/);
+  assert.match(cavemanStage, /rev-parse HEAD\)" = "\$\{commit\}"/);
   assert.match(dockerfile, /SHA256 mismatch[\s\S]*expected[\s\S]*received/);
   assert.doesNotMatch(dockerfile, /sha256sum --check --status/);
   assert.match(dockerfile, /COPY --from=caveman-proxy \/usr\/local\/bin\/caveman-proxy/);

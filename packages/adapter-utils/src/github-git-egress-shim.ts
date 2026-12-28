@@ -451,8 +451,12 @@ export interface GitAliasBypass {
    * still unresolved, so whether it reaches a push went unanswered. Neither
    * asserts a bypass is present — both say the question could not be settled,
    * which is why both refuse without waiting for `isPush`.
+   *
+   * `subsection` refuses the same way: the name is also defined as
+   * `[alias "<name>"] command` or `[alias ""] <name>`, either of which git 2.56
+   * lets override `alias.<name>`.
    */
-  reason: "no-verify" | "hooks-path" | "unquotable" | "alias-depth";
+  reason: "no-verify" | "hooks-path" | "unquotable" | "alias-depth" | "subsection";
   /**
    * The alias names walked, in order, when the reason is `alias-depth`.
    *
@@ -993,26 +997,41 @@ export function classifyGitInvocation(
 
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
-    // Command-line definitions beat config files, as they do in git.
     // Git never expands an alias named after a builtin command-running verb, or
     // `worktree` (its prune is refused), so the walk ends there even without an
     // answer from gitCommandKind (case-sensitive: git does expand `Rebase`).
-    const lookup = (name: string): string | null => {
-      if (name === "worktree") return null;
-      if (COMMAND_RUNNING_GIT_VERBS.has(name) && !COMMAND_RUNNING_GIT_SCRIPTS.has(name)) return null;
+    const aliasIrrelevant = (name: string): boolean => {
+      if (name === "worktree") return true;
+      if (COMMAND_RUNNING_GIT_VERBS.has(name) && !COMMAND_RUNNING_GIT_SCRIPTS.has(name)) return true;
       const kind = gitCommandKind?.(name);
       // Git runs the alias when it cannot execute a `git-<name>` program (broken shebang, an
       // `--exec-path` without it), so an admitted program's alias is judged too.
-      const aliasIrrelevant =
+      return (
         (kind === "builtin" && !ALIASABLE_DEPRECATED_GIT_VERBS.has(name)) ||
         ((kind === "program" || UNALIASABLE_GIT_VERBS.has(name)) &&
           !isNonPublishingGitVerb(name) &&
-          !isReadOnlySubmoduleInvocation(name, verbArgs));
-      if (aliasIrrelevant) return null;
+          !isReadOnlySubmoduleInvocation(name, verbArgs))
+      );
+    };
+    // Command-line definitions beat config files, as they do in git.
+    const lookup = (name: string): string | null => {
+      if (aliasIrrelevant(name)) return null;
       const expansion = definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null;
       // `x = x -y` or `x = -c k=v x` adds nothing: git runs the command `x`, or rejects the alias.
       const tokens = expansion ? splitAliasExpansion(expansion) : null;
       return tokens && tokens[scanGlobalOptions(tokens, env).subcommandIndex] === name ? null : expansion;
+    };
+
+    // Which spelling wins depends on config order, so refuse rather than guess.
+    // A command-line `alias.<name>` outranks every spelling in any config file.
+    const subsectionAlias = (name: string): string | null => {
+      if (aliasIrrelevant(name)) return null;
+      const plain = name.toLowerCase();
+      return (
+        definitions.get(`${plain}.command`) ??
+        definitions.get(`.${plain}`) ??
+        (definitions.has(plain) ? null : (resolveAlias?.(`${name}.command`) ?? resolveAlias?.(`.${name}`) ?? null))
+      );
     };
 
     let name: string | null = subcommand;
@@ -1033,7 +1052,13 @@ export function classifyGitInvocation(
       // Every name walked, so the verb left when the hops run out is not the
       // only one judged.
       runsCommands ||= COMMAND_RUNNING_GIT_VERBS.has(name);
-      const expansion = lookup(name);
+      const subsection = subsectionAlias(name);
+      // On the last pass the depth refusal below reports it instead.
+      if (subsection !== null && hop < ALIAS_HOP_LIMIT) {
+        pendingBypass = { alias: name, expansion: subsection, reason: "subsection" };
+        break;
+      }
+      const expansion = lookup(name) || subsection;
       // No expansion means `name` is not an alias, so it is the verb git will
       // actually run — and this is the ONLY place in the walk where that is
       // known. Testing here covers the bare-argv leg (`hop === 0`, `name` is
@@ -1166,7 +1191,10 @@ export function classifyGitInvocation(
     aliasBypass:
       runsCommands && aliasHooksPath
         ? aliasHooksPath
-        : isPush || aliasDepthExhausted || pendingBypass?.reason === "unquotable"
+        : isPush ||
+            aliasDepthExhausted ||
+            pendingBypass?.reason === "unquotable" ||
+            pendingBypass?.reason === "subsection"
           ? pendingBypass
           : null,
     shellAlias,
