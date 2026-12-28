@@ -547,6 +547,29 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     ).toThrow(/refusing to run `git send-pack`[\s\S]*alias `publishit`/);
   });
 
+  it.each([SEND_PACK, "http-push", "subtree", "submodule", "upload-pack", "lfs"])(
+    "ignores an alias named `%s`, as git does, instead of judging its expansion (BLO-68680)",
+    (verb) => {
+      const refusal = new RegExp(`refusing to run \`git ${verb}\``);
+      expect(() => buildGitArgv(["-c", `alias.${verb}=status`, verb], { ...PRESENT })).toThrow(refusal);
+      const resolveAlias = (name: string) => (name === verb ? "status" : null);
+      expect(() => buildGitArgv([verb], { ...PRESENT, resolveAlias })).toThrow(refusal);
+      // Reached through another alias, git still runs the command, not the second alias.
+      expect(() => buildGitArgv(["-c", `alias.q=${verb}`, "q"], { ...PRESENT, resolveAlias })).toThrow(
+        refusal,
+      );
+    },
+  );
+
+  it("still judges the verb when the chain is exactly the hop limit long", () => {
+    const argv = ["-c", "alias.a1=a2", "-c", "alias.a2=a3", "-c", "alias.a3=a4"];
+    expect(() =>
+      buildGitArgv([...argv, "-c", `alias.a4=${SEND_PACK}`, "a1"], { ...PRESENT }),
+    ).toThrow(/refusing to run `git send-pack`/);
+    const harmless = [...argv, "-c", "alias.a4=status", "a1"];
+    expect(buildGitArgv(harmless, { ...PRESENT })).toEqual(harmless);
+  });
+
   it("refuses an unrecognised verb, because unknown cannot be shown to be safe", () => {
     // The inversion. A denylist would pass this; the allowlist refuses it, and
     // that is the whole behavioural change. `lfs` is the realistic case — a
