@@ -67,11 +67,6 @@ on:
 
 permissions:
   contents: read
-  # Lets us use GITHUB_TOKEN as a ghcr.io pull credential below, which
-  # bypasses the anonymous-pull rate limit ghcr.io enforces. Buildkit
-  # only reads `FROM ghcr.io/...` lines (e.g. github-mcp-server), it
-  # doesn't push anything, so read scope is enough.
-  packages: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -191,18 +186,6 @@ jobs:
           registry: harbor.blockcast.net
           username: ${{ secrets.HARBOR_USERNAME }}
           password: ${{ secrets.HARBOR_PASSWORD }}
-
-      # github-mcp-server is pulled from ghcr.io as part of the multi-stage
-      # build (Dockerfile FROM ghcr.io/github/github-mcp-server:vX.Y.Z).
-      # Anonymous ghcr.io pulls share a low rate limit pool that has been
-      # tripping master builds with `failed to fetch oauth token: denied`.
-      # Authenticated pulls use the per-repo limit which is high enough.
-      - name: Login to ghcr.io for base-image pulls
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       # BuildKit cache is local to each StatefulSet ordinal. Ephemeral ARC
       # client IPs make Service session affinity ineffective between runs, so
@@ -398,8 +381,9 @@ jobs:
           build-args: |
             RUNTIME_BASE_IMAGE=${{ steps.runtime.outputs.base_image }}
             APT_EPOCH=${{ steps.runtime.outputs.apt_epoch }}
-          # The runtime is a single linear stage, so inline cache metadata is
-          # sufficient and avoids a second concurrent registry exporter.
+          # Inline cache metadata covers the final stage and avoids a second
+          # concurrent registry exporter. The git-build stage recompiles when
+          # the runtime tag changes (a few minutes).
           cache-from: type=registry,ref=harbor.blockcast.net/paperclip/paperclip-runtime:latest
           cache-to: type=inline
           tags: |

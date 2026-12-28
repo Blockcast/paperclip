@@ -166,23 +166,25 @@ describe("buildGitArgv", () => {
 
   it("splits an alias like git: NBSP is a word character, a trailing backslash is refused", () => {
     const argv = ["cm", "x"];
-    const nbsp = buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\u00a0b" });
+    const only = (expansion: string) => (name: string) => (name === "cm" ? expansion : null);
+    const nbsp = buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\u00a0b") });
     expect(nbsp).toEqual(["commit", "--signoff", "-m", "a\u00a0b", "x"]);
     // \v and \f are not git whitespace: "commit\v-m" is one unknown verb, not commit plus a flag.
-    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit\v-m" })).toThrow(GitEgressRuntimeError);
-    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\\" })).toThrow(
+    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit\v-m") })).toThrow(GitEgressRuntimeError);
+    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\\") })).toThrow(
       GitEgressRuntimeError,
     );
   });
 
   it("leaves an alias that changes the repository to git, which rejects it", () => {
     const argv = ["cm", "x"];
-    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "-C /other commit" })).toEqual(argv);
+    const only = (expansion: string) => (name: string) => (name === "cm" ? expansion : null);
+    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("-C /other commit") })).toEqual(argv);
     for (const globals of ["--no-replace-objects", "--no-pager"]) {
-      expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => `${globals} commit` })).toEqual(argv);
+      expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only(`${globals} commit`) })).toEqual(argv);
     }
     // -c and its value are tolerated by git, so the hoist still applies.
-    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "-c a.b=c commit" })).toEqual([
+    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("-c a.b=c commit") })).toEqual([
       "-c", "a.b=c", "commit", "--signoff", "x",
     ]);
   });
@@ -337,6 +339,41 @@ describe("buildGitArgv", () => {
         env: { A_PUSH: "push --no-verify" },
       }),
     ).toThrow(/expands to a push that skips the pre-push hook/);
+  });
+
+  it.each(["x.command", ".x"])("refuses a name also defined as alias.%s, which git 2.56 honours", (key) => {
+    const refusal = /subsection spelling.* which this guard does not resolve/;
+    expect(() => buildGitArgv(["-c", `alias.${key}=push`, "x"], { ...PRESENT })).toThrow(refusal);
+    expect(() => buildGitArgv(["-c", "alias.x=status", "-c", `alias.${key}=push`, "x"], { ...PRESENT })).toThrow(
+      refusal,
+    );
+    const resolveAlias = (name: string) => (name === "x" ? "status" : name === key ? "push" : null);
+    expect(() => buildGitArgv(["x"], { ...PRESENT, resolveAlias })).toThrow(refusal);
+    expect(() => buildGitArgv(["-c", "alias.y=x", "y"], { ...PRESENT, resolveAlias })).toThrow(refusal);
+  });
+
+  it("ignores a subsection alias named after a builtin, as git does, but not on a deprecated one", () => {
+    const resolveAlias = (name: string) => (name.endsWith(".command") ? "push" : null);
+    const options = { ...PRESENT, resolveAlias, gitCommandKind: () => "builtin" as const };
+    expect(buildGitArgv(["status"], options)).toEqual(["status"]);
+    expect(() => buildGitArgv(["whatchanged"], options)).toThrow(/subsection spelling/);
+  });
+
+  // `whatchanged` is allowlisted, but deprecated, so git lets an alias override it.
+  it.each([
+    ["a5", "a5.command"],
+    ["whatchanged", "whatchanged.command"],
+    ["whatchanged", ".whatchanged"],
+  ])("refuses a chain at the hop limit that ends in %s, defined by alias.%s", (tail, key) => {
+    const chain: Record<string, string> = { a1: "a2", a2: "a3", a3: "a4", a4: tail, [key]: "push" };
+    const resolveAlias = (name: string) => chain[name] ?? null;
+    expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(/alias chain deeper than 4 hops/);
+  });
+
+  it("refuses a chain at the hop limit that ends in an unrecognised verb, naming it as that", () => {
+    const chain: Record<string, string> = { a1: "a2", a2: "a3", a3: "a4", a4: "a5" };
+    const resolveAlias = (name: string) => chain[name] ?? null;
+    expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(/refusing to run `git a5`/);
   });
 
   it("leaves a command-line alias to a non-push alone", () => {

@@ -188,7 +188,7 @@ describe("production Dockerfile k8s adapter runtime pins", () => {
     expect(runtimeDockerfile.indexOf("dpkg -i /tmp/gh.deb")).toBeLessThan(
       runtimeDockerfile.indexOf("mv /usr/bin/gh /usr/bin/gh.real"),
     );
-    expect(runtimeDockerfile).toContain("ca-certificates gosu curl git wget ripgrep python3 \\\n");
+    expect(runtimeDockerfile).toContain("ca-certificates gosu curl /tmp/paperclip-git.deb wget ripgrep python3 \\\n");
   });
   it("pins opencode-ai and asserts the installed version", () => {
     expect(runtimeDockerfile).toContain("ARG OPENCODE_AI_VERSION=1.19.6");
