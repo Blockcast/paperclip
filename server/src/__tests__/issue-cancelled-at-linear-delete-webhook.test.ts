@@ -229,10 +229,11 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
   });
 
   it.each([
-    { holds: "context" },
-    { holds: "executionRunId" },
-    { holds: "checkoutRunId" },
-  ] as const)("fails the delivery when a run held by $holds cannot be stopped, so Linear's retry stops it", async ({ holds }) => {
+    { action: "remove", holds: "context" },
+    { action: "remove", holds: "executionRunId" },
+    { action: "remove", holds: "checkoutRunId" },
+    { action: "update", holds: "context" },
+  ] as const)("fails the $action delivery when a $holds run cannot be stopped, so the retry stops it", async ({ action, holds }) => {
     const agentId = randomUUID();
     await db.insert(agents).values({
       id: agentId,
@@ -262,19 +263,107 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
       create trigger refuse_cancel before update of status on heartbeat_runs
         for each row when (old.id = '${runId}') execute function refuse_cancel();
     `));
-    // Linear's retry repeats the event time, so the removal's claim is already taken.
+    // Linear's retry repeats the event time, so the change's claim is already taken.
     const eventAt = new Date().toISOString();
+    const data = { id: linearId, ...(action === "update" && { state: { type: "canceled" } }) };
 
     try {
-      await deliver("remove", { id: linearId }, 500, eventAt);
+      await deliver(action, data, 500, eventAt);
     } finally {
       await db.execute(sql.raw("drop trigger refuse_cancel on heartbeat_runs; drop function refuse_cancel();"));
     }
-    await deliver("remove", { id: linearId }, 200, eventAt);
+    // The surviving run can move the issue on before the retry arrives.
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, id));
+    await deliver(action, data, 200, eventAt);
 
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
     expect(run!.status).toBe("cancelled");
     const [issue] = await db.select().from(issues).where(eq(issues.id, id));
     expect(issue).toMatchObject({ checkoutRunId: null, executionRunId: null });
+  });
+
+  async function seedWork(status: string) {
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: `Closer ${agentId}`,
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const { id, linearId } = await seedLinked({ status });
+    const [running, queued] = [randomUUID(), randomUUID()];
+    for (const [runId, runStatus] of [[running, "running"], [queued, "queued"]] as const) {
+      await db.insert(heartbeatRuns).values({
+        id: runId,
+        companyId,
+        agentId,
+        status: runStatus,
+        invocationSource: "assignment",
+        contextSnapshot: { issueId: id },
+      });
+    }
+    await db.update(issues)
+      .set({ assigneeAgentId: agentId, checkoutRunId: running, executionRunId: running, executionLockedAt: new Date() })
+      .where(eq(issues.id, id));
+    await db.insert(agentWakeupRequests).values({
+      companyId,
+      agentId,
+      source: "comment",
+      status: "deferred_issue_execution",
+      payload: { issueId: id },
+    });
+    const state = async () => {
+      const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+      const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
+      return {
+        issue: issue!,
+        running: runs.find((run) => run.id === running)!.status,
+        queued: runs.find((run) => run.id === queued)!.status,
+        wake: wake!.status,
+        lock: running,
+      };
+    };
+    return { linearId, state };
+  }
+
+  it("stops the runs, wakes and locks of an issue canceled by an update", async () => {
+    const { linearId, state } = await seedWork("in_progress");
+
+    await deliver("update", { id: linearId, state: { type: "canceled" } });
+
+    const after = await state();
+    expect(after).toMatchObject({ running: "cancelled", queued: "cancelled", wake: "cancelled" });
+    expect(after.issue).toMatchObject({
+      status: "cancelled",
+      checkoutRunId: null,
+      executionRunId: null,
+      executionLockedAt: null,
+    });
+  });
+
+  it("drops only the never-started runs of an issue completed by an update", async () => {
+    const { linearId, state } = await seedWork("in_progress");
+
+    await deliver("update", { id: linearId, state: { type: "completed" } });
+
+    const after = await state();
+    expect(after).toMatchObject({ running: "running", queued: "cancelled", wake: "deferred_issue_execution" });
+    expect(after.issue).toMatchObject({ status: "done", executionRunId: after.lock });
+  });
+
+  it.each([
+    { status: "done", type: "completed" },
+    { status: "cancelled", type: "canceled" },
+  ])("stops nothing when an update repeats the state of a $status issue", async ({ status, type }) => {
+    const { linearId, state } = await seedWork(status);
+
+    await deliver("update", { id: linearId, state: { type }, title: "edited" });
+
+    expect(await state()).toMatchObject({ running: "running", queued: "queued", wake: "deferred_issue_execution" });
   });
 });

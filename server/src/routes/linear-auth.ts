@@ -10,8 +10,8 @@
 import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks, agentWakeupRequests, heartbeatRuns } from "@paperclipai/db";
-import { eq, and, gt, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks, agentWakeupRequests, heartbeatRuns, issues } from "@paperclipai/db";
+import { eq, and, gt, inArray, lt, sql } from "drizzle-orm";
 import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logger } from "../middleware/logger.js";
@@ -263,31 +263,49 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
 
-  async function stopRunsForDeletedIssue(companyId: string, issueId: string, lockRunIds: string[]) {
-    const reason = "Cancelled because the issue was deleted in Linear";
+  // Runs inside the transaction that cancels the issue. The returned runs are stopped after the
+  // commit, because cancelRun writes the issue on its own connection.
+  async function cancelPendingWork(tx: Db, companyId: string, issueId: string, reason: string) {
     // A deferred wake would otherwise be promoted when the running run is cancelled.
-    await db.update(agentWakeupRequests)
+    await tx.update(agentWakeupRequests)
       .set({ status: "cancelled", finishedAt: new Date(), error: reason, updatedAt: new Date() })
       .where(and(
         eq(agentWakeupRequests.companyId, companyId),
         eq(agentWakeupRequests.status, "deferred_issue_execution"),
         sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
       ));
-    await issueService(db).cancelStaleIssueContextRuns({ companyId, issueId, reason, errorCode: "issue_cancelled" });
-    const running = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+    await issueService(db).cancelStaleIssueContextRuns({ companyId, issueId, reason, errorCode: "issue_cancelled" }, tx);
+    const [locks] = await tx
+      .select({ checkoutRunId: issues.checkoutRunId, executionRunId: issues.executionRunId })
+      .from(issues).where(eq(issues.id, issueId)).limit(1);
+    const lockRunIds = [locks?.checkoutRunId, locks?.executionRunId].filter((id) => id != null);
+    const running = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, companyId),
       eq(heartbeatRuns.status, "running"),
-      // A lock holder is stopped even if it was woken for another issue, as cancelling from the API does.
-      or(eq(heartbeatRuns.contextIssueId, issueId), inArray(heartbeatRuns.id, lockRunIds)),
+      eq(heartbeatRuns.contextIssueId, issueId),
     ));
-    if (running.length === 0) return;
-    const heartbeat = heartbeatService(db, { pluginWorkerManager: config.pluginWorkerManager });
-    // Every run gets its attempt; one failure still fails the delivery.
-    const results = await Promise.allSettled(
-      running.map((run) => heartbeat.cancelRun(run.id, reason, { errorCode: "issue_cancelled" })),
-    );
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) throw failed.reason;
+    // A lock holder is stopped even if it was woken for another issue, as cancelling from the API does.
+    return [...new Set([...running.map((run) => run.id), ...lockRunIds])];
+  }
+
+  async function stopRuns(issueId: string, runIds: string[], reason: string) {
+    const running = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+      .where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "running")));
+    if (running.length > 0) {
+      const heartbeat = heartbeatService(db, { pluginWorkerManager: config.pluginWorkerManager });
+      // Every run gets its attempt; one failure still fails the delivery.
+      const results = await Promise.allSettled(
+        running.map((run) => heartbeat.cancelRun(run.id, reason, { errorCode: "issue_cancelled" })),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    }
+    await db.update(issues)
+      .set({ checkoutRunId: null })
+      .where(and(eq(issues.id, issueId), inArray(issues.checkoutRunId, runIds)));
+    await db.update(issues)
+      .set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
+      .where(and(eq(issues.id, issueId), inArray(issues.executionRunId, runIds)));
   }
 
   // GET /api/auth/linear/status?companyId=xxx
@@ -1470,6 +1488,10 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       // Linear's time of the change. A retried delivery can arrive after newer ones.
       const eventAt = Date.parse(String(payload.createdAt));
       let publishActivity: (() => Promise<void>) | undefined;
+      let finished = false;
+      // Keyed on the event, not the body: a retry need not repeat every byte.
+      const stopKey = `stop:${action}:${linearIssueId}:${String(payload.createdAt)}`;
+      const stopReason = `Cancelled because the issue was ${action === "remove" ? "deleted" : "cancelled"} in Linear`;
       // Resolved here: a second pooled connection taken inside the transaction can exhaust the pool.
       // A failure is held, so it only fails a removal that turns out to need the lookup.
       const linearToken = type === "Issue" && action === "remove"
@@ -1477,6 +1499,20 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         : null;
       await db.transaction(async (transaction) => {
         const tx = transaction as unknown as Db;
+        // Recorded with the change, so Linear's retry of a failed stop stops the same runs and no
+        // run started since, whatever the issue's status is by then.
+        const recordRunsToStop = async () => {
+          const runIds = await cancelPendingWork(tx, companyId, paperclipIssueId, stopReason);
+          if (runIds.length === 0) return;
+          await tx.insert(pluginStateTable).values({
+            pluginId: plugin.id,
+            scopeKind: "instance",
+            scopeId: null,
+            namespace: LINEAR_DELIVERY_NAMESPACE,
+            stateKey: stopKey,
+            valueJson: runIds,
+          }).onConflictDoNothing();
+        };
         let fresh = true;
         if (!Number.isNaN(eventAt)) {
           // Only what is applied below takes the shared key, or a failed update would be skipped on
@@ -1553,6 +1589,9 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
           }
 
+          // Only the delivery that closes the issue stops work: later ones, and the echo of a
+          // close made in Paperclip, repeat the state.
+          let closes: "done" | "cancelled" | undefined;
           if (typeof patch.status === "string") {
             const current = (await tx
               .select({
@@ -1568,12 +1607,27 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               patch.status === "in_progress" &&
               (!current?.startedAt || ["backlog", "todo", "done", "cancelled"].includes(current.status))
             ) patch.startedAt = new Date();
+            if ((patch.status === "done" || patch.status === "cancelled") && current?.status !== patch.status) {
+              closes = patch.status;
+            }
           }
 
           if (Object.keys(patch).length > 0) {
             await tx.update(issuesTable)
               .set({ ...patch, updatedAt: new Date() })
               .where(eq(issuesTable.id, paperclipIssueId));
+
+            if (closes === "cancelled") await recordRunsToStop();
+            // As with PATCH /api/issues/:id, `done` drops only never-started runs.
+            if (closes === "done") {
+              finished = true;
+              await issueService(db).cancelStaleIssueContextRuns({
+                companyId,
+                issueId: paperclipIssueId,
+                reason: "Cancelled because the issue was completed in Linear before this run could start",
+                errorCode: "issue_terminal_status",
+              }, tx);
+            }
 
             // Log activity with flat field keys for toast rendering
             if (companyId) {
@@ -1624,6 +1678,8 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             })
             .where(eq(issuesTable.id, paperclipIssueId));
 
+          await recordRunsToStop();
+
           if (companyIdForDelete) {
             publishActivity = await logActivity(tx, {
               companyId: companyIdForDelete,
@@ -1640,26 +1696,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       });
       await publishActivity?.();
 
-      // After the commit, because cancelRun writes the issue on its own connection. Outside the
-      // claim, so Linear's retry of a failed stop still stops the runs.
-      if (type === "Issue" && action === "remove") {
-        const stillRemoved = and(
-          eq(issuesTable.id, paperclipIssueId),
-          eq(issuesTable.status, "cancelled"),
-          isNotNull(issuesTable.hiddenAt),
-        );
-        const [gone] = await db
-          .select({ checkoutRunId: issuesTable.checkoutRunId, executionRunId: issuesTable.executionRunId })
-          .from(issuesTable).where(stillRemoved).limit(1);
-        if (gone) {
-          const lockRunIds = [gone.checkoutRunId, gone.executionRunId].filter((id) => id !== null);
-          await stopRunsForDeletedIssue(companyId, paperclipIssueId, lockRunIds);
-          // Released only now, so a retry of a failed stop can still find the run holding the lock.
-          await db.update(issuesTable)
-            .set({ checkoutRunId: null, executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
-            .where(stillRemoved);
-        }
-      }
+      // Outside the event claim, so Linear's retry of a failed stop gets here too.
+      const [stop] = await db.select().from(pluginStateTable)
+        .where(and(deliveries, eq(pluginStateTable.stateKey, stopKey)))
+        .limit(1);
+      if (stop) await stopRuns(paperclipIssueId, stop.valueJson as string[], stopReason);
+      // Drops the lock of a drained run.
+      if (finished) await issueService(db).clearExecutionRunIfTerminal(paperclipIssueId);
 
       // Recorded only after processing succeeds, so a delivery cut off by a crash or timeout can be retried.
       await db.delete(pluginStateTable).where(
