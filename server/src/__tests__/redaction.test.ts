@@ -1598,6 +1598,15 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
       `followed by a complete ${type} on its header line`,
       `APP_PRIVATE_KEY=${marker("BEGIN")} ${marker("BEGIN").replace("PRIVATE KEY", type)}MIIB${marker("END").replace("PRIVATE KEY", type)}\n${body.join("\n")}\n${marker("END")}`,
     ]),
+    // Malformed header lines (BLO-67942).
+    [
+      "followed by an unmatched certificate end on its header line",
+      `APP_PRIVATE_KEY=${marker("BEGIN")} -----END CERTIFICATE-----\n${body.join("\n")}\n${marker("END")}`,
+    ],
+    [
+      "sharing its closing dashes with a certificate on its header line",
+      `APP_PRIVATE_KEY=${marker("BEGIN")}BEGIN CERTIFICATE-----MIIB-----END CERTIFICATE-----\n${body.join("\n")}\n${marker("END")}`,
+    ],
   ])("masks the whole block when it is %s", (_label, input) => {
     const output = redactSensitiveText(input);
 
