@@ -81,7 +81,9 @@ describeEmbeddedPostgres("reapUnclaimableQueuedRuns (PEN-4385)", () => {
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-unclaimable-queued-run-reap-");
     db = createDb(tempDb.connectionString);
-    heartbeat = heartbeatService(db);
+    // No dispatch pass may run here: it would start the real codex adapter for the successor run,
+    // and the cleanup then waited about a minute for it.
+    heartbeat = heartbeatService(db, { skipQueuedRunDispatch: true });
     await ensureIssueRelationsTable(db);
   });
 
@@ -315,5 +317,6 @@ describeEmbeddedPostgres("reapUnclaimableQueuedRuns (PEN-4385)", () => {
       .where(eq(heartbeatRuns.contextIssueId, seeded.blockedIssueId));
     const successorRuns = runsForIssue.filter((row) => row.id !== seeded.runId);
     expect(successorRuns.length).toBeGreaterThan(0);
+    expect(successorRuns.every((row) => row.status === "queued")).toBe(true);
   });
 });

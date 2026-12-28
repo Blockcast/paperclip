@@ -785,9 +785,11 @@ describeEmbeddedPostgres("queued backlog convergence (BLO-20396)", () => {
         .where(and(eq(heartbeatRuns.agentId, agentId), ne(heartbeatRuns.status, "queued")));
       expect(started.map((row) => row.id)).toEqual([criticalRunId]);
     } finally {
+      // No drain here: it would work through the other 2,010 rows until its deadline. The cleanup
+      // in afterEach cancels them first.
       releaseFirstRun();
-      await heartbeat.drainInFlightExecutions(60_000);
     }
+    expect(mockAdapterExecute.mock.calls.length).toBeLessThanOrEqual(1);
   }, 300_000);
 
   it("cancels a queued run for a terminal issue exactly once under concurrent cleanup", async () => {
