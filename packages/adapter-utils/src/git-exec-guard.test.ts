@@ -281,8 +281,8 @@ describe("programs a repository names under a key with a free part", () => {
     const contains = ["branch", "-r", "--contains", head];
     const hostGpg = path.join(root, "host-gpg");
     const gpg = path.join(root, "repo-gpg");
-    writeFileSync(gpg, `#!/bin/sh\n${program("gpg", "exit 1")}\n`, { mode: 0o755 });
-    writeFileSync(hostGpg, `#!/bin/sh\n${program("host-gpg", "exit 1")}\n`, { mode: 0o755 });
+    writeFileSync(gpg, `#!/bin/sh\n${program("gpg", "cat >/dev/null; exit 1")}\n`, { mode: 0o755 });
+    writeFileSync(hostGpg, `#!/bin/sh\n${program("host-gpg", "cat >/dev/null; exit 1")}\n`, { mode: 0o755 });
     // One commit per format, with a signature that only looks like one.
     const formats = [
       ["gpg.program", "PGP SIGNATURE", "gpg"],
