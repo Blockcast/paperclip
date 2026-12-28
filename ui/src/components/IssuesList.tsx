@@ -1542,6 +1542,13 @@ export function IssuesList({
       }
       else if (viewState.groupBy === "parent" && groupKey !== "__no_parent") {
         const parentIssue = issueById.get(groupKey);
+        // The base describes another parent: its workspace is not this parent's.
+        if (defaults.parentId && defaults.parentId !== groupKey) {
+          delete defaults.executionWorkspaceId;
+          delete defaults.executionWorkspaceMode;
+          delete defaults.parentExecutionWorkspaceId;
+          delete defaults.parentExecutionWorkspaceLabel;
+        }
         if (parentIssue) Object.assign(defaults, buildSubIssueDefaultsForViewer(parentIssue, currentUserId));
         else defaults.parentId = groupKey;
       }
