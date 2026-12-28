@@ -736,6 +736,7 @@ function LinearSettingsForm({ context }: PluginSettingsPageProps) {
               Import complete: {(importResult as any).imported ?? 0} issues imported,{" "}
               {(importResult as any).projects ?? 0} projects,{" "}
               {(importResult as any).labels ?? 0} labels
+              {(importResult as any).failed > 0 && `, ${(importResult as any).failed} issues failed`}
             </div>
           )}
           {syncResult && (

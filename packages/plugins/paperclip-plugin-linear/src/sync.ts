@@ -819,10 +819,9 @@ export async function removeProjectLink(
     stateKey: projectLinkStateKey(paperclipProjectId),
   });
 
-  await ctx.state.delete({
-    scopeKind: "instance",
-    stateKey: linearProjectStateKey(link.linearProjectId),
-  });
+  // A replacement link may already own the Linear reverse key.
+  const reverseKey = { scopeKind: "instance" as const, stateKey: linearProjectStateKey(link.linearProjectId) };
+  if ((await ctx.state.get(reverseKey)) === paperclipProjectId) await ctx.state.delete(reverseKey);
 
   return true;
 }

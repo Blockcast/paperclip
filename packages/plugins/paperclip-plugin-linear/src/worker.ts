@@ -4477,9 +4477,16 @@ async function handleWebhookEvent(
 // Import logic
 // ---------------------------------------------------------------------------
 
+function warnKeptDeletedProjectLink(ctx: PluginContext, linearProjectName: string, paperclipProjectId: string): void {
+  ctx.logger.warn(
+    `Linear project ${linearProjectName} is skipped: its paperclip-to-linear link points at deleted Paperclip project ${paperclipProjectId}. Repair it with set-linear-binding and replaceExisting=true.`,
+  );
+}
+
 async function runImport(ctx: PluginContext): Promise<{
   imported: number;
   skipped: number;
+  failed: number;
   labels: number;
   projects: number;
 }> {
@@ -4490,7 +4497,7 @@ async function runImport(ctx: PluginContext): Promise<{
   });
   if (importDone) {
     ctx.logger.info("Initial import already completed, skipping");
-    return { imported: 0, skipped: 0, labels: 0, projects: 0 };
+    return { imported: 0, skipped: 0, failed: 0, labels: 0, projects: 0 };
   }
 
   const token = await resolveToken(ctx);
@@ -4530,7 +4537,10 @@ async function runImport(ctx: PluginContext): Promise<{
       // A deleted project leaves its link behind. Lookup errors must throw.
       if (await ctx.projects.get(linked.paperclipProjectId, companyId)) continue;
       // Replacing a paperclip-to-linear link would let Linear write where it could not.
-      if (linked.syncDirection === "paperclip-to-linear") continue;
+      if (linked.syncDirection === "paperclip-to-linear") {
+        warnKeptDeletedProjectLink(ctx, lp.name, linked.paperclipProjectId);
+        continue;
+      }
     }
 
     // A stale link that is left here may write Paperclip, whatever the global setting says.
@@ -4557,7 +4567,6 @@ async function runImport(ctx: PluginContext): Promise<{
       const existingLink = await sync.getProjectLink(ctx, paperclipProjectId);
       if (!existingLink) {
         try {
-          if (linked) await sync.removeProjectLink(ctx, linked.paperclipProjectId);
           const link = await sync.createProjectLink(ctx, {
             paperclipProjectId,
             paperclipCompanyId: companyId,
@@ -4566,6 +4575,7 @@ async function runImport(ctx: PluginContext): Promise<{
             linearState: lp.state?.toLowerCase() ?? "planned",
             syncDirection: linked?.syncDirection,
           });
+          if (linked) await sync.removeProjectLink(ctx, linked.paperclipProjectId);
           await writePaperclipProjectBackLink(
             ctx,
             token,
@@ -4639,6 +4649,7 @@ async function runImport(ctx: PluginContext): Promise<{
   const claimedIssueIds = new Set<string>();
   let imported = 0;
   let skipped = 0;
+  let failed = 0;
   let cursor: string | undefined;
   let hasMore = true;
 
@@ -4806,6 +4817,7 @@ async function runImport(ctx: PluginContext): Promise<{
         imported++;
         ctx.logger.info(`Imported ${linearIssue.identifier}: ${linearIssue.title}`);
       } catch (err) {
+        failed++;
         ctx.logger.warn(`Failed to import ${linearIssue.identifier}: ${err}`);
       }
     }
@@ -4814,8 +4826,8 @@ async function runImport(ctx: PluginContext): Promise<{
     cursor = page.endCursor ?? undefined;
   }
 
-  // Not marked done when nothing could be imported, so a later direction change can re-run it.
-  if (fromLinear) {
+  // Left re-runnable after any failed issue, or when the direction allowed no import.
+  if (fromLinear && failed === 0) {
     await ctx.state.set(
       { scopeKind: "instance", stateKey: "initial-import-done" },
       new Date().toISOString(),
@@ -4825,14 +4837,14 @@ async function runImport(ctx: PluginContext): Promise<{
   const companyIdForLog = companyId;
   await ctx.activity.log({
     companyId: companyIdForLog,
-    message: `Linear import complete: ${imported} issues, ${labelMap.size} labels, ${projectMap.size} projects`,
+    message: `Linear import complete: ${imported} issues, ${failed} failed, ${labelMap.size} labels, ${projectMap.size} projects`,
     entityType: "company",
     entityId: companyIdForLog,
-    metadata: { imported, skipped, labels: labelMap.size, projects: projectMap.size },
+    metadata: { imported, skipped, failed, labels: labelMap.size, projects: projectMap.size },
   });
 
-  ctx.logger.info(`Import complete: ${imported} issues, ${labelMap.size} labels, ${projectMap.size} projects`);
-  return { imported, skipped, labels: labelMap.size, projects: projectMap.size };
+  ctx.logger.info(`Import complete: ${imported} issues, ${failed} failed, ${labelMap.size} labels, ${projectMap.size} projects`);
+  return { imported, skipped, failed, labels: labelMap.size, projects: projectMap.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -5859,13 +5871,15 @@ async function runProjectSync(
       let stale: sync.ProjectLink | null = null;
       if (existing?.paperclipCompanyId === companyId && !(await ctx.projects.get(existing.paperclipProjectId, companyId))) {
         // Replacing a paperclip-to-linear link would let Linear write where it could not.
-        if (existing.syncDirection === "paperclip-to-linear") continue;
+        if (existing.syncDirection === "paperclip-to-linear") {
+          warnKeptDeletedProjectLink(ctx, lp.name, existing.paperclipProjectId);
+          continue;
+        }
         stale = existing;
         existing = null;
       }
       const linkProject = async (paperclipProjectId: string) => {
-        if (stale) await sync.removeProjectLink(ctx, stale.paperclipProjectId);
-        return sync.createProjectLink(ctx, {
+        const link = await sync.createProjectLink(ctx, {
           paperclipProjectId,
           paperclipCompanyId: companyId,
           linearProjectId: lp.id,
@@ -5873,6 +5887,8 @@ async function runProjectSync(
           linearState: lp.state ?? "planned",
           syncDirection: stale?.syncDirection,
         });
+        if (stale) await sync.removeProjectLink(ctx, stale.paperclipProjectId);
+        return link;
       };
       if (existing) {
         if (existing.paperclipCompanyId !== companyId) {
