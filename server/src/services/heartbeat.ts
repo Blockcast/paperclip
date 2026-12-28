@@ -39032,7 +39032,31 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     let adapterReturned = false;
     let resultFailed = false;
     // What a failed run's finalize write was about to record; the fallback writes keep it.
-    let failedVerdict = null as { errorCode: string | null; resultJson: Record<string, unknown> | null } | null;
+    let failedVerdict = null as {
+      outcome: "failed" | "timed_out";
+      errorCode: string | null;
+      resultJson: Record<string, unknown> | null;
+    } | null;
+    // The adapter's payload may be what broke the normal write (jsonb rejects a NUL), so a fallback
+    // refused with it tries again with only what the retry and max-turn checks read.
+    const writeFallbackFailure = async <T>(write: (adapterPayload: Record<string, unknown> | null) => Promise<T>) => {
+      const payload = failedVerdict?.resultJson ?? null;
+      try {
+        return await write(payload);
+      } catch (writeError) {
+        if (!payload) throw writeError;
+        logger.warn({ err: writeError, runId: run.id }, "retrying failed run write without the adapter payload");
+        const kept = [
+          "errorFamily",
+          "retryNotBefore",
+          "transientRetryNotBefore",
+          "providerQuotaRetryNotBefore",
+          CCROTATE_CAPACITY_PARK_CLAMPED_FROM_KEY,
+          "stopReason",
+        ];
+        return write(Object.fromEntries(Object.entries(payload).filter(([key]) => kept.includes(key))));
+      }
+    };
     const revokeRunGatewayTokens = async () => {
       try {
         await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
@@ -39058,7 +39082,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // The fallback writes skip the normal finalize path, which is what schedules the retry.
     const scheduleFallbackRetry = async (failed: typeof heartbeatRuns.$inferSelect, agent: typeof agents.$inferSelect) => {
       if (!failedVerdict) return false;
-      return scheduleFailedRunRetry(failed, agent, "failed").catch((retryError) => {
+      return scheduleFailedRunRetry(failed, agent, failedVerdict.outcome).catch((retryError) => {
         logger.warn({ err: retryError, runId: failed.id }, "failed to schedule bounded retry after finalize failure");
         return false;
       });
@@ -43144,7 +43168,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         adapterResult.summary ?? null,
       );
 
-      if (status === "failed") failedVerdict = { errorCode: runErrorCode, resultJson: persistedResultJson };
+      if (status === "failed" || status === "timed_out") {
+        failedVerdict = { outcome: status, errorCode: runErrorCode, resultJson: persistedResultJson };
+      }
       const persistedRunWrite = await setRunStatusIfRunning(run.id, status, {
         finishedAt: new Date(),
         contextSnapshot: {
@@ -43484,7 +43510,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         logger.warn({ err: flushErr, runId }, "failed to flush run output progress after error");
       });
 
-      const failedRunWrite = await setRunStatusIfRunning(run.id, "failed", {
+      const failedRunWrite = await writeFallbackFailure((adapterPayload) => setRunStatusIfRunning(run.id, "failed", {
         error: message,
         errorCode: failureErrorCode,
         finishedAt: new Date(),
@@ -43492,14 +43518,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           errorCode: failureErrorCode,
           errorMessage: message,
           resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson
-            ?? failedVerdict?.resultJson ?? null,
+            ?? adapterPayload,
         }),
         stdoutExcerpt,
         stderrExcerpt,
         logBytes: logSummary?.bytes,
         logSha256: logSummary?.sha256,
         logCompressed: logSummary?.compressed ?? false,
-      });
+      }));
       if (!failedRunWrite.updated) {
         logger.info(
           {
@@ -43673,7 +43699,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   outerErr instanceof WorkspaceBaseRefUnresolvableError
                 ? outerErr.code
                 : "setup_failed");
-          const setupFailureWrite = await setRunStatusIfRunning(runId, "failed", {
+          const setupFailureWrite = await writeFallbackFailure((adapterPayload) => setRunStatusIfRunning(runId, "failed", {
             error: message,
             errorCode: setupErrorCode,
             finishedAt: new Date(),
@@ -43682,10 +43708,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 errorCode: setupErrorCode,
                 errorMessage: message,
                 resultJson: workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson
-                  ?? failedVerdict?.resultJson ?? null,
+                  ?? adapterPayload,
               }),
             } : {}),
-          }).catch(() => ({ run: null, updated: false as const }));
+          })).catch(() => ({ run: null, updated: false as const }));
           let terminalDecision: PersistedRunTerminalDecision | null = null;
           if (!setupFailureWrite.updated) {
             logger.info(

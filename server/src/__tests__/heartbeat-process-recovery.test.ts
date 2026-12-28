@@ -2768,7 +2768,58 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
   });
 
-  it.each([1, 2])("keeps an override's retry when %i finalize write(s) throw", async (throws) => {
+  it("fails the run and keeps its retry when jsonb rejects the adapter payload", async () => {
+    const runId = await seedLiveReattach("succeeded");
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      errorCode: "adapter_failed",
+      errorMessage: "upstream 503",
+      errorFamily: "transient_upstream",
+      resultJson: { result: "nul \u0000 byte" },
+    }));
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({
+      status: "failed",
+      errorCode: "adapter_failed",
+      resultJson: { errorFamily: "transient_upstream" },
+    });
+    const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(retries).toMatchObject([{ status: "scheduled_retry" }]);
+  });
+
+  it("keeps a timed-out run's retry when its finalize write throws", async () => {
+    const runId = await seedLiveReattach("succeeded");
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: null,
+      signal: null,
+      timedOut: true,
+      errorMessage: "Timed out",
+      errorFamily: "transient_upstream",
+    }));
+    await db.execute(sql.raw(`
+      create function fail_finalize() returns trigger language plpgsql as $$ begin
+        raise exception 'injected finalize failure';
+      end $$;
+      create trigger fail_finalize before update on heartbeat_runs
+        for each row when (new.id = '${runId}' and new.status = 'timed_out') execute function fail_finalize();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function fail_finalize() cascade"));
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode: "timeout" });
+    const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(retries).toMatchObject([{ status: "scheduled_retry" }]);
+  });
+
+  // Two throws reach the payload-less inner write, three reach the outer one.
+  it.each([1, 2, 3])("keeps an override's retry when %i finalize write(s) throw", async (throws) => {
     const runId = await seedLiveReattach("succeeded");
     // A wake that requires an issue comment, so the comment retry competes for the issue.
     const { contextSnapshot } = (await heartbeat.getRun(runId))!;
