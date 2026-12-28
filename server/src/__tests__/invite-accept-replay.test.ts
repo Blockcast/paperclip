@@ -89,4 +89,21 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
       "x-custom": "keep-me",
     });
   });
+
+  it.each([
+    ["alone", {}],
+    ["beside a proxy Bearer", { authorization: "Bearer proxy-credential-1234567890" }],
+  ])("keeps the saved token when a replayed x-openclaw-auth holds none, %s", (_case, proxy) => {
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      { headers: { "x-openclaw-token": "saved-token-1234567890", ...proxy } },
+      { headers: { "x-openclaw-auth": "Basic dXNlcjpwYXNzd29yZA==" } },
+    );
+
+    const normalized = buildJoinDefaultsPayloadForAccept({
+      adapterType: "openclaw_gateway",
+      defaultsPayload: merged,
+    }) as Record<string, unknown>;
+
+    expect(normalized.headers).toMatchObject({ "x-openclaw-token": "saved-token-1234567890", ...proxy });
+  });
 });
