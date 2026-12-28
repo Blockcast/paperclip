@@ -94,6 +94,7 @@ describeEmbeddedPostgres("issue goal references", () => {
         const res = await request(app()).get(path);
         expect(res.status, path).toBe(200);
         expect(JSON.stringify(res.body), path).not.toContain(`Goal of ${other.companyId}`);
+        expect((res.body.issue ?? res.body).goalId, path).toBeNull();
       }
     }
     const [ancestor] = await issueService(db).getAncestors(childId);

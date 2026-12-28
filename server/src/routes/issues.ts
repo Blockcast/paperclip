@@ -10194,7 +10194,7 @@ export function issueRoutes(
         activeRecoveryAction: revalidatedActiveRecoveryAction,
         priority: issue.priority,
         projectId: issue.projectId,
-        goalId: goal?.id ?? issue.goalId,
+        goalId: goal?.id ?? null,
         milestoneId: issue.milestoneId,
         targetDate: issue.targetDate,
         parentId: issue.parentId,
@@ -10457,7 +10457,7 @@ export function issueRoutes(
     res.json({
       ...issue,
       ...inboxArchiveFields,
-      goalId: goal?.id ?? issue.goalId,
+      goalId: goal?.id ?? null,
       ancestors,
       activeRun,
       ...(blockerAttention ? { blockerAttention } : {}),
