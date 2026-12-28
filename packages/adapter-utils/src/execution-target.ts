@@ -1298,6 +1298,8 @@ const PROCESS_SESSION_PROXY_SCRIPT = "paperclip-process-session-proxy.mjs";
 const PROCESS_SESSION_REMOTE_SCRIPT = "paperclip-process-session-remote.mjs";
 const PROCESS_SESSION_AUTH_TIMEOUT_MS = 5_000;
 const PROCESS_SESSION_WRAPPER_CHECK_MS = 5_000;
+// The poll awaits this check, so a hung exec must not hold output back for the run timeout.
+const PROCESS_SESSION_WRAPPER_CHECK_TIMEOUT_MS = 15_000;
 
 function jsonLine(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -1563,10 +1565,14 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
         if (parsed.type === "exit" || parsed.type === "error") return;
       }
       // Thrown only after one more listing, so an exit written just before the wrapper ended still wins.
-      if (wrapperGone) throw new Error("Process session wrapper ended without reporting the agent's exit.");
+      if (wrapperGone) {
+        throw new Error(
+          "Process session wrapper can no longer report the agent's exit (wrapper ended or its events directory is gone).",
+        );
+      }
       if (Date.now() >= nextWrapperCheck) {
         // Nothing recreates a lost events directory, so no event can arrive through it again.
-        wrapperGone = await confirmWrapperGone(`[ -d ${shellQuote(eventsDir)} ] || exit 0; ${readPid}`, timeoutMs);
+        wrapperGone = await confirmWrapperGone(`[ -d ${shellQuote(eventsDir)} ] || exit 0; ${readPid}`, PROCESS_SESSION_WRAPPER_CHECK_TIMEOUT_MS);
         nextWrapperCheck = Date.now() + PROCESS_SESSION_WRAPPER_CHECK_MS;
       }
     } catch (error) {
@@ -1785,8 +1791,8 @@ function writeEvent(event) {
         const what = event.type === "exit" ? "Exit event write failed: " : "Event write failed, agent killed: ";
         await putEvent(stderrEvent(what + error.message)).catch(() => undefined);
       }
-      // A wrapper that cannot report the exit ends, which is how the host learns of it.
-      if (event.type === "exit") await putEvent(event).catch(() => process.exit(1));
+      // A wrapper that cannot report how the agent ended stops, which is how the host learns of it.
+      if (event.type !== "data") await putEvent(event).catch(() => process.exit(1));
     });
   });
 }

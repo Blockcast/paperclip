@@ -434,6 +434,7 @@ describe("sandbox adapter execution targets", () => {
     timeoutSec?: number;
     onLog?: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
     agentLines?: string[];
+    command?: string;
   }) {
     const childPath = path.join(input.rootDir, "eof-acp-child.mjs");
     const savedPath = path.join(input.rootDir, "saved");
@@ -459,7 +460,7 @@ describe("sandbox adapter execution targets", () => {
       },
       runtimeRootDir,
       adapterKey: "acpx",
-      command: process.execPath,
+      command: input.command ?? process.execPath,
       args: [childPath],
       cwd: input.rootDir,
       env: {},
@@ -830,6 +831,27 @@ describe("sandbox adapter execution targets", () => {
     }
   }, 30_000);
 
+  it("keeps the real cause when the first error write fails", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-errorretry-"));
+    cleanupDirs.push(rootDir);
+    const command = path.join(rootDir, "missing-agent");
+    const { start } = await startEofBridge({
+      rootDir,
+      command,
+      // The spawn failure is the first event.
+      runner: eventsDirRunner((eventsDir) => mkdir(path.join(eventsDir, "000000000001.json.tmp"))),
+    });
+
+    const bridge = await start();
+    try {
+      const result = await runProxyWithOpenStdin(bridge!.agentCommand);
+      expect(result.stderr).toContain(`spawn ${command} ENOENT`);
+      expect(result.code).toBe(1);
+    } finally {
+      await bridge!.stop();
+    }
+  }, 30_000);
+
   it("ends the session with an error when no event can be written", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-process-session-allfail-"));
     cleanupDirs.push(rootDir);
@@ -855,7 +877,7 @@ describe("sandbox adapter execution targets", () => {
     const bridge = await start();
     try {
       const result = await runProxyWithOpenStdin(bridge!.agentCommand);
-      expect(result.stderr).toContain("without reporting the agent's exit");
+      expect(result.stderr).toContain("can no longer report the agent's exit");
       expect(result.code).toBe(1);
     } finally {
       await bridge!.stop();
@@ -887,7 +909,7 @@ describe("sandbox adapter execution targets", () => {
       const [session] = await sessions();
       await rm(path.join(session!.parentPath, session!.name, "events"), { recursive: true });
       const result = await runProxyWithOpenStdin(bridge!.agentCommand);
-      expect(result.stderr).toContain("without reporting the agent's exit");
+      expect(result.stderr).toContain("can no longer report the agent's exit");
       expect(result.code).toBe(1);
     } finally {
       await bridge!.stop();
