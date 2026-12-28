@@ -733,9 +733,12 @@ echo $$ > "$0.pid"
           });
           backup.catch(() => {}); // Awaited below.
           for (let i = 0; i < 500 && !isReaped(path.join(dir, "fake.pid")); i += 1) await sleep(20);
+          // Without this the drain may not be armed yet, and both cases would pass untested.
+          expect(isReaped(path.join(dir, "fake.pid"))).toBe(true);
           // Lets `partial` be read first, as a later read would reset the silent ticks.
           await sleep(50);
-          vi.advanceTimersByTime(ticksBefore * 1_000);
+          // One fake timer per tick, whatever the drain's period.
+          for (let i = 0; i < ticksBefore; i += 1) vi.advanceTimersToNextTimer();
 
           // No await from here to the last tick, so the pipe is not polled in between.
           fs.writeFileSync(path.join(dir, "fake.stalled"), "");
@@ -745,7 +748,7 @@ echo $$ > "$0.pid"
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
           }
           // The one late tick a stalled loop delivers.
-          vi.advanceTimersByTime(1_000);
+          vi.advanceTimersToNextTimer();
 
           const { backupFile } = await backup;
           expect(gunzipSync(fs.readFileSync(backupFile)).toString()).toBe("partial\ntail\n");
