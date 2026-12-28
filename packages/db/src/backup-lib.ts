@@ -310,6 +310,7 @@ function openBackupStream(backupFile: string): Readable {
 }
 
 // SIGKILL reaches one process, so a wrapper's own psql or pg_dump would survive it (and psql would see EOF).
+// A wrapper must run them as the server's user: no signal from here reaches another user's process.
 // shortcut: Linux only (needs /proc); `detached` process groups would cover macOS but lose terminal Ctrl-C.
 function killWithDescendants(child: ReturnType<typeof spawn>): void {
   // A reaped pid can be reused, so only walk a child that has not exited.
@@ -327,7 +328,7 @@ function killDescendants(pid: number): void {
 // Stops `pid` and everything below it, and collects the descendants deepest first.
 function stopTree(pid: number, found: number[]): void {
   // Stop first, so a shell cannot run its next command when its child dies.
-  signalIfPossible(pid, "SIGSTOP");
+  const stopSent = signalIfPossible(pid, "SIGSTOP");
   let tids: string[];
   try {
     tids = readdirSync(`/proc/${pid}/task`);
@@ -335,7 +336,7 @@ function stopTree(pid: number, found: number[]): void {
     return; // Already gone, or no /proc.
   }
   for (const tid of tids) {
-    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`)) {
+    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`, stopSent)) {
       stopTree(id, found);
       found.push(id);
     }
@@ -343,24 +344,25 @@ function stopTree(pid: number, found: number[]): void {
 }
 
 // SIGSTOP is asynchronous and a fork under way can still finish, so read `children` once the thread has stopped.
-function readStoppedChildren(task: string): number[] {
+function readStoppedChildren(task: string, stopSent: boolean): number[] {
   try {
-    // The deadline covers a thread that cannot stop (uninterruptible sleep, or not ours to signal).
+    // The deadline covers a thread that cannot stop (uninterruptible sleep). A refused stop is not waited for.
     const deadline = Date.now() + BACKUP_CLI_STOP_WAIT_MS;
     let stat: string;
     do stat = readFileSync(`${task}/stat`, "utf8");
-    while (!"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);
+    while (stopSent && !"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);
     return readFileSync(`${task}/children`, "utf8").split(" ").filter(Boolean).map(Number);
   } catch {
     return []; // Already gone.
   }
 }
 
-function signalIfPossible(pid: number, signal: NodeJS.Signals): void {
+function signalIfPossible(pid: number, signal: NodeJS.Signals): boolean {
   try {
     process.kill(pid, signal);
+    return true;
   } catch {
-    // Already gone, or not ours to signal; the rest of the tree still gets its turn.
+    return false; // Already gone, or not ours to signal; the rest of the tree still gets its turn.
   }
 }
 

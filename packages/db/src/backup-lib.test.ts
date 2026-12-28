@@ -797,9 +797,9 @@ exit 1`;
     60_000,
   );
 
-  it.skipIf(process.platform !== "linux")(
-    "stops every pg_dump a waiting wrapper started when the backup file cannot be written",
-    async () => {
+  it.skipIf(process.platform !== "linux").each(["delivered", "ignored", "refused"])(
+    "stops every pg_dump a waiting wrapper started when the backup file cannot be written (SIGSTOP %s)",
+    async (stop) => {
       const connectionString = await createTempDatabase();
       const script = 'sleep 30 &\na=$!\nsleep 30 &\necho "$a $!" >"$0.pids"\nwait';
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (backupDir) => {
@@ -807,6 +807,8 @@ exit 1`;
         const realKill = process.kill.bind(process);
         const signals: Array<string | number | undefined> = [];
         let spared: number | undefined;
+        let firstStopAt: number | undefined;
+        let stopToKillMs: number | undefined;
         const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
           // Hold the first stop until the wrapper has started its children, or there is nothing to leave behind.
           const deadline = Date.now() + 10_000;
@@ -814,6 +816,11 @@ exit 1`;
             if (fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n")) break;
           }
           signals.push(signal);
+          if (signal === "SIGSTOP") firstStopAt ??= Date.now();
+          if (signal === "SIGKILL") stopToKillMs ??= Date.now() - firstStopAt!;
+          // "ignored": sent but never takes effect, like a thread in uninterruptible sleep.
+          if (signal === "SIGSTOP" && stop === "ignored") return true;
+          if (signal === "SIGSTOP" && stop === "refused") throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
           // Refuse the first kill: the other child must still get its own.
           if (signal === "SIGKILL" && spared === undefined) {
             spared = pid;
@@ -833,6 +840,9 @@ exit 1`;
           ).rejects.toThrow("ENAMETOOLONG");
           // The wrapper and both children are stopped before either child is killed.
           expect(signals).toEqual(["SIGSTOP", "SIGSTOP", "SIGSTOP", "SIGKILL", "SIGKILL"]);
+          // A stop that was sent is waited for (100 ms a thread); a refused one is not (three waits would be 300 ms).
+          if (stop === "ignored") expect(stopToKillMs).toBeGreaterThanOrEqual(100);
+          if (stop === "refused") expect(stopToKillMs).toBeLessThan(250);
           const other = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number).find((pid) => pid !== spared);
           await vi.waitFor(
             () => {
