@@ -33,6 +33,7 @@ import type {
   PluginIssueOrchestrationSummary,
   PluginExecutionWorkspaceMetadata,
 } from "@paperclipai/plugin-sdk";
+import { CapabilityDeniedError } from "@paperclipai/plugin-sdk";
 import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
 import {
   isClosedExecutionWorkspace,
@@ -3370,7 +3371,14 @@ export function buildHostServices(
         await ensurePluginAvailableForCompany(companyId);
         // Same patch bar as the HTTP route: an unknown role string must not reach grant seeding.
         const patch = updateCompanyMemberSchema.parse(params.patch);
-        const updated = await access.updateMember(companyId, params.memberId, patch);
+        let roleDefaultGrants: string[] | undefined;
+        const updated = await access.updateMember(companyId, params.memberId, patch, null, (seed) => {
+          // A restore writes grants even when the patch names no role, so the SDK gate cannot see it.
+          if (seed.restored && !options.manifest?.capabilities.includes("authorization.grants.write")) {
+            throw new CapabilityDeniedError(pluginKey, "access.members.update", "authorization.grants.write");
+          }
+          roleDefaultGrants = seed.permissionKeys;
+        });
         if (!updated) throw new Error("Member not found");
         await logPluginActivity({
           companyId,
@@ -3379,6 +3387,7 @@ export function buildHostServices(
           entityId: params.memberId,
           details: {
             patch: sanitizeRecord(params.patch as Record<string, unknown>),
+            ...(roleDefaultGrants ? { roleDefaultGrants } : {}),
           },
         });
         return (await loadPluginMember(companyId, params.memberId))!;
