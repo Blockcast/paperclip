@@ -27,11 +27,11 @@ describeEmbeddedPostgres("revoking an invite that changes mid-revoke", () => {
 
   /**
    * Starts `revokes` calls of `revoke` against a locked invite. Once all queue on the lock, releases
-   * it, accepting the invite first when `accept` is set.
+   * it, accepting or deleting the invite first when `accept` or `remove` is set.
    */
   async function revokeWhileLocked<T>(
     revoke: (companyId: string, inviteId: string) => Promise<T>,
-    { revokes, accept }: { revokes: number; accept: boolean },
+    { revokes, accept = false, remove = false }: { revokes: number; accept?: boolean; remove?: boolean },
   ) {
     const companyId = randomUUID();
     await db.insert(companies).values({
@@ -66,6 +66,7 @@ describeEmbeddedPostgres("revoking an invite that changes mid-revoke", () => {
         )
         .toBe(revokes);
       if (accept) await tx.update(invites).set({ acceptedAt: new Date() }).where(eq(invites.id, invite!.id));
+      if (remove) await tx.delete(invites).where(eq(invites.id, invite!.id));
     });
 
     const results = await pending;
@@ -118,6 +119,26 @@ describeEmbeddedPostgres("revoking an invite that changes mid-revoke", () => {
 
     expect(results).toMatchObject([{ status: "rejected", reason: { message: "Invite already consumed" } }]);
     expect(after.revokedAt).toBeNull();
+    expect(logged).toEqual([]);
+  });
+
+  it("returns not found from the route when the invite is deleted", async () => {
+    const { results, logged } = await revokeWhileLocked(revokeByRoute, { revokes: 1, remove: true });
+
+    expect(results).toEqual([{ status: "fulfilled", value: 404 }]);
+    expect(logged).toEqual([]);
+  });
+
+  it("returns not found to a plugin when the invite is deleted", async () => {
+    const services = pluginServices();
+
+    const { results, logged } = await revokeWhileLocked(
+      (companyId, inviteId) => services.access.revokeInvite({ companyId, inviteId }),
+      { revokes: 1, remove: true },
+    );
+    services.dispose();
+
+    expect(results).toMatchObject([{ status: "rejected", reason: { message: "Invite not found" } }]);
     expect(logged).toEqual([]);
   });
 
