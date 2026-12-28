@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { agents, companies, createDb, issues } from "@paperclipai/db";
 import { errorHandler } from "../middleware/index.js";
@@ -10,6 +10,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   clampIssueListLimit,
   ISSUE_LIST_MAX_LIMIT,
@@ -108,9 +109,8 @@ describeEmbeddedPostgres("issueService.openAssignmentCensus", () => {
   });
 
   afterEach(async () => {
-    await db.delete(issues);
-    await db.delete(agents);
-    await db.delete(companies);
+    // One test seeds 5,025 agents. Deleting them row by row runs every foreign-key check per agent.
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {
@@ -285,6 +285,8 @@ describeEmbeddedPostgres("issueService.openAssignmentCensus", () => {
     for (let i = 0; i < issueRows.length; i += 500) {
       await db.insert(issues).values(issueRows.slice(i, i + 500));
     }
+    // Without statistics the planner picks a nested loop over both tables: 15 s instead of 0.4 s.
+    await db.execute(sql`analyze agents, issues`);
   }
 
   /**
