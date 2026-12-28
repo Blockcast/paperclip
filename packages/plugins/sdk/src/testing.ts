@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
+import { pluginOperationIssueOriginKind, updateCompanyMemberSchema } from "@paperclipai/shared";
 import type {
   PaperclipPluginManifestV1,
   PluginCapability,
@@ -2592,10 +2592,15 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           if (patch.membershipRole !== undefined) {
             requireCapability(manifest, capabilitySet, "authorization.grants.write");
           }
+          updateCompanyMemberSchema.parse(patch);
           const cid = requireCompanyId(companyId);
           const member = accessMembers.get(memberId);
           if (!member || member.companyId !== cid) {
             throw new Error(`Membership not found: ${memberId}`);
+          }
+          // Restoring an archived user writes their role's default grants.
+          if (member.principalType === "user" && member.status === ("archived" as PluginAccessMember["status"])) {
+            requireCapability(manifest, capabilitySet, "authorization.grants.write");
           }
           const updated: PluginAccessMember = {
             ...member,

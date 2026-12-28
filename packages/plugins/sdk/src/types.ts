@@ -2302,6 +2302,11 @@ export interface PluginAccessInvite {
 export interface PluginAccessMembersClient {
   list(input: { companyId: string; includeArchived?: boolean }): Promise<PluginAccessMember[]>;
   get(memberId: string, companyId: string): Promise<PluginAccessMember | null>;
+  /**
+   * Needs `access.members.write`. Sending `membershipRole`, or updating an archived
+   * user (which restores their role's default grants), also needs
+   * `authorization.grants.write`. Send only the fields you change.
+   */
   update(
     memberId: string,
     patch: {

@@ -20,7 +20,7 @@ import {
   ensureHumanRoleDefaultGrants,
   removeLostHumanRoleDefaultGrants,
 } from "./principal-access-compatibility.js";
-import { normalizeHumanRole } from "./company-member-roles.js";
+import { grantsForHumanRole, normalizeHumanRole } from "./company-member-roles.js";
 import { buildIssueMonitorEligibilityClear } from "./issue-execution-policy.js";
 import { membershipColumns, principalGrantColumns } from "./access-columns.js";
 
@@ -919,6 +919,8 @@ export function accessService(db: Db) {
       status?: "pending" | "active" | "suspended";
     },
     grantedByUserId: string | null = null,
+    // Runs inside the row lock before default grants are written; throwing rolls the update back.
+    onRoleDefaultGrants?: (seed: { restored: boolean; permissionKeys: PermissionKey[] }) => void,
   ) {
     return db.transaction(async (tx) => {
       await tx.execute(sql`
@@ -997,6 +999,11 @@ export function accessService(db: Db) {
         nextStatus !== "archived" &&
         (existing.status === "archived" || assignedNewRole)
       ) {
+        onRoleDefaultGrants?.({
+          restored: existing.status === "archived",
+          permissionKeys: grantsForHumanRole(normalizeHumanRole(nextMembershipRole, "operator"))
+            .map((grant) => grant.permissionKey),
+        });
         await ensureHumanRoleDefaultGrants(tx as unknown as Db, {
           companyId,
           principalId: existing.principalId,

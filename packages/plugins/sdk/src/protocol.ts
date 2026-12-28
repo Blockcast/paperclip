@@ -2007,6 +2007,7 @@ export interface WorkerToHostMethods {
     params: { memberId: string; companyId: string },
     result: PluginAccessMember | null,
   ];
+  /** A `membershipRole`, or a restore from `archived`, also needs `authorization.grants.write`. */
   "access.members.update": [
     params: {
       memberId: string;

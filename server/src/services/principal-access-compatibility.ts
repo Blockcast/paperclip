@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, companyMemberships, principalPermissionGrants } from "@paperclipai/db";
 import type { PermissionKey, PrincipalType } from "@paperclipai/shared";
@@ -76,7 +76,8 @@ export async function ensureHumanRoleDefaultGrants(
 /**
  * Removes the defaults that only the previous role gave. Grant rows do not record
  * whether they were defaults, so a hand-given unscoped grant of the same key goes
- * too (an admin can grant it again). Defaults are unscoped, so scoped grants stay.
+ * too (an admin can grant it again). Defaults are unscoped, so scoped grants stay;
+ * an empty `{}` scope counts as unscoped, as it does in authorization.
  */
 export async function removeLostHumanRoleDefaultGrants(
   db: Pick<Db, "delete">,
@@ -101,7 +102,7 @@ export async function removeLostHumanRoleDefaultGrants(
         eq(principalPermissionGrants.principalType, "user"),
         eq(principalPermissionGrants.principalId, input.principalId),
         inArray(principalPermissionGrants.permissionKey, lost),
-        isNull(principalPermissionGrants.scope),
+        or(isNull(principalPermissionGrants.scope), eq(principalPermissionGrants.scope, {})),
       ),
     );
 }

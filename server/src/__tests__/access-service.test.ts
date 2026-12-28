@@ -636,8 +636,12 @@ describeEmbeddedPostgres("access service", () => {
         "user",
         userId,
         [
-          ...grantsForHumanRole("admin").filter((grant) => grant.permissionKey !== "environments:manage"),
+          ...grantsForHumanRole("admin").filter(
+            (grant) => !["environments:manage", "agents:create"].includes(grant.permissionKey),
+          ),
           { permissionKey: "environments:manage", scope: { environmentId: "env-1" } },
+          // Authorization reads `{}` as unscoped, so demotion must remove it like NULL.
+          { permissionKey: "agents:create", scope: {} },
           { permissionKey: "users:manage_permissions", scope: null },
         ],
         null,
