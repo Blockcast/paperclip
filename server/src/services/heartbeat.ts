@@ -27387,6 +27387,41 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     });
   }
 
+  // Returns true when the run's retries are spent and immediate recovery must not run it again.
+  // Call before finalizeIssueCommentPolicy, so the retry takes the issue lock first.
+  async function scheduleFailedRunRetry(
+    run: typeof heartbeatRuns.$inferSelect,
+    agent: typeof agents.$inferSelect,
+    outcome: string,
+  ) {
+    if (outcome === "failed" && isMaxTurnExhaustionRun(run)) {
+      const policy = parseMaxTurnContinuationPolicy(agent);
+      if (policy.enabled && policy.maxAttempts > 0) {
+        await scheduleBoundedRetryForRun(run, agent, {
+          retryReason: MAX_TURN_CONTINUATION_RETRY_REASON,
+          wakeReason: MAX_TURN_CONTINUATION_WAKE_REASON,
+          maxAttempts: policy.maxAttempts,
+          delayMs: policy.delayMs,
+        });
+      } else {
+        await appendRunEvent(run, await nextRunEventSeq(run.id), {
+          eventType: "lifecycle",
+          stream: "system",
+          level: "warn",
+          message: "Max-turn continuation suppressed because the policy is disabled",
+          payload: {
+            retryReason: MAX_TURN_CONTINUATION_RETRY_REASON,
+            policy,
+          },
+        });
+      }
+    } else if ((outcome === "failed" || outcome === "timed_out") && shouldScheduleAutomaticRunRetry(run)) {
+      const result = await scheduleBoundedRetryForRun(run, agent, resolveAutomaticRunRetryOpts(run));
+      return run.errorCode === "session_unavailable" && result.outcome === "retry_exhausted";
+    }
+    return false;
+  }
+
   async function promoteDueScheduledRetries(now = new Date()) {
     const cutoff = await getWorktreeExecutionCutoff();
     const dueRuns = await db
@@ -39020,11 +39055,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       followReservedJob(reservation);
       return reservation?.state === "launching" ? null : readAgentJobRunStatusByName(reattachingJob!.name);
     };
-    // The fallback writes skip the normal finalize path, which is what schedules the bounded retry.
+    // The fallback writes skip the normal finalize path, which is what schedules the retry.
     const scheduleFallbackRetry = async (failed: typeof heartbeatRuns.$inferSelect, agent: typeof agents.$inferSelect) => {
-      if (!shouldScheduleAutomaticRunRetry(failed)) return;
-      await scheduleBoundedRetryForRun(failed, agent, resolveAutomaticRunRetryOpts(failed)).catch((retryError) => {
+      if (!failedVerdict) return false;
+      return scheduleFailedRunRetry(failed, agent, "failed").catch((retryError) => {
         logger.warn({ err: retryError, runId: failed.id }, "failed to schedule bounded retry after finalize failure");
+        return false;
       });
     };
     // True when a failed reattach is dealt with: the run is left running for a later one.
@@ -43238,45 +43274,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }));
         }
         await recordZeroTokenCompletedRunStreak(agent);
-        let suppressImmediateRecovery = false;
-        if (!terminalDecision.pipelineStageExited && outcome === "failed" && isMaxTurnExhaustionRun(livenessRun)) {
-          const policy = parseMaxTurnContinuationPolicy(agent);
-          if (policy.enabled && policy.maxAttempts > 0) {
-            await scheduleBoundedRetryForRun(livenessRun, agent, {
-              retryReason: MAX_TURN_CONTINUATION_RETRY_REASON,
-              wakeReason: MAX_TURN_CONTINUATION_WAKE_REASON,
-              maxAttempts: policy.maxAttempts,
-              delayMs: policy.delayMs,
-            });
-          } else {
-            await appendRunEvent(livenessRun, await nextRunEventSeq(livenessRun.id), {
-              eventType: "lifecycle",
-              stream: "system",
-              level: "warn",
-              message: "Max-turn continuation suppressed because the policy is disabled",
-              payload: {
-                retryReason: MAX_TURN_CONTINUATION_RETRY_REASON,
-                policy,
-              },
-            });
-          }
-        } else if (
-          !terminalDecision.pipelineStageExited &&
-          (outcome === "failed" || outcome === "timed_out") &&
-          shouldScheduleAutomaticRunRetry(livenessRun)
-        ) {
-          const automaticRetryResult = await scheduleBoundedRetryForRun(
-            livenessRun,
-            agent,
-            resolveAutomaticRunRetryOpts(livenessRun),
-          );
-          if (
-            livenessRun.errorCode === "session_unavailable" &&
-            automaticRetryResult.outcome === "retry_exhausted"
-          ) {
-            suppressImmediateRecovery = true;
-          }
-        }
+        const suppressImmediateRecovery =
+          !terminalDecision.pipelineStageExited && (await scheduleFailedRunRetry(livenessRun, agent, outcome));
         const issueCommentPolicyResult = terminalDecision.pipelineStageExited
           ? { outcome: "not_applicable" as const, queuedRun: null }
           : await finalizeIssueCommentPolicy(livenessRun, agent);
@@ -43549,6 +43548,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (!terminalDecision.pipelineStageExited) {
           await refreshContinuationSummaryForRun(livenessRun, agent);
         }
+        const suppressImmediateRecovery =
+          !terminalDecision.pipelineStageExited && (await scheduleFallbackRetry(livenessRun, agent));
         if (
           !terminalDecision.pipelineStageExited &&
           !isWorkspaceValidationFailedRun(livenessRun) &&
@@ -43559,10 +43560,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (!terminalDecision.pipelineStageExited) {
           await scheduleInteractionContinuationInfrastructureRetryIfEligible(livenessRun, agent);
         }
-        if (failedVerdict && !terminalDecision.pipelineStageExited) {
-          await scheduleFallbackRetry(livenessRun, agent);
-        }
-        await releaseIssueExecutionAndPromote(livenessRun);
+        await releaseIssueExecutionAndPromote(livenessRun, { suppressImmediateRecovery });
 
         await updateRuntimeState(agent, livenessRun, {
           exitCode: null,
@@ -43709,6 +43707,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             ? setupFailureWrite.run ?? await getRun(runId).catch(() => null)
             : null;
           if (setupFailureWrite.updated && failedRun && terminalDecision) {
+            let suppressImmediateRecovery = false;
             const livenessRun = await classifyAndPersistRunLiveness(failedRun).catch(() => failedRun);
             terminalDecision = persistedRunTerminalDecision(livenessRun, terminalDecision.outcome);
             // Emit a run-log event so the failure is visible in the run timeline,
@@ -43765,6 +43764,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 }));
                 await refreshContinuationSummaryForRun(livenessRun, failedAgent).catch(() => undefined);
               }
+              suppressImmediateRecovery =
+                !terminalDecision.pipelineStageExited && (await scheduleFallbackRetry(livenessRun, failedAgent));
               if (
                 !terminalDecision.pipelineStageExited &&
                 !isWorkspaceValidationFailedRun(livenessRun) &&
@@ -43780,11 +43781,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   );
                 });
               }
-              if (failedVerdict && !terminalDecision.pipelineStageExited) {
-                await scheduleFallbackRetry(livenessRun, failedAgent);
-              }
             }
-            await releaseIssueExecutionAndPromote(livenessRun).catch((releaseError) => {
+            await releaseIssueExecutionAndPromote(livenessRun, { suppressImmediateRecovery }).catch((releaseError) => {
               logger.error(
                 { err: releaseError, runId },
                 "failed to release issue execution after heartbeat setup failure",
