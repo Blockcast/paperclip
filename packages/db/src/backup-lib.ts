@@ -387,7 +387,7 @@ async function runPgDumpBackup(opts: {
       if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
       // The grace closed stdout. A failed pg_dump is the better error; else the dump may be partial.
       await exited;
-      throw new Error(`${pgDumpBin} exited but its output stayed open`);
+      throw new Error(`${pgDumpBin} exited but its output stayed open (a wrapper must exec or wait for pg_dump)`);
     }),
     exited,
   ]);
