@@ -14086,7 +14086,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     { name: "counts chain runs that absorbed a later wake", retryReason: "issue_continuation_needed", wake: { source: "issue.status_changed" }, inChain: true, escalated: 1 },
     { name: "counts chain runs queued before the chain key existed", retryReason: "issue_continuation_needed", wake: null, inChain: false, escalated: 1 },
     { name: "ignores same-code runs outside the chain", retryReason: "issue_continuation_needed", wake: { source: "heartbeat.release" }, inChain: false, escalated: 0 },
-  ])("$name toward the accepted interaction cap", async ({ retryReason, wake, inChain, escalated }) => {
+    { name: "counts chain runs separated by an unrelated run", retryReason: "issue_continuation_needed", wake: null, inChain: true, interrupted: true, escalated: 1 },
+  ])("$name toward the accepted interaction cap", async ({ retryReason, wake, inChain, interrupted, escalated }) => {
     const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
     const interactionId = randomUUID();
     const resolvedAt = new Date(Date.now() - 7_200_000);
@@ -14106,7 +14107,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       result: { outcome: "accepted" },
     });
     const finishedAt = new Date(Date.now() - 3_600_000);
-    await db.insert(heartbeatRuns).values(Array.from({ length: 3 }, () => ({
+    await db.insert(heartbeatRuns).values(Array.from({ length: 3 }, (_, index) => ({
       companyId,
       agentId,
       status: "failed",
@@ -14118,9 +14119,15 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         source: "issue.interaction_continuation_recovery",
         ...(inChain ? { continuationRecoveryInteractionId: interactionId } : {}),
       }, wake ?? {}),
-      createdAt: finishedAt,
-      finishedAt,
+      createdAt: new Date(finishedAt.getTime() - index * 1_000),
+      finishedAt: new Date(finishedAt.getTime() - index * 1_000),
     })));
+    if (interrupted) {
+      const between = new Date(finishedAt.getTime() - 500);
+      await db.insert(heartbeatRuns).values(
+        { companyId, agentId, status: "succeeded", contextSnapshot: { issueId }, createdAt: between, finishedAt: between },
+      );
+    }
 
     const result = await createHeartbeat().reconcileStrandedAssignedIssues();
 
