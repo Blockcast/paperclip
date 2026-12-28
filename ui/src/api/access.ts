@@ -368,8 +368,11 @@ export const accessApi = {
     } = {},
   ) => api.post<ArchiveCompanyMemberResponse>(`/companies/${companyId}/members/${memberId}/archive`, input),
 
-  approveJoinRequest: (companyId: string, requestId: string) =>
-    api.post<JoinRequest>(`/companies/${companyId}/join-requests/${requestId}/approve`, {}),
+  // `seenUpdatedAt` is the version on screen; approval is refused if the request changed since.
+  approveJoinRequest: (companyId: string, requestId: string, seenUpdatedAt?: Date | string) =>
+    api.post<JoinRequest>(`/companies/${companyId}/join-requests/${requestId}/approve`, {
+      expectedUpdatedAt: seenUpdatedAt,
+    }),
 
   rejectJoinRequest: (companyId: string, requestId: string) =>
     api.post<JoinRequest>(`/companies/${companyId}/join-requests/${requestId}/reject`, {}),

@@ -170,8 +170,10 @@ describe("AttentionQueueRow", () => {
         adapterType: "openclaw_gateway",
         runsOnServer: false,
         agentDefaultsPayload: { promptTemplate: "requester prompt" },
+        updatedAt: "2026-12-27T11:00:00.000Z",
       } as unknown as CompanyJoinRequest,
     ]);
+    const approveRequest = vi.spyOn(accessApi, "approveJoinRequest").mockResolvedValue({} as never);
     const el = render(
       <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
     );
@@ -186,6 +188,11 @@ describe("AttentionQueueRow", () => {
     expect(el.textContent).toContain("Does not run on the Paperclip server");
     expect(el.textContent).toContain("requester prompt");
     expect(approve().disabled).toBe(false);
+    await act(async () => {
+      approve().click();
+    });
+    expect(approveRequest).toHaveBeenCalledWith("c1", "join-1", "2026-12-27T11:00:00.000Z");
+    approveRequest.mockRestore();
     list.mockRestore();
   });
 

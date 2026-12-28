@@ -44,6 +44,13 @@ export const acceptInviteSchema = z.object({
 
 export type AcceptInvite = z.infer<typeof acceptInviteSchema>;
 
+export const approveJoinRequestSchema = z.object({
+  /** The `updatedAt` of the request as reviewed. Approval is refused if it has changed since. */
+  expectedUpdatedAt: z.string().datetime().optional(),
+});
+
+export type ApproveJoinRequest = z.infer<typeof approveJoinRequestSchema>;
+
 export const listJoinRequestsQuerySchema = z.object({
   status: z.enum(JOIN_REQUEST_STATUSES).optional(),
   requestType: z.enum(JOIN_REQUEST_TYPES).optional(),

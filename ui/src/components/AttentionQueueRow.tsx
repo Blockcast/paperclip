@@ -782,8 +782,9 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
     queryClient.invalidateQueries({ queryKey: queryKeys.access.joinRequests(companyId) });
   };
   const approve = useMutation({
-    mutationFn: () => accessApi.approveJoinRequest(companyId, item.subject.id),
-    onSuccess: invalidate,
+    mutationFn: () => accessApi.approveJoinRequest(companyId, item.subject.id, request?.updatedAt),
+    // Also on failure: a refused approval means the settings shown are out of date.
+    onSettled: invalidate,
   });
   const reject = useMutation({
     mutationFn: () => accessApi.rejectJoinRequest(companyId, item.subject.id),
@@ -808,6 +809,7 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
       {isAgent && requests.isError && (
         <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
       )}
+      {approve.error && <p className="w-full text-sm text-destructive">{approve.error.message}</p>}
       <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && (!request || requests.isError))}>
         {approve.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         Approve

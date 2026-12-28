@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS,
   type Agent,
+  type JoinRequest,
 } from "@paperclipai/shared";
 import { Shield, ShieldCheck, Trash2, Users } from "lucide-react";
 import { accessApi, type CompanyMember } from "@/api/access";
@@ -98,7 +99,8 @@ export function CompanyAccess() {
   });
 
   const approveJoinRequestMutation = useMutation({
-    mutationFn: (requestId: string) => accessApi.approveJoinRequest(selectedCompanyId!, requestId),
+    mutationFn: (request: JoinRequest) =>
+      accessApi.approveJoinRequest(selectedCompanyId!, request.id, request.updatedAt),
     onSuccess: async () => {
       await refreshAccessData();
       pushToast({
@@ -112,6 +114,7 @@ export function CompanyAccess() {
         body: error instanceof Error ? error.message : "Unknown error",
         tone: "error",
       });
+      void refreshAccessData();
     },
   });
 
@@ -301,7 +304,7 @@ export function CompanyAccess() {
                   approveLabel="Approve human"
                   rejectLabel="Reject human"
                   disabled={joinRequestActionPending}
-                  onApprove={() => approveJoinRequestMutation.mutate(request.id)}
+                  onApprove={() => approveJoinRequestMutation.mutate(request)}
                   onReject={() => rejectJoinRequestMutation.mutate(request.id)}
                 />
               ))}

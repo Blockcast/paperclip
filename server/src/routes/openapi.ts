@@ -142,6 +142,7 @@ import {
   companyPortabilityImportSchema,
   // Access / membership
   acceptInviteSchema,
+  approveJoinRequestSchema,
   createCompanyInviteSchema,
   createOpenClawInvitePromptSchema,
   claimJoinRequestApiKeySchema,
@@ -3797,7 +3798,10 @@ registry.registerPath({
   path: "/api/companies/{companyId}/join-requests/{requestId}/approve",
   tags: ["access"],
   summary: "Approve a company join request",
-  request: { params: z.object({ companyId: z.string(), requestId: z.string() }) },
+  request: {
+    params: z.object({ companyId: z.string(), requestId: z.string() }),
+    body: { ...jsonBody(approveJoinRequestSchema), required: false },
+  },
   responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound, 409: r.conflict },
 });
 

@@ -166,4 +166,41 @@ describe("join approval", () => {
       agentId: actor.type === "agent" ? actor.agentId : null,
     });
   });
+
+  it.each([
+    ["2026-12-27T10:00:00.000Z", 409, 0],
+    ["2026-12-27T11:00:00.000Z", 200, 1],
+  ])("approving the version of %s answers %i", async (expectedUpdatedAt, status, createdAgents) => {
+    agents.create.mockReset().mockResolvedValue({ id: "agent-1" });
+    agents.list.mockResolvedValue([{ id: "ceo", name: "CEO", role: "ceo", status: "idle", reportsTo: null }]);
+    const joinRequest = {
+      id: "join-1",
+      inviteId: "invite-1",
+      companyId: "company-1",
+      requestType: "agent",
+      status: "pending_approval",
+      agentName: "Joiner",
+      adapterType: "openclaw_gateway",
+      agentDefaultsPayload: {},
+      updatedAt: new Date("2026-12-27T11:00:00.000Z"),
+    };
+    const selects = [[joinRequest], [{ id: "invite-1" }]];
+    const db = {
+      select: () => ({ from: () => ({ where: async () => selects.shift() }) }),
+      update: () => ({ set: () => ({ where: () => ({ returning: async () => [joinRequest] }) }) }),
+    } as any;
+    const routes = accessRoutes(db, {
+      deploymentMode: "authenticated",
+      deploymentExposure: "private",
+      bindHost: "127.0.0.1",
+      allowedHostnames: [],
+    });
+
+    const res = await request(app(routes, board))
+      .post("/api/companies/company-1/join-requests/join-1/approve")
+      .send({ expectedUpdatedAt });
+
+    expect(res.status).toBe(status);
+    expect(agents.create).toHaveBeenCalledTimes(createdAgents);
+  });
 });

@@ -3217,7 +3217,11 @@ export function buildHostServices(
         }
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
-        const before = sanitizeRecord(baseConfig);
+        // The redactor takes a dotted model id for a JWT. A model id is no secret, and no API returns this record.
+        const before: Record<string, unknown> = {
+          ...sanitizeRecord(baseConfig),
+          ...(typeof baseConfig.model === "string" && { model: baseConfig.model }),
+        };
         // Dropping an edited key must be recorded even when this apply leaves the config as it was.
         const dropsEditedKey = Object.entries(prior).some(
           ([key, entry]) => entry.applied !== adapterValueFingerprint(baseConfig[key]),
