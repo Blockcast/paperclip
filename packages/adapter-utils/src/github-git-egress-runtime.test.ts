@@ -309,13 +309,14 @@ describe("buildGitArgv", () => {
     expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
   });
 
-  it.each([["mergetool"], ["submodule", "status"]])(
-    "passes `git %s` under an alias that names itself (BLO-68680)",
-    (...command) => {
-      const argv = ["-c", `alias.${command[0]}=${command[0]} -y`, ...command];
-      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
-    },
-  );
+  it.each([
+    ["mergetool -y", "mergetool"],
+    ["-c merge.tool=vimdiff mergetool", "mergetool"],
+    ["submodule -y", "submodule", "status"],
+  ])("passes git under the self-naming alias `%s` (BLO-68680)", (expansion, ...command) => {
+    const argv = ["-c", `alias.${command[0]}=${expansion}`, ...command];
+    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+  });
 });
 
 describe.skipIf(!GIT)("runGitEgressRuntime alias resolution", () => {

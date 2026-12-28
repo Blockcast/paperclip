@@ -936,8 +936,9 @@ export function classifyGitInvocation(
           !isReadOnlySubmoduleInvocation(name, verbArgs));
       if (aliasIrrelevant) return null;
       const expansion = definitions.get(name.toLowerCase()) ?? resolveAlias?.(name) ?? null;
-      // `x = x -y` adds nothing: git runs the command `x`, or rejects the recursive alias.
-      return expansion && splitAliasExpansion(expansion)?.[0] === name ? null : expansion;
+      // `x = x -y` or `x = -c k=v x` adds nothing: git runs the command `x`, or rejects the alias.
+      const tokens = expansion ? splitAliasExpansion(expansion) : null;
+      return tokens && tokens[scanGlobalOptions(tokens, env).subcommandIndex] === name ? null : expansion;
     };
 
     let name: string | null = subcommand;
