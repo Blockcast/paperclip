@@ -197,7 +197,7 @@ function formatKeyValueLines(value: unknown): string {
 function readK8sFormFromConfig(environment: Environment) {
   const config = (environment.config ?? {}) as Record<string, unknown>;
   const ref =
-    typeof config.kubeconfigSecretRef === "string" ? (config.kubeconfigSecretRef as string) : "";
+    typeof config.kubeconfigSecretRef === "string" ? (config.kubeconfigSecretRef as string).trim() : "";
   const resources =
     config.resources && typeof config.resources === "object" && !Array.isArray(config.resources)
       ? (config.resources as { requests?: { cpu?: unknown; memory?: unknown }; limits?: { cpu?: unknown; memory?: unknown } })
@@ -951,7 +951,7 @@ export function CompanySettings() {
                               const auth =
                                 typeof environment.config.kubeconfigSecretRef === "string" &&
                                   (environment.config.kubeconfigSecretRef as string).length > 0
-                                  ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === environment.config.kubeconfigSecretRef)?.name ?? unknownSecretLabel}`
+                                  ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === (environment.config.kubeconfigSecretRef as string).trim())?.name ?? unknownSecretLabel}`
                                   : "in-cluster auth";
                               return `${ns} · ${auth}`;
                             })()}

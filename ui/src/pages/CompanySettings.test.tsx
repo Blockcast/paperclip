@@ -388,6 +388,18 @@ describe("CompanyEnvironments", () => {
         createdAt: new Date("2026-04-25T00:00:00.000Z"),
         updatedAt: new Date("2026-04-25T00:00:00.000Z"),
       },
+      {
+        id: "env-k8s-spaced",
+        companyId: "company-1",
+        name: "Spaced",
+        description: null,
+        driver: "k8s",
+        status: "active",
+        config: { kubeconfigSecretRef: " secret-id-1 " },
+        metadata: null,
+        createdAt: new Date("2026-04-25T00:00:00.000Z"),
+        updatedAt: new Date("2026-04-25T00:00:00.000Z"),
+      },
     ]);
 
     await act(async () => {
@@ -422,6 +434,7 @@ describe("CompanyEnvironments", () => {
     }, 100);
     expect(container.textContent).toContain("kubeconfig: unlisted secret");
     expect(container.textContent).not.toContain("pasted-value");
+    expect(container.textContent).toContain("kubeconfig: kubeconfig-prod");
 
     for (const [placeholder, message] of [
       ["tier=runner", "Node selector lines must be key=value."],
@@ -451,5 +464,12 @@ describe("CompanyEnvironments", () => {
       expect.objectContaining({ config: expect.objectContaining({ namespace: null }) }),
       "company-1",
     ), 100);
+
+    await act(async () => {
+      click(Array.from(container.querySelectorAll("button")).filter((b) => b.textContent?.trim() === "Edit")[1]);
+    });
+    await waitForAssertion(() => expect(Array.from(container.querySelectorAll("select"))
+      .find((candidate) => Array.from(candidate.options).some((option) => option.value === "secret-id-1"))
+      ?.value).toBe("secret-id-1"), 100);
   });
 });
