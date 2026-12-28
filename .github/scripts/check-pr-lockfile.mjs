@@ -48,7 +48,8 @@ export function checkLockfile(files, prAuthor, prBranch, sameRepo = false) {
   // Exemptions MUST mirror the `Block manual lockfile edits` step in pr.yml —
   // that is the policy which actually hard-fails the PR. pr.yml allows trusted
   // bot authors, and the refresh workflow's own PR, to carry lockfile diffs;
-  // human/agent PRs stay blocked. A narrower list here produced false failures
+  // other authors stay blocked (agents posting as allyblockcast[bot] are
+  // exempt). A narrower list here produced false failures
   // on PRs pr.yml actually allows (e.g. allyblockcast[bot] security bumps —
   // BLO-17412), with a message wrongly claiming pr.yml would fail them. Keep
   // this set in sync with pr.yml's exemptions.
