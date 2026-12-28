@@ -85,6 +85,7 @@
 #   deferred-stale-lockfile -> ::notice:: + step summary, green. master's
 #                         pnpm-lock.yaml lags a manifest, so the build would fail;
 #                         a later hourly slot the same UTC day retries (BLO-68632).
+#                         RED once the deploy has been held for 24h.
 #
 # GUARD (1) NOW HAS A BOUNDED EXIT (PEN-3315)
 # -------------------------------------------
@@ -218,7 +219,7 @@ jobs:
 
       # BLO-68632: docker.yml's build runs `pnpm install --frozen-lockfile`, which
       # fails from a manifest merge until the chore/refresh-lockfile merge. Fails
-      # OPEN: only pnpm's own stale-lockfile codes defer the dispatch.
+      # OPEN on the daily slot: an unchecked lockfile (no `stale` output) dispatches.
       - name: Check master's lockfile against its manifests
         id: lockfile
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
@@ -231,13 +232,14 @@ jobs:
           if git archive origin/master | tar x -C "$dir" \
              && out="$(cd "$dir" && pnpm install --frozen-lockfile --lockfile-only --ignore-scripts 2>&1)"; then
             echo "master's lockfile is current."
+            echo "stale=false" >> "$GITHUB_OUTPUT"
           elif grep -qE 'ERR_PNPM_(OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)' <<<"$out"; then
             printf '%s\n' "$out"
             echo "::notice::master's pnpm-lock.yaml is stale."
             echo "stale=true" >> "$GITHUB_OUTPUT"
           else
             printf '%s\n' "$out"
-            echo "::warning::Could not check master's lockfile; treating it as current."
+            echo "::warning::Could not check master's lockfile."
           fi
 
       # The condition names EXACTLY what this step tolerates, which is the tool
@@ -423,17 +425,17 @@ jobs:
             gh api -X DELETE "repos/$REPO/actions/artifacts/$1" \
               || echo "::warning::Could not delete deferral marker $1; a later slot may dispatch again."
           }
-          # A docker.yml dispatch made after a marker (a rollback, a pinned SHA)
+          # A master docker.yml dispatch made after a marker (a rollback, a pinned SHA)
           # voids it: that choice must not be overwritten by a later slot. Two
           # reads, because the event= list is sometimes stale (BLO-38907).
           if [ -n "$MARKERS" ]; then
             OLDEST="$(awk '{print $2}' <<<"$MARKERS" | sort | head -n1)"
             if LAST_DISPATCH="$({
                   gh api "repos/$REPO/actions/workflows/docker.yml/runs?event=workflow_dispatch&per_page=50" \
-                    --jq '.workflow_runs[]'
+                    --jq '.workflow_runs[]' &&
                   gh api --paginate "repos/$REPO/actions/workflows/docker.yml/runs?created=%3E%3D$OLDEST&per_page=100" \
                     --jq '.workflow_runs[]'
-                } | jq -rs '[.[] | select(.event == "workflow_dispatch") | .run_started_at // .created_at] | max // ""')"; then
+                } | jq -rs '[.[] | select(.event == "workflow_dispatch" and .head_branch == "master") | .run_started_at // .created_at] | max // ""')"; then
               KEPT=""
               while read -r id at; do
                 if [[ "$at" > "$LAST_DISPATCH" ]]; then
@@ -535,10 +537,10 @@ jobs:
           # defect — a 6h threshold evaluated once per 24h — while looking like a
           # tidy-up. .github/scripts/tests/scheduled-production-deploy-schedule.test.mjs
           # pins the order for that reason.
-          # A dead lane with a stale lockfile cannot be retried yet, so a marker
-          # must not suppress its report.
+          # A dead lane whose lockfile is not confirmed current cannot be retried
+          # yet, so a marker must not suppress its report.
           if [ "$IS_DISPATCH_SLOT" != "true" ] && [ "$RETRY_MIN_INTERVAL" != "true" ] \
-             && { [ -z "$DEFERRED_TODAY" ] || { [ "$DEAD_DISPATCH" = true ] && [ "${LOCKFILE_STALE:-}" = true ]; }; } \
+             && { [ -z "$DEFERRED_TODAY" ] || { [ "$DEAD_DISPATCH" = true ] && [ "${LOCKFILE_STALE:-}" != false ]; }; } \
              && [ "$RETRY_BUILD_CANCELLED" != "true" ]; then
             # The dead-lane branch comes FIRST, because `checked-no-pending` is
             # exactly the false green it replaces. A sampling slot cannot
@@ -683,11 +685,14 @@ jobs:
             echo "::warning::No successful deploy found in the last 20 dispatch runs; dispatching anyway."
           fi
 
-          # (2b) BLO-68632: the build would fail on a stale lockfile, so defer.
-          if [ "${LOCKFILE_STALE:-}" = "true" ]; then
-            echo "::notice::Deferred: master's pnpm-lock.yaml is stale at $MASTER_SHA. A later hourly slot retries."
+          # (2b) BLO-68632: the build would fail on a stale lockfile, so defer. A
+          # sampling slot owing a deferred dispatch needs a positive "current": a
+          # failed check does not undo the earlier stale finding.
+          if [ "${LOCKFILE_STALE:-}" = "true" ] \
+             || { [ "$IS_DISPATCH_SLOT" != "true" ] && [ -n "$DEFERRED_TODAY" ] && [ "${LOCKFILE_STALE:-}" != "false" ]; }; then
+            echo "::notice::Deferred: master's pnpm-lock.yaml is stale or unconfirmed at $MASTER_SHA. A later hourly slot retries."
             {
-              echo "### Deferred — master's pnpm-lock.yaml is stale"
+              echo "### Deferred — master's pnpm-lock.yaml is stale or unconfirmed"
               echo
               echo "\`docker.yml\`'s frozen install would fail at \`$MASTER_SHA\`, so nothing was dispatched."
               echo "A later hourly slot today dispatches once the lockfile is current (see the \`chore/refresh-lockfile\` PR)."
@@ -940,8 +945,8 @@ jobs:
           DEAD_FATE: ${{ steps.dispatch.outputs.dead_fate }}
         run: |
           if [ "$DEAD_FATE" = "lane-gated-off" ]; then
-            echo "::error::The production deploy lane is switched off: the last dispatch built an image and skipped guard-pending-deploy, guard-pending-deploy-final and deploy, so nothing shipped and master is still ahead. vars.PAPERCLIP_CI_DEPLOY is not 'true'. Dispatching again will NOT help until that variable is restored — every dispatch skips the same way; once it is back, run this workflow manually to ship without waiting for the daily slot. See the step summary."
+            echo "::error::The production deploy lane is switched off: the last dispatch built an image and skipped guard-pending-deploy, guard-pending-deploy-final and deploy, so nothing shipped and master is still ahead. vars.PAPERCLIP_CI_DEPLOY is not 'true'. Dispatching again will NOT help until that variable is restored — every dispatch skips the same way; once it is back, run this workflow manually to ship without waiting for the daily slot (it defers while master's pnpm-lock.yaml is stale). See the step summary."
           else
-            echo "::error::The last production dispatch died before reaching the deploy job, so the dispatch it was given shipped nothing and master is still ahead. This slot cannot dispatch a replacement (it is not the daily slot); a manual run of this workflow dispatches at any hour. See the step summary."
+            echo "::error::The last production dispatch died before reaching the deploy job, so the dispatch it was given shipped nothing and master is still ahead. This slot cannot dispatch a replacement (it is not the daily slot); a manual run of this workflow dispatches at any hour, but defers while master's pnpm-lock.yaml is stale. See the step summary."
           fi
           exit 1

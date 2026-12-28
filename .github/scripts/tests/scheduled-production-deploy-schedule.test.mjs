@@ -1210,7 +1210,10 @@ function runStep(stepName, stubs, env = {}) {
   };
 }
 
-function runDispatch({ slot, stale = '', markerAt, markers, dispatchedAt, branch = 'master', headRepo = 1, dead }) {
+function runDispatch({
+  slot, stale = '', markerAt, markers, dispatchedAt, dispatchRef = 'master', failRecheck = '',
+  branch = 'master', headRepo = 1, dead,
+}) {
   const list = markers ?? (markerAt ? [{ id: 77, created_at: markerAt }] : []);
   const artifacts = JSON.stringify({
     artifacts: list.map((m) => ({
@@ -1220,7 +1223,7 @@ function runDispatch({ slot, stale = '', markerAt, markers, dispatchedAt, branch
   });
   const runs = JSON.stringify({
     workflow_runs: dispatchedAt
-      ? [{ id: 5, event: 'workflow_dispatch', status: 'completed', created_at: dispatchedAt }]
+      ? [{ id: 5, event: 'workflow_dispatch', status: 'completed', head_branch: dispatchRef, created_at: dispatchedAt }]
       : [],
   });
   const deadPath = path.join(os.tmpdir(), `blo68632-dead-${process.pid}.json`);
@@ -1231,7 +1234,7 @@ function runDispatch({ slot, stale = '', markerAt, markers, dispatchedAt, branch
       git: '[ "$1" = rev-parse ] && echo abc123 || echo 3',
       node: 'exit 0',
       // Applies the workflow's own --jq filter to the artifact listing.
-      gh: 'echo "$*" >> "$GH_LOG"\ncase "$*" in *artifacts?name=*) jq -r "${@: -1}" <<<"$ARTIFACTS" ;; *docker.yml/runs*) jq -c "${@: -1}" <<<"$RUNS" ;; esac',
+      gh: 'echo "$*" >> "$GH_LOG"\ncase "$*" in *artifacts?name=*) touch listed; jq -r "${@: -1}" <<<"$ARTIFACTS" ;; *docker.yml/runs*) if [ -e listed ] && [ -n "$FAIL_RECHECK" ] && [[ "$*" == *event=* ]]; then exit 1; fi; jq -c "${@: -1}" <<<"$RUNS" ;; esac',
     },
     {
       REPO: 'o/r',
@@ -1239,6 +1242,7 @@ function runDispatch({ slot, stale = '', markerAt, markers, dispatchedAt, branch
       LOCKFILE_STALE: stale,
       ARTIFACTS: artifacts,
       RUNS: runs,
+      FAIL_RECHECK: failRecheck,
       PENDING_JSON_PATH: path.join(os.tmpdir(), `blo68632-pending-${process.pid}.json`),
       DEAD_DISPATCH_JSON_PATH: deadPath,
     },
@@ -1255,7 +1259,7 @@ test('BLO-68632: a stale lockfile defers the daily dispatch and says so', () => 
 });
 
 test('BLO-68632: a later slot the same day dispatches once the lockfile is current, then clears the marker', () => {
-  const r = runDispatch({ slot: 'false', markerAt: TODAY });
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY });
   assert.match(r.gh, /workflow run docker\.yml/);
   assert.match(r.gh, /api -X DELETE repos\/o\/r\/actions\/artifacts\/77/);
   assert.match(r.outputs, /outcome=dispatched/);
@@ -1290,7 +1294,7 @@ test('BLO-68632: only pnpm\'s stale-lockfile codes mark the lockfile stale', () 
   for (const code_ of ['ERR_PNPM_OUTDATED_LOCKFILE', 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH']) {
     assert.match(check(1, code_).outputs, /stale=true/);
   }
-  assert.equal(check(0, 'ok').outputs, '');
+  assert.equal(check(0, 'ok').outputs, 'stale=false\n');
   const broken = check(127, 'pnpm: command not found');
   assert.equal(broken.outputs, '', 'a broken check must not block deploys');
   assert.match(broken.stdout, /::warning::/);
@@ -1303,6 +1307,14 @@ test('BLO-68632: the check, the dispatch and the marker are wired together', () 
     code,
     /if: \$\{\{ !cancelled\(\) && steps\.dispatch\.outputs\.lockfile_deferred == 'true' \}\}\n\s+uses: actions\/upload-artifact@v\d+\n\s+with:\n\s+name: deploy-deferred-stale-lockfile\n/,
   );
+});
+
+test('BLO-68632: an unchecked lockfile does not release a deferred dispatch', () => {
+  const r = runDispatch({ slot: 'false', markerAt: TODAY });
+  assert.doesNotMatch(r.gh, /workflow run|DELETE/);
+  assert.match(r.outputs, /outcome=deferred-stale-lockfile/);
+  const dead = runDispatch({ slot: 'false', markerAt: TODAY, dead: { dead: true, fate: 'died' } });
+  assert.match(dead.outputs, /dead_dispatch=true/);
 });
 
 const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -1319,8 +1331,25 @@ test('BLO-68632: a docker.yml dispatch made after the deferral voids the marker'
   assert.match(r.outputs, /outcome=checked-no-pending/);
 });
 
+test('BLO-68632: a feature-branch dispatch cannot deploy, so it leaves the marker', () => {
+  const r = runDispatch({
+    slot: 'false',
+    stale: 'false',
+    markerAt: TODAY,
+    dispatchedAt: TODAY.replace('00:00:00', '00:00:01'),
+    dispatchRef: 'feature',
+  });
+  assert.match(r.outputs, /outcome=dispatched/);
+});
+
+test('BLO-68632: a failed first run read ignores the marker rather than trusting the second', () => {
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY, failRecheck: '1' });
+  assert.doesNotMatch(r.gh, /workflow run|DELETE/);
+  assert.match(r.stdout, /Could not check for a newer docker\.yml dispatch/);
+});
+
 test('BLO-68632: a marker written after the last dispatch is still honoured', () => {
-  const r = runDispatch({ slot: 'false', markerAt: TODAY, dispatchedAt: '2020-01-01T00:00:00Z' });
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY, dispatchedAt: '2020-01-01T00:00:00Z' });
   assert.match(r.outputs, /outcome=dispatched/);
 });
 
