@@ -739,6 +739,70 @@ describe("NewIssueDialog", () => {
     act(() => root.unmount());
   });
 
+  it("selects a shared parent workspace again after a switch away and back, and never submits a reuse without a workspace", async () => {
+    const policy = { enabled: true, defaultMode: "shared_workspace" };
+    mockProjectsApi.list.mockResolvedValue([
+      { id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", executionWorkspacePolicy: policy },
+    ]);
+    // The server leaves a shared workspace out of the reuse list.
+    mockExecutionWorkspacesApi.listSummaries.mockResolvedValue([]);
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: true });
+    const parent = {
+      parentId: "issue-1",
+      parentIdentifier: "PAP-1",
+      title: "Child issue",
+      projectId: "project-1",
+      parentExecutionWorkspaceId: "workspace-1",
+      parentExecutionWorkspaceLabel: "Parent workspace",
+    };
+    const open = async (defaults: Record<string, unknown>) => {
+      dialogState.newIssueDefaults = defaults;
+      const { root } = renderDialog(container);
+      await waitForAssertion(() => expect(container.querySelector("select")).not.toBeNull());
+      const choose = async (value: string) => {
+        const select = container.querySelector("select") as HTMLSelectElement;
+        await act(async () => {
+          select.value = value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await flushReact();
+      };
+      const submit = () => Array.from(container.querySelectorAll("button"))
+        .find((button) => button.textContent?.includes("Create Sub-Task"))!;
+      return { root, choose, submit };
+    };
+
+    const shared = await open({ ...parent, executionWorkspaceMode: "reuse_existing", executionWorkspaceId: "workspace-1" });
+    await shared.choose("isolated_workspace");
+    await shared.choose("reuse_existing");
+    expect(container.textContent).toContain("Reusing the parent task workspace (Parent workspace).");
+    expect(container.textContent).not.toContain("Choose an existing workspace");
+    expectSubmitEnabled(shared.submit());
+    await act(async () => shared.submit().click());
+    await flushReact();
+    expect(mockIssuesApi.create.mock.calls[0]?.[1]).toMatchObject({
+      executionWorkspacePreference: "reuse_existing",
+      executionWorkspaceId: "workspace-1",
+    });
+    act(() => shared.root.unmount());
+    mockIssuesApi.create.mockClear();
+
+    const unknown = await open({ ...parent, executionWorkspaceMode: "isolated_workspace" });
+    await unknown.choose("reuse_existing");
+    expect(container.textContent).toContain("Choose a workspace.");
+    expect(unknown.submit().disabled).toBe(true);
+    // The keyboard shortcut does not go through the button.
+    await act(async () => {
+      container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    await flushReact();
+    expect(mockIssuesApi.create).not.toHaveBeenCalled();
+    await unknown.choose("shared_workspace");
+    expect(container.textContent).not.toContain("Choose a workspace.");
+    expectSubmitEnabled(unknown.submit());
+    act(() => unknown.root.unmount());
+  });
+
   it("applies project and execution workspace defaults for normal new issues", async () => {
     mockProjectsApi.list.mockResolvedValue([
       {

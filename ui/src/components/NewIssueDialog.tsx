@@ -991,7 +991,7 @@ export function NewIssueDialog() {
   function handleSubmit() {
     const currentTitle = titleRef.current.trim();
     const currentDescription = descriptionRef.current.trim();
-    if (!effectiveCompanyId || !currentTitle || createIssue.isPending) return;
+    if (!effectiveCompanyId || !currentTitle || createIssue.isPending || missingReusedWorkspace) return;
     const missingHeadings = RECOMMENDED_DESCRIPTION_HEADINGS.filter(
       (heading) => !hasDescriptionHeading(currentDescription, heading),
     );
@@ -1166,6 +1166,15 @@ export function NewIssueDialog() {
   const reusableParentExecutionWorkspace = selectableReusableWorkspaces.find(
     (workspace) => workspace.id === parentExecutionWorkspaceId,
   );
+  // Offered again after a switch away and back. The list leaves out a workspace in shared mode, so it cannot tell.
+  const prefilledExecutionWorkspaceId =
+    projectId === newIssueDefaults.projectId
+    && projectWorkspaceId === (newIssueDefaults.projectWorkspaceId ?? projectWorkspaceId)
+      ? newIssueDefaults.executionWorkspaceId
+      : undefined;
+  const missingReusedWorkspace = currentProjectSupportsExecutionWorkspace
+    && executionWorkspaceMode === "reuse_existing"
+    && !selectedExecutionWorkspaceId;
   const parentExecutionWorkspaceLabel = newIssueDefaults.parentExecutionWorkspaceLabel ?? reusableParentExecutionWorkspace?.name;
   const isUsingParentExecutionWorkspace = isSubIssueMode && parentExecutionWorkspaceId
     ? executionWorkspaceMode === "reuse_existing" && selectedExecutionWorkspaceId === parentExecutionWorkspaceId
@@ -1829,7 +1838,9 @@ export function NewIssueDialog() {
                 onChange={(e) => {
                   setExecutionWorkspaceMode(e.target.value);
                   setSelectedExecutionWorkspaceId(
-                    e.target.value === "reuse_existing" ? (reusableParentExecutionWorkspace?.id ?? "") : "",
+                    e.target.value === "reuse_existing"
+                      ? (prefilledExecutionWorkspaceId || reusableParentExecutionWorkspace?.id || "")
+                      : "",
                   );
                 }}
               >
@@ -1842,6 +1853,7 @@ export function NewIssueDialog() {
               {executionWorkspaceMode === "reuse_existing" && (
                 <ReusableExecutionWorkspaceSelect
                   value={selectedExecutionWorkspaceId}
+                  placeholder={isUsingParentExecutionWorkspace ? parentExecutionWorkspaceLabel : undefined}
                   workspaces={selectableReusableWorkspaces}
                   onValueChange={(workspaceId) => setSelectedExecutionWorkspaceId(workspaceId)}
                   loading={reusableExecutionWorkspacesLoading}
@@ -1854,6 +1866,11 @@ export function NewIssueDialog() {
                   Reusing {selectedReusableExecutionWorkspace.name} from {selectedReusableExecutionWorkspace.branchName ?? selectedReusableExecutionWorkspace.cwd ?? "existing execution workspace"}.
                 </div>
               )}
+              {isUsingParentExecutionWorkspace && !selectedReusableExecutionWorkspace && !reusableExecutionWorkspacesLoading ? (
+                <div className="text-(length:--text-micro) text-muted-foreground break-words">
+                  Reusing the parent task workspace{parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""}.
+                </div>
+              ) : null}
               {showParentWorkspaceNote ? (
                 <div className="text-(length:--text-micro) text-muted-foreground break-words">
                   {executionWorkspaceMode === "isolated_workspace"
@@ -2295,12 +2312,14 @@ export function NewIssueDialog() {
                 </span>
               ) : createIssue.isError ? (
                 <span className="text-xs text-destructive">{createIssueErrorMessage}</span>
+              ) : missingReusedWorkspace ? (
+                <span className="text-xs text-muted-foreground" role="status">Choose a workspace.</span>
               ) : null}
             </div>
             <Button
               size="sm"
               className="min-w-(--sz-8_5rem) disabled:opacity-100"
-              disabled={!titleHasText || createIssue.isPending}
+              disabled={!titleHasText || createIssue.isPending || missingReusedWorkspace}
               onClick={handleSubmit}
               aria-busy={createIssue.isPending}
             >
