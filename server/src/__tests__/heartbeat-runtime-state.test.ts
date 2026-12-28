@@ -311,13 +311,14 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
 
     const run = await invoker.invoke(agentId, "on_demand");
 
-    await vi.waitFor(async () => {
-      const [state] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
-      expect(state).toMatchObject({
-        lastRunId: run!.id,
-        lastRunStatus: "failed",
-        lastError: "Agent exited successfully but produced no result",
-      });
-    }, { timeout: 15_000 });
+    // Await the execution itself: a poll budget here failed on a slow CI runner (BLO-68574).
+    await invoker.drainInFlightExecutions();
+
+    const [state] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
+    expect(state).toMatchObject({
+      lastRunId: run!.id,
+      lastRunStatus: "failed",
+      lastError: "Agent exited successfully but produced no result",
+    });
   }, 60_000);
 });
