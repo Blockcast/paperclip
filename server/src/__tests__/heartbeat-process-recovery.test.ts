@@ -14084,6 +14084,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
   it.each([
     { name: "counts heartbeat retries of the chain", retryReason: "transient_failure", wake: null, inChain: true, escalated: 1 },
     { name: "counts chain runs that absorbed a later wake", retryReason: "issue_continuation_needed", wake: { source: "issue.status_changed" }, inChain: true, escalated: 1 },
+    { name: "counts chain runs queued before the chain key existed", retryReason: "issue_continuation_needed", wake: null, inChain: false, escalated: 1 },
     { name: "ignores same-code runs outside the chain", retryReason: "issue_continuation_needed", wake: { source: "heartbeat.release" }, inChain: false, escalated: 0 },
   ])("$name toward the accepted interaction cap", async ({ retryReason, wake, inChain, escalated }) => {
     const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
