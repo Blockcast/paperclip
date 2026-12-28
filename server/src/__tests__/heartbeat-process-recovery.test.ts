@@ -2709,6 +2709,104 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(await heartbeat.getRun(runId)).toMatchObject({ status: "failed", errorCode: "k8s_env_secret_create_failed" });
   });
 
+  // What rearmExternalRuntimeReservationForRetry leaves behind between a throttle and its replacement.
+  const rearmReservation = (runId: string) =>
+    db.execute(sql.raw(`
+      update external_runtime_reservations
+      set state = 'launching', expected_job_name = null, job_name = null, job_uid = null, launched_at = null,
+        launching_at = now(), updated_at = now()
+      where run_id = '${runId}'
+    `));
+
+  it.each(["refused", "thrown"] as const)(
+    "keeps a %s reattach running while the reservation is re-armed for a replacement",
+    async (how) => {
+      const runId = await seedLiveReattach("missing");
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        await rearmReservation(runId);
+        if (how === "thrown") throw new Error("adapter blew up");
+        return { exitCode: null, signal: null, timedOut: false, errorCode: "k8s_env_secret_create_failed" };
+      });
+
+      await heartbeat.__test_executeRunForTesting(runId);
+
+      expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+    },
+  );
+
+  it("keeps a refused reattach running when the reservation was re-armed before setup read it", async () => {
+    const runId = await seedLiveReattach("active");
+    const job = await mockReadAgentJobRunStatusByName("agent-claude-live-reattach");
+    mockReadAgentJobRunStatusByName.mockResolvedValue({ phase: "missing", reason: "NotFound", name: job.name });
+    // Without a Job list the pass reads the Job by name, after it has read the reservation.
+    mockListManagedAgentJobs.mockResolvedValueOnce(null);
+    mockReadAgentJobRunStatusByName.mockImplementationOnce(async () => {
+      await rearmReservation(runId);
+      return job;
+    });
+    refuseOnce("k8s_concurrent_run_blocked");
+
+    expect(await heartbeat.resumeRunningExternalRuntimeRuns()).toBe(1);
+    await heartbeat.drainInFlightExecutions(10_000);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it("follows a replacement Job launched after setup when the adapter refuses", async () => {
+    const runId = await seedLiveReattach("active");
+    const job = await mockReadAgentJobRunStatusByName("agent-claude-live-reattach");
+    mockReadAgentJobRunStatusByName.mockResolvedValue({ ...job, uid: "replacement-uid" });
+    mockAdapterExecute.mockImplementationOnce(async () => {
+      await db.execute(sql.raw(
+        `update external_runtime_reservations set job_uid = 'replacement-uid' where run_id = '${runId}'`,
+      ));
+      return { exitCode: null, signal: null, timedOut: false, errorCode: "k8s_concurrent_run_blocked" };
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    expect(await heartbeat.getRun(runId)).toMatchObject({ status: "running", errorCode: null });
+  });
+
+  it.each([1, 2])("keeps an override's retry when %i finalize write(s) throw", async (throws) => {
+    const runId = await seedLiveReattach("succeeded");
+    mockAdapterExecute.mockImplementationOnce(async () => ({
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      errorMessage: null,
+      retryNotBefore: new Date(Date.now() + 60 * 60_000).toISOString(),
+      // Spent tokens keep this out of the in-run throttle retry; the cap text still fails it.
+      usage: { inputTokens: 10, outputTokens: 10 },
+      resultJson: { result: "You're out of extra usage \u00b7 resets in 1h" },
+    }));
+    await db.execute(sql.raw(`
+      create sequence fail_finalize_count;
+      create function fail_finalize() returns trigger language plpgsql as $$ begin
+        if nextval('fail_finalize_count') <= ${throws} then raise exception 'injected finalize failure'; end if;
+        return new;
+      end $$;
+      create trigger fail_finalize before update on heartbeat_runs
+        for each row when (new.id = '${runId}' and new.status = 'failed') execute function fail_finalize();
+    `));
+    onTestFinished(async () => {
+      await db.execute(sql.raw("drop function fail_finalize() cascade; drop sequence fail_finalize_count"));
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const failed = await heartbeat.getRun(runId);
+    expect(failed).toMatchObject({
+      status: "failed",
+      errorCode: "rate_limit_exhausted",
+      resultJson: { errorFamily: "rate_limit_exhausted", retryNotBefore: expect.any(String) },
+    });
+    const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(retries).toMatchObject([{ status: "scheduled_retry" }]);
+    expect(retries[0]!.scheduledRetryAt!.getTime())
+      .toBeGreaterThanOrEqual(Date.parse(failed!.resultJson!.retryNotBefore as string));
+  });
+
   it.each(["reserved", "launching"] as const)(
     "keeps a six-minute-old pre-adapter run while its %s reservation still owns launch",
     async (state) => {
