@@ -1,6 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { activityLog, agents, authUsers, companies, companySkills, createDb, heartbeatRuns } from "@paperclipai/db";
+import { globSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  activityLog,
+  agents,
+  authUsers,
+  companies,
+  companySkills,
+  createDb,
+  heartbeatRunRuntimePrompts,
+  heartbeatRuns,
+} from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -15,6 +28,16 @@ if (!embeddedPostgresSupport.supported) {
     `Skipping truncateCompanyScopedTestState tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
   );
 }
+
+// 157 tables and 784 indexes are rebuilt by one such TRUNCATE, and suites run it after every test.
+it("no suite truncates the companies cascade itself", () => {
+  const testsDir = fileURLToPath(new URL("..", import.meta.url));
+  const offenders = globSync("**/*.test.ts", { cwd: testsDir }).filter((file) =>
+    /sql(?:\.raw\()?\s*`\s*TRUNCATE TABLE [^`]*\bcompanies\b/.test(readFileSync(path.join(testsDir, file), "utf8")),
+  );
+  // It seeds 30k rows for a planner test, which TRUNCATE removes without leaving dead rows behind.
+  expect(offenders).toEqual(["queued-run-age-metrics.test.ts"]);
+});
 
 /**
  * Regression cover for BLO-22231.
@@ -69,8 +92,13 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
   }
 
   /** The straggler: a best-effort audit write that lands after its request flushed. */
-  async function insertStragglerActivityRow(companyId: string, agentId: string, runId: string) {
-    await db.insert(activityLog).values({
+  async function insertStragglerActivityRow(
+    companyId: string,
+    agentId: string,
+    runId: string,
+    writer: Pick<typeof db, "insert"> = db,
+  ) {
+    await writer.insert(activityLog).values({
       companyId,
       actorType: "agent",
       actorId: agentId,
@@ -135,6 +163,48 @@ describeEmbeddedPostgres("truncateCompanyScopedTestState", () => {
     // A straggler that lost the race may have left nothing; one that won was
     // truncated. Either way the table is empty and cleanup did not throw.
     expect(await db.select().from(heartbeatRuns)).toHaveLength(0);
+    expect(await db.select().from(companies)).toHaveLength(0);
+  });
+
+  it("wipes the whole foreign-key cascade without rebuilding any table", async () => {
+    const { runId } = await seedRun();
+    // Reached only through heartbeat_runs: this table has no company_id.
+    await db
+      .insert(heartbeatRunRuntimePrompts)
+      .values({ runId, prompt: Buffer.from("prompt"), expiresAt: new Date() });
+    const tableFiles = async () => [
+      ...(await db.execute(
+        sql`select relname, pg_relation_filenode(oid) as file from pg_class where relkind = 'r' order by relname`,
+      )),
+    ];
+    const before = await tableFiles();
+
+    await truncateCompanyScopedTestState(db);
+
+    expect(await db.select().from(heartbeatRunRuntimePrompts)).toHaveLength(0);
+    expect(await db.select().from(heartbeatRuns)).toHaveLength(0);
+    expect(await db.select().from(companies)).toHaveLength(0);
+    // TRUNCATE gives every table and index of the cascade a new file, touched or not.
+    expect(await tableFiles()).toEqual(before);
+  });
+
+  it("wipes a row that a writer commits while cleanup waits for its locks", async () => {
+    const { companyId, agentId, runId } = await seedRun();
+    let cleanup!: Promise<void>;
+    await db.transaction(async (tx) => {
+      await insertStragglerActivityRow(companyId, agentId, runId, tx);
+      cleanup = truncateCompanyScopedTestState(db);
+      await vi.waitFor(
+        async () => {
+          const waiting = await tx.execute(sql`select 1 from pg_locks where not granted`);
+          expect([...waiting].length).toBeGreaterThan(0);
+        },
+        { timeout: 30_000 },
+      );
+    });
+    await cleanup;
+
+    expect(await db.select().from(activityLog)).toHaveLength(0);
     expect(await db.select().from(companies)).toHaveLength(0);
   });
 

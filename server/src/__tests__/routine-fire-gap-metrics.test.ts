@@ -50,6 +50,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   __resetMetricsForTest,
   ROUTINE_FIRE_GAP_METRICS_REFRESH_SUCCESS_METRIC,
@@ -104,7 +105,7 @@ describeEmbeddedPostgres("refreshRoutineFireGapMetrics (BLO-32638)", () => {
   }, 120_000);
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE routine_runs, routine_triggers, routines, projects, issues, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
     __resetMetricsForTest();
     vi.restoreAllMocks();
   });

@@ -31,6 +31,7 @@ import {
   issueWorkProducts,
 } from "@paperclipai/db";
 import { sql } from "drizzle-orm";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 
 const mockResolveMergedBase = vi.hoisted(() => vi.fn());
 const mockResolveMergeShape = vi.hoisted(() => vi.fn());
@@ -74,7 +75,7 @@ describeEmbeddedPostgres("stacked-PR auto-retarget wake", () => {
     await db.execute(sql.raw(
       `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
     ));
-    await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    await truncateCompanyScopedTestState(db);
     mockResolveMergedBase.mockReset();
     mockResolveMergeShape.mockReset();
     mockListOpenPrsByBase.mockReset();
@@ -97,7 +98,7 @@ describeEmbeddedPostgres("stacked-PR auto-retarget wake", () => {
     await db?.execute(sql.raw(
       `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
     ));
-    await db?.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+    if (db) await truncateCompanyScopedTestState(db);
     await tempDb?.cleanup();
   });
 

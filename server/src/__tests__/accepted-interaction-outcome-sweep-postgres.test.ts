@@ -12,6 +12,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   sweepAcceptedInteractionOutcomes,
   type AcceptedInteractionOutcomeBucket,
@@ -49,7 +50,7 @@ describeEmbeddedPostgres("sweepAcceptedInteractionOutcomes (PEN-4409)", () => {
   });
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE issue_thread_interactions, issue_pull_requests, issues, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
   });
 
   afterAll(async () => {

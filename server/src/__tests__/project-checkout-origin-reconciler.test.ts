@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { sql } from "drizzle-orm";
 import { companies, createDb, projects, projectWorkspaces } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   __resetMetricsForTest,
   PROJECT_CHECKOUT_ORIGIN_MISMATCH_METRIC,
@@ -71,7 +71,7 @@ describeEmbeddedPostgres("reconcileProjectCheckoutOrigins (PEN-4188)", () => {
   }, 120_000);
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE project_workspaces, projects, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
     __resetMetricsForTest();
   });
 

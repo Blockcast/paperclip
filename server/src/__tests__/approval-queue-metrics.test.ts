@@ -7,6 +7,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import {
   __resetMetricsForTest,
   APPROVAL_LAST_DECISION_TIMESTAMP_METRIC,
@@ -45,7 +46,7 @@ describeEmbeddedPostgres("refreshApprovalQueueMetrics (BLO-29850)", () => {
   }, 120_000);
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE activity_log, approvals, agents, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
     __resetMetricsForTest();
   });
 

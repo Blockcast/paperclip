@@ -33,6 +33,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 import { logger } from "../middleware/logger.js";
 import {
   __resetMetricsForTest,
@@ -78,7 +79,7 @@ describeEmbeddedPostgres("refreshDeferredIssueExecutionWakeAgeMetrics (PEN-3734)
   }, 120_000);
 
   afterEach(async () => {
-    await db.execute(sql`TRUNCATE TABLE agent_wakeup_requests, agents, companies CASCADE`);
+    await truncateCompanyScopedTestState(db);
     __resetMetricsForTest();
     __resetDeferredWakeDetailLogThrottleForTest();
     vi.restoreAllMocks();

@@ -16,6 +16,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { truncateCompanyScopedTestState } from "./helpers/truncate-company-scoped-test-state.js";
 
 // BLO-17518: integration/replay test for the BLO-17456 incident chain covered
 // here: GitHub webhook events -> Paperclip reviewer wake enqueue ->
@@ -195,14 +196,14 @@ describeEmbeddedPostgres(
       await db.execute(sql.raw(
         `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
       ));
-      await db.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+      await truncateCompanyScopedTestState(db);
     });
 
     afterAll(async () => {
       await db?.execute(sql.raw(
         `UPDATE "heartbeat_runs" SET status='failed', finished_at=NOW() WHERE status IN ('queued','running')`,
       ));
-      await db?.execute(sql.raw(`TRUNCATE TABLE "companies" CASCADE`));
+      if (db) await truncateCompanyScopedTestState(db);
       await tempDb?.cleanup();
     });
 
