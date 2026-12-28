@@ -141,7 +141,7 @@ function neutralise(key: string, value: string, host: ReadonlyMap<string, string
   // git 2.56 also reads it from `[alias ""]`, the key `alias..remote-foo`.
   if (/^alias\.\.?remote-/.test(key.toLowerCase())) return keep("version");
   // git 2.56: lets `submodule.<name>.gitdir` put a submodule's config where this guard does not look.
-  if (key === "extensions.submodulepathconfig") throw refusal(key);
+  if (key === "extensions.submodulepathconfig" && !/^(?:false|no|off|0|)$/i.test(value)) throw refusal(key);
   // It cannot be overridden, but it is only used for `git://`.
   if (key === "core.gitproxy") return ["protocol.git.allow=never"];
   if (key === "core.sshcommand") return keep("ssh");

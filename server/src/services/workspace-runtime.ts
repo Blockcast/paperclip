@@ -6644,6 +6644,8 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
           `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
       );
     }
+    // Remotes with their own fetch refspecs keep the branch elsewhere; a new one from base would drop it.
+    if (gitErrorIncludes(error, "matched multiple")) throw error;
     const stored = input.workspace.baseRef;
     const recorded = stored && stored !== "HEAD" ? stored : null;
     let baseRef = recorded;

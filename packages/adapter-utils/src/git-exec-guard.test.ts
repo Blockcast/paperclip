@@ -267,6 +267,8 @@ describe("programs a repository names under a key with a free part", () => {
     git(repo, "config", "alias..remote-bar", "!false");
     await expect(guardGitArgs(["fetch", "bar"], repo)).resolves.toContain("alias..remote-bar=version");
     git(repo, "config", "extensions.worktreeConfig", "true");
+    git(repo, "config", "--worktree", "extensions.submodulePathConfig", "false");
+    await expect(guardGitArgs(["status"], repo)).resolves.toBeDefined();
     git(repo, "config", "--worktree", "extensions.submodulePathConfig", "true");
     await expect(guardGitArgs(["status"], repo)).rejects.toThrow(/extensions\.submodulepathconfig/);
   });

@@ -320,11 +320,16 @@ describe("buildGitArgv", () => {
     ["a5", "a5.command"],
     ["whatchanged", "whatchanged.command"],
     ["whatchanged", ".whatchanged"],
-    ["a5", "none"],
   ])("refuses a chain at the hop limit that ends in %s, defined by alias.%s", (tail, key) => {
     const chain: Record<string, string> = { a1: "a2", a2: "a3", a3: "a4", a4: tail, [key]: "push" };
     const resolveAlias = (name: string) => chain[name] ?? null;
     expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(/alias chain deeper than 4 hops/);
+  });
+
+  it("refuses a chain at the hop limit that ends in an unrecognised verb, naming it as that", () => {
+    const chain: Record<string, string> = { a1: "a2", a2: "a3", a3: "a4", a4: "a5" };
+    const resolveAlias = (name: string) => chain[name] ?? null;
+    expect(() => buildGitArgv(["a1"], { ...PRESENT, resolveAlias })).toThrow(/refusing to run `git a5`/);
   });
 
   it("leaves a command-line alias to a non-push alone", () => {

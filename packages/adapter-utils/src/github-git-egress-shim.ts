@@ -1037,21 +1037,29 @@ export function classifyGitInvocation(
     //
     // `hop` reaching the limit is what separates budget exhaustion from every
     // `break` above, each of which leaves it short. The final lookup then
-    // separates "ran out of road" from "arrived": a chain ending in a name git
-    // would not resolve either is genuinely not a push, and must not refuse.
+    // separates "ran out of road" from "arrived": a chain that ends there in an
+    // allowlisted verb is genuinely not a push, and must not refuse. One that
+    // ends in any other verb is refused as that verb, as inside the loop.
     if (!isPush && !shellAlias && hop >= ALIAS_HOP_LIMIT && name) {
       const unresolved = lookup(name) ?? subsectionAlias(name);
-      if (unresolved !== null || !(isNonPublishingGitVerb(name) || isReadOnlySubmoduleInvocation(name, verbArgs))) {
+      if (unresolved !== null) {
         aliasDepthExhausted = true;
         chain.push(name);
         if (!pendingBypass) {
           pendingBypass = {
             alias: subcommand,
-            expansion: unresolved ?? name,
+            expansion: unresolved,
             reason: "alias-depth",
             chain: [...chain],
           };
         }
+      } else if (!isNonPublishingGitVerb(name) && !isReadOnlySubmoduleInvocation(name, verbArgs)) {
+        publishVerb = {
+          verb: name,
+          known: isKnownPublishingGitVerb(name),
+          alias: subcommand,
+          chain: [...chain, name],
+        };
       }
     }
   }

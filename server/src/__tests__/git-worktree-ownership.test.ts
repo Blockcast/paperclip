@@ -796,4 +796,42 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
   }, 60_000);
+
+  // Only git 2.56 and later say "matched multiple"; older git cannot tell this from a missing branch.
+  const gitSaysAmbiguous = (() => {
+    const [major, minor] = /(\d+)\.(\d+)/.exec(git(["version"], process.cwd()))!.slice(1).map(Number);
+    return major > 2 || (major === 2 && minor >= 56);
+  })();
+
+  it.runIf(gitSaysAmbiguous)("keeps git's refusal when the matches are outside refs/remotes/<remote>", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "custom-refspec");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    for (const remote of ["a", "b"]) {
+      git(["remote", "add", remote, repo], repo);
+      git(["config", `remote.${remote}.fetch`, `+refs/heads/*:refs/mirrors/${remote}/*`], repo);
+      git(["update-ref", `refs/mirrors/${remote}/pushed`, pushed], repo);
+    }
+
+    await expect(
+      ensurePersistedExecutionWorkspaceAvailable({
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd: worktreePath,
+          providerRef: worktreePath,
+          projectId: "p",
+          projectWorkspaceId: "w",
+          repoUrl: null,
+          baseRef: "main",
+          branchName: "pushed",
+        },
+        issue: null,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      }),
+    ).rejects.toThrow("matched multiple");
+
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
+  }, 60_000);
 });
