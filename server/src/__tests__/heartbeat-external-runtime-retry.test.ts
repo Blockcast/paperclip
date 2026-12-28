@@ -3499,16 +3499,19 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
 
+  const jobMayExistMessage = "this run may already have a Job (see the run log)";
+
   it.each(
     [
       ["an assignment run", "issue_assigned", "in_progress"],
       ["a comment run", "issue_commented", "in_progress"],
       ["a review run", "execution_review_requested", "in_review"],
     ].flatMap(([kind, wakeReason, status]) => [
-      { kind, wakeReason, status, job: "may exist", errorMessage: "this run may already have a Job (see the run log)" },
-      { kind, wakeReason, status, job: "is shown absent", errorMessage: "Failed to create Kubernetes Job: boom" },
+      { kind, wakeReason, status, job: "may exist", errorMessage: jobMayExistMessage, hasManager: true },
+      { kind, wakeReason, status, job: "may exist", errorMessage: jobMayExistMessage, hasManager: false },
+      { kind, wakeReason, status, job: "is shown absent", errorMessage: "Failed to create Kubernetes Job: boom", hasManager: true },
     ]),
-  )("queues a follow-up run for $kind only if its Job is absent: Job $job", async ({ wakeReason, status, job, errorMessage }) => {
+  )("queues a follow-up run for $kind only if its Job is absent: Job $job, manager $hasManager", async ({ wakeReason, status, job, errorMessage, hasManager }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const runId = randomUUID();
@@ -3524,7 +3527,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     });
     // Stranded-issue escalation wakes the manager, not the agent that owns the Job.
     const managerId = randomUUID();
-    await db.insert(agents).values({
+    if (hasManager) await db.insert(agents).values({
       id: managerId,
       companyId,
       name: "Manager",
@@ -3537,7 +3540,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     });
     await db.insert(agents).values({
       id: agentId,
-      reportsTo: managerId,
+      reportsTo: hasManager ? managerId : null,
       companyId,
       name: "Claude K8s",
       role: "engineer",
@@ -3591,7 +3594,17 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
 
     const followUps = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId)))
       .filter((run) => run.id !== runId);
-    if (job === "may exist") expect(followUps).toEqual([]);
-    else expect(followUps.length).toBeGreaterThan(0);
+    if (job !== "may exist") {
+      expect(followUps.length).toBeGreaterThan(0);
+      return;
+    }
+    expect(followUps).toEqual([]);
+    // A comment wake needs no follow-up, so only the other two reach escalation.
+    if (wakeReason === "issue_commented") return;
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
+    expect(issue.status).toBe("blocked");
+    expect(issue.assigneeAgentId).toBe(hasManager ? managerId : agentId);
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.map((comment) => comment.body).join("\n")).toContain("Check the Job before resuming");
   }, 120_000);
 });
