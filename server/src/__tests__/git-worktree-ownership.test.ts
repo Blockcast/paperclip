@@ -821,9 +821,14 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
   }
 
   it("checks out the commits of the one remote that carries it", async () => {
-    const { pushed, realize } = setup(["fork/b"]);
+    const { repo, pushed, realize } = setup(["fork/b"]);
+    const forkPoint = git(["rev-parse", "main"], repo);
+    git(["commit", "--allow-empty", "-m", "base moved"], repo);
 
     const workspace = await realize();
+
+    expect(workspace.baseRefSha).toBe(forkPoint);
+    expect(workspace.warnings.join("\n")).toContain(`from refs/remotes/fork/b/pushed at ${pushed.slice(0, 12)}`);
 
     expect(git(["rev-parse", "HEAD"], workspace.cwd)).toBe(pushed);
     expect(git(["rev-parse", "--abbrev-ref", "HEAD@{upstream}"], workspace.cwd)).toBe("fork/b/pushed");

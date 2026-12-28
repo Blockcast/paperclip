@@ -6087,6 +6087,7 @@ export async function realizeExecutionWorkspace(input: {
   }
 
   // `add -b` would recreate a branch only a remote carries from base, without its commits.
+  const recoveryWarnings: string[] = [];
   if (!await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`)) {
     const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 1) {
@@ -6097,17 +6098,25 @@ export async function realizeExecutionWorkspace(input: {
     }
     if (remoteRefs.length === 1) {
       // The `add -b` below then reports "already exists" and attaches this branch.
-      await recordGitOperation(input.recorder, {
+      const recovered = await recordGitOperation(input.recorder, {
         phase: "worktree_prepare",
         args: ["branch", branchName, remoteRefs[0]!],
         cwd: repoRoot,
         metadata: { repoRoot, branchName, remoteRef: remoteRefs[0] },
         successMessage: `Created branch ${branchName} from ${remoteRefs[0]}\n`,
         failureLabel: `git branch ${branchName}`,
-      }).catch((error) => {
+      }).then(() => true, (error) => {
         // A concurrent preparation can create it first.
         if (!gitErrorIncludes(error, "already exists")) throw error;
+        return false;
       });
+      if (recovered) {
+        const sha = await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
+        // The tracking ref can outlive a branch already merged and deleted on the remote.
+        recoveryWarnings.push(
+          `Execution workspace branch "${branchName}" had no local copy, so it was created from ${remoteRefs[0]} at ${formatShortSha(sha)}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
+        );
+      }
     }
   }
 
@@ -6159,6 +6168,8 @@ export async function realizeExecutionWorkspace(input: {
         successMessage: `Attached existing branch ${branchName} at ${worktreePath}\n`,
         failureLabel: `git worktree add ${worktreePath}`,
       });
+      // An attached branch need not contain the current base tip.
+      createdBaseRefSha = await runGit(["merge-base", "HEAD", baseRef], worktreePath).catch(() => currentBaseRefSha);
     } catch (attachError) {
       if (!gitErrorIncludes(attachError, "already checked out")) {
         throw attachError;
@@ -6168,7 +6179,7 @@ export async function realizeExecutionWorkspace(input: {
         throw attachError;
       }
       await input.claimWorktree?.(reusablePath, true);
-      return await reuseExistingWorktree(reusablePath);
+      return await reuseExistingWorktree(reusablePath, branchName, recoveryWarnings);
     }
   }
   // Claim the registration before any long-running provisioning: until the lock
@@ -6203,7 +6214,7 @@ export async function realizeExecutionWorkspace(input: {
     cwd: worktreePath,
     branchName,
     worktreePath,
-    warnings: composeWarnings(baseRefreshWarnings, ownershipWarnings, submoduleWarnings, identityWarnings),
+    warnings: composeWarnings(recoveryWarnings, baseRefreshWarnings, ownershipWarnings, submoduleWarnings, identityWarnings),
     created: true,
     baseRefSha: createdBaseRefSha,
   };
