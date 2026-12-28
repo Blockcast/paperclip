@@ -803,7 +803,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
 });
 
 describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", () => {
-  function setup(remotes: string[]) {
+  function setup(remotes: string[], options: { repoRef?: string | null; provisionCommand?: string } = {}) {
     const repo = createRepo();
     const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
     for (const remote of remotes) {
@@ -812,8 +812,10 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     }
     const realize = () =>
       realizeExecutionWorkspace({
-        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
-        config: { workspaceStrategy: { type: "git_worktree", branchTemplate: "pushed" } },
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: options.repoRef === undefined ? "main" : options.repoRef },
+        config: {
+          workspaceStrategy: { type: "git_worktree", branchTemplate: "pushed", provisionCommand: options.provisionCommand },
+        },
         issue: null,
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       });
@@ -832,6 +834,42 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
 
     expect(git(["rev-parse", "HEAD"], workspace.cwd)).toBe(pushed);
     expect(git(["rev-parse", "--abbrev-ref", "HEAD@{upstream}"], workspace.cwd)).toBe("fork/b/pushed");
+  }, 60_000);
+
+  it.each(["reuses the leftover worktree", "attaches the leftover branch"])(
+    "still warns when a failed first attempt is retried and %s",
+    async (retry) => {
+      const marker = path.join(os.tmpdir(), `paperclip-provisioned-${process.pid}-${retry.split(" ")[0]}`);
+      fs.rmSync(marker, { force: true });
+      const { repo, pushed, realize } = setup(["fork/b"], {
+        provisionCommand: `test -f '${marker}' || { touch '${marker}'; exit 1; }`,
+      });
+      const recovered = `from refs/remotes/fork/b/pushed at ${pushed.slice(0, 12)}`;
+
+      await expect(realize()).rejects.toThrow();
+      if (retry.startsWith("attaches")) {
+        const worktree = git(["worktree", "list", "--porcelain"], repo).match(/^worktree (.*pushed)$/m)![1]!;
+        git(["worktree", "remove", "--force", "--force", worktree], repo);
+      }
+
+      expect((await realize()).warnings.join("\n")).toContain(recovered);
+      // Delivered once: a successful realization clears the record.
+      expect((await realize()).warnings.join("\n")).not.toContain(recovered);
+      fs.rmSync(marker, { force: true });
+    },
+    60_000,
+  );
+
+  it("records the fork point when the base is the clone's HEAD", async () => {
+    const { repo, realize } = setup(["fork/b"], { repoRef: null });
+    git(["branch", "-m", "trunk"], repo);
+    const forkPoint = git(["rev-parse", "HEAD"], repo);
+    git(["commit", "--allow-empty", "-m", "base moved"], repo);
+
+    const workspace = await realize();
+
+    expect(workspace.repoRef).toBe("HEAD");
+    expect(workspace.baseRefSha).toBe(forkPoint);
   }, 60_000);
 
   it("fails naming both refs when two remotes carry it", async () => {
