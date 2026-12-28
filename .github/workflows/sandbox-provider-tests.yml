@@ -3,8 +3,9 @@ name: Sandbox provider tests
 # BLO-34222. `packages/plugins/sandbox-providers/**` is excluded from
 # pnpm-workspace.yaml so the providers stay installable standalone without
 # churning the root pnpm-lock.yaml. That exclusion is deliberate and this
-# workflow does not touch it -- the workspace file and the root lockfile are
-# unchanged by this lane. The same applies to
+# workflow does not touch it: the provider installs do not write the root
+# lockfile, though the lane may first refresh a lagging one in its own
+# checkout. The same applies to
 # `packages/plugins/examples/plugin-orchestration-smoke-example`, the other
 # `!` plugin exclusion, which this lane also covers.
 #
