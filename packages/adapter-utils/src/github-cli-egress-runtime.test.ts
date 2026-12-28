@@ -1459,6 +1459,10 @@ describe("gh argv spellings (BLO-64621)", () => {
     "repos/./r/contents/actions/variables",
     "repos/.%2e/r/contents/actions/variables",
     "repos/o/r/actions/variables?x=repos/o/r/contents/",
+    "repos/o/{branch}/contents/actions/variables",
+    "repos/:branch/r/contents/actions/variables",
+    "https://{branch}/repos/o/r/contents/actions/variables",
+    "repos/o/r/contents/{branch}/actions/variables",
   ])("still treats it as a variable write: %s", (path) => {
     const result = run(() => ["api", path, "-f", `value=${syntheticCredential}`]);
 
@@ -1472,6 +1476,43 @@ describe("gh argv spellings (BLO-64621)", () => {
     expect(result.status).toBe(0);
     expect(result.seen).toContain("value=two");
   });
+
+  it.each([
+    "repos/o/r/contents/labels/bug.yml",
+    "https://api.github.com/repos/o/r/contents/.github/labels",
+    "repos/o/r/contents/labels/bug.yml?ref={branch}",
+  ])(
+    "rewrites, not refuses, a repository file under a labels directory: %s",
+    (path) => {
+      const file = JSON.stringify({ message: "m", committer: { name: syntheticCredential, email: "a@b.c" } });
+      const result = run((d) => ["api", "-X", "PUT", path, "--input", body(d)], { file });
+
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain("refusing to rewrite GitHub repository content");
+      expect(result.seen).not.toBeNull();
+      expect(result.seen).not.toContain(syntheticCredential);
+    },
+  );
+
+  it.each([
+    "repos/o/r/labels",
+    "repos/o/r/issues/1/labels",
+    "repos/o/contents/labels/bug",
+    "repos/o/{branch}/contents/labels",
+    "https://{branch}/repos/o/r/contents/labels",
+    "https://:branch/repos/o/r/contents/labels",
+    "repos/o/r/contents/labels/{branch}",
+  ])(
+    "still refuses a label name on a label endpoint: %s",
+    (path) => {
+      const result = run((d) => ["api", path, "--input", body(d)], {
+        file: JSON.stringify({ name: syntheticCredential }),
+      });
+
+      expect(result.stderr).toContain("refusing to rewrite GitHub repository content");
+      expect(result.seen).toBeNull();
+    },
+  );
 
   // `gh` takes each of these `--help`s as a value or a name, so it still reads stdin.
   it.each([
