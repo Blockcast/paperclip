@@ -1440,6 +1440,17 @@ describe("merge commits (BLO-46233)", () => {
     ["as quoted literals", [`  "${begin}\\n" +`, `  "${end}\\n";`], [`  "${begin}\\n" +`, `  "${body}\\n" +`, `  "${end}\\n";`], true],
     ["as array items", [`  '${begin}',`, `  '${end}',`], [`  '${begin}',`, `  '${body}',`, `  '${end}',`], true],
     ["as Python byte literals under published ones", [`b"${begin}\\n"`, `b"${body}\\n"`], [`b"${begin}\\n"`, `b"${body}\\n"`, `b"${body}=="`], true],
+    ["past quoted encryption headers", [`"${begin}\\n" +`, `"Proc-Type: 4,ENCRYPTED\\n" +`, `"DEK-Info: AES-128-CBC,00\\n" +`, `"\\n" +`, `"${end}\\n";`], [`"${begin}\\n" +`, `"Proc-Type: 4,ENCRYPTED\\n" +`, `"DEK-Info: AES-128-CBC,00\\n" +`, `"\\n" +`, `"${body}\\n" +`, `"${end}\\n";`], true],
+    ["past a quoted PGP armor blank line", [`'${pgp}',`, "'Version: x',", "'',", `'${end}',`], [`'${pgp}',`, "'Version: x',", "'',", `'${body}',`, `'${end}',`], true],
+    ...([
+      ["a PHP concatenation", `"${body}\\n" .`],
+      ["a VB concatenation", `"${body}" &`],
+      ["a closing brace", `"${body}"}`],
+      ["a trailing comment", `"${body}", // part 1`],
+      ["a raw byte literal", `rb"${body}"`],
+    ].map(([form, line]) => [`as ${form}`, [`"${begin}",`, `"${end}",`], [`"${begin}",`, line, `"${end}",`], true])),
+    ["before a trailing comment in a CRLF file", [`"${begin}",`, `"${end}",`], [`"${begin}",`, `"${body}", // part 1`, `"${end}",`], true, { eol: "\r\n" }],
+    ["as quoted digests under a header constant", [`"${begin}",`], [`"${begin}",`, `"${"ab3f".repeat(16)}",`], false],
     ["far below the header", [begin, ...Array<string>(100).fill(body), end], [begin, ...Array<string>(100).fill(body), body, end], true],
     ["far below the header, in a merge resolution", [begin, ...Array<string>(100).fill(body), end], [begin, ...Array<string>(100).fill(body), body, end], true, { merge: true }],
     ["far below a header whose key has ended", [begin, end, ...Array<string>(20).fill("run();")], [begin, end, ...Array<string>(20).fill("run();"), body], false],
@@ -1457,6 +1468,27 @@ describe("merge commits (BLO-46233)", () => {
     },
     60_000,
   );
+
+  it("limits the wider reread to files whose changed lines look like key body", () => {
+    withMergedBranch((git, dir) => {
+      writeFileSync(join(dir, "other"), "one\n");
+      git("add", "other");
+      git("commit", "-qm", "other");
+      writeFileSync(join(dir, "other"), "two\n");
+      writeFileSync(join(dir, "hash"), `${body}\n`);
+      git("add", "other", "hash");
+      git("commit", "-qm", "both");
+      const wide: string[] = [];
+      scanCommit(git("rev-parse", "HEAD").trim(), (args) => {
+        const { status, stdout } = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+        if (args.includes("--unified=200")) wide.push(stdout);
+        return status === 0 ? stdout : null;
+      });
+      expect(wide).toHaveLength(1);
+      expect(wide[0]).toContain("b/hash");
+      expect(wide[0]).not.toContain("b/other");
+    });
+  }, 60_000);
 
   it("accepts merging master in when the material is already on master", () => {
     withMergedBranch((git, dir) => {

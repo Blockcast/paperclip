@@ -1325,10 +1325,19 @@ export function commitsForRefUpdate(
 }
 
 // A key body line (PEM wraps at 64, OpenSSH at 70), bare or as a quoted string literal, and the armor
-// lines that may precede the body. The lookahead keeps a long run of `+` from backtracking.
-const KEY_BODY_LINE_RE =
-  /^[ \t]*(?:b?["'`])?[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:["'`][ \t\r+,;)\]\\]*|\\?[ \t\r]*)$/;
-const KEY_ARMOR_LINE_RE = /^[ \t]*(?:(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*)?\r?$/;
+// lines that may precede the body, quoted the same way. A quoted body line needs mixed case and a digit,
+// so hex digests and most paths are not body. The lookaheads keep a long run of `+` from backtracking.
+// shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
+const KEY_QUOTE_OPEN = /[rRbBuU]{0,2}["'`]/.source;
+const KEY_QUOTE_CLOSE = /["'`][ \t\r+,;.&)\]}\\]*(?:(?:\/\/|#).*\r?)?/.source;
+const KEY_BODY_LINE_RE = new RegExp(
+  String.raw`^[ \t]*(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
+    String.raw`[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:${KEY_QUOTE_CLOSE}|\\?[ \t\r]*)$`,
+);
+const KEY_ARMOR_LINE_RE = new RegExp(
+  String.raw`^[ \t]*(?:(?:${KEY_QUOTE_OPEN})?(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*` +
+    String.raw`|${KEY_QUOTE_OPEN}(?:\\[rn])*${KEY_QUOTE_CLOSE})?\r?$`,
+);
 
 /**
  * Reduce a unified diff to just the content it ADDS, with the `+` markers
@@ -1457,7 +1466,8 @@ export function addedLinesFromPatch(patch: string): string {
   return added.join("\n");
 }
 
-// Context for the key-header reread: an RSA-8192 body is about 100 lines.
+// Context for the key-header reread: an RSA-8192 body is about 100 lines. The reread is limited to
+// files whose changed lines hold a base64 run (`git show -G`), so unrelated files cannot overflow it.
 // shortcut: a header further above than this is missed; reading the new blob would close that.
 const KEY_HEADER_CONTEXT = 200;
 
@@ -1559,10 +1569,10 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
   // Four context lines, so a key header stays in the hunk past its armor lines. `addedLinesFromPatch`
   // splits environment runs at unchanged stretches over ENVIRONMENT_DUMP_MAX_INERT_GAP, however wide the hunk.
-  const show = (mode: "--cc" | "--diff-merges=separate", context = 4) =>
+  const show = (mode: "--cc" | "--diff-merges=separate", context = 4, ...filter: string[]) =>
     readGit(
       runGit,
-      ["show", "--format=", "--no-color", mode, `--unified=${context}`, "--inter-hunk-context=0", "--text", "--no-textconv", commit],
+      ["show", "--format=", "--no-color", mode, `--unified=${context}`, "--inter-hunk-context=0", "--text", "--no-textconv", ...filter, commit],
       commit,
     );
   let mode: "--cc" | "--diff-merges=separate" = "--cc";
@@ -1581,7 +1591,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
     // The header may sit above the hunk. Reread wider only when added text looks like key body, and
     // take only the key class from it, so how other material is split into runs does not change.
     if (!classes.includes("private-key-block") && added.split("\n").some((l) => KEY_BODY_LINE_RE.test(l))) {
-      const wide = scrubGitHubEgressText(addedLinesFromPatch(show(mode, KEY_HEADER_CONTEXT))).classes;
+      const wide = scrubGitHubEgressText(addedLinesFromPatch(show(mode, KEY_HEADER_CONTEXT, "-G[A-Za-z0-9+/]{32}"))).classes;
       if (wide.includes("private-key-block")) classes.push("private-key-block");
     }
     if (classes.length > 0) {
