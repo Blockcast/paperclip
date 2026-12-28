@@ -271,8 +271,8 @@ test('the supersede survives a failed escalation — Alertmanager must not freez
   const step = code.slice(stepIndex('id: supersede'), stepIndex('supersede-stale-deploy.mjs'));
   assert.match(
     step,
-    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*steps\.dispatch\.outputs\.outcome == 'skipped-pending'\s*\}\}/,
-    'the supersede must be gated on !cancelled() && skipped-pending',
+    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*steps\.dispatch\.outputs\.outcome == 'skipped-pending'\s*&&\s*steps\.lockfile\.outputs\.stale != 'true'\s*\}\}/,
+    'the supersede must be gated on !cancelled() && skipped-pending, and not re-dispatch a stale lockfile',
   );
 });
 
@@ -1162,4 +1162,233 @@ test('BLO-57091: a manual cancel, a human rollback or a branch dispatch (buildRe
 
 test('BLO-57091: the workflow grants checks: read for the timeout annotation', () => {
   assert.match(code, /^  checks: read\b/m);
+});
+
+// ---------------------------------------------------------------------------
+// BLO-68632. master's pnpm-lock.yaml lags a manifest change until the refresh PR
+// merges, and docker.yml's frozen install fails there. Defer, leave a marker,
+// and let a later slot the same day dispatch. Runs the real `run:` blocks.
+// ---------------------------------------------------------------------------
+const runScript = (stepName) => {
+  const from = workflow.indexOf(`- name: ${stepName}`);
+  assert.notEqual(from, -1, `expected a step named ${stepName}`);
+  const lines = [];
+  for (const line of workflow.slice(workflow.indexOf('run: |\n', from) + 7).split('\n')) {
+    if (line !== '' && !line.startsWith(' '.repeat(10))) break;
+    lines.push(line.slice(10));
+  }
+  return lines.join('\n');
+};
+
+function runStep(stepName, stubs, env = {}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'blo68632-'));
+  for (const [name, body] of Object.entries(stubs)) {
+    writeFileSync(path.join(dir, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(path.join(dir, name), 0o755);
+  }
+  const file = (name) => path.join(dir, name);
+  for (const name of ['out', 'summary', 'gh.log']) writeFileSync(file(name), '');
+  const stdout = execFileSync('bash', ['-e', '-c', runScript(stepName)], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH}`,
+      RUNNER_TEMP: dir,
+      GITHUB_OUTPUT: file('out'),
+      GITHUB_STEP_SUMMARY: file('summary'),
+      GITHUB_RUN_ID: '1',
+      GH_LOG: file('gh.log'),
+      ...env,
+    },
+    encoding: 'utf8',
+  });
+  return {
+    stdout,
+    outputs: readText(file('out'), 'utf8'),
+    summary: readText(file('summary'), 'utf8'),
+    gh: readText(file('gh.log'), 'utf8'),
+  };
+}
+
+function runDispatch({
+  slot, stale = '', markerAt, markers, dispatchedAt, dispatchRef = 'master', failRecheck = '',
+  branch = 'master', headRepo = 1, dead,
+}) {
+  const list = markers ?? (markerAt ? [{ id: 77, created_at: markerAt }] : []);
+  const artifacts = JSON.stringify({
+    artifacts: list.map((m) => ({
+      ...m,
+      workflow_run: { head_branch: branch, head_repository_id: headRepo, repository_id: 1 },
+    })),
+  });
+  const runs = JSON.stringify({
+    workflow_runs: dispatchedAt
+      ? [{ id: 5, event: 'workflow_dispatch', status: 'completed', head_branch: dispatchRef, created_at: dispatchedAt }]
+      : [],
+  });
+  const deadPath = path.join(os.tmpdir(), `blo68632-dead-${process.pid}.json`);
+  writeFileSync(deadPath, JSON.stringify(dead ?? {}));
+  return runStep(
+    'Dispatch deploy if master is ahead',
+    {
+      git: '[ "$1" = rev-parse ] && echo abc123 || echo 3',
+      node: 'exit 0',
+      // Applies the workflow's own --jq filter to the artifact listing.
+      gh: 'echo "$*" >> "$GH_LOG"\ncase "$*" in *artifacts?name=*) touch listed; jq -r "${@: -1}" <<<"$ARTIFACTS" ;; *docker.yml/runs*) if [ -e listed ] && [ -n "$FAIL_RECHECK" ] && [[ "$*" == *event=* ]]; then exit 1; fi; jq -c "${@: -1}" <<<"$RUNS" ;; esac',
+    },
+    {
+      REPO: 'o/r',
+      IS_DISPATCH_SLOT: slot,
+      LOCKFILE_STALE: stale,
+      ARTIFACTS: artifacts,
+      RUNS: runs,
+      FAIL_RECHECK: failRecheck,
+      PENDING_JSON_PATH: path.join(os.tmpdir(), `blo68632-pending-${process.pid}.json`),
+      DEAD_DISPATCH_JSON_PATH: deadPath,
+    },
+  );
+}
+
+const TODAY = `${new Date().toISOString().slice(0, 10)}T00:00:00Z`;
+
+test('BLO-68632: a stale lockfile defers the daily dispatch and says so', () => {
+  const r = runDispatch({ slot: 'true', stale: 'true' });
+  assert.doesNotMatch(r.gh, /workflow run/);
+  assert.match(r.outputs, /lockfile_deferred=true\noutcome=deferred-stale-lockfile/);
+  assert.match(r.summary, /pnpm-lock\.yaml is stale/);
+});
+
+test('BLO-68632: a later slot the same day dispatches once the lockfile is current, then clears the marker', () => {
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY });
+  assert.match(r.gh, /workflow run docker\.yml/);
+  assert.match(r.gh, /api -X DELETE repos\/o\/r\/actions\/artifacts\/77/);
+  assert.match(r.outputs, /outcome=dispatched/);
+});
+
+test('BLO-68632: a later slot keeps deferring while the lockfile is still stale', () => {
+  const r = runDispatch({ slot: 'false', stale: 'true', markerAt: TODAY });
+  assert.doesNotMatch(r.gh, /workflow run|DELETE/);
+  assert.match(r.outputs, /outcome=deferred-stale-lockfile/);
+});
+
+test('BLO-68632: with no marker from today a sampling slot still never dispatches', () => {
+  for (const markerAt of [undefined, '2020-01-01T07:23:00Z']) {
+    const r = runDispatch({ slot: 'false', markerAt });
+    assert.doesNotMatch(r.gh, /workflow run/);
+    assert.match(r.outputs, /outcome=checked-no-pending/);
+  }
+});
+
+test('BLO-68632: a current lockfile dispatches on the daily slot as before', () => {
+  const r = runDispatch({ slot: 'true' });
+  assert.match(r.gh, /workflow run docker\.yml --repo o\/r --ref master -f target_sha=abc123/);
+  assert.match(r.outputs, /outcome=dispatched/);
+});
+
+test('BLO-68632: only pnpm\'s stale-lockfile codes mark the lockfile stale', () => {
+  const check = (rc, message) =>
+    runStep("Check master's lockfile against its manifests", {
+      git: 'tar cf - -T /dev/null',
+      pnpm: `echo "${message}"; exit ${rc}`,
+    });
+  for (const code_ of ['ERR_PNPM_OUTDATED_LOCKFILE', 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH']) {
+    assert.match(check(1, code_).outputs, /stale=true/);
+  }
+  assert.equal(check(0, 'ok').outputs, 'stale=false\n');
+  const broken = check(127, 'pnpm: command not found');
+  assert.equal(broken.outputs, '', 'a broken check must not block deploys');
+  assert.match(broken.stdout, /::warning::/);
+});
+
+test('BLO-68632: the check, the dispatch and the marker are wired together', () => {
+  assert.match(code, /id: lockfile\n.*\n\s+continue-on-error: true/, 'a hung check must not fail the job');
+  assert.match(code, /LOCKFILE_STALE:\s*\$\{\{\s*steps\.lockfile\.outputs\.stale\s*\}\}/);
+  assert.match(
+    code,
+    /if: \$\{\{ !cancelled\(\) && steps\.dispatch\.outputs\.lockfile_deferred == 'true' \}\}\n\s+uses: actions\/upload-artifact@v\d+\n\s+with:\n\s+name: deploy-deferred-stale-lockfile\n/,
+  );
+});
+
+test('BLO-68632: an unchecked lockfile does not release a deferred dispatch', () => {
+  const r = runDispatch({ slot: 'false', markerAt: TODAY });
+  assert.doesNotMatch(r.gh, /workflow run|DELETE/);
+  assert.match(r.outputs, /outcome=deferred-stale-lockfile/);
+  const dead = runDispatch({ slot: 'false', markerAt: TODAY, dead: { dead: true, fate: 'died' } });
+  assert.match(dead.outputs, /dead_dispatch=true/);
+  assert.match(r.summary, /check at `abc123` did not complete/);
+  assert.doesNotMatch(r.summary, /would fail/);
+  assert.match(dead.summary, /did not retry today's deferred dispatch/);
+});
+
+const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+
+test('BLO-68632: a docker.yml dispatch made after the deferral voids the marker', () => {
+  const r = runDispatch({
+    slot: 'false',
+    markerAt: TODAY,
+    dispatchedAt: TODAY.replace('00:00:00', '00:00:01'),
+  });
+  assert.doesNotMatch(r.gh, /workflow run/);
+  assert.match(r.gh, /api -X DELETE repos\/o\/r\/actions\/artifacts\/77/);
+  assert.match(r.gh, /runs\?created=%3E%3D/, 'must not rely on the event= list alone');
+  assert.match(r.outputs, /outcome=checked-no-pending/);
+});
+
+test('BLO-68632: a feature-branch dispatch cannot deploy, so it leaves the marker', () => {
+  const r = runDispatch({
+    slot: 'false',
+    stale: 'false',
+    markerAt: TODAY,
+    dispatchedAt: TODAY.replace('00:00:00', '00:00:01'),
+    dispatchRef: 'feature',
+  });
+  assert.match(r.outputs, /outcome=dispatched/);
+});
+
+test('BLO-68632: a failed first run read ignores the marker rather than trusting the second', () => {
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY, failRecheck: '1' });
+  assert.doesNotMatch(r.gh, /workflow run|DELETE/);
+  assert.match(r.stdout, /Could not check for a newer docker\.yml dispatch/);
+});
+
+test('BLO-68632: a marker written after the last dispatch is still honoured', () => {
+  const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY, dispatchedAt: '2020-01-01T00:00:00Z' });
+  assert.match(r.outputs, /outcome=dispatched/);
+});
+
+test('BLO-68632: a marker from another branch or a fork is ignored', () => {
+  for (const untrusted of [{ branch: 'feature' }, { headRepo: 2 }]) {
+    const r = runDispatch({ slot: 'false', markerAt: TODAY, ...untrusted });
+    assert.doesNotMatch(r.gh, /workflow run/);
+    assert.match(r.outputs, /outcome=checked-no-pending/);
+  }
+});
+
+test('BLO-68632: a marker does not hide a dead lane while the lockfile is stale', () => {
+  const r = runDispatch({ slot: 'false', stale: 'true', markerAt: TODAY, dead: { dead: true, fate: 'died' } });
+  assert.match(r.outputs, /dead_dispatch=true/);
+  assert.match(r.summary, /manual run of this workflow defers/);
+});
+
+test('BLO-68632: the hold is aged from the oldest marker, and fails the run after a day', () => {
+  const since = ago(49);
+  const r = runDispatch({
+    slot: 'true',
+    stale: 'true',
+    markers: [
+      { id: 2, created_at: ago(1) },
+      { id: 1, created_at: since },
+    ],
+  });
+  assert.match(r.outputs, new RegExp(`deferred_since=${since}`));
+
+  const age = (DEFERRED_SINCE) =>
+    runStep('Fail the run when a stale lockfile has held the deploy', {}, { DEFERRED_SINCE });
+  assert.throws(() => age(ago(25)), (e) => e.status === 1 && /check did not complete/.test(e.stdout));
+  assert.throws(
+    () => runStep('Fail the run when a stale lockfile has held the deploy', {}, { DEFERRED_SINCE: ago(25), LOCKFILE_STALE: 'true' }),
+    (e) => /pnpm-lock\.yaml is stale/.test(e.stdout),
+  );
+  age(ago(23));
+  age('');
 });
