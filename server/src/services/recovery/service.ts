@@ -3129,11 +3129,11 @@ export function recoveryService(
       // check runs BEFORE the errorCode-equality check below on purpose: a
       // `process_lost`-reason run returns false here for any non-`process_lost`
       // budget, fencing it out of another code's streak (cross-error leakage).
-      // An interaction's own recovery chain is matched by `source`, which heartbeat retries carry
-      // forward while they overwrite `retryReason`.
+      // An interaction's own recovery chain has a dedicated key: heartbeat retries overwrite
+      // `retryReason` and a coalesced wake overwrites `source`.
       if (
         interactionId
-          ? ctx.source !== "issue.interaction_continuation_recovery" || ctx.interactionId !== interactionId
+          ? ctx.continuationRecoveryInteractionId !== interactionId
           : !isContinuationAttemptRetryReason(retryReason, errorCodeToMatch)
       ) break;
       if (
@@ -10801,6 +10801,7 @@ export function recoveryService(
             extraContext: {
               mutation: "interaction",
               interactionId: acceptedContinuationInteraction.id,
+              continuationRecoveryInteractionId: acceptedContinuationInteraction.id,
               interactionKind: acceptedContinuationInteraction.kind,
               interactionStatus: acceptedContinuationInteraction.status,
               interactionContinuationPolicy: acceptedContinuationInteraction.continuationPolicy,
