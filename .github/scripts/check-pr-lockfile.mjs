@@ -2,7 +2,7 @@
 /**
  * check-pr-lockfile.mjs
  * Checks that pnpm-lock.yaml was not manually edited.
- * Export: checkLockfile(files, prAuthor, prBranch) → { passed, failures }
+ * Export: checkLockfile(files, prAuthor, prBranch, sameRepo) → { passed, failures }
  *         onlyPatchHashesChanged(patch) → boolean
  */
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,7 @@ export function onlyPatchHashesChanged(patch) {
   return flush();
 }
 
-export function checkLockfile(files, prAuthor, prBranch) {
+export function checkLockfile(files, prAuthor, prBranch, sameRepo = false) {
   const lockfile = files.find(f => f.filename === 'pnpm-lock.yaml');
   if (!lockfile) return { passed: true, failures: [] };
   // pr.yml allows a lockfile that differs from base only in patch hashes: a
@@ -46,8 +46,8 @@ export function checkLockfile(files, prAuthor, prBranch) {
   if (onlyPatchHashesChanged(lockfile.patch)) return { passed: true, failures: [] };
 
   // Exemptions MUST mirror the `Block manual lockfile edits` step in pr.yml —
-  // that is the policy which actually hard-fails the PR. pr.yml allows the
-  // dedicated refresh branch and trusted bot authors to carry lockfile diffs;
+  // that is the policy which actually hard-fails the PR. pr.yml allows trusted
+  // bot authors, and the refresh workflow's own PR, to carry lockfile diffs;
   // human/agent PRs stay blocked. A narrower list here produced false failures
   // on PRs pr.yml actually allows (e.g. allyblockcast[bot] security bumps —
   // BLO-17412), with a message wrongly claiming pr.yml would fail them. Keep
@@ -57,8 +57,11 @@ export function checkLockfile(files, prAuthor, prBranch) {
     'allyblockcast[bot]',
     'dependabot[bot]',
   ]);
+  // github-actions[bot] is the refresh workflow's github.token fallback. It is
+  // trusted only on that branch in this repo: a branch name alone proves nothing.
   const exempt =
-    prBranch === 'chore/refresh-lockfile' || EXEMPT_BOT_AUTHORS.has(prAuthor);
+    EXEMPT_BOT_AUTHORS.has(prAuthor) ||
+    (sameRepo && prAuthor === 'github-actions[bot]' && prBranch === 'chore/refresh-lockfile');
 
   return {
     passed: exempt,

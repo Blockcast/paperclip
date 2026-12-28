@@ -12,9 +12,21 @@ test('passes when lockfile changed by refresh bot on correct branch', () => {
   const result = checkLockfile(
     makeFiles(['pnpm-lock.yaml']),
     'github-actions[bot]',
-    'chore/refresh-lockfile'
+    'chore/refresh-lockfile',
+    true
   );
   assert.equal(result.passed, true);
+});
+
+test('fails a non-bot author on the refresh branch', () => {
+  const result = checkLockfile(makeFiles(['pnpm-lock.yaml']), 'someuser', 'chore/refresh-lockfile', true);
+  assert.equal(result.passed, false);
+});
+
+test('fails the refresh branch from a fork', () => {
+  const files = makeFiles(['pnpm-lock.yaml']);
+  assert.equal(checkLockfile(files, 'someuser', 'chore/refresh-lockfile', false).passed, false);
+  assert.equal(checkLockfile(files, 'github-actions[bot]', 'chore/refresh-lockfile', false).passed, false);
 });
 
 test('fails when lockfile changed by regular user', () => {
