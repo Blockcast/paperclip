@@ -3498,4 +3498,100 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     // The sweep reads the persisted `error` column.
     if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
+
+  it.each(
+    [
+      ["an assignment run", "issue_assigned", "in_progress"],
+      ["a comment run", "issue_commented", "in_progress"],
+      ["a review run", "execution_review_requested", "in_review"],
+    ].flatMap(([kind, wakeReason, status]) => [
+      { kind, wakeReason, status, job: "may exist", errorMessage: "this run may already have a Job (see the run log)" },
+      { kind, wakeReason, status, job: "is shown absent", errorMessage: "Failed to create Kubernetes Job: boom" },
+    ]),
+  )("queues a follow-up run for $kind only if its Job is absent: Job $job", async ({ wakeReason, status, job, errorMessage }) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const issueId = randomUUID();
+    const stageId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Failed Create Co",
+      issuePrefix: "FCC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    // Stranded-issue escalation wakes the manager, not the agent that owns the Job.
+    const managerId = randomUUID();
+    await db.insert(agents).values({
+      id: managerId,
+      companyId,
+      name: "Manager",
+      role: "cto",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      reportsTo: managerId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: { issueId, wakeReason, currentStageId: stageId },
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Failed create",
+      status,
+      priority: "medium",
+      assigneeAgentId: agentId,
+      executionRunId: runId,
+      executionState: status === "in_review"
+        ? {
+            status: "pending",
+            currentStageId: stageId,
+            currentStageIndex: 0,
+            currentStageType: "review",
+            currentParticipant: { type: "agent", agentId },
+            returnAssignee: { type: "agent", agentId },
+            completedStageIds: [],
+            lastDecisionId: null,
+            lastDecisionOutcome: null,
+          }
+        : null,
+    });
+
+    mockAdapterExecute.mockResolvedValue({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "k8s_job_create_failed",
+      errorMessage,
+    });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const followUps = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId)))
+      .filter((run) => run.id !== runId);
+    if (job === "may exist") expect(followUps).toEqual([]);
+    else expect(followUps.length).toBeGreaterThan(0);
+  }, 120_000);
 });
