@@ -690,14 +690,22 @@ describe("records saved as heads/<name> (BLO-67305)", () => {
 
   it("reads a remote-only heads/<name> as <name> only when a remote <name> contains it", async () => {
     const repo = createRepo();
+    // A `refs/remotes/*/` pattern misses a remote whose name contains "/".
+    for (const remote of ["fork", "up/stream"]) git(["remote", "add", remote, repo], repo);
     const commit = (parent: string) => git(["commit-tree", "main^{tree}", "-p", parent, "-m", "c"], repo);
     const older = commit("main");
-    git(["update-ref", "refs/remotes/origin/heads/both", older], repo);
-    git(["update-ref", "refs/remotes/origin/both", "main"], repo);
+    const newer = commit(older);
+    git(["update-ref", "refs/remotes/up/stream/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/up/stream/both", "main"], repo);
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
-    git(["update-ref", "refs/remotes/origin/both", commit(older)], repo);
+    git(["update-ref", "refs/remotes/up/stream/both", newer], repo);
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("both");
+    // Every remote `heads/both` must be contained, not only the first.
+    git(["update-ref", "refs/remotes/fork/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/up/stream/heads/both", commit(newer)], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
     // With two remotes holding `both`, a restore could not check it out.
+    git(["update-ref", "refs/remotes/up/stream/heads/both", older], repo);
     git(["update-ref", "refs/remotes/fork/both", "main"], repo);
     await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
   });

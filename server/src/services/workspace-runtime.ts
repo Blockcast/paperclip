@@ -1504,6 +1504,18 @@ async function readHeadBranch(cwd: string, onError: (error: unknown) => null = (
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
+// Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
+async function listRemoteBranchRefs(repoRoot: string, branchName: string, timeoutMs?: number): Promise<string[]> {
+  const wanted = (await runGit(["remote"], repoRoot, { timeoutMs }))
+    .split("\n")
+    .map((remote) => `refs/remotes/${remote}/${branchName}`);
+  // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
+  const firstMatches = await Promise.all(
+    wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot, { timeoutMs })),
+  );
+  return wanted.filter((ref, i) => firstMatches[i] === ref);
+}
+
 // Records saved before BLO-67259 can hold the `heads/<name>` that `--short` printed; a real `heads/x` branch is kept.
 export async function resolveRecordedBranchName(repoRoot: string, recorded: string, timeoutMs?: number): Promise<string> {
   if (!recorded.startsWith("heads/")) return recorded;
@@ -1512,7 +1524,7 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   const strippedRef = `refs/heads/${stripped}`;
   // A failed lookup throws: read as "no refs" it would rename a real `heads/x` branch.
   const refs = (await runGit(
-    ["for-each-ref", "--format=%(refname)", recordedRef, strippedRef, `refs/remotes/*/${recorded}`],
+    ["for-each-ref", "--format=%(refname)", recordedRef, strippedRef],
     repoRoot,
     { timeoutMs },
   )).split("\n");
@@ -1520,16 +1532,12 @@ export async function resolveRecordedBranchName(repoRoot: string, recorded: stri
   // Local `x` wins: git would read `heads/x` as `x` and attach the worktree detached.
   if (refs.includes(strippedRef)) return stripped;
   // A real `heads/x` may survive only on a remote; keeping the name lets a restore check out its pushed history.
-  const remoteRef = refs.find((ref) => ref.startsWith("refs/remotes/"));
-  if (!remoteRef) return stripped;
-  // A remote `x` wins only if a restore checks it out (one remote has it) and it already contains `heads/x`.
-  const [holder, ...others] = (await runGit(
-    ["for-each-ref", "--format=%(refname)", `refs/remotes/*/${stripped}`],
-    repoRoot,
-    { timeoutMs },
-  )).split("\n");
+  const copies = await listRemoteBranchRefs(repoRoot, recorded, timeoutMs);
+  if (copies.length === 0) return stripped;
+  // A remote `x` wins only if a restore checks it out (one remote has it) and it already contains every `heads/x`.
+  const [holder, ...others] = await listRemoteBranchRefs(repoRoot, stripped, timeoutMs);
   if (!holder || others.length > 0) return recorded;
-  const missing = await runGit(["rev-list", "--count", `${holder}..${remoteRef}`], repoRoot, { timeoutMs });
+  const missing = await runGit(["rev-list", "--count", ...copies, `^${holder}`], repoRoot, { timeoutMs });
   return missing === "0" ? stripped : recorded;
 }
 
@@ -6661,13 +6669,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       throw error;
     }
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
-    const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
-    // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
-    const firstMatches = await Promise.all(
-      wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot)),
-    );
-    const remoteRefs = wanted.filter((ref, i) => firstMatches[i] === ref);
+    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
