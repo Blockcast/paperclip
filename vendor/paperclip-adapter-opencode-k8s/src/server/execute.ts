@@ -1961,7 +1961,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             body: { propagationPolicy: "Background", preconditions: { uid: late.metadata?.uid } },
           })).catch((deleteErr) => console.warn(`[paperclip] Failed to delete late Job ${namespace}/${jobName}: ${deleteErr}`));
         })
-        .catch(() => undefined); // the create itself failed late: nothing to delete
+        // A late error does not prove the apiserver never stored the Job; the reaper is the backstop.
+        .catch((lateErr) => console.warn(`[paperclip] Timed-out create of Job ${namespace}/${jobName} failed late, so the Job may still exist: ${lateErr}`));
     }
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.

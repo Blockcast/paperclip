@@ -1550,6 +1550,25 @@ describe("execute — per-run Secret lifecycle", () => {
     }
   });
 
+  it("logs a timed-out Job create that fails late, naming the Job", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { batchApi } = mockApis();
+      let fail!: (err: Error) => void;
+      const pending = new Promise((_resolve, reject) => { fail = reject; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+
+      fail(new Error("socket hang up"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${NAMESPACE}/${JOB_NAME} failed late`));
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on a hung Secret delete while cleaning up after a failed Job create", async () => {
     vi.useFakeTimers();
     try {
