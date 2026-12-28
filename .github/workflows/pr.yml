@@ -2013,9 +2013,9 @@ jobs:
           changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           manifest_pattern='(^|/)package\.json$|^pnpm-workspace\.yaml$|^\.npmrc$|^pnpmfile\.(cjs|js|mjs)$'
           # BLO-68552: the lockfile is refreshed only after a manifest lands, so
-          # the base can be stale for a diff that touches no manifest. A
-          # lockfile this diff edited (beyond patch hashes) is never replaced:
-          # the downstream frozen installs must test it as committed.
+          # the base can be stale for a diff that touches no manifest. On that
+          # path a lockfile this diff edited (beyond patch hashes) is not
+          # replaced: the downstream frozen installs must test it as committed.
           hashless() {
             git show "$1:pnpm-lock.yaml" |
               sed -E 's/patch_hash=[a-z0-9]+/patch_hash=/g; s/^(    hash: )[a-z0-9]+$/\1/'
@@ -2024,7 +2024,8 @@ jobs:
           base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
           before="$(hashless "$base")"
           after="$(hashless "$PR_HEAD_SHA")"
-          if printf '%s\n' "$changed" | grep -Eq "$manifest_pattern" ||
+          # Not a pipe: under pipefail, grep -q exiting early fails a long printf.
+          if grep -Eq "$manifest_pattern" <<<"$changed" ||
             { [ "$before" = "$after" ] && ! pnpm install --lockfile-only --ignore-scripts --frozen-lockfile; }; then
             pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
             echo "regenerated=1" >> "$GITHUB_OUTPUT"

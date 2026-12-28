@@ -18,7 +18,7 @@ const script = step
 const patchBlock = (hash) => `\npatchedDependencies:\n  x@1.0.0:\n    hash: ${hash}\n    path: patches/x.patch\n`;
 
 // BLO-68552: `master` holds a manifest change whose lockfile refresh has not landed.
-function runStep(t, { staleBase, change, edit = () => "change\n", patchHash }) {
+function runStep(t, { staleBase, change, edit = () => "change\n", patchHash, filler = 0 }) {
   const root = mkdtempSync(join(tmpdir(), "regen-lockfile-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -51,6 +51,7 @@ function runStep(t, { staleBase, change, edit = () => "change\n", patchHash }) {
   }
   const lockfileBefore = readFileSync(lockfilePath, "utf8");
   write(change, change.endsWith("package.json") ? manifest("b", { private: true }) : edit(lockfileBefore));
+  for (let i = 0; i < filler; i++) write(`zz/${String(i).padStart(150, "0")}`, "");
   const head = commit();
 
   const output = join(root, "output");
@@ -84,4 +85,9 @@ test("a diff that only moves patch hashes still regenerates a stale base lockfil
   const edit = (lockfile) => lockfile.replace("hash: aaa", "hash: bbb");
   const { output } = runStep(t, { staleBase: true, change: "pnpm-lock.yaml", edit, patchHash: "aaa" });
   assert.equal(output, "regenerated=1\n");
+});
+
+test("a manifest match survives a changed-file list larger than the pipe buffer", (t) => {
+  // 300 KB of names sorting after the manifest, so an early-exit grep leaves the writer blocked.
+  assert.equal(runStep(t, { staleBase: false, change: "packages/b/package.json", filler: 2000 }).output, "regenerated=1\n");
 });
