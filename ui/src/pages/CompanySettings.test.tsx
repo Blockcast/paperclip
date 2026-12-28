@@ -423,6 +423,25 @@ describe("CompanyEnvironments", () => {
     expect(container.textContent).toContain("kubeconfig: unlisted secret");
     expect(container.textContent).not.toContain("pasted-value");
 
+    for (const [placeholder, message] of [
+      ["tier=runner", "Node selector lines must be key=value."],
+      ["app=paperclip", "Label lines must be key=value."],
+    ]) {
+      const box = Array.from(container.querySelectorAll("textarea"))
+        .find((candidate) => candidate.placeholder.startsWith(placeholder!))!;
+      const type = async (value: string) => {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      };
+      await type("team=core\nbroken");
+      expect(container.textContent).toContain(message);
+      expect((findAction(container, "Save environment") as HTMLButtonElement).disabled).toBe(true);
+      expect((findAction(container, "Test draft") as HTMLButtonElement).disabled).toBe(true);
+      await type("");
+    }
+
     mockEnvironmentsApi.update.mockResolvedValue({ name: "Cluster" });
     await act(async () => {
       click(findAction(container, "Save environment"));

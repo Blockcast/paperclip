@@ -636,6 +636,49 @@ describe("environment routes", () => {
       expect(mockEnvironmentService.update.mock.calls[0]![1].config).toEqual({ namespace: "agents" });
     });
 
+    it.each([
+      ["a rename that resends the saved ref", { kubeconfigSecretRef: secretId, namespace: "agents" }, 200],
+      ["a config edit without a ref", { namespace: "agents" }, 200],
+      ["turning on in-cluster auth", { kubeconfigSecretRef: null }, 200],
+      ["picking a new secret", { kubeconfigSecretRef: "22222222-2222-2222-2222-222222222222" }, 409],
+    ])("scopes %s from another company", async (_label, config, status) => {
+      mockSecretService.listBindingCompanyIdsForTarget.mockResolvedValue(["company-1"]);
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+      mockEnvironmentService.update.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp())
+        .patch("/api/environments/env-1?companyId=company-2")
+        .send({ config });
+
+      expect(res.status).toBe(status);
+      if (status === 200) expect(mockSecretService.syncSecretRefsForTarget.mock.calls.at(-1)![0]).toBe("company-1");
+    });
+
+    it("rejects a ref that is not a secret ID without echoing it", async () => {
+      const res = await request(boardApp())
+        .post("/api/companies/company-1/environments")
+        .send({ name: "Cluster", driver: "k8s", config: { kubeconfigSecretRef: "pasted-value" } });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toContain("kubeconfigSecretRef");
+      expect(res.text).not.toContain("pasted-value");
+      expect(mockEnvironmentService.create).not.toHaveBeenCalled();
+    });
+
+    it("names the field when the saved secret is gone", async () => {
+      const { notFound } = await vi.importActual<typeof import("../errors.js")>("../errors.js");
+      mockSecretService.assertSecretInCompany.mockRejectedValue(notFound("Secret not found"));
+      mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
+
+      const res = await request(boardApp())
+        .patch("/api/environments/env-1?companyId=company-1")
+        .send({ config: { namespace: "agents" } });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error).toMatch(/^kubeconfigSecretRef: Secret not found\. .*send null/);
+      expect(mockEnvironmentService.update).not.toHaveBeenCalled();
+    });
+
     it("updates one", async () => {
       mockEnvironmentService.getById.mockResolvedValue(k8sEnvironment());
       mockEnvironmentService.update.mockResolvedValue(k8sEnvironment());

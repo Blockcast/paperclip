@@ -731,9 +731,18 @@ export function environmentRoutes(
     const actor = getActorInfo(req);
     const nextDriver = req.body.driver ?? existing.driver;
     const nextName = req.body.name ?? existing.name;
+    // A k8s edit that picks no new secret stays with the company that owns the bindings.
+    const nextKubeconfigRef = parseObject(req.body.config).kubeconfigSecretRef;
+    const keepsBoundSecrets =
+      nextDriver === "k8s" &&
+      req.body.envVars === undefined &&
+      (nextKubeconfigRef == null || nextKubeconfigRef === parseObject(existing.config).kubeconfigSecretRef);
     const companyIdForSecrets =
       req.body.config !== undefined || req.body.driver !== undefined || req.body.envVars !== undefined
-        ? await resolveEnvironmentSecretContextCompanyId(req, existing.id, { required: true })
+        ? await resolveEnvironmentSecretContextCompanyId(req, existing.id, {
+            required: true,
+            preferBound: keepsBoundSecrets,
+          })
         : null;
     const configSource =
       req.body.config !== undefined
