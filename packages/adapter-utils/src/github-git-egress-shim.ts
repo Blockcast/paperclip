@@ -63,6 +63,7 @@ const VALUE_TAKING_GLOBAL_OPTIONS: ReadonlySet<string> = new Set([
   "--super-prefix",
   "--config-env",
   "--attr-source",
+  "--shallow-file",
 ]);
 
 /** The flag that skips the pre-push hook. */
