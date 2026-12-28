@@ -1172,6 +1172,7 @@ export function NewIssueDialog() {
     && projectWorkspaceId === (newIssueDefaults.projectWorkspaceId ?? projectWorkspaceId)
       ? newIssueDefaults.executionWorkspaceId
       : undefined;
+  const reuseDefaultWorkspaceId = prefilledExecutionWorkspaceId || reusableParentExecutionWorkspace?.id || "";
   const missingReusedWorkspace = currentProjectSupportsExecutionWorkspace
     && executionWorkspaceMode === "reuse_existing"
     && !selectedExecutionWorkspaceId;
@@ -1179,6 +1180,10 @@ export function NewIssueDialog() {
   const isUsingParentExecutionWorkspace = isSubIssueMode && parentExecutionWorkspaceId
     ? executionWorkspaceMode === "reuse_existing" && selectedExecutionWorkspaceId === parentExecutionWorkspaceId
     : false;
+  // The list has no row that names it: say which one is selected.
+  const unlistedReusedWorkspaceName = executionWorkspaceMode !== "reuse_existing" || !selectedExecutionWorkspaceId || selectedReusableExecutionWorkspace
+    ? undefined
+    : (isUsingParentExecutionWorkspace && parentExecutionWorkspaceLabel) || `Workspace ${selectedExecutionWorkspaceId.slice(0, 8)}`;
   const showParentWorkspaceNote = isSubIssueMode
     && currentProjectSupportsExecutionWorkspace
     && Boolean(parentExecutionWorkspaceId)
@@ -1837,11 +1842,7 @@ export function NewIssueDialog() {
                 value={executionWorkspaceMode}
                 onChange={(e) => {
                   setExecutionWorkspaceMode(e.target.value);
-                  setSelectedExecutionWorkspaceId(
-                    e.target.value === "reuse_existing"
-                      ? (prefilledExecutionWorkspaceId || reusableParentExecutionWorkspace?.id || "")
-                      : "",
-                  );
+                  setSelectedExecutionWorkspaceId(e.target.value === "reuse_existing" ? reuseDefaultWorkspaceId : "");
                 }}
               >
                 {EXECUTION_WORKSPACE_MODES.map((option) => (
@@ -1853,7 +1854,7 @@ export function NewIssueDialog() {
               {executionWorkspaceMode === "reuse_existing" && (
                 <ReusableExecutionWorkspaceSelect
                   value={selectedExecutionWorkspaceId}
-                  placeholder={isUsingParentExecutionWorkspace ? parentExecutionWorkspaceLabel : undefined}
+                  placeholder={unlistedReusedWorkspaceName}
                   workspaces={selectableReusableWorkspaces}
                   onValueChange={(workspaceId) => setSelectedExecutionWorkspaceId(workspaceId)}
                   loading={reusableExecutionWorkspacesLoading}
@@ -1866,9 +1867,9 @@ export function NewIssueDialog() {
                   Reusing {selectedReusableExecutionWorkspace.name} from {selectedReusableExecutionWorkspace.branchName ?? selectedReusableExecutionWorkspace.cwd ?? "existing execution workspace"}.
                 </div>
               )}
-              {isUsingParentExecutionWorkspace && !selectedReusableExecutionWorkspace && !reusableExecutionWorkspacesLoading ? (
+              {unlistedReusedWorkspaceName && !reusableExecutionWorkspacesLoading ? (
                 <div className="text-(length:--text-micro) text-muted-foreground break-words">
-                  Reusing the parent task workspace{parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""}.
+                  Reusing {isUsingParentExecutionWorkspace ? `the parent task workspace (${unlistedReusedWorkspaceName})` : unlistedReusedWorkspaceName}.
                 </div>
               ) : null}
               {showParentWorkspaceNote ? (
@@ -1877,7 +1878,7 @@ export function NewIssueDialog() {
                     ? "This sub-task will not see unmerged changes in the parent task workspace"
                     : "This sub-task is not set to reuse the parent task workspace"}
                   {parentExecutionWorkspaceLabel ? ` (${parentExecutionWorkspaceLabel})` : ""}.
-                  {reusableParentExecutionWorkspace && executionWorkspaceMode !== "reuse_existing"
+                  {reuseDefaultWorkspaceId === parentExecutionWorkspaceId && executionWorkspaceMode !== "reuse_existing"
                     ? " To share it, choose Reuse existing workspace."
                     : ""}
                 </div>
@@ -2310,10 +2311,10 @@ export function NewIssueDialog() {
                   <Loader2 className="h-3 w-3 animate-spin" />
                   Creating issue...
                 </span>
-              ) : createIssue.isError ? (
-                <span className="text-xs text-destructive">{createIssueErrorMessage}</span>
               ) : missingReusedWorkspace ? (
                 <span className="text-xs text-muted-foreground" role="status">Choose a workspace.</span>
+              ) : createIssue.isError ? (
+                <span className="text-xs text-destructive">{createIssueErrorMessage}</span>
               ) : null}
             </div>
             <Button
