@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { and, asc, eq, or, inArray, sql } from "drizzle-orm";
+import express from "express";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PROCESS_LOST_LIVENESS_NULL_METRIC,
@@ -62,6 +64,8 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { runningProcesses } from "../adapters/index.js";
+import { errorHandler } from "../middleware/index.js";
+import { issueRoutes } from "../routes/issues.js";
 import { logger } from "../middleware/logger.js";
 import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-state.js";
 const mockTelemetryClient = vi.hoisted(() => ({ track: vi.fn() }));
@@ -14135,16 +14139,34 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
   });
 
   it.each([
-    { before: 2, after: 1, escalated: 0, requeued: 1 },
-    { before: 0, after: 3, escalated: 1, requeued: 0 },
+    { route: "patch", before: 2, inFlight: 0, after: 1, escalated: 0, requeued: 1 },
+    { route: "comment", before: 2, inFlight: 0, after: 1, escalated: 0, requeued: 1 },
+    { route: "patch", before: 0, inFlight: 1, after: 2, escalated: 0, requeued: 1 },
+    { route: "patch", before: 0, inFlight: 0, after: 3, escalated: 1, requeued: 0 },
   ])(
-    "counts $after runs after an operator unblock, not $before before it, toward the accepted interaction cap",
-    async ({ before, after, escalated, requeued }) => {
+    "counts only the $after runs created after a $route unblock toward the accepted interaction cap ($before before, $inFlight in flight)",
+    async ({ route, before, inFlight, after, escalated, requeued }) => {
       const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
       const interactionId = randomUUID();
       const resolvedAt = new Date(Date.now() - 7_200_000);
       const unblockedAt = new Date(Date.now() - 2_700_000);
-      await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, issueId));
+      // Unassigned while the route runs, so the unblock queues no wake of its own.
+      await db.update(issues).set({ status: "blocked", assigneeAgentId: null }).where(eq(issues.id, issueId));
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        req.actor = { type: "board", userId: "operator", source: "local_implicit" };
+        next();
+      });
+      app.use("/api", issueRoutes(db, {} as any));
+      app.use(errorHandler);
+      const response = route === "patch"
+        ? await request(app).patch(`/api/issues/${issueId}`).send({ status: "todo" })
+        : await request(app).post(`/api/issues/${issueId}/comments`).send({ body: "Retry.", reopen: true });
+      expect(response.status).toBeLessThan(300);
+      await db.update(activityLog).set({ createdAt: unblockedAt })
+        .where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.updated")));
+      await db.update(issues).set({ status: "in_review", assigneeAgentId: agentId }).where(eq(issues.id, issueId));
       await db.update(heartbeatRuns).set({ createdAt: new Date(0), finishedAt: new Date(0) }).where(eq(heartbeatRuns.id, runId));
       await db.insert(issueThreadInteractions).values({
         id: interactionId,
@@ -14159,28 +14181,19 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         payload: { version: 1, prompt: "Approve the plan?" },
         result: { outcome: "accepted" },
       });
-      await db.insert(activityLog).values({
-        companyId,
-        actorType: "user",
-        actorId: "operator",
-        action: "issue.updated",
-        entityType: "issue",
-        entityId: issueId,
-        details: { previousStatus: "blocked", status: "in_review" },
-        createdAt: unblockedAt,
-      });
       const runAt = (offsetMs: number) => new Date(unblockedAt.getTime() + offsetMs);
       await db.insert(heartbeatRuns).values([
-        ...Array.from({ length: before }, (_, index) => runAt((index - before) * 60_000)),
-        ...Array.from({ length: after }, (_, index) => runAt((index + 1) * 60_000)),
-      ].map((at) => ({
+        ...Array.from({ length: before }, (_, index) => ({ createdAt: runAt((index - before) * 60_000) })),
+        ...Array.from({ length: inFlight }, () => ({ createdAt: runAt(-30_000), finishedAt: runAt(30_000) })),
+        ...Array.from({ length: after }, (_, index) => ({ createdAt: runAt((index + 1) * 60_000) })),
+      ].map((run) => ({
+        finishedAt: run.createdAt,
+        ...run,
         companyId,
         agentId,
         status: "failed",
         errorCode: "setup_failed",
         contextSnapshot: { issueId, interactionId, continuationRecoveryInteractionId: interactionId },
-        createdAt: at,
-        finishedAt: at,
       })));
 
       const result = await createHeartbeat().reconcileStrandedAssignedIssues();

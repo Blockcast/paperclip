@@ -2915,7 +2915,10 @@ export function recoveryService(
   async function getLatestUnblockedAt(
     companyId: string,
     issueId: string,
+    { includeRouteWrites = false } = {},
   ): Promise<Date | null> {
+    const details = activityLog.details;
+    const byPreviousStatus = sql`${details} ->> 'previousStatus' = 'blocked'`;
     const [row] = await timePassPhase("candidate.getLatestUnblockedAt", () => db
       .select({ createdAt: activityLog.createdAt })
       .from(activityLog)
@@ -2925,7 +2928,13 @@ export function recoveryService(
           eq(activityLog.entityType, "issue"),
           eq(activityLog.entityId, issueId),
           eq(activityLog.action, "issue.updated"),
-          sql`${activityLog.details} ->> 'previousStatus' = 'blocked'`,
+          // Routes log `_previous.status` or, for a comment reopen, `reopenedFrom`; the new status
+          // must differ, because some writes on a blocked issue log it and leave it blocked.
+          // shortcut: only the interaction cap reads these; widen the other gates in BLO-69028.
+          includeRouteWrites
+            ? or(byPreviousStatus, sql`coalesce(${details} -> '_previous' ->> 'status', ${details} ->> 'reopenedFrom') = 'blocked'
+                and coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`)
+            : byPreviousStatus,
         ),
       )
       .orderBy(desc(activityLog.createdAt))
@@ -3116,6 +3125,7 @@ export function recoveryService(
     errorCodeToMatch: string | null,
     since: Date | null = null,
     interactionId: string | null = null,
+    createdAfter: Date | null = null,
   ) {
     const rows = await db
       .select({
@@ -3142,6 +3152,7 @@ export function recoveryService(
               or ${heartbeatRuns.contextSnapshot} ->> 'source' = 'issue.stale_unblock_recovery')`]
             : []),
           ...(since ? [or(gte(heartbeatRuns.createdAt, since), gte(heartbeatRuns.finishedAt, since))] : []),
+          ...(createdAfter ? [gt(heartbeatRuns.createdAt, createdAfter)] : []),
         ),
       )
       .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
@@ -10825,15 +10836,17 @@ export function recoveryService(
             }
             // The gate only covers "nothing has run since the unblock", so the cap must also be
             // reached counting from the unblock alone; otherwise requeue on that smaller count.
-            const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id);
+            // A run already in flight at the unblock is pre-unblock, as in the gate above.
+            const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id, { includeRouteWrites: true });
             if (unblockedAt && unblockedAt > acceptedInteractionResolvedAt) {
               ({ consecutive, latestFinishedAt } = await summarizeRecentContinuationRetries(
                 issue.companyId,
                 issue.id,
                 agentId,
                 failureCode,
-                unblockedAt,
+                acceptedInteractionResolvedAt,
                 acceptedContinuationInteraction.id,
+                unblockedAt,
               ));
             }
             if (consecutive >= INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS) {
