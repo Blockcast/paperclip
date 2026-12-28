@@ -13,6 +13,7 @@ import {
   getLinkByLinear,
   getProjectLink,
   getProjectLinkByLinear,
+  removeProjectLink,
   updateGoalLink,
   syncFromLinear,
   syncToLinear,
@@ -1181,5 +1182,19 @@ describe("milestone sync — syncFromLinear", () => {
       expect.objectContaining({ milestoneId: null }),
       "comp-1",
     );
+  });
+});
+
+describe("removeProjectLink", () => {
+  it("keeps a Linear reverse key that a replacement link owns", async () => {
+    const harness = createTestHarness({ manifest });
+    const params = { paperclipCompanyId: "comp-1", linearProjectId: "lin-proj-1", linearProjectName: "P", linearState: "planned" };
+    await createProjectLink(harness.ctx, { ...params, paperclipProjectId: "old" });
+    await createProjectLink(harness.ctx, { ...params, paperclipProjectId: "new" });
+
+    await removeProjectLink(harness.ctx, "old");
+
+    expect(await getProjectLink(harness.ctx, "old")).toBeNull();
+    expect((await getProjectLinkByLinear(harness.ctx, "lin-proj-1"))?.paperclipProjectId).toBe("new");
   });
 });

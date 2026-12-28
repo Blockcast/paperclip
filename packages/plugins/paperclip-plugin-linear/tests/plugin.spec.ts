@@ -3891,6 +3891,8 @@ describe("paperclip-plugin-linear", () => {
         await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(syncModule.removeProjectLink).toHaveBeenCalledWith(expect.anything(), "proj-dead");
+        expect(syncModule.createProjectLink.mock.invocationCallOrder[0])
+          .toBeLessThan(syncModule.removeProjectLink.mock.invocationCallOrder[0]);
         expect(createProject).toHaveBeenCalledOnce();
         expect(syncModule.createProjectLink).toHaveBeenCalledWith(
           expect.anything(),
@@ -4047,6 +4049,8 @@ describe("paperclip-plugin-linear", () => {
 
         expect(syncModule.syncProjectFromLinear).not.toHaveBeenCalled();
         expect(syncModule.removeProjectLink).toHaveBeenCalledWith(expect.anything(), "proj-dead");
+        expect(syncModule.createProjectLink.mock.invocationCallOrder[0])
+          .toBeLessThan(syncModule.removeProjectLink.mock.invocationCallOrder[0]);
         expect(syncModule.createProjectLink).toHaveBeenCalledWith(
           expect.anything(),
           expect.objectContaining({ paperclipProjectId: "pc-new", linearProjectId: "lin-proj-1", syncDirection: linkDirection }),
@@ -4070,9 +4074,11 @@ describe("paperclip-plugin-linear", () => {
         const createProject = vi.fn().mockResolvedValue({ id: "pc-new" });
         (harness.ctx.projects as any).create = createProject;
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+        const warn = vi.spyOn(harness.ctx.logger, "warn");
 
         await harness.performAction(action, { companyId: "comp-1" }, asUser);
 
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("deleted Paperclip project proj-dead"));
         expect(createProject).not.toHaveBeenCalled();
         expect(syncModule.removeProjectLink).not.toHaveBeenCalled();
         expect(syncModule.createProjectLink).not.toHaveBeenCalled();
@@ -4091,9 +4097,11 @@ describe("paperclip-plugin-linear", () => {
         (harness.ctx as any).labels = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
         const create = vi.spyOn(harness.ctx.issues, "create");
 
-        await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
+        const result = await harness.performAction(ACTION_KEYS.triggerImport, { companyId: "comp-1" }, asUser);
 
         expect(create.mock.calls.map((call) => call[0].title)).toEqual(["Second"]);
+        expect(result).toMatchObject({ imported: 1, failed: 1 });
+        expect(harness.getState({ scopeKind: "instance", stateKey: "initial-import-done" })).toBeUndefined();
       });
 
       it("importIssue does not create an issue", async () => {
