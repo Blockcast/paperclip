@@ -33,8 +33,8 @@ const SECRET_TIER2_STEMS = String.raw`auth|secret|base[-_]?url`;
 const SECRET_FIELD_NAME_PATTERN =
   String.raw`(?=[A-Za-z0-9_-]*?(?:${SECRET_TIER1_STEMS}|${SECRET_TIER2_STEMS}))[A-Za-z0-9_-]+`;
 
-const SECRET_TIER1_KEY_RE = new RegExp(String.raw`[A-Za-z0-9_-]*(?:${SECRET_TIER1_STEMS})[A-Za-z0-9_-]*`, "i");
-const SECRET_TIER2_KEY_RE = new RegExp(String.raw`[A-Za-z0-9_-]*(?:${SECRET_TIER2_STEMS})[A-Za-z0-9_-]*`, "i");
+const SECRET_TIER1_KEY_RE = new RegExp(SECRET_TIER1_STEMS, "i");
+const SECRET_TIER2_KEY_RE = new RegExp(SECRET_TIER2_STEMS, "i");
 
 /**
  * `auth`/`secret` are Tier 2 because they collide with ordinary words
