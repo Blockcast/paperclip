@@ -1125,42 +1125,47 @@ async function copyDirectoryContents(sourceDir: string, targetDir: string): Prom
   if (failed) throw failed.reason;
 }
 
+// `null` means there is no history to send: not a work tree, or no commits yet. Every other
+// git failure throws, so a repository is never tarred whole, `.git` included (BLO-68218).
 async function readLocalGitWorkspaceSnapshot(localDir: string): Promise<LocalGitWorkspaceSnapshot | null> {
+  // Generous: these read a large shared checkout on network storage while other runs write to it.
+  const git = (args: string[], maxBuffer = 16 * 1024) =>
+    runLocalGit(localDir, args, { timeout: GIT_READ_TIMEOUT_MS, maxBuffer });
+
   try {
-    const insideWorkTree = await runLocalGit(localDir, ["rev-parse", "--is-inside-work-tree"], {
-      timeout: GIT_READ_TIMEOUT_MS,
-      maxBuffer: 16 * 1024,
-    });
-    if (insideWorkTree.stdout.trim() !== "true") {
-      return null;
-    }
-
-    const [headCommitResult, branchResult, deletedResult] = await Promise.all([
-      runLocalGit(localDir, ["rev-parse", "HEAD"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: 16 * 1024,
-      }),
-      runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: 16 * 1024,
-      }),
-      runLocalGit(localDir, ["ls-files", "--deleted", "-z"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: GIT_LISTING_MAX_BUFFER,
-      }),
-    ]);
-
-    return {
-      headCommit: headCommitResult.stdout.trim(),
-      branchName: branchFromHeadRef(branchResult.stdout),
-      deletedPaths: deletedResult.stdout
-        .split("\0")
-        .map((entry) => entry.trim())
-        .filter(Boolean),
-    };
+    const insideWorkTree = await git(["rev-parse", "--is-inside-work-tree"]);
+    if (insideWorkTree.stdout.trim() !== "true") return null;
   } catch (error) {
-    return nullIfGitAnswered(error);
+    nullIfGitAnswered(error);
+    // git also says "not a git repository" for a damaged one, so only a folder without `.git` is plain.
+    const dotGit = await fs.lstat(path.join(localDir, ".git")).catch((lstatError: NodeJS.ErrnoException) => {
+      if (lstatError.code === "ENOENT") return null;
+      throw lstatError;
+    });
+    if (dotGit) throw error;
+    return null;
   }
+
+  let headCommit: string;
+  try {
+    headCommit = (await git(["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 1) throw error;
+    // Exit 1 is no commits yet, but also a broken branch ref, which `rev-list --all` rejects.
+    await git(["rev-list", "-n1", "--all"]);
+    return null;
+  }
+
+  const [branchResult, deletedResult] = await Promise.all([
+    git(["rev-parse", "--symbolic-full-name", "HEAD"]),
+    git(["ls-files", "--deleted", "-z"], GIT_LISTING_MAX_BUFFER),
+  ]);
+
+  return {
+    headCommit,
+    branchName: branchFromHeadRef(branchResult.stdout),
+    deletedPaths: deletedResult.stdout.split("\0").filter(Boolean),
+  };
 }
 
 // Cap stderr accumulation. spawn() has no maxBuffer, and a misconfigured
@@ -1315,8 +1320,9 @@ async function importGitWorkspaceToSsh(input: {
       timeout: 10_000,
       maxBuffer: 16 * 1024,
     });
+    // About 10 s for a fresh trafficcontrol clone (251 MB bundle); a busy shared checkout overran 60 s.
     await runLocalGit(input.localDir, ["bundle", "create", bundlePath, tempRef], {
-      timeout: 60_000,
+      timeout: 600_000,
       maxBuffer: 1024 * 1024,
     });
 
@@ -1595,9 +1601,9 @@ async function removeDeletedPathsOnSsh(input: {
   deletedPaths: string[];
 }): Promise<void> {
   if (input.deletedPaths.length === 0) return;
-  const quotedPaths = input.deletedPaths.map((entry) => shellQuote(entry)).join(" ");
-  const script = `cd ${shellQuote(input.remoteDir)} && rm -rf -- ${quotedPaths}`;
-  await runSshScript(input.spec, script, {
+  // Over stdin: as one argv string the list is capped at 128 KiB by Linux.
+  await runSshCommand(input.spec, `cd ${shellQuote(input.remoteDir)} && xargs -0 rm -rf --`, {
+    stdin: input.deletedPaths.join("\0"),
     timeoutMs: 30_000,
     maxBuffer: 256 * 1024,
   });
@@ -2183,6 +2189,7 @@ async function uploadWorkspaceToSsh(input: {
     return { gitBacked: true, headCommit: gitSnapshot.headCommit };
   }
 
+  await input.onProgress?.("[paperclip] No git history to send (not a git work tree, or no commits yet); uploading the whole folder\n");
   await clearRemoteDirectory({
     spec: input.spec,
     remoteDir,
