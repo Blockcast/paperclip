@@ -21,6 +21,7 @@ import { buildJobManifest, LARGE_PROMPT_THRESHOLD_BYTES, buildPodLogPath, readRu
 import { SHARED_DOC_SECRET_VOLUME_NAME } from "./shared-doc-overlay.js";
 import {
   createRunSecret,
+  jobExists,
   jobIsGone,
   maybeSweepOrphanedRunSecrets,
   withK8sConcurrencyGuardTimeout,
@@ -1958,7 +1959,19 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
-    const gone = await jobIsGone(batchApi, jobName, namespace);
+    // An unreadable Job drops the upstream error and its server retry, so ride out a brief blip.
+    const readJob = async () => {
+      for (const delayMs of [500, 1500]) {
+        try {
+          return await jobExists(batchApi, jobName, namespace);
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+      return jobExists(batchApi, jobName, namespace);
+    };
+    // One guard over all the reads: the creation mutex is held no longer than for a single hung one.
+    const gone = await withK8sConcurrencyGuardTimeout(readJob()).then((exists) => !exists, () => false);
     if (gone) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);
     return {

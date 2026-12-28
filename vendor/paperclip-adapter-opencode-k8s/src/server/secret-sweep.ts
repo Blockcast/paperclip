@@ -51,7 +51,7 @@ export async function withK8sConcurrencyGuardTimeout<T>(operation: Promise<T>): 
 }
 
 // Throws on a timeout, and on anything but a success or a 404. Bounded: callers hold the creation mutex.
-const jobExists = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
+export const jobExists = (batchApi: SweepOptions["batchApi"], jobName: string, namespace: string): Promise<boolean> =>
   withK8sConcurrencyGuardTimeout(batchApi.readNamespacedJob({ name: jobName, namespace }))
     .then(() => true, unless404(false));
 

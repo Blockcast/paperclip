@@ -1585,11 +1585,12 @@ describe("execute — per-run Secret lifecycle", () => {
 
   // The server retries "service unavailable" as a new run, and a gateway timeout under the same run.
   it.each([
-    [503, "exists", () => Promise.resolve({}), "may already have a Job (see the run log)"],
-    [503, "cannot be read", fail(500), "may already have a Job (see the run log)"],
+    [503, "exists", () => Promise.resolve({}), "this run may already have a Job (see the run log)"],
+    [503, "cannot be read", fail(500), "this run may already have a Job (see the run log)"],
     [503, "is gone", fail(404), "HTTP 503: Service Unavailable"],
-    [504, "cannot be read", fail(500), "(see the run log) (gateway timeout)"],
-  ])("words a Job create %i for the retry when the Job %s", async (status, _state, readJob, ending) => {
+    [503, "is gone after a failed read", vi.fn(fail(404)).mockImplementationOnce(fail(500)), "HTTP 503: Service Unavailable"],
+    [504, "cannot be read", fail(500), "this run may already have a Job (see the run log) (gateway timeout)"],
+  ])("words a Job create %i for the retry when the Job %s", async (status, _state, readJob, reported) => {
     mockManifestWithSecrets();
     const batchApi = makeBatchApi();
     const text = status === 503 ? "Service Unavailable" : "Service Unavailable, gateway timeout";
@@ -1599,7 +1600,7 @@ describe("execute — per-run Secret lifecycle", () => {
     vi.mocked(getCoreApi).mockReturnValue(makeCoreApi() as unknown as ReturnType<typeof getCoreApi>);
 
     const result = await execute(makeCtx());
-    expect(result.errorMessage?.endsWith(ending)).toBe(true);
+    expect(result.errorMessage).toBe(`Failed to create Kubernetes Job: ${reported}`);
   });
 
   it("deletes every prepared Secret when launch acknowledgement fails", async () => {
