@@ -184,6 +184,10 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     'run --token \\"PASSWORD="synthetic-second"',
     'Authorization: Bearer \\\\"--password synthetic-second',
     'TOKEN=\\"abcTokenXyz==',
+    'run --token \\"--password ":synthetic-second"',
+    'run --token \\"--password=" synthetic-second"',
+    'run --token \\"--password \\"synthetic-second\\"',
+    'run --token \\"abcTokenXyz=}\\"',
   ];
 
   // A regex that repeats a group per character overflows its stack at about 9M characters.

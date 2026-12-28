@@ -94,24 +94,29 @@ const SECRET_NAME_PATTERN =
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = "[^\\s\"'\\x60]";
 const ESCAPED_OPENER = "(?:\\\\\\\\){0,31}\\\\[\"']|(?:(?:\\\\\\\\){1,31}|\\\\{64,})[\"'](?![\\s,\\]}:])";
-// Fails a value that opens on an escaped quote with a second secret name and value behind it:
-// taking that name would leave its value for no rule. A delimiter after quotes closed a string.
+// Fails an escaped-quoted value that is really a second secret name whose own value opens on an
+// escaped quote: only the escaped rules can mask that one, and they need its name.
 const NEXT_NAME = SECRET_NAME_PATTERN.replace(/\*/g, "{0,64}");
 const NOT_A_NEXT_SECRET =
-  "(?!\\\\+[\"'](?:-{1,2}" + NEXT_NAME + "\\s+|" + NEXT_NAME + "\\s*=\\s*)(?:[^\\s\"'\\x60=\\\\]|[\"'\\\\]+[^\\s\"'\\x60=\\\\,\\]}:]))";
-const UNQUOTED_VALUE = NOT_A_NEXT_SECRET + "(?:" + ESCAPED_OPENER + ")?(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
+  "(?!\\\\+[\"'](?:-{1,2}" + NEXT_NAME + "\\s+|" + NEXT_NAME + "\\s*=\\s*)\\\\+[\"'][^\\s\"'\\x60\\\\,\\]}:])";
+const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_HEADER + ")|" + VALUE_CHAR + "+)";
 
-const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
-  "(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + UNQUOTED_VALUE + "(\\2)",
-  "gi",
-);
-const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  "(\\b" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(\\\\{0,63}[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + UNQUOTED_VALUE + "))",
-  "gi",
-);
-const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
-  "(\\bAuthorization\\s*:\\s*Bearer\\s+)" + UNQUOTED_VALUE,
-  "gi",
+// The env name starts only where a run of name characters does, so each run is scanned once.
+function secretNameRules(value, quoteSlashes) {
+  return {
+    cli: new RegExp("(\\B-{1,2}" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + value + "(\\2)", "gi"),
+    env: new RegExp(
+      "((?<![A-Za-z0-9_-])" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(" + quoteSlashes + "[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + value + "))",
+      "gi",
+    ),
+    bearer: new RegExp("(\\bAuthorization\\s*:\\s*Bearer\\s+)" + value, "gi"),
+  };
+}
+// Both sets are needed: an escaped-opener value can swallow the next name, which the plain set still sees.
+const PLAIN_RULES = secretNameRules(UNQUOTED_VALUE, "");
+const ESCAPED_RULES = secretNameRules(
+  NOT_A_NEXT_SECRET + "(?:" + ESCAPED_OPENER + ")?" + UNQUOTED_VALUE,
+  "\\\\{0,63}",
 );
 const COMMAND_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
 const COMMAND_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
@@ -152,27 +157,43 @@ function keepEscape(match, offset, input) {
   return (escape ? escape[0] : "") + REDACTED;
 }
 
-// Backslashes around an unquoted match escape the quotes there, so they stay.
-function maskValue(value) {
-  const opening = /^\\+["']/.exec(value);
-  const open = opening ? opening[0] : "";
-  let end = value.length;
-  while (end > open.length && value[end - 1] === "\\") end--;
-  return end > open.length ? open + REDACTED + value.slice(end) : value;
+// Every rule reads the original text and the union of their values is masked, so no rule can
+// remove a name another rule needs. Values hold no quote, so masking them cannot close a string.
+function maskNamedValues(text) {
+  const spans = [];
+  // Backslashes around an unquoted value escape the quotes there, so they stay.
+  const add = function (start, value) {
+    const opening = /^\\+["']/.exec(value);
+    const open = opening ? opening[0] : "";
+    let end = value.length;
+    while (end > open.length && value[end - 1] === "\\") end--;
+    if (end > open.length) spans.push([start + open.length, start + end]);
+  };
+  // Without an escaped quote the two sets match the same text.
+  for (const rules of /\\["']/.test(text) ? [PLAIN_RULES, ESCAPED_RULES] : [PLAIN_RULES]) {
+    for (const match of text.matchAll(rules.bearer)) {
+      add(match.index + match[1].length, match[0].slice(match[1].length));
+    }
+    for (const match of text.matchAll(rules.cli)) {
+      add(match.index + match[1].length, match[0].slice(match[1].length, match[0].length - match[3].length));
+    }
+    for (const match of text.matchAll(rules.env)) {
+      // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
+      add(match.index + match[1].length + (match[2] ? match[2].length : 0), match[3] ?? match[4]);
+    }
+  }
+  let masked = "";
+  let done = 0;
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    if (start >= done) masked += text.slice(done, start) + REDACTED;
+    done = Math.max(done, end);
+  }
+  return masked + text.slice(done);
 }
 
 export function redactText(text) {
   if (!maybeContainsSecretText(text)) return text;
-  return text
-    .replace(COMMAND_AUTHORIZATION_BEARER_RE, function (match, prefix) {
-      return prefix + maskValue(match.slice(prefix.length));
-    })
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, function (match, prefix, _quote, closing) {
-      return prefix + maskValue(match.slice(prefix.length, match.length - closing.length)) + closing;
-    })
-    .replace(COMMAND_ENV_SECRET_ASSIGNMENT_RE, function (_match, prefix, quote, _quoted, unquoted) {
-      return quote ? prefix + quote + REDACTED + quote : prefix + maskValue(unquoted);
-    })
+  return maskNamedValues(text)
     .replace(COMMAND_GITHUB_FINE_GRAINED_PAT_RE, REDACTED)
     .replace(COMMAND_GITHUB_TOKEN_RE, REDACTED)
     .replace(COMMAND_AWS_ACCESS_KEY_ID_RE, REDACTED)

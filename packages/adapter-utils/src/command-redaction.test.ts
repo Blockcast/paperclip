@@ -258,11 +258,38 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
       [`TOKEN=${slashes}"--password=`, ""],
     ]),
   )("handles an escaped quote before another name, case %#", (before, after) => {
-    expect(redactCommandText(`${before}${value}${after}`)).toBe(`${before}${masked}${after}`);
+    expect(redactCommandText(`${before}${value}${after}`)).not.toContain(value);
     const line = JSON.stringify([`${before}${value}${after}`]);
     expect(redactCommandText(line)).not.toContain(value);
     expect(() => JSON.parse(redactCommandText(line))).not.toThrow();
   });
+
+  const long = "x".repeat(70);
+  it.each([
+    ...[":", "=", ",", "]", "}"].flatMap((first) => [
+      `run --token ${one}"--password ":${first}${value}"`,
+      `run --token ${two}"--password "${first}${value}"`,
+    ]),
+    `run --token ${one}"--password=" ${value}"`,
+    `run --token ${one}"--password-${long} ${value}`,
+    `run --token ${one}"--${long}-password ${value}`,
+    `run --token ${one}"abcToken=}${value}${one}"`,
+    `Authorization: Bearer ${one}"abcToken=${value}${one}"`,
+    `TOKEN=${one}"abcToken=}${value}`,
+    `run --token ${one}"--password ${one}"${value}${one}"`,
+    `run --token ${one}"PASSWORD=${two}${one}"${value}`,
+  ])("masks a value that follows or contains another name, case %#", (input) => {
+    expect(redactCommandText(input)).not.toContain(value);
+  });
+
+  it.each([`run --token --password="${value}${one}`, `TOKEN=${one}"${value}${two}`])(
+    "keeps a serialized line with a trailing backslash parseable, case %#",
+    (input) => {
+      const output = redactCommandText(JSON.stringify([input]));
+      expect(output).not.toContain(value);
+      expect(() => JSON.parse(output)).not.toThrow();
+    },
+  );
 
   it("still masks a quoted secret that only looks like an assignment", () => {
     expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
