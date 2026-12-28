@@ -20,16 +20,20 @@ import { checkDependencies } from './check-pr-dependencies.mjs';
 import { checkCommitTrailers, fetchAllPullRequestCommits } from './check-pr-commit-trailers.mjs';
 
 const COMMENT_SIGNATURE = '— commitperclip';
-const GRAPHIFY_REINDEX_AUTHOR = 'allyblockcast[bot]';
-const GRAPHIFY_REINDEX_BRANCH = 'bot/graphify-reindex';
-const GRAPHIFY_OUT_PREFIX = 'server/src/graphify-out/';
+const ARTIFACT_BOT_AUTHOR = 'allyblockcast[bot]';
+// Bot branches whose diff is generated, so there is nothing for the PR template to describe.
+const ARTIFACT_BOT_BRANCHES = new Map([
+  ['bot/graphify-reindex', name => name.startsWith('server/src/graphify-out/')],
+  ['chore/refresh-lockfile', name => name === 'pnpm-lock.yaml'],
+]);
 
-export function isGraphifyReindexArtifactOnlyPr({ author, branch, files }) {
+export function isArtifactOnlyBotPr({ author, branch, files }) {
+  const isArtifact = ARTIFACT_BOT_BRANCHES.get(branch);
   return (
-    author === GRAPHIFY_REINDEX_AUTHOR &&
-    branch === GRAPHIFY_REINDEX_BRANCH &&
+    author === ARTIFACT_BOT_AUTHOR &&
+    isArtifact !== undefined &&
     files.length > 0 &&
-    files.every(f => f.filename?.startsWith(GRAPHIFY_OUT_PREFIX))
+    files.every(f => isArtifact(f.filename ?? ''))
   );
 }
 
@@ -226,7 +230,7 @@ async function main() {
   const prBody = pr.body ?? '';
   const author = PR_AUTHOR ?? pr.user.login;
   const branch = PR_BRANCH ?? pr.head.ref;
-  const skipTemplate = isGraphifyReindexArtifactOnlyPr({ author, branch, files });
+  const skipTemplate = isArtifactOnlyBotPr({ author, branch, files });
 
   // Run all quality gates (pure functions run sync, deps check is async)
   const prTitle = pr.title ?? '';

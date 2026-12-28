@@ -13,7 +13,7 @@ import {
   buildComment,
   deliverComment,
   findExistingComment,
-  isGraphifyReindexArtifactOnlyPr,
+  isArtifactOnlyBotPr,
 } from '../run-quality-gates.mjs';
 import { RATE_LIMIT_MIN_WAIT_MS, exitFatal } from '../get-bot-token.mjs';
 
@@ -214,8 +214,8 @@ test('commitperclip-review: still checks out master, never PR code', () => {
   assert.equal((workflow.match(/uses:\s*actions\/checkout@/g) ?? []).length, 1);
 });
 
-test('isGraphifyReindexArtifactOnlyPr: permits generated graphify reindex PRs', () => {
-  const result = isGraphifyReindexArtifactOnlyPr({
+test('isArtifactOnlyBotPr: permits generated graphify reindex PRs', () => {
+  const result = isArtifactOnlyBotPr({
     author: 'allyblockcast[bot]',
     branch: 'bot/graphify-reindex',
     files: [
@@ -228,8 +228,8 @@ test('isGraphifyReindexArtifactOnlyPr: permits generated graphify reindex PRs', 
   assert.equal(result, true);
 });
 
-test('isGraphifyReindexArtifactOnlyPr: rejects non-graphify authors', () => {
-  const result = isGraphifyReindexArtifactOnlyPr({
+test('isArtifactOnlyBotPr: rejects non-graphify authors', () => {
+  const result = isArtifactOnlyBotPr({
     author: 'someone-else',
     branch: 'bot/graphify-reindex',
     files: [{ filename: 'server/src/graphify-out/graph.json' }],
@@ -238,8 +238,8 @@ test('isGraphifyReindexArtifactOnlyPr: rejects non-graphify authors', () => {
   assert.equal(result, false);
 });
 
-test('isGraphifyReindexArtifactOnlyPr: rejects non-graphify branches', () => {
-  const result = isGraphifyReindexArtifactOnlyPr({
+test('isArtifactOnlyBotPr: rejects non-graphify branches', () => {
+  const result = isArtifactOnlyBotPr({
     author: 'allyblockcast[bot]',
     branch: 'feature/change',
     files: [{ filename: 'server/src/graphify-out/graph.json' }],
@@ -248,8 +248,8 @@ test('isGraphifyReindexArtifactOnlyPr: rejects non-graphify branches', () => {
   assert.equal(result, false);
 });
 
-test('isGraphifyReindexArtifactOnlyPr: rejects mixed source changes', () => {
-  const result = isGraphifyReindexArtifactOnlyPr({
+test('isArtifactOnlyBotPr: rejects mixed source changes', () => {
+  const result = isArtifactOnlyBotPr({
     author: 'allyblockcast[bot]',
     branch: 'bot/graphify-reindex',
     files: [
@@ -261,8 +261,8 @@ test('isGraphifyReindexArtifactOnlyPr: rejects mixed source changes', () => {
   assert.equal(result, false);
 });
 
-test('isGraphifyReindexArtifactOnlyPr: rejects empty file lists', () => {
-  const result = isGraphifyReindexArtifactOnlyPr({
+test('isArtifactOnlyBotPr: rejects empty file lists', () => {
+  const result = isArtifactOnlyBotPr({
     author: 'allyblockcast[bot]',
     branch: 'bot/graphify-reindex',
     files: [],
@@ -465,4 +465,24 @@ test('commitperclip-review: every allow-ghsas id is a risk-accept baseline entry
       assert.match(entry.reviewBy, /^\d{4}-\d{2}-\d{2}$/, `${id} baseline entry has no yyyy-mm-dd reviewBy`);
     }
   }
+});
+
+test('isArtifactOnlyBotPr: permits lockfile refresh PRs', () => {
+  const result = isArtifactOnlyBotPr({
+    author: 'allyblockcast[bot]',
+    branch: 'chore/refresh-lockfile',
+    files: [{ filename: 'pnpm-lock.yaml' }],
+  });
+
+  assert.equal(result, true);
+});
+
+test('isArtifactOnlyBotPr: rejects a manifest change on the lockfile branch', () => {
+  const result = isArtifactOnlyBotPr({
+    author: 'allyblockcast[bot]',
+    branch: 'chore/refresh-lockfile',
+    files: [{ filename: 'pnpm-lock.yaml' }, { filename: 'package.json' }],
+  });
+
+  assert.equal(result, false);
 });
