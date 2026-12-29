@@ -947,7 +947,7 @@ describe("execute: concurrency guard", () => {
         .map((c) => String(c[0]))
         .find((l) => l.includes("claude_k8s.concurrency_guard_unreachable"));
       expect(line).toBeDefined();
-      expect(JSON.parse(line!)).toMatchObject({ error: "K8s API unavailable", errorName: "Error" });
+      expect(JSON.parse(line!)).toMatchObject({ error: "K8s API unavailable", errorName: "Error", mutexWaitMs: expect.any(Number) });
     } finally {
       warn.mockRestore();
     }
@@ -966,6 +966,84 @@ describe("execute: concurrency guard", () => {
       expect(result.errorMessage).toContain("timed out after 15s");
       expect(mockBatchCreateJob).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const guardLines = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((l) => l.includes("claude_k8s.concurrency_guard_list_"))
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it("logs that a timed-out guard list later settled, and how late", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mockBatchListJobs.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({ items: [] }), 22_000)),
+      );
+      const resultPromise = execute(makeCtx());
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const result = await resultPromise;
+      expect(result.errorCode).toBe("k8s_concurrency_guard_unreachable");
+      expect(guardLines(warn)).toEqual([
+        expect.objectContaining({ event: "claude_k8s.concurrency_guard_list_slow", waitedMs: 15_000, timedOut: true }),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(guardLines(warn)[1]).toMatchObject({
+        event: "claude_k8s.concurrency_guard_list_settled_late",
+        outcome: "ok",
+        elapsedMs: 22_000,
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs a late guard list failure by error name only", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mockBatchListJobs.mockImplementation(
+        () => new Promise((_resolve, reject) => setTimeout(() => reject(new TypeError("secret body")), 20_000)),
+      );
+      const resultPromise = execute(makeCtx());
+      await vi.advanceTimersByTimeAsync(20_000);
+      await resultPromise;
+
+      const late = guardLines(warn)[1]!;
+      expect(late).toMatchObject({ outcome: "failed", errorName: "TypeError", elapsedMs: 20_000 });
+      expect(JSON.stringify(late)).not.toContain("secret body");
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs a slow guard list that beats the deadline, and nothing for a fast one", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mockBatchListJobs.mockImplementation(
+        () => new Promise((_resolve, reject) => setTimeout(() => reject(new Error("boom")), 6_000)),
+      );
+      const slow = execute(makeCtx());
+      await vi.advanceTimersByTimeAsync(6_000);
+      await slow;
+      expect(guardLines(warn)).toEqual([
+        expect.objectContaining({ event: "claude_k8s.concurrency_guard_list_slow", waitedMs: 6_000, timedOut: false }),
+      ]);
+
+      warn.mockClear();
+      mockBatchListJobs.mockRejectedValue(new Error("boom"));
+      await execute(makeCtx());
+      expect(guardLines(warn)).toEqual([]);
+    } finally {
+      warn.mockRestore();
       vi.useRealTimers();
     }
   });
