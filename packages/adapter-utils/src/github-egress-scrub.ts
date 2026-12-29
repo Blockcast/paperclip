@@ -1292,7 +1292,8 @@ function k8sGeneratedLayoutBudgetOk(parts: K8sNameParts, positional: number): bo
  *  (2 to 6) then an UpperCamel letters-only class of at most 40 characters; no digits, at most
  *  100 characters. Bounded so the exemption cannot carry an opaque letters-only payload. Residual:
  *  a random token has no `.`, so it never matches; only a value built with 2+ dots, a capital
- *  and a tail of 3-40 letters passes, which is carried content of at most ~40 letters. */
+ *  and a tail of 3-40 letters passes. Carried content is bounded by the 100-character cap, i.e.
+ *  up to ~100 digit-free letters (e.g. five 16-letter runs plus `.Xyz`), not just the 40-letter tail. */
 const JAVA_CLASS_NAME_VALUE_NAMES = new Set(["sslImplementationName", "className", "protocol"]);
 const JAVA_CLASS_NAME_RE = /^(?:[a-z][a-z_]{0,15}\.){2,6}[A-Z][A-Za-z]{2,39}$/;
 const JAVA_CLASS_NAME_MAX_LENGTH = 100;
