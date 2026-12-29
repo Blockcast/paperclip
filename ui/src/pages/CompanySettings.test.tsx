@@ -548,4 +548,39 @@ describe("CompanyEnvironments", () => {
         "company-1",
       ), 100);
   });
+
+  it("shows a whitespace-only kubeconfig ref as in-cluster auth (BLO-68662)", async () => {
+    root = createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mockSelectedCompany.current = { id: "company-1", name: "Paperclip", issuePrefix: "PAP" };
+    mockSecretsApi.list.mockResolvedValue([]);
+    mockEnvironmentsApi.list.mockResolvedValue([
+      {
+        id: "env-k8s",
+        companyId: "company-1",
+        name: "Cluster",
+        description: null,
+        driver: "k8s",
+        status: "active",
+        config: { kubeconfigSecretRef: "   ", namespace: "agents" },
+        metadata: null,
+        createdAt: new Date("2026-04-25T00:00:00.000Z"),
+        updatedAt: new Date("2026-04-25T00:00:00.000Z"),
+      },
+    ]);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <TooltipProvider>
+              <CompanySettings />
+            </TooltipProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    await waitForAssertion(() => expect(container.textContent).toContain("agents · in-cluster auth"), 100);
+    expect(container.textContent).not.toContain("unlisted");
+  });
 });
