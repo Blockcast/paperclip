@@ -704,6 +704,23 @@ describe("scanCommit", () => {
     expect(findings[0]!.subject).toContain("fix: drop");
   });
 
+  it("redacts a subject whose material only a line-anchored detector sees", () => {
+    // Joined into one line the dump no longer matches, so the subject printed it.
+    const subject = environmentDump().split("\n").join(" ");
+    expect(scrubGitHubEgressText(subject).redacted).toBe(false);
+    const findings = scanCommit(
+      sha,
+      fakeGit({
+        [`cat-file commit ${sha}`]: commitObject(`${environmentDump()}\n`),
+        [`log -1 --encoding=UTF-8 --format=%B ${sha}`]: `${environmentDump()}\n`,
+        [`show --format= --no-color --cc --unified=4 --inter-hunk-context=0 --text --no-textconv ${sha}`]: "",
+      }),
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.subject).not.toContain("ECHOES=value-4");
+    expect(findings[0]!.subject).toContain("redacted");
+  });
+
   it("passes a commit that adds an RFC-XML draft reference (BLO-41262)", () => {
     // The same predicate gates both doors, so the gh-side false positive was
     // also a pre-push refusal: bumping a `<seriesInfo value='draft-…'/>`
@@ -826,6 +843,19 @@ describe("scanAnnotatedTags", () => {
     expect(findings[0]!.where).toBe("tag-message");
     expect(findings[0]!.subject).toBe("tag v1");
     expect(findings[0]!.commit).toBe(tagSha);
+  });
+
+  it("finds UTF-16 text in a tag object's message", () => {
+    const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: tagObject(wide),
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((f) => f.where)).toEqual(["tag-message"]);
   });
 
   it("does not scan the tagger header as message content", () => {
