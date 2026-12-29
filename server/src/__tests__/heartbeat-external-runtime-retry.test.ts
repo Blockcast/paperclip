@@ -3692,7 +3692,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
   it.each([
     ["an action that already posted its comment", "idle"],
     ["an unchanged ownerless action", "paused"],
-  ])("warns about the Job when a failed create re-escalates %s", async (_, ownerStatus) => {
+    ["an action that already announced this owner", "idle", { handBack: true }],
+    ["an exhausted successful-run handoff", "idle", { handoff: true }],
+  ] as { 0: string; 1: string; 2?: { handBack?: boolean; handoff?: boolean } }[])("warns about the Job when a failed create re-escalates %s", async (_, ownerStatus, opts = {}) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const managerId = randomUUID();
@@ -3743,12 +3745,32 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       }).returning();
       const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
       const previousStatus = issue.status === "todo" ? "todo" : "in_progress";
-      await recovery.escalateStrandedAssignedIssue({ issue, previousStatus, latestRun: latestRun! });
+      await recovery.escalateStrandedAssignedIssue({
+        issue,
+        previousStatus,
+        latestRun: latestRun!,
+        ...(opts.handoff
+          ? {
+              recoveryCause: "successful_run_missing_state" as const,
+              successfulRunHandoffEvidence: {
+                sourceRunId: randomUUID(),
+                correctiveRunId: latestRun!.id,
+                missingDisposition: "clear_next_step",
+                handoffAttempt: 1,
+                maxHandoffAttempts: 1,
+              },
+            }
+          : {}),
+      });
       return latestRun!.id;
     };
 
     // The manager owns recovery from the first escalation, so the second one reassigns nothing.
     await escalate("claude_auth_required", "boom");
+    // Handing the issue back makes the next escalation announce the same owner again.
+    if (opts.handBack) {
+      await db.update(issues).set({ status: "in_progress", assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+    }
     const runId = await escalate("k8s_job_create_failed", jobMayExistMessage);
 
     const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);

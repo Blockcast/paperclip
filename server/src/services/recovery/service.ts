@@ -2136,9 +2136,9 @@ type ContinuationRetryClassification = {
   errorCode: string | null;
 };
 
-// claude_k8s and the heartbeat relaunch guard say this in the message when a failed create may have
-// left a Job; opencode_k8s does not write it yet (BLO-68127). A new run would delete that Job as
-// stale and repeat its work. A create whose Job is shown absent reports the upstream error instead.
+// claude_k8s, opencode_k8s and the heartbeat relaunch guard say this in the message when a failed
+// create may have left a Job. A new run would delete that Job as stale and repeat its work. A create
+// whose Job is shown absent reports the upstream error instead.
 export function isK8sJobCreateThatMayHaveLanded(
   errorCode: string | null | undefined,
   errorMessage: string | null | undefined,
@@ -9068,15 +9068,17 @@ export function recoveryService(
       const recoveryOwner = action.ownerAgentId ? await getAgent(action.ownerAgentId, tx) : null;
       const sourceAssignee = fresh.assigneeAgentId ? await getAgent(fresh.assigneeAgentId, tx) : null;
       // The caller's comment may report a retry that never ran and says nothing about the Job.
+      const jobCreateMarker = `Job create of run \`${latestRunForReceipt?.id}\``;
       const comment = jobMayExist
-        ? `Paperclip queued no follow-up run: the Kubernetes Job create of run \`${latestRunForReceipt?.id}\` ` +
+        ? `Paperclip queued no follow-up run: the Kubernetes ${jobCreateMarker} ` +
           "failed, but the Job may exist. " +
           "A new run by the same agent would delete that Job as stale and repeat its work. " +
           "Check the Job before resuming or reassigning this issue." +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
         : input.comment;
       let notice: SuccessfulRunHandoffNotice | null = null;
-      if (recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON && input.successfulRunHandoffEvidence) {
+      // The handoff notice says nothing about the Job, so the Job warning replaces it.
+      if (!jobMayExist && recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON && input.successfulRunHandoffEvidence) {
         notice = buildSuccessfulRunHandoffExhaustedNotice({
           issue: fresh,
           sourceRun: input.successfulRunHandoffEvidence.sourceRunId
@@ -9157,12 +9159,13 @@ export function recoveryService(
         jobMayExist ||
         announcesReassignment;
       if (shouldPostEscalationComment) {
-        const escalationCommentMarker = announcesReassignment
-          ? reassignmentMarker
-          // Per run, so an earlier comment on this action does not swallow the Job warning.
-          : jobMayExist && !notice
-            ? `run \`${latestRunForReceipt?.id}\``
-            : `Recovery action: \`${action.id}\``;
+        // An earlier comment counts only if it carries all of these. The Job warning is per run, so
+        // neither a comment on this action nor an announcement of this owner swallows it.
+        const requiredMarkers = [
+          ...(jobMayExist ? [jobCreateMarker] : []),
+          ...(announcesReassignment ? [reassignmentMarker] : []),
+        ];
+        if (requiredMarkers.length === 0) requiredMarkers.push(`Recovery action: \`${action.id}\``);
         const hasEscalationComment = await tx
           .select({ id: issueComments.id, body: issueComments.body, metadata: issueComments.metadata })
           .from(issueComments)
@@ -9171,8 +9174,8 @@ export function recoveryService(
           .limit(50)
           .then((rows) =>
             rows.some((row) =>
-              (row.body ?? "").includes(escalationCommentMarker) ||
-              noticeMetadataReferencesRecoveryAction(row.metadata, action.id),
+              requiredMarkers.every((marker) => (row.body ?? "").includes(marker)) ||
+              (!jobMayExist && noticeMetadataReferencesRecoveryAction(row.metadata, action.id)),
             ),
           );
 
