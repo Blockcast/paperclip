@@ -27983,6 +27983,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .where(and(eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.status, "running")));
   }
 
+  /** Epoch ms of the run's newest `adapter.invoke` event, or null before launch. */
+  async function latestAdapterInvocationAt(runId: string): Promise<number | null> {
+    const row = await db
+      .select({ createdAt: heartbeatRunEvents.createdAt })
+      .from(heartbeatRunEvents)
+      .where(and(eq(heartbeatRunEvents.runId, runId), eq(heartbeatRunEvents.eventType, "adapter.invoke")))
+      .orderBy(desc(heartbeatRunEvents.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    return row ? row.createdAt.getTime() : null;
+  }
+
   async function hasAdapterInvocationEvent(runId: string) {
     const row = await db
       .select({ id: heartbeatRunEvents.id })
@@ -32310,8 +32322,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
    *
    * BLO-55216: also stamps `heartbeat_runs.updated_at` on this process's
    * running rows, so the peer's reaper can tell a live local-adapter run (no
-   * Job, pid only visible in this pod) from an orphan. External-lifecycle
-   * runs are stamped too but the reaper never reads `updatedAt` for them.
+   * Job, pid only visible in this pod) from an orphan, and a live owner of an
+   * external-lifecycle run whose Job it has already deleted.
    */
   async function renewPrelaunchReservationOwnership() {
     const runIds = [...activeRunExecutions];
@@ -32911,7 +32923,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // `liveness`: read-only probes that ask whether this run's Job/pod is still
     // alive. Mixed kube and Postgres on purpose -- that mix is the bucket's
     // value, because it is the one bucket that moves when kube is the fault.
-    const timedHasAdapterInvocationEvent = timedPerRunCall("liveness", hasAdapterInvocationEvent);
+    const timedLatestAdapterInvocationAt = timedPerRunCall("liveness", latestAdapterInvocationAt);
     const timedResolveExternalLifecycleJobLiveness =
       timedPerRunCall("liveness", resolveExternalLifecycleJobLiveness);
     const timedShouldDeferHardStaleKillForBusyPod =
@@ -32950,11 +32962,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // original single-row read before the pre-adapter branch is taken. That keeps
     // the decision byte-identical to the pre-batch behaviour while costing a query
     // only for the minority of runs that genuinely have not invoked yet. Do not
-    // "simplify" this to the Set alone.
+    // "simplify" this to the Map alone.
     const externalLifecycleRunIds = activeRuns
       .filter((row) => hasExternalLifecycle(row.adapterType))
       .map(({ run }) => run.id);
-    const runsWithAdapterInvocation = new Set<string>();
+    const adapterInvokedAtByRunId = new Map<string, number>();
     if (externalLifecycleRunIds.length > 0) {
       await timePerRun("liveness", async () => {
         // Chunked because the predicate is bounded by concurrently-running runs,
@@ -32963,13 +32975,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         for (let i = 0; i < externalLifecycleRunIds.length; i += 500) {
           const chunk = externalLifecycleRunIds.slice(i, i + 500);
           const rows = await db
-            .select({ runId: heartbeatRunEvents.runId })
+            .select({ runId: heartbeatRunEvents.runId, createdAt: heartbeatRunEvents.createdAt })
             .from(heartbeatRunEvents)
             .where(and(
               inArray(heartbeatRunEvents.runId, chunk),
               eq(heartbeatRunEvents.eventType, "adapter.invoke"),
             ));
-          for (const row of rows) runsWithAdapterInvocation.add(row.runId);
+          for (const row of rows) {
+            adapterInvokedAtByRunId.set(
+              row.runId,
+              Math.max(row.createdAt.getTime(), adapterInvokedAtByRunId.get(row.runId) ?? 0),
+            );
+          }
         }
       }, "adapterInvocationBatchProbe");
     }
@@ -33058,9 +33075,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         run.updatedAt &&
         now.getTime() - new Date(run.updatedAt).getTime() < PRELAUNCH_OWNER_STALE_MS
       ) continue;
-      const externalLifecycleStarted = externalLifecycleRun
-        ? (runsWithAdapterInvocation.has(run.id) || await timedHasAdapterInvocationEvent(run.id))
-        : false;
+      const adapterInvokedAt = externalLifecycleRun
+        ? (adapterInvokedAtByRunId.get(run.id) ?? await timedLatestAdapterInvocationAt(run.id))
+        : null;
+      const externalLifecycleStarted = adapterInvokedAt !== null;
       const externalLifecyclePreAdapter = externalLifecycleRun && !externalLifecycleStarted;
       // BLO-16181: retain the pre-adapter Job liveness the loop resolves below so
       // the process_lost mint can persist whether the Job was confirmed dead vs
@@ -33210,7 +33228,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
       let confirmedMissingExternalJob = false;
       if (externalLifecycleRun && externalLifecycleStarted) {
-        const lastSignalRef = externalLifecycleRecentRefTime(run);
+        // The silence clock restarts at launch. A run can spend longer than the
+        // stale window between claim and `adapter.invoke`; measured from claim,
+        // it looks silent the moment its Job is created, and a sweep that listed
+        // Jobs before then finalizes a running run as `job_missing`.
+        const lastSignalRef = Math.max(externalLifecycleRecentRefTime(run), adapterInvokedAt ?? 0);
         const isSilent = !lastSignalRef || now.getTime() - lastSignalRef >= EXTERNAL_LIFECYCLE_STALE_MS;
         // BLO-12996: a much longer floor that gates the *destructive* kill of a
         // still-active Job (vs. isSilent, which only gates non-destructive
@@ -33297,21 +33319,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
           if (!jobStatus) {
             // A named Job can legitimately disappear in the final moments of an
-            // external-lifecycle run: TTL/controller cleanup may win the race
-            // while the adapter is still parsing final output and running
-            // postRun hooks. Preserve the silence floor only while this worker
-            // still owns the adapter invocation, or when the exact-name lookup
-            // could not positively confirm deletion. After a worker restart,
-            // activeRunExecutions is empty for a vanished Job and there is no
-            // adapter left that can persist the terminal result; waiting for the
-            // generic silence floor would unnecessarily hold the agent slot.
-            if (
-              !isSilent
-              && (
-                activeRunExecutions.has(run.id)
-                || !confirmedMissingExternalJob
-              )
-            ) continue;
+            // external-lifecycle run: the adapter deletes it (or TTL cleanup
+            // does) before the run row is finalized, while it still parses
+            // output and runs postRun hooks. Preserve the silence floor while
+            // any worker still owns the invocation, or when the exact-name
+            // lookup could not positively confirm deletion. The owner is often
+            // the other replica, so `activeRunExecutions` alone cannot see it:
+            // its `updatedAt` stamp (renewPrelaunchReservationOwnership) does.
+            // After the owner dies the stamps stop, and the run is finalized
+            // without waiting for the generic silence floor.
+            const ownerAlive = activeRunExecutions.has(run.id) || Boolean(
+              run.updatedAt &&
+              now.getTime() - new Date(run.updatedAt).getTime() < PRELAUNCH_OWNER_STALE_MS
+            );
+            if (!isSilent && (ownerAlive || !confirmedMissingExternalJob)) continue;
             const finalized = await timedFinalizeExternalLifecycleTerminalRun({
               run,
               adapterType,
