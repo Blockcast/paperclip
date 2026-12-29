@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../middleware/logger.js";
 import {
   cleanupExecutionWorkspaceArtifacts,
+  clearRecoveryRecord,
   ensurePersistedExecutionWorkspaceAvailable,
   realizeExecutionWorkspace,
   resolveRecordedBranchName,
@@ -1117,8 +1118,11 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
         git(["worktree", "remove", "--force", "--force", worktree], repo);
       }
 
+      // Realizing is not delivery: the record stays until a run that carried it succeeds.
       expect((await realize()).warnings.join("\n")).toContain(recovered);
-      // Delivered once: a successful realization clears the record.
+      const delivered = await realize();
+      expect(delivered.warnings.join("\n")).toContain(recovered);
+      await clearRecoveryRecord(delivered.cwd, "pushed");
       expect((await realize()).warnings.join("\n")).not.toContain(recovered);
       fs.rmSync(marker, { force: true });
     },
