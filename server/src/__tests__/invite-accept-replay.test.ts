@@ -233,6 +233,7 @@ function replay(app: express.Express, extra: Record<string, unknown> = {}) {
 describe("POST /invites/:token/accept on an accepted agent invite", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    logActivityMock.mockResolvedValue(undefined);
     agentServiceMock.getById.mockResolvedValue({ id: "agent-1", adapterConfig: {} });
     agentServiceMock.update.mockResolvedValue({ id: "agent-1" });
   });
