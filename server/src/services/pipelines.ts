@@ -4039,6 +4039,10 @@ export function pipelineService(
     if (parentCaseChanged) patch.parentCaseId = input.parentCaseId;
     if (workspaceRefChanged) patch.workspaceRef = input.workspaceRef;
 
+    // Take the case and both parents (with their ancestors) deepest first, before the child update holds its own row, like a completion does.
+    if (parentCaseChanged) {
+      await lockCasesDeepestFirst(tx, input.companyId, [current.id, current.parentCaseId, input.parentCaseId].filter((id): id is string => Boolean(id)));
+    }
     const [updated] = await tx
       .update(pipelineCases)
       .set(patch)
