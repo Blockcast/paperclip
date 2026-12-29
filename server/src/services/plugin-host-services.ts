@@ -139,7 +139,10 @@ function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: string[]
 
 /** The same for an agent's configuration, which also decides which program runs. */
 function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: AgentExecutionConfig, outcome = "") {
-  const refusal = refuseHostExecutionChange("Plugins", stored, next);
+  // A plugin may repoint a pod agent's API endpoint (PEN-255); other env stays with the board.
+  const refusal = refuseHostExecutionChange("Plugins", stored, next, {
+    envNameAllowed: (name) => /^[A-Z][A-Z0-9_]*_BASE_URL$/.test(name),
+  });
   if (refusal) throw forbidden(outcome + refusal);
 }
 
