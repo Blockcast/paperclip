@@ -355,7 +355,7 @@ async function getLinearConfigForCompany(
 
   throw new Error(
     `${LINEAR_PLUGIN_KEY} is not authenticated for company ${companyId} ` +
-      `(no linearTokenRef in plugin_config, no linear-oauth-token company secret, no OAuth token in plugin_state). ` +
+      `(no usable linearTokenRef secret in plugin_config, no linear-oauth-token company secret, no OAuth token in plugin_state). ` +
       `Connect via the plugin's settings page first.`,
   );
 }
