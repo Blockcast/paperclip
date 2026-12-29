@@ -28762,7 +28762,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
     // A re-woken deferred acceptance whose plan another run has since decomposed.
     const rewokenPlanRevisionId = readNonEmptyString(context.rewokenPlanRevisionId);
-    if (!wakeCommentId && rewokenPlanRevisionId && UUID_PATTERN.test(rewokenPlanRevisionId)) {
+    // An older pod's merge keeps the marker but overwrites `source`, so a run carrying other work is kept.
+    if (
+      !wakeCommentId &&
+      rewokenPlanRevisionId &&
+      UUID_PATTERN.test(rewokenPlanRevisionId) &&
+      readNonEmptyString(context.source) === "issue.accepted_plan_decomposition"
+    ) {
       const [decomposed] = await db
         .select({ id: issuePlanDecompositions.id, ownerRunId: issuePlanDecompositions.ownerRunId })
         .from(issuePlanDecompositions)

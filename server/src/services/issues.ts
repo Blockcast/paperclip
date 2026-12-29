@@ -11505,13 +11505,13 @@ export function issueService(db: Db) {
     listPlanAcceptancesDeferredBy: async (claim: {
       companyId: string;
       sourceIssueId: string;
-      decompositionId: string;
       createdAt: Date;
     }) => {
       const deferredRuns = await db
         .select({
           agentId: heartbeatRuns.agentId,
           issueId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'issueId'`,
+          startedAt: heartbeatRuns.startedAt,
         })
         .from(heartbeatRuns)
         .where(and(
@@ -11550,6 +11550,10 @@ export function issueService(db: Db) {
         if (interaction.status !== "accepted" || !assigneeAgentId) continue;
         if (!deferredRuns.some((run) => run.issueId === issue.id && run.agentId === assigneeAgentId)) continue;
 
+        // A wake from any claim covers the deferrals that started before it; a run deferred again starts later.
+        const newestDeferredStart = deferredRuns
+          .filter((run) => run.issueId === issue.id && run.agentId === assigneeAgentId)
+          .reduce((max, run) => (run.startedAt && run.startedAt > max ? run.startedAt : max), new Date(0));
         const [decomposed, humanComments, woken] = await Promise.all([
           db
             .select({ id: issuePlanDecompositions.id })
@@ -11573,7 +11577,7 @@ export function issueService(db: Db) {
               gt(issueComments.createdAt, interaction.resolvedAt ?? interaction.createdAt),
             ))
             .limit(1),
-          // A replay of this decomposition must not wake twice; a later claim's deferral is owed its own wake.
+          // A replay, or a later claim, must not wake an acceptance twice; a deferral newer than the wake is owed its own.
           // A wake that was never delivered still goes out, including one merged into a cancelled run.
           db
             .select({ id: agentWakeupRequests.id })
@@ -11583,7 +11587,7 @@ export function issueService(db: Db) {
               eq(agentWakeupRequests.companyId, claim.companyId),
               eq(agentWakeupRequests.agentId, assigneeAgentId),
               sql`${agentWakeupRequests.payload} ->> 'deferredPlanAcceptanceId' = ${interaction.id}`,
-              sql`${agentWakeupRequests.payload} ->> 'deferredPlanDecompositionId' = ${claim.decompositionId}`,
+              gt(agentWakeupRequests.requestedAt, newestDeferredStart),
               notInArray(agentWakeupRequests.status, ["skipped", "cancelled", "dispatch_failed"]),
               sql`${heartbeatRuns.status} is distinct from 'cancelled'`,
             ))

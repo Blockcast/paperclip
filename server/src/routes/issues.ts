@@ -13165,7 +13165,6 @@ export function issueRoutes(
       const deferred = await svc.listPlanAcceptancesDeferredBy({
         companyId: sourceIssue.companyId,
         sourceIssueId: sourceIssue.id,
-        decompositionId: result.decomposition.id,
         createdAt: new Date(result.decomposition.createdAt),
       });
       for (const { issue, interaction } of deferred) {
