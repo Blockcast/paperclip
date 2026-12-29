@@ -42712,9 +42712,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // classifiers: a local restore fault must not read as an upstream one.
       const restoreFailedSuccessfulRun = workspaceRestoreError !== null && outcome === "succeeded";
       if (restoreFailedSuccessfulRun) outcome = "failed";
-      if (outcome === "succeeded" && executionWorkspace.branchName) {
-        await clearRecoveryRecord(executionWorkspace.cwd, executionWorkspace.branchName);
-      }
       // BLO-18278: recover the capacity-reset horizon a throttle fault stated in
       // prose. Only consulted when the adapter did not already hand back a
       // structured `retryNotBefore` (claude-local/codex-local do), and only for
@@ -43266,6 +43263,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const finalizedRun = persistedRun ?? (await getRun(run.id));
       const terminalDecision = persistedRunTerminalDecision(finalizedRun, persistedDecision.outcome);
       outcome = terminalDecision.outcome;
+      // Clear only on the settled outcome: the overrides above can still fail a "succeeded" run.
+      if (outcome === "succeeded" && executionWorkspace.branchName) {
+        await clearRecoveryRecord(executionWorkspace.cwd, executionWorkspace.branchName);
+      }
       await setWakeupStatus(run.wakeupRequestId, terminalDecision.wakeupStatus, {
         finishedAt: new Date(),
         error: terminalDecision.error,
