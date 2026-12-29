@@ -1835,7 +1835,10 @@ export async function startServer(): Promise<StartedServer> {
           if (heartbeatSchedulerStopped) return;
           // A periodic sweep still running after a lease re-acquire would evaluate the same rows.
           const startupSweepOwnsLatch = !productivitySweepInFlight;
-          if (startupSweepOwnsLatch) productivitySweepInFlight = true;
+          if (startupSweepOwnsLatch) {
+            productivitySweepInFlight = true;
+            productivitySweepStartedAt = Date.now();
+          }
           try {
             if (startupSweepOwnsLatch) {
             // Short budget: the chain behind this pass waits on it; the periodic sweep takes the rest.
