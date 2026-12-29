@@ -58,7 +58,7 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '',
         'Causes, in the order worth checking:',
         '  1. Loki unreachable or unhealthy at LOKI_URL (default',
-        '     loki.monitoring.svc.cluster.local:3100). The runner reaches it in-cluster, so this',
+        '     loki-read.monitoring.svc.cluster.local:3100). The runner reaches it in-cluster, so this',
         '     usually means Loki, not the network.',
         '  2. Loki answered with a non-success status — a malformed query or a rejected range.',
         '  3. WINDOW_MINUTES was set to something non-numeric. Refused deliberately: a NaN range',
