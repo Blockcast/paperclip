@@ -292,6 +292,29 @@ describe("AttentionQueueRow", () => {
     list.mockRestore();
   });
 
+  it("keeps Approve disabled while a refetch of the shown settings is in flight", async () => {
+    const list = vi.spyOn(accessApi, "listJoinRequests").mockResolvedValue(joinSettings("first prompt"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const el = render(
+      <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
+      client,
+    );
+    await settle();
+    expect(approveButton(el).disabled).toBe(false);
+
+    let answer!: (value: CompanyJoinRequest[]) => void;
+    list.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    void client.invalidateQueries({ queryKey: queryKeys.access.joinRequests("c1") });
+    await settle();
+    expect(el.textContent).toContain("first prompt");
+    expect(approveButton(el).disabled).toBe(true);
+
+    await act(async () => answer(joinSettings("second prompt")));
+    await settle();
+    expect(approveButton(el).disabled).toBe(false);
+    list.mockRestore();
+  });
+
   it("does not inline a review — it deep-links instead", () => {
     const el = render(
       <AttentionQueueRow
