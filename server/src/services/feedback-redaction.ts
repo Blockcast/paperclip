@@ -58,7 +58,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     kind: "jwt",
     // When no token starts a run, the second branch takes the whole run, so it is not retried from
     // every hyphen in it (BLO-66950). A run with no hyphen is only tried once. `email` does the same.
-    regex: /\b(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
+    // A run right after a serialized escape (`\n`) starts after the escape letter, so the escape stays parseable (BLO-69438).
+    regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
     replacement: unlessKept("[REDACTED_JWT]"),
   },
   {
@@ -73,7 +74,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "phone",
-    regex: /(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
+    regex: /(?:(?<!\w)|(?<=\\[nrtbf]))(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
     replacement: "[REDACTED_PHONE]",
   },
 ];
