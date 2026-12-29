@@ -95,25 +95,46 @@ export function branchFromHeadRef(headRef: string): string | null {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
 }
 
-export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWorkspaceSnapshot | null> {
+/**
+ * The HEAD of the repository in `localDir`, or `null` when there is no history to send: not a work tree
+ * with no `.git` entry, or no commits yet. Any other git failure throws, so a damaged repository is never
+ * taken for a plain folder (BLO-68218, BLO-68917).
+ */
+export async function readLocalGitHead(
+  localDir: string,
+): Promise<{ headCommit: string; branchName: string | null } | null> {
+  const git = (args: string[]) => runLocalGit(localDir, args, { timeout: GIT_READ_TIMEOUT_MS, maxBuffer: 16 * 1024 });
   try {
-    const insideWorkTree = await runLocalGit(localDir, ["rev-parse", "--is-inside-work-tree"], {
-      timeout: GIT_READ_TIMEOUT_MS,
-      maxBuffer: 16 * 1024,
+    if ((await git(["rev-parse", "--is-inside-work-tree"])).stdout.trim() !== "true") return null;
+  } catch (error) {
+    nullIfGitAnswered(error);
+    // git also says "not a git repository" for a damaged one, so only a folder without `.git` is plain.
+    const dotGit = await fs.lstat(path.join(localDir, ".git")).catch((lstatError: NodeJS.ErrnoException) => {
+      if (lstatError.code === "ENOENT") return null;
+      throw lstatError;
     });
-    if (insideWorkTree.stdout.trim() !== "true") {
-      return null;
-    }
+    if (dotGit) throw error;
+    return null;
+  }
 
-    const [headCommitResult, branchResult, overlayDiffResult, untrackedResult, deletedResult, ignoredResult] = await Promise.all([
-      runLocalGit(localDir, ["rev-parse", "HEAD"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: 16 * 1024,
-      }),
-      runLocalGit(localDir, ["rev-parse", "--symbolic-full-name", "HEAD"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: 16 * 1024,
-      }),
+  let headCommit: string;
+  try {
+    headCommit = (await git(["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 1) throw error;
+    // Exit 1 is no commits yet, but also a broken branch ref, which `rev-list --all` rejects.
+    await git(["rev-list", "-n1", "--all"]);
+    return null;
+  }
+  const branchResult = await git(["rev-parse", "--symbolic-full-name", "HEAD"]);
+  return { headCommit, branchName: branchFromHeadRef(branchResult.stdout) };
+}
+
+export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWorkspaceSnapshot | null> {
+  const head = await readLocalGitHead(localDir);
+  if (!head) return null;
+  {
+    const [overlayDiffResult, untrackedResult, deletedResult, ignoredResult] = await Promise.all([
       runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB", "HEAD", "--"], {
         timeout: GIT_READ_TIMEOUT_MS,
         maxBuffer: GIT_LISTING_MAX_BUFFER,
@@ -134,8 +155,7 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
 
     const splitNul = (value: string) => value.split("\0").map((entry) => entry.trim()).filter(Boolean);
     return {
-      headCommit: headCommitResult.stdout.trim(),
-      branchName: branchFromHeadRef(branchResult.stdout),
+      ...head,
       overlayPaths: [...new Set([...splitNul(overlayDiffResult.stdout), ...splitNul(untrackedResult.stdout)])]
         .sort((left, right) => left.localeCompare(right)),
       deletedPaths: [...new Set(splitNul(deletedResult.stdout))]
@@ -146,8 +166,6 @@ export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWor
         .filter(Boolean)
         .sort((left, right) => left.localeCompare(right)),
     };
-  } catch (error) {
-    return nullIfGitAnswered(error);
   }
 }
 
