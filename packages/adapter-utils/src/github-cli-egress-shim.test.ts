@@ -851,6 +851,26 @@ describe("scrubGitHubCliInvocation", () => {
     expect(result.rewrites).toEqual([]);
   });
 
+  // BLO-69277: `gh` fills in `{branch}` after the endpoint check, so it can name a label or variable collection.
+  describe("a final branch placeholder", () => {
+    it("refuses a credential sent to it", () => {
+      const result = scrubGitHubCliInvocation(["api", "repos/o/r/{branch}", "-f", `name=${redactable}`], makeIo());
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
+    });
+
+    it("still rewrites a contents write with the placeholder in the query", () => {
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/contents/labels/x.md?ref={branch}", "-X", "PUT", "-f", `message=${redactable}`],
+        makeIo(),
+      );
+
+      expect(result.refusals).toEqual([]);
+      expect(result.rewrites).toHaveLength(1);
+    });
+  });
+
   // BLO-66147: a label endpoint stores `name` / `new_name`, so a rewrite would save the marker.
   describe("label names through gh api", () => {
     const labels = ["api", "repos/o/r/labels"];
