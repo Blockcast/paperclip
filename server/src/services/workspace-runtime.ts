@@ -1532,6 +1532,11 @@ function gitErrorIncludes(error: unknown, needle: string) {
   return message.toLowerCase().includes(needle.toLowerCase());
 }
 
+// git < 2.42 says "already checked out", newer git says "is already used by worktree at".
+export function isBranchAlreadyRegisteredError(error: unknown) {
+  return gitErrorIncludes(error, "already checked out") || gitErrorIncludes(error, "is already used by worktree at");
+}
+
 function parseRemoteTrackingRef(ref: string): { remote: string; branch: string } | null {
   const trimmed = ref.trim();
   const refsRemotesPrefix = "refs/remotes/";
@@ -6585,7 +6590,7 @@ export async function realizeExecutionWorkspace(input: {
       createdBaseRefSha = await runGit(["merge-base", "HEAD", currentBaseRefSha ?? baseRef], worktreePath)
         .catch(() => currentBaseRefSha);
     } catch (attachError) {
-      if (!gitErrorIncludes(attachError, "already checked out")) {
+      if (!isBranchAlreadyRegisteredError(attachError)) {
         throw attachError;
       }
       const reusablePath = await findRegisteredGitWorktreeByBranch(repoRoot, branchName);

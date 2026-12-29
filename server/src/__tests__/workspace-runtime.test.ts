@@ -40,6 +40,7 @@ import {
   GitCommandFailedError,
   GitCommandTimeoutError,
   createGitLinkExclusivelyForTests,
+  isBranchAlreadyRegisteredError,
   isInconclusiveGitFailureForTests,
   inspectManagedGitWorktreeBranch,
   isProcessGroupAliveForTests,
@@ -13950,5 +13951,17 @@ describe("branch template key contract", () => {
         .reduce<unknown>((cursor, part) => (cursor as Record<string, unknown>)?.[part], templateData);
       expect(resolved, `template key ${key} resolved empty`).toBeTruthy();
     }
+  });
+});
+
+describe("isBranchAlreadyRegisteredError", () => {
+  it.each([
+    "fatal: 'b' is already checked out at '/x'",
+    "fatal: 'b' is already used by worktree at '/x'",
+  ])("matches %s", (message) => {
+    expect(isBranchAlreadyRegisteredError(new Error(message))).toBe(true);
+  });
+  it("ignores other git errors", () => {
+    expect(isBranchAlreadyRegisteredError(new Error("fatal: invalid reference"))).toBe(false);
   });
 });
