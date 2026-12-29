@@ -39,6 +39,9 @@ import {
   isClosedExecutionWorkspace,
   pluginOperationIssueOriginKind,
   resolveCreateIssueStatusDefault,
+  createGoalSchema,
+  createProjectSchema,
+  updateGoalSchema,
   updateProjectSchema,
   updateCompanyMemberSchema,
 } from "@paperclipai/shared";
@@ -1863,13 +1866,15 @@ export function buildHostServices(
       async create(params: { companyId: string; name: string; description?: string; status?: string; targetDate?: string; color?: string }) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        return (await projects.create(companyId, {
+        // Refuse what HTTP POST refuses (empty name, unknown status); the schema also fills the status default.
+        const { workspace: _workspace, ...input } = createProjectSchema.parse({
           name: params.name,
           description: params.description,
-          status: params.status as any ?? "backlog",
+          status: params.status,
           targetDate: params.targetDate,
           color: params.color,
-        })) as Project;
+        });
+        return (await projects.create(companyId, input as any)) as Project;
       },
       async update(params: { projectId: string; companyId: string; patch: Record<string, unknown> }) {
         const companyId = ensureCompanyId(params.companyId);
@@ -1896,7 +1901,8 @@ export function buildHostServices(
           ]);
         }
         // Refuse what HTTP PATCH refuses. Plugins send JSON; the timestamp column takes a Date.
-        const { archivedAt, executionWorkspacePolicy } = updateProjectSchema.parse(params.patch);
+        const parsedPatch = updateProjectSchema.parse(params.patch);
+        const { archivedAt, executionWorkspacePolicy } = parsedPatch;
         await assertEnvironmentSelectionForCompany(
           environmentService(db),
           companyId,
@@ -1905,6 +1911,7 @@ export function buildHostServices(
         );
         return (await projects.update(params.projectId, {
           ...params.patch,
+          ...parsedPatch, // schema-validated values win over the raw ones
           ...(archivedAt && { archivedAt: new Date(archivedAt) }),
         } as any)) as Project;
       },
@@ -3298,22 +3305,23 @@ export function buildHostServices(
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        return (await goals.create(companyId, {
+        // Refuse what HTTP POST refuses (empty title, unknown level or status).
+        return (await goals.create(companyId, createGoalSchema.parse({
           title: params.title,
           description: params.description,
-          level: params.level as any,
-          status: params.status as any,
+          level: params.level,
+          status: params.status,
           parentId: params.parentId,
           ownerAgentId: params.ownerAgentId,
           targetDate: params.targetDate,
-        })) as Goal;
+        }) as any)) as Goal;
       },
       async update(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Goal", await goals.getById(params.goalId), companyId);
         assertPluginPatchKeys(params.patch as Record<string, unknown>, PLUGIN_GOAL_PATCH_KEYS);
-        return (await goals.update(params.goalId, params.patch as any)) as Goal;
+        return (await goals.update(params.goalId, updateGoalSchema.parse(params.patch) as any)) as Goal;
       },
     },
 
