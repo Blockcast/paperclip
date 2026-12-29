@@ -2926,6 +2926,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
 
         const allocation = await allocateIdentifier({
           db: tx,
+          secretsDb: db,
           companyId: input.review.companyId,
           title: input.title,
           description: input.description,

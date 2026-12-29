@@ -76,6 +76,11 @@ export interface AllocateIdentifierInput {
    * IssueCreate sends it as IssueCreateInput.id.
    */
   linearIssueIdempotencyKey?: string;
+  /**
+   * Handle for resolving the Linear token. Pass the root handle when `db` is a transaction:
+   * resolving a secret updates its row, and that lock would otherwise be held across the Linear request.
+   */
+  secretsDb?: Db;
 }
 
 export interface AllocateIdentifierResult {
@@ -172,7 +177,7 @@ async function allocateFromLinear(
     return allocationFromLinearIssue(linkedLinearIssue, false);
   }
 
-  const cfg = await getLinearConfigForCompany(db, companyId);
+  const cfg = await getLinearConfigForCompany(db, companyId, input.secretsDb);
 
   if (linearIssueIdempotencyKey) {
     let existing: CreatedLinearIssue | null = null;
@@ -182,7 +187,12 @@ async function allocateFromLinear(
         issueId: linearIssueIdempotencyKey,
       });
     } catch (lookupError) {
-      throw new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, lookupError);
+      throw withTeamOverrideHint(
+        new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, lookupError),
+        lookupError,
+        cfg,
+        companyId,
+      );
     }
     if (existing) return allocationFromLinearIssue(existing, false);
   }
@@ -205,20 +215,34 @@ async function allocateFromLinear(
           issueId: linearIssueIdempotencyKey,
         });
       } catch (lookupError) {
-        throw new LinearIssueCreateUnconfirmedError(
-          linearIssueIdempotencyKey,
-          lookupError instanceof Error ? lookupError : error,
+        const cause = lookupError instanceof Error ? lookupError : error;
+        throw withTeamOverrideHint(
+          new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, cause),
+          cause,
+          cfg,
+          companyId,
         );
       }
       if (existing) return allocationFromLinearIssue(existing, false);
-      throw new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, error);
+      throw withTeamOverrideHint(
+        new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, error),
+        error,
+        cfg,
+        companyId,
+      );
     }
-    if (cfg.teamOverrideHint && error instanceof Error) {
-      error.message = `${error.message} ${cfg.teamOverrideHint}`;
-    }
-    throw error;
+    throw withTeamOverrideHint(error, error, cfg, companyId);
   }
   return allocationFromLinearIssue(created, true);
+}
+
+// Only a team or authorisation rejection points at the pairing; rate limits, network errors and 5xx do not.
+function withTeamOverrideHint<T>(thrown: T, cause: unknown, cfg: LinearConfig, companyId: string): T {
+  if (!cfg.teamOverrideHint || !(cause instanceof Error) || !(thrown instanceof Error)) return thrown;
+  if (!/HTTP (400|401|403)\b|GraphQL errors/.test(cause.message) || /RATELIMITED/i.test(cause.message)) return thrown;
+  logger.warn({ companyId }, cfg.teamOverrideHint);
+  thrown.message = `${thrown.message} ${cfg.teamOverrideHint}`;
+  return thrown;
 }
 
 function allocationFromLinearIssue(
@@ -262,6 +286,7 @@ const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
 async function getLinearConfigForCompany(
   db: IdentifierAllocatorDb,
   companyId: string,
+  secretsDb?: Db,
 ): Promise<LinearConfig> {
   const [plugin] = await db
     .select({ id: plugins.id })
@@ -337,7 +362,7 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(tokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
-    const svc = secretService(db as Db);
+    const svc = secretService((secretsDb ?? db) as Db);
     // A disconnect removes the secret but leaves the ref behind; fall through to OAuth then.
     const secret = await svc.getById(tokenRef);
     if (secret && secret.status !== "deleted") {
@@ -348,7 +373,6 @@ async function getLinearConfigForCompany(
           ? `This company's own Linear key is paired with the team picked when Linear was connected, which differs from its Default Team ID. ` +
             `Pick the team again in the plugin's settings page, or fix or clear the Linear API Key.`
           : undefined;
-      if (teamOverrideHint) logger.warn({ companyId }, teamOverrideHint);
       return { apiKey, teamId: ownTeamId, teamOverrideHint };
     }
     logger.warn(
@@ -382,7 +406,7 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(tokenRefValue)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} state secret-token-ref is not a secret ID`);
     }
-    const apiKey = await secretService(db as Db).resolveSecretValue(
+    const apiKey = await secretService((secretsDb ?? db) as Db).resolveSecretValue(
       companyId,
       tokenRefValue,
       "latest",

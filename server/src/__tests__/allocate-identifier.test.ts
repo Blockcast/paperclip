@@ -297,6 +297,33 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
   });
 
   it.each([
+    { label: "a team rejection with an idempotency key", status: 200, body: { errors: [{ message: "team not found" }] }, hint: true },
+    { label: "a server error", status: 500, body: {}, hint: false },
+  ])("linear path puts the team hint on $label only when it applies", async ({ status, body, hint }) => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const secret = await createSecret(company.id, "own-token");
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "own-team", linearTokenRef: secret.id },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status }));
+
+    const result = allocateIdentifier({
+      db,
+      companyId: company.id,
+      title: "x",
+      linearIssueIdempotencyKey: randomUUID(),
+    });
+    await expect(result).rejects.toThrow(/unconfirmed/);
+    await expect(result).rejects.toSatisfy(
+      (e: Error) => /Pick the team again/.test(e.message) === hint,
+    );
+  });
+
+  it.each([
     { label: "a disconnect removed the secret", softDeleted: false },
     { label: "the secret is only soft-deleted", softDeleted: true },
   ])("linear path falls back to the owner's OAuth token when $label", async ({ softDeleted }) => {

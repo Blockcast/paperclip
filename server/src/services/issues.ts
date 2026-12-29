@@ -12318,6 +12318,7 @@ export function issueService(db: Db) {
         // so behaviour is unchanged from before this refactor.
         const allocation = await allocateIdentifier({
           db: tx,
+          secretsDb: db,
           companyId,
           title: issueData.title,
           description: issueData.description,
