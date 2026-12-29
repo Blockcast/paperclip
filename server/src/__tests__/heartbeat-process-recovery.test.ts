@@ -7952,7 +7952,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         action: "issue.updated",
         entityType: "issue",
         entityId: issueId,
-        details: { previousStatus: "blocked", status: "todo" },
+        details: { _previous: { status: "blocked" }, status: "todo" },
         createdAt: new Date("2026-03-19T01:00:00.000Z"),
       },
       {
@@ -14259,6 +14259,30 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(result.escalated).toBe(escalated);
   });
 
+  // Moves the row out of `blocked` through the real route, then restores the status and assignee
+  // the case needs. Unassigned while the route runs, so the unblock queues no wake of its own.
+  async function unblockThroughRoute(issueId: string, route: "patch" | "comment", unblockedAt: Date) {
+    const [seeded] = await db.select().from(issues).where(eq(issues.id, issueId));
+    await db.update(issues).set({ status: "blocked", assigneeAgentId: null }).where(eq(issues.id, issueId));
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "board", userId: "operator", source: "local_implicit" };
+      next();
+    });
+    app.use("/api", issueRoutes(db, {} as any));
+    app.use(errorHandler);
+    const response = route === "patch"
+      ? await request(app).patch(`/api/issues/${issueId}`).send({ status: "todo" })
+      : await request(app).post(`/api/issues/${issueId}/comments`).send({ body: "Retry.", reopen: true });
+    expect(response.status).toBeLessThan(300);
+    await db.update(activityLog).set({ createdAt: unblockedAt })
+      .where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.updated")));
+    await db.update(issues)
+      .set({ status: seeded!.status, assigneeAgentId: seeded!.assigneeAgentId })
+      .where(eq(issues.id, issueId));
+  }
+
   it.each([
     { route: "patch", before: 2, inFlight: 0, after: 1, escalated: 0, requeued: 1 },
     { route: "comment", before: 2, inFlight: 0, after: 1, escalated: 0, requeued: 1 },
@@ -14271,23 +14295,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       const interactionId = randomUUID();
       const resolvedAt = new Date(Date.now() - 7_200_000);
       const unblockedAt = new Date(Date.now() - 2_700_000);
-      // Unassigned while the route runs, so the unblock queues no wake of its own.
-      await db.update(issues).set({ status: "blocked", assigneeAgentId: null }).where(eq(issues.id, issueId));
-      const app = express();
-      app.use(express.json());
-      app.use((req, _res, next) => {
-        req.actor = { type: "board", userId: "operator", source: "local_implicit" };
-        next();
-      });
-      app.use("/api", issueRoutes(db, {} as any));
-      app.use(errorHandler);
-      const response = route === "patch"
-        ? await request(app).patch(`/api/issues/${issueId}`).send({ status: "todo" })
-        : await request(app).post(`/api/issues/${issueId}/comments`).send({ body: "Retry.", reopen: true });
-      expect(response.status).toBeLessThan(300);
-      await db.update(activityLog).set({ createdAt: unblockedAt })
-        .where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.updated")));
-      await db.update(issues).set({ status: "in_review", assigneeAgentId: agentId }).where(eq(issues.id, issueId));
+      await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, issueId));
+      await unblockThroughRoute(issueId, route, unblockedAt);
       await db.update(heartbeatRuns).set({ createdAt: new Date(0), finishedAt: new Date(0) }).where(eq(heartbeatRuns.id, runId));
       await db.insert(issueThreadInteractions).values({
         id: interactionId,
@@ -17020,7 +17029,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
   });
 
-  it("BLO-7521: does NOT re-escalate after a manual blocked->todo unblock, even with 5 pre-unblock non-productive runs", async () => {
+  it.each(["patch", "comment"] as const)("BLO-7521: does NOT re-escalate after a %s unblock, even with 5 pre-unblock non-productive runs", async (route) => {
     // BLO-7521 reproducer: CEO/operator manually flips an issue from
     // `blocked` to `todo` (or `in_progress`). The pre-unblock history
     // already contains >= NON_PRODUCTIVE_RUN_NOOP_THRESHOLD consecutive
@@ -17028,9 +17037,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     // the next sweep cycle read all of those historical runs and re-blocked
     // the issue within ~45-90 seconds of the operator flip, defeating the
     // manual recovery. Fix: scope the lookback to runs created AFTER the
-    // most recent `previousStatus=blocked` transition recorded in
-    // activity_log.
-    const { companyId, agentId, issueId } = await seedStrandedIssueFixture({
+    // most recent move out of `blocked` recorded in activity_log.
+    const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({
       status: "in_progress",
       runStatus: "succeeded",
       retryReason: "issue_continuation_needed",
@@ -17056,21 +17064,9 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         livenessState: null,
       });
     }
-    // Operator unblock landed AFTER all 5 non-productive runs. The
-    // activity_log entry has `previousStatus: blocked` from the manual
-    // flip back to `todo` / `in_progress`.
-    const unblockedAt = new Date(baseTs.getTime() + 10 * 60_000);
-    await db.insert(activityLog).values({
-      id: randomUUID(),
-      companyId,
-      actorType: "user",
-      actorId: "operator",
-      action: "issue.updated",
-      entityType: "issue",
-      entityId: issueId,
-      details: { previousStatus: "blocked", status: "in_progress" },
-      createdAt: unblockedAt,
-    });
+    // Operator unblock landed AFTER all 5 non-productive runs.
+    await db.update(heartbeatRuns).set({ createdAt: baseTs }).where(eq(heartbeatRuns.id, runId));
+    await unblockThroughRoute(issueId, route, new Date(baseTs.getTime() + 10 * 60_000));
 
     const result = await heartbeat.reconcileStrandedAssignedIssues();
 
@@ -17133,7 +17129,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       action: "issue.updated",
       entityType: "issue",
       entityId: issueId,
-      details: { previousStatus: "blocked", status: "in_progress" },
+      details: { _previous: { status: "blocked" }, status: "in_progress" },
       createdAt: unblockedAt,
     });
 
@@ -17273,7 +17269,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
   ])(
     "BLO-8050: $label — skips re-escalation when failed run predates the manual unblock",
     async ({ issueStatus, runStatus, runErrorCode, retryReason, runUsageJson }) => {
-      const { companyId, issueId, runId } = await seedStrandedIssueFixture({
+      const { issueId, runId } = await seedStrandedIssueFixture({
         status: issueStatus,
         runStatus,
         runErrorCode,
@@ -17288,18 +17284,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         .update(heartbeatRuns)
         .set({ createdAt: failedRunCreatedAt })
         .where(eq(heartbeatRuns.id, runId));
-      const unblockedAt = new Date("2026-03-19T01:00:00.000Z");
-      await db.insert(activityLog).values({
-        id: randomUUID(),
-        companyId,
-        actorType: "user",
-        actorId: "operator",
-        action: "issue.updated",
-        entityType: "issue",
-        entityId: issueId,
-        details: { previousStatus: "blocked", status: issueStatus },
-        createdAt: unblockedAt,
-      });
+      await unblockThroughRoute(issueId, "patch", new Date("2026-03-19T01:00:00.000Z"));
 
       const result = await heartbeat.reconcileStrandedAssignedIssues();
 
@@ -17317,6 +17302,65 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       expect(issue?.status).toBe(issueStatus);
     },
   );
+
+  it.each([
+    { label: "recovery's own escalation row", details: { previousStatus: "blocked", status: "blocked" } },
+    { label: "a route write that stays blocked", details: { _previous: { status: "blocked" }, status: "blocked" } },
+    { label: "a plugin write without a status patch", details: { _previous: { status: "blocked" }, patch: {} } },
+  ])("does not treat $label as an operator unblock", async ({ details }) => {
+    const { companyId, issueId, runId } = await seedStrandedIssueFixture({
+      status: "in_progress",
+      runStatus: "failed",
+      runErrorCode: "workspace_import_conflict",
+    });
+    await db.update(heartbeatRuns).set({ createdAt: new Date("2026-03-19T00:00:00.000Z") })
+      .where(eq(heartbeatRuns.id, runId));
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "system",
+      actorId: "system",
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issueId,
+      details,
+      createdAt: new Date("2026-03-19T01:00:00.000Z"),
+    });
+
+    const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+    expect(result.escalated).toBe(1);
+  });
+
+  it.each([
+    { actors: ["agent", "plugin", "system"], honoured: true },
+    { actors: ["agent", "agent", "agent", "agent"], honoured: false },
+    { actors: ["agent", "agent", "agent", "linear-webhook"], honoured: false },
+    { actors: ["agent", "agent", "agent", "user", "agent"], honoured: true },
+  ])("honours the last of the unblocks by $actors: $honoured", async ({ actors, honoured }) => {
+    const { companyId, issueId, runId } = await seedStrandedIssueFixture({
+      status: "in_progress",
+      runStatus: "failed",
+      runErrorCode: "workspace_import_conflict",
+    });
+    const hour = (n: number) => new Date(Date.UTC(2026, 2, 19, n));
+    // The failed run sits just before the last unblock, after every earlier one.
+    await db.update(heartbeatRuns).set({ createdAt: new Date(hour(actors.length - 1).getTime() - 60_000) })
+      .where(eq(heartbeatRuns.id, runId));
+    await db.insert(activityLog).values(actors.map((actor, index) => ({
+      companyId,
+      actorType: actor === "linear-webhook" ? "user" : actor,
+      actorId: actor,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issueId,
+      details: { _previous: { status: "blocked" }, status: "in_progress" },
+      createdAt: hour(index),
+    })));
+
+    const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+    expect(result.escalated).toBe(honoured ? 0 : 1);
+  });
 
   // BLO-48133: the gate no longer bare-skips -- no escalation on pre-unblock
   // evidence, but blocked->in_review still needs a live path, so requeue.
@@ -17349,7 +17393,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       action: "issue.updated",
       entityType: "issue",
       entityId: issueId,
-      details: { previousStatus: "blocked", status: "in_review" },
+      details: { _previous: { status: "blocked" }, status: "in_review" },
       createdAt: new Date("2026-03-19T01:00:00.000Z"),
     });
 
@@ -17379,7 +17423,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         action: "issue.updated",
         entityType: "issue",
         entityId: issueId,
-        details: { previousStatus: "blocked", status },
+        details: { _previous: { status: "blocked" }, status },
         createdAt: unblockAt,
       });
     }
