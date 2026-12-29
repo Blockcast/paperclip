@@ -3393,7 +3393,7 @@ const plugin = definePlugin({
       if (config && !(config.linearWebhookSigningSecret as string | undefined)?.trim()) {
         ctx.logger.warn(MISSING_SIGNING_SECRET_WARNING);
       }
-      // The server tunnel no longer repoints this hook, so one an older tunnel moved is repaired here.
+      // Re-registers this instance's hook if it is missing; a hook at another URL is never repointed (see keepForeign) and is only warned about.
       if (config?.teamId) {
         const hook = await refreshLinearWebhookRegistration(ctx, config, true).catch((err) => ({
           registered: false,
@@ -3630,7 +3630,9 @@ async function handleWebhookEvent(
       // The webhook payload truncates long descriptions, so the full text comes from Linear.
       if (updatedFrom && "description" in updatedFrom && link.syncDirection !== "paperclip-to-linear") {
         try {
-          const full = await linear.getIssue(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
+          // One retry: later events skip this fetch, so a transient failure would leave the description stale.
+          const getFull = async () => linear.getIssue(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
+          const full = await getFull().catch(() => getFull());
           extraPatch.description = full.description
             ? linkifyBareLinearIssueRefs(full.description, await resolveLinearWorkspaceSlug(ctx, link.linearUrl))
             : null;

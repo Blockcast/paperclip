@@ -109,6 +109,19 @@ describe("registerWebhook", () => {
     expect(bodies(fetch).some((b) => b.variables?.id === "other")).toBe(false);
   });
 
+  it("keepForeign warns about a same-label plugin hook left at another URL", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("other", "https://staging.example/api/plugins/paperclip-plugin-linear/webhooks/linear", "team-a")] } } },
+      team(),
+      { data: { webhookCreate: { webhook: { id: "mine", enabled: true } } } },
+    ]);
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    await registerWebhook(fetch, "tok", { url, teamId: "team-a", keepForeign: true, logger } as any);
+
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Linear webhook other points at https://staging.example"));
+  });
+
   it("still refreshes other copies at this URL when the matched hook's update fails on an unresolved team", async () => {
     const fetch = mockFetch([
       { data: { webhooks: { pageInfo: onePage, nodes: [hook("first", url, "team-old"), hook("second", url, "team-older")] } } },

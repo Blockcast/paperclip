@@ -240,6 +240,14 @@ export async function registerWebhook(
   }
 
   if (!team) params.logger?.warn(`Linear team ${params.teamId} was not found; no stale webhooks were removed`);
+  // keepForeign never takes a same-label hook by label, so one at an old URL stays enabled beside the new hook; name it for the operator.
+  if (params.keepForeign && !match) {
+    for (const w of covering) {
+      if (w.label === label && w.url !== params.url && w.url?.includes("/api/plugins/")) {
+        params.logger?.warn(`Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, remove it in Linear`);
+      }
+    }
+  }
 
   const ours = hooks.filter((w) => w.label === label && w.id !== webhook.id);
   // Beside a private or restricted team's hook, an all-public one still delivers the public teams.
