@@ -500,12 +500,12 @@ function runFixtureWithStalledStderr(run: StalledRun = PREFILL_RUN): Promise<Sta
       child.kill("SIGKILL");
     }, run.startupTimeoutMs);
 
-    child.stdout.setEncoding("utf8");
+    child.stdout!.setEncoding("utf8");
     // Captured for the failure path below. Once the fixture has deliberately filled
     // stderr, stdout is the only channel it can still be heard on — see the ceiling
     // branch in the fixture.
     let stdout = "";
-    child.stdout.on("data", (chunk: string) => {
+    child.stdout!.on("data", (chunk: string) => {
       stdout += chunk;
       // Keep accumulating after a SIGKILL — late bytes are context for the message
       // below — but do not start the deadline off them: the child is already dead,
@@ -528,7 +528,7 @@ function runFixtureWithStalledStderr(run: StalledRun = PREFILL_RUN): Promise<Sta
           ),
         );
       }, STALLED_EXIT_WATCHDOG_MS);
-      child.stdin.end("CRASH\n");
+      child.stdin!.end("CRASH\n");
     });
 
     child.on("error", (error) => {
