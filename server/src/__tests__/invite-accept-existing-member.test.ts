@@ -151,7 +151,7 @@ function createAppWithActor(db: Record<string, unknown>, actor: Record<string, u
   return app;
 }
 
-function createDirectHumanInviteDbStub() {
+function createDirectHumanInviteDbStub(opts: { approveMatchesPending?: boolean } = {}) {
   const insertedValues: unknown[] = [];
   const updateValues: unknown[] = [];
   const invite = {
@@ -204,7 +204,8 @@ function createDirectHumanInviteDbStub() {
     [{ email: "invitee@example.com" }],
     [],
   ];
-  const updateResponses = [[{ id: invite.id }], [approvedJoinRequest]];
+  // An empty result is the status-conditioned update matching nothing (rejected in between).
+  const updateResponses = [[{ id: invite.id }], opts.approveMatchesPending === false ? [] : [approvedJoinRequest]];
   const insertResponses = [[createdJoinRequest]];
 
   const db = {
@@ -443,6 +444,34 @@ describe("POST /invites/:token/accept", () => {
         entityId: "join-1",
         details: expect.objectContaining({ source: "human_invite_accept" }),
       }),
+    );
+  });
+
+  it("does not grant access when the join request was rejected after it was read", async () => {
+    const { db } = createDirectHumanInviteDbStub({ approveMatchesPending: false });
+    const app = createAppWithActor(db, inviteeActor);
+
+    const res = await request(app)
+      .post("/api/invites/pcp_invite_test/accept")
+      .send({ requestType: "human" });
+
+    expect(res.status).toBe(409);
+    expect(accessServiceMock.ensureMembership).not.toHaveBeenCalled();
+    expect(accessServiceMock.setPrincipalGrants).not.toHaveBeenCalled();
+  });
+
+  it("approves the request before granting, so a failed grant leaves a replayable request", async () => {
+    accessServiceMock.ensureMembership.mockRejectedValueOnce(new Error("db down"));
+    const { db, updateValues } = createDirectHumanInviteDbStub();
+    const app = createAppWithActor(db, inviteeActor);
+
+    const res = await request(app)
+      .post("/api/invites/pcp_invite_test/accept")
+      .send({ requestType: "human" });
+
+    expect(res.status).toBe(500);
+    expect(updateValues).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: "approved" })]),
     );
   });
 

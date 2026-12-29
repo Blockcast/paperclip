@@ -63,6 +63,8 @@ export function findReusableHumanJoinRequest<
       (row) =>
         row.requestType === "human" &&
         (row.status === "pending_approval" || row.status === "approved") &&
+        // A signed-in actor never inherits a request that belongs to another user ID.
+        !(actorUserId && nonEmptyTrimmed(row.requestingUserId)) &&
         normalizeJoinRequestEmail(row.requestEmailSnapshot) === actorEmail
     ) ?? null
   );
