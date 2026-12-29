@@ -1373,6 +1373,28 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
   });
 
+  it("does not print a UTF-16 key glued after a multi-line span the scrub collapses", async () => {
+    // A PEM block collapses to one marker line, shifting later lines relative to the original.
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...vendorKey()].map((c) => `${c}\0`).join("");
+    const dashes = "-".repeat(5);
+    const pem = `${dashes}BEGIN PRIVATE KEY${dashes}\nAAAA\nBBBB\n${dashes}END PRIVATE KEY${dashes}`;
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${pem}\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
+  });
+
   it("scans a path a .gitattributes entry marks -diff", async () => {
     // The wider hole, and it needs no binary content: `-diff` makes git print
     // the same `Binary files ... differ` summary for plain ASCII. `*` applies

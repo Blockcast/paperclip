@@ -1514,17 +1514,10 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // instead loses the line-anchored detectors, so the subject could print what
   // the full-message scan flagged. Each line is trimmed: a stored `\r` would
   // overwrite the refusal line on a terminal.
-  // A NUL-aware hit prints per line: a NUL-free line is scrubbed as part of the NUL-deleted text, a line holding a NUL
-  // is dropped. Deleting NULs instead breaks the detectors' boundaries (a narrow prefix glued to a
-  // wide key), and no check on the joined result can tell which span was missed.
-  const subjectText = !fired
-    ? scrubGitHubEgressText(stored).text
-    : fired.message.includes("\0")
-      ? scrubGitHubEgressText(fired.message.replaceAll("\0", ""))
-          .text.split("\n")
-          .map((line, i) => (fired.message.split("\n")[i]!.includes("\0") ? "" : line))
-          .join("\n")
-      : fired.text;
+  // A NUL-aware hit prints only the NUL-aware scrub's own output (markers): deleting NULs breaks the
+  // detectors' boundaries, and index-mapping a scrubbed text to original lines shifts when a scrub
+  // collapses a multi-line span (PEM block, env dump).
+  const subjectText = fired ? fired.text : scrubGitHubEgressText(stored).text;
   const subject = scrubGitHubEgressText(
     subjectText
       .trim()
