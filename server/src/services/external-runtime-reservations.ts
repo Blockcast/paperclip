@@ -531,7 +531,15 @@ export async function bindExternalRuntimeReservationIsolation(
         if (existing.isolationKey === input.isolationKey && existing.isolationMode === input.isolationMode) {
           return existing;
         }
-        if (input.adoptPersistedBinding) return existing;
+        if (input.adoptPersistedBinding) {
+          // The expected successor is workspace-tree:<key> -> workspace:<id>; log any other drift so it is visible.
+          logger.warn({
+            runId: input.runId,
+            persisted: `${existing.isolationMode}/${existing.isolationKey}`,
+            received: `${input.isolationMode}/${input.isolationKey}`,
+          }, "reattach adopted a persisted isolation binding that differs from the recomputed one");
+          return existing;
+        }
         throw new Error(
           `External runtime isolation binding drift for run ${input.runId}: `
           + `persisted ${existing.isolationMode ?? "<none>"}/${existing.isolationKey ?? "<none>"}, `
