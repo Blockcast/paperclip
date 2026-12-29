@@ -1869,6 +1869,8 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
 // than escalating it as stranded.
 const CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE = "issue_continuation_waiting_on_review";
 const INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS = 3;
+// How many unblocks by a non-human reset the recovery windows before a human has to.
+const AUTOMATED_UNBLOCK_RESET_MAX = 3;
 
 // BLO-16182: `process_lost` has two automatic retry engines — the continuation
 // sweep (which dispatches runs with retryReason `issue_continuation_needed`) and
@@ -2917,8 +2919,8 @@ export function recoveryService(
     issueId: string,
   ): Promise<Date | null> {
     const details = activityLog.details;
-    const [row] = await timePassPhase("candidate.getLatestUnblockedAt", () => db
-      .select({ createdAt: activityLog.createdAt })
+    const rows = await timePassPhase("candidate.getLatestUnblockedAt", () => db
+      .select({ createdAt: activityLog.createdAt, actorType: activityLog.actorType, actorId: activityLog.actorId })
       .from(activityLog)
       .where(
         and(
@@ -2932,9 +2934,17 @@ export function recoveryService(
           sql`coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`,
         ),
       )
-      .orderBy(desc(activityLog.createdAt))
-      .limit(1));
-    return row?.createdAt ?? null;
+      .orderBy(asc(activityLog.createdAt)));
+    // Otherwise a writer that unblocks after every re-block gets a fresh window forever.
+    let latest: Date | null = null;
+    let automated = 0;
+    for (const row of rows) {
+      // The Linear webhook logs as a user, but it is a sync.
+      if (row.actorType === "user" && row.actorId !== "linear-webhook") automated = 0;
+      else if (++automated > AUTOMATED_UNBLOCK_RESET_MAX) continue;
+      latest = row.createdAt;
+    }
+    return latest;
   }
 
   // BLO-8050: shared gate for "operator just unblocked this issue, give the

@@ -17161,6 +17161,37 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(result.escalated).toBe(1);
   });
 
+  it.each([
+    { actors: ["agent", "plugin", "system"], honoured: true },
+    { actors: ["agent", "agent", "agent", "agent"], honoured: false },
+    { actors: ["agent", "agent", "agent", "linear-webhook"], honoured: false },
+    { actors: ["agent", "agent", "agent", "user", "agent"], honoured: true },
+  ])("honours the last of the unblocks by $actors: $honoured", async ({ actors, honoured }) => {
+    const { companyId, issueId, runId } = await seedStrandedIssueFixture({
+      status: "in_progress",
+      runStatus: "failed",
+      runErrorCode: "workspace_import_conflict",
+    });
+    const hour = (n: number) => new Date(Date.UTC(2026, 2, 19, n));
+    // The failed run sits just before the last unblock, after every earlier one.
+    await db.update(heartbeatRuns).set({ createdAt: new Date(hour(actors.length - 1).getTime() - 60_000) })
+      .where(eq(heartbeatRuns.id, runId));
+    await db.insert(activityLog).values(actors.map((actor, index) => ({
+      companyId,
+      actorType: actor === "linear-webhook" ? "user" : actor,
+      actorId: actor,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issueId,
+      details: { _previous: { status: "blocked" }, status: "in_progress" },
+      createdAt: hour(index),
+    })));
+
+    const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+    expect(result.escalated).toBe(honoured ? 0 : 1);
+  });
+
   // BLO-48133: the gate no longer bare-skips -- no escalation on pre-unblock
   // evidence, but blocked->in_review still needs a live path, so requeue.
   it("requeues (not escalates) a review participant when the failure predates an operator unblock", async () => {
