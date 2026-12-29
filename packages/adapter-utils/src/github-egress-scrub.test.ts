@@ -3818,3 +3818,25 @@ describe("BLO-68374: test ids in a data-test attribute selector", () => {
     expect(scrubGitHubEgressText(selector("[data-test", value, close)).classes).toEqual(["high-entropy-assignment"]);
   });
 });
+
+describe("BLO-69050: Java class names on Tomcat connector attributes", () => {
+  const cls = "org.apache.traffic_control.traffic_router.protocol.RouterSslImplementation";
+  // Random letters, no digits: the shape a class name could be confused with.
+  const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+
+  it.each(["sslImplementationName", "className", "protocol"])("passes byte-exact under %s", (name) => {
+    const line = `\t\t\t   ${name}="${cls}"> </Connector>`;
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["opaque token under the name", `sslImplementationName="${opaque}"`],
+    ["a digit in the class", `sslImplementationName="${cls}7"`],
+    ["a class name under another name", `sslKeyHolder="${cls}"`],
+    ["an opaque tail on the package", `className="org.apache.${opaque}"`],
+  ])("still refuses: %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).redacted).toBe(true);
+  });
+});
