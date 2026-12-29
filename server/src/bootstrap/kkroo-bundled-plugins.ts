@@ -354,13 +354,8 @@ export async function installKkrooLocalPlugins(ctx: BootstrapContext): Promise<v
     displayName: "gbrain",
   });
 
-  // Linear: bundled in-image. Must run before autoConfigureLinearFromEnv so
-  // there's a plugin to configure.
-  await installLocalPluginIfAbsent(ctx, {
-    pluginKey: "paperclip-plugin-linear",
-    absPath: resolve(process.cwd(), "packages/plugins/paperclip-plugin-linear"),
-    displayName: "linear",
-  });
+  // Linear is in the image but not in this list: the list turns a plugin that an
+  // admin switched off back on at every start. Install or enable it by hand.
 
   // Alertmanager: bundled in-image. Must run before
   // autoConfigureAlertmanagerFromEnv so there's a plugin to configure.
