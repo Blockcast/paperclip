@@ -231,7 +231,7 @@ export function prepareBrokeredInvocation(options: {
   const realpath = options.realpath ?? realpathSync.native;
   const roots = [options.workspaceRoot, ...(options.scratchRoot ? [options.scratchRoot] : [])];
   // Shared by `cwd`, `-C` and the file arguments.
-  const { readlink } = createPathBudget((p) => readlinkSync(p, { encoding: "buffer" }));
+  const { readlink, charge } = createPathBudget((p) => readlinkSync(p, { encoding: "buffer" }));
   const walkable = boundedRealpath(realpath, readlink);
   let cwd = resolveBrokerCwd(options.request.cwd, roots, walkable);
   const git = options.request.tool === "git" ? splitGitGlobals(options.request.argv) : null;
@@ -254,6 +254,7 @@ export function prepareBrokeredInvocation(options: {
     cwd,
     realpath,
     readlink,
+    charge,
   });
   const admitted = admitInvocation(options.request.tool, options.request.argv);
 

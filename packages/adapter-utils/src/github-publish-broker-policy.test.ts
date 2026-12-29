@@ -22,6 +22,8 @@ import {
   BROKER_INJECTED_GIT_CONFIG,
   filePathCandidates,
   admitInvocation,
+  boundedRealpath,
+  createPathBudget,
   gitConfigAssignments,
   PublishBrokerRefusal,
   resolveBrokerCwd,
@@ -403,6 +405,26 @@ describe("file-argument confinement", () => {
     );
     // Only the walks of `pr` and `comment`.
     expect(lookups).toBeLessThan(20);
+  });
+
+  it("charges splitting to the budget the caller shares", () => {
+    const notALink = Object.assign(new Error("EINVAL"), { code: "EINVAL" });
+    const readlink = () => {
+      throw notALink;
+    };
+    const budget = createPathBudget(readlink);
+    budget.charge(5 * 4096 * 32); // Exactly the allowance: any further charge refuses.
+    // The raw readlink, so only the split charge can trip it; a private budget would let this through.
+    expect(() =>
+      admitCallerFilePaths([`/tmp/${"a".repeat(300)}`], { ...confinement, readlink, charge: budget.charge }),
+    ).toThrow(/too many filesystem lookups/);
+  });
+
+  it("calls a working directory that cannot be checked a working directory, not an argument", () => {
+    const walkable = boundedRealpath(realpathSync, () => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    });
+    expectRefusal(() => resolveBrokerCwd(os.tmpdir(), os.tmpdir(), walkable), /refusing a working directory whose path cannot be checked/);
   });
 
   it.each([
