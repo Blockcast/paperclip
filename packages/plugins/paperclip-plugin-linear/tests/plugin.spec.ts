@@ -1822,6 +1822,32 @@ describe("paperclip-plugin-linear", () => {
 
       expect(syncModule.syncProjectToLinear).toHaveBeenCalledOnce();
     });
+
+    it("reads the project when the host event carries only changedKeys", async () => {
+      await harness.ctx.state.set(
+        { scopeKind: "instance", stateKey: STATE_KEYS.oauthToken },
+        "lin_token_123",
+      );
+      syncModule.getProjectLink.mockResolvedValueOnce({
+        paperclipProjectId: "proj-1",
+        paperclipCompanyId: "comp-1",
+        linearProjectId: "lin-proj-1",
+        syncDirection: "bidirectional",
+      });
+      vi.spyOn(harness.ctx.projects, "get").mockResolvedValue({
+        id: "proj-1", name: "Renamed", description: null, status: "completed",
+      } as never);
+
+      // Real host shape (server/src/routes/projects.ts): keys only, no values.
+      await harness.emit(
+        "project.updated",
+        { changedKeys: ["description", "name"] },
+        { entityId: "proj-1", companyId: "comp-1" },
+      );
+
+      expect(syncModule.syncProjectToLinear).toHaveBeenCalledOnce();
+      expect(syncModule.syncProjectToLinear.mock.calls[0][2]).toEqual({ name: "Renamed", description: "" });
+    });
   });
 
   // -----------------------------------------------------------------------

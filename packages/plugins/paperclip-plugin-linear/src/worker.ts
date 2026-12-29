@@ -284,12 +284,12 @@ async function buildPaperclipProjectUrl(
 async function getPaperclipProjectForLink(
   ctx: PluginContext,
   link: sync.ProjectLink,
-): Promise<{ id: string; name?: string | null; description?: string | null; urlKey?: string | null } | null> {
+): Promise<{ id: string; name?: string | null; description?: string | null; status?: string | null; urlKey?: string | null } | null> {
   try {
     return await ctx.projects.get(
       link.paperclipProjectId,
       link.paperclipCompanyId,
-    ) as { id: string; name?: string | null; description?: string | null; urlKey?: string | null } | null;
+    ) as { id: string; name?: string | null; description?: string | null; status?: string | null; urlKey?: string | null } | null;
   } catch {
     return null;
   }
@@ -3153,16 +3153,25 @@ const plugin = definePlugin({
       if (!link) return;
       if (!await eventMatchesLinkCompany(ctx, event, payload, link.paperclipCompanyId, "project.updated")) return;
 
+      // The host event carries only `changedKeys`, not values: read the project on receipt.
+      const project = await getPaperclipProjectForLink(ctx, link);
+      const changedKeys = Array.isArray(payload?.changedKeys) ? payload.changedKeys : [];
+      const pick = (key: "name" | "description" | "status"): string | undefined => {
+        const v = payload?.[key] ?? (changedKeys.includes(key) ? project?.[key] : undefined);
+        return typeof v === "string" ? v : key === "description" && v === null ? "" : undefined;
+      };
       const changes: { name?: string; description?: string; status?: string } = {};
-      if (payload?.name) changes.name = payload.name as string;
-      if (payload?.description !== undefined) changes.description = payload.description as string;
-      if (payload?.status) changes.status = payload.status as string;
+      const name = pick("name");
+      const description = pick("description");
+      const status = pick("status");
+      if (name) changes.name = name;
+      if (description !== undefined) changes.description = description;
+      if (status) changes.status = status;
 
       if (Object.keys(changes).length === 0) return;
 
       try {
         const token = await resolveToken(ctx);
-        const project = await getPaperclipProjectForLink(ctx, link);
         await sync.syncProjectToLinear(
           ctx,
           link,
