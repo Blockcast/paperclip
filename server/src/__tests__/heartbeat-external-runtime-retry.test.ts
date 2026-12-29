@@ -2241,6 +2241,8 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       agentId: seeded.agentId,
       seq: 1,
       eventType: "adapter.invoke",
+      // Launch is a liveness signal: date it with the rest of the run.
+      createdAt: lastActivityAt ?? new Date(),
     });
     mockListManagedAgentJobs.mockResolvedValue([job]);
     return seeded;

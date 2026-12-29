@@ -770,6 +770,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     companyId: string;
     agentId: string;
     runId: string;
+    createdAt?: Date;
   }) {
     await db.insert(heartbeatRunEvents).values({
       companyId: input.companyId,
@@ -781,6 +782,9 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       level: "info",
       message: "adapter invocation",
       payload: {},
+      // Same instant as the seeded run row: launch is a liveness signal, so a
+      // wall-clock default would make every seeded run look just-launched.
+      createdAt: input.createdAt ?? new Date("2026-03-19T00:00:00.000Z"),
     });
   }
 
@@ -4730,6 +4734,56 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     await seedLaunchedReservation({ companyId, agentId, runId, jobName });
     mockListManagedAgentJobs.mockResolvedValueOnce([]);
     mockReadAgentJobRunStatusByName.mockResolvedValueOnce(null);
+
+    const result = await heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true });
+
+    expect(result.runIds).not.toContain(runId);
+    expect((await heartbeat.getRun(runId))?.status).toBe("running");
+  });
+
+  // The owner of a finished run is often the other replica: its adapter has
+  // deleted the Job and is still writing the result, and only the `updatedAt`
+  // stamp it renews is visible from here.
+  it("keeps a fresh exact-missing Job while a peer replica's stamp shows a live owner", async () => {
+    const jobName = "agent-opencode-peer-finalizing";
+    const { companyId, agentId, runId } = await seedRunFixture({
+      adapterType: "opencode_k8s",
+      processPid: null,
+      processGroupId: null,
+      includeIssue: false,
+      externalRunId: jobName,
+      lastOutputAt: new Date(),
+    });
+    await seedAdapterInvokeEvent({ companyId, agentId, runId });
+    await seedLaunchedReservation({ companyId, agentId, runId, jobName });
+    heartbeat.__test_unsafelyTrackActiveRunExecution(runId);
+    await heartbeat.renewPrelaunchReservationOwnership();
+    heartbeat.__test_unsafelyUntrackActiveRunExecution(runId);
+    mockListManagedAgentJobs.mockResolvedValueOnce([]);
+    mockReadAgentJobRunStatusByName.mockResolvedValueOnce({
+      phase: "missing",
+      reason: "NotFound",
+      name: jobName,
+    });
+
+    const result = await heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true });
+
+    expect(result.runIds).not.toContain(runId);
+    expect((await heartbeat.getRun(runId))?.status).toBe("running");
+  });
+
+  // Claim-to-launch can exceed the stale window. The sweep loaded its Job list
+  // before the Job existed, so only the launch time says the run is not silent.
+  it("does not reap a just-launched run that spent longer than the stale window preparing", async () => {
+    const { companyId, agentId, runId } = await seedRunFixture({
+      adapterType: "opencode_k8s",
+      processPid: null,
+      processGroupId: null,
+      includeIssue: false,
+      lastOutputAt: null,
+    });
+    await seedAdapterInvokeEvent({ companyId, agentId, runId, createdAt: new Date() });
+    mockListManagedAgentJobs.mockResolvedValueOnce([]);
 
     const result = await heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true });
 
