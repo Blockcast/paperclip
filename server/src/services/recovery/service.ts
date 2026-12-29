@@ -14117,7 +14117,6 @@ export function recoveryService(
         },
         workspaceSelection: {
           reuseRecoveryExecutionWorkspace,
-          inheritedExecutionWorkspaceFromIssueId: reuseRecoveryExecutionWorkspace ? recoveryIssue.id : null,
           projectWorkspaceSourceIssueId: recoveryIssue.id,
         },
       },
