@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 // Identifier allocator — central choice point for who mints a new issue's
 // identifier. Task 2.1 of the Linear ↔ Paperclip ID Unification plan
 // (onprem-k8s commit 9979d0d / .planning/linear-id-unification.md).
@@ -247,7 +248,7 @@ interface LinearConfig {
 const LINEAR_STATE_KEY_OAUTH_TOKEN = "oauth-token";
 const LINEAR_OAUTH_SECRET_NAME = "linear-oauth-token";
 const LINEAR_STATE_KEY_OAUTH_TEAM_ID = "oauth-team-id";
-const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
+const LINEAR_STATE_KEY_OAUTH_TOKEN_OWNER = "oauth-token-owner";
 
 async function getLinearConfigForCompany(
   db: IdentifierAllocatorDb,
@@ -285,12 +286,12 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(settingsTokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
-    const apiKey = await secretService(db as Db).resolveSecretValue(
-      companyId,
-      settingsTokenRef,
-      "latest",
-    );
-    return { apiKey, teamId: settingsTeamId };
+    // A disconnect removes the secret but leaves the ref behind: fall through to OAuth, as linearApiToken does.
+    const configured = await secretService(db as Db).getById(settingsTokenRef);
+    if (configured) {
+      const apiKey = await secretService(db as Db).resolveSecretValue(companyId, configured.id, "latest");
+      return { apiKey, teamId: settingsTeamId };
+    }
   }
 
   // OAuth fallback. teamId comes from plugin_state.oauth-team-id when the
@@ -324,14 +325,22 @@ async function getLinearConfigForCompany(
       and(
         eq(pluginState.pluginId, plugin.id),
         eq(pluginState.scopeKind, "instance"),
-        inArray(pluginState.stateKey, [LINEAR_STATE_KEY_OAUTH_TOKEN, LINEAR_STATE_KEY_COMPANY_ID]),
+        inArray(pluginState.stateKey, [LINEAR_STATE_KEY_OAUTH_TOKEN, LINEAR_STATE_KEY_OAUTH_TOKEN_OWNER]),
       ),
     );
   const connection = new Map(connectionRows.map((row) => [row.key, row.value]));
   const directToken = connection.get(LINEAR_STATE_KEY_OAUTH_TOKEN);
   if (typeof directToken === "string" && directToken !== "") {
     // Instance-wide token: only the connection's owner company may use it, as in the plugin's worker.ts.
-    const owner = connection.get(LINEAR_STATE_KEY_COMPANY_ID);
+    const ownerState = connection.get(LINEAR_STATE_KEY_OAUTH_TOKEN_OWNER) as
+      | { companyId?: string; tokenSha256?: string }
+      | null
+      | undefined;
+    // The hash rejects a token replaced without its owner (another connect, or an older image), as linearApiToken does.
+    const owner =
+      ownerState?.tokenSha256 === crypto.createHash("sha256").update(directToken).digest("hex")
+        ? ownerState.companyId
+        : undefined;
     if (owner !== companyId) {
       const reason = owner
         ? `OAuth connection is not owned by company ${companyId}. ` +

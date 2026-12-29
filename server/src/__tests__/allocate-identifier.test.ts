@@ -16,7 +16,7 @@
 // most-common production-time error surface (a company flips
 // identifier_provider='linear' without configuring the plugin first), so
 // tightening the messages here is what shields operators from confusion.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -105,11 +105,22 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     return row;
   }
 
-  async function seedOAuthConnection(pluginId: string, ownerCompanyId: string | null) {
+  async function seedOAuthConnection(
+    pluginId: string,
+    ownerCompanyId: string | null,
+    ownedToken = "shared-oauth-token",
+  ) {
     const state = {
       "oauth-token": "shared-oauth-token",
       "oauth-team-id": "linear-team",
-      ...(ownerCompanyId ? { "company-id": ownerCompanyId } : {}),
+      ...(ownerCompanyId
+        ? {
+            "oauth-token-owner": {
+              companyId: ownerCompanyId,
+              tokenSha256: createHash("sha256").update(ownedToken).digest("hex"),
+            },
+          }
+        : {}),
     };
     await db.insert(pluginState).values(
       Object.entries(state).map(([stateKey, valueJson]) => ({
@@ -272,6 +283,38 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     ).rejects.toThrow(/has no teamId for company/);
   });
 
+  it("linear path refuses an OAuth token replaced without its owner, as linear-auth does", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id, "an-older-token");
+
+    await expect(allocateIdentifier({ db, companyId: company.id, title: "x" })).rejects.toThrow(
+      /has no owner yet/,
+    );
+  });
+
+  it("linear path falls back to the OAuth connection when linearTokenRef names a deleted secret", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "linear-team", linearTokenRef: randomUUID() },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-9", url: "" } } },
+        }),
+      ),
+    );
+
+    await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
   it("linear path ignores a legacy secret-token-ref and uses the owner's connected token", async () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
@@ -335,7 +378,7 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
       await expect(
         allocateIdentifier({ db, companyId: company.id, title: "x" }),
-      ).rejects.toThrow(/Secret not found/);
+      ).rejects.toThrow(/is not authenticated for company/);
     },
   );
 });
