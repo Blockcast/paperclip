@@ -178,6 +178,22 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await services.issues.update({ companyId, issueId: issue.id, patch: { companyId, title: "renamed" } } as any);
   });
 
+  it("refuses project and goal values the HTTP routes refuse", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    await expect(services.projects.create({ companyId, name: "" })).rejects.toThrow();
+    await expect(services.projects.create({ companyId, name: "p", status: "bogus" })).rejects.toThrow();
+    await expect(services.goals.create({ companyId, title: "" } as any)).rejects.toThrow();
+    await expect(services.goals.create({ companyId, title: "g", level: "bogus" } as any)).rejects.toThrow();
+    await expect(services.goals.create({ companyId, title: "g", status: "bogus" } as any)).rejects.toThrow();
+    const project = await services.projects.create({ companyId, name: "p" });
+    expect(project.status).toBe("backlog");
+    const goal = await services.goals.create({ companyId, title: "g" } as any);
+    await expect(services.goals.update({ companyId, goalId: goal.id, patch: { title: "" } } as any)).rejects.toThrow();
+    await expect(services.goals.update({ companyId, goalId: goal.id, patch: { status: "bogus" } } as any)).rejects.toThrow();
+    await expect(services.goals.update({ companyId, goalId: goal.id, patch: { status: "active" } } as any)).resolves.toBeTruthy();
+  });
+
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const otherCompanyId = randomUUID();
