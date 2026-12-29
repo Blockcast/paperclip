@@ -1343,6 +1343,35 @@ describe("scrubGitHubEgressText", () => {
     });
   });
 
+  describe("BLO-67211: credentialed URI gaps", () => {
+    const uri = (scheme: string, tail: string) => `${scheme}:` + `//${tail}`;
+    const T = SYNTHETIC_OPAQUE_VALUE;
+
+    it("redacts a password after a user name that holds an @", () => {
+      const text = `see ${uri("postgres", `admin@myserver:${T}@db.example.com/x`)}`;
+      const result = scrubGitHubEgressText(text);
+      expect(result.text).not.toContain(T);
+      expect(result.classes).toContain("credentialed-uri");
+    });
+
+    it("redacts a password whose @ ends the text", () => {
+      const result = scrubGitHubEgressText(`dsn ${uri("postgres", `user:${T}@`)}`);
+      expect(result.text).not.toContain(T);
+    });
+
+    it.each([uri("ssh", "git@host/repo"), uri("http", "host:8080/a@b")])("leaves %s unchanged", (text) => {
+      expect(scrubGitHubEgressText(text)).toMatchObject({ text, redacted: false });
+    });
+
+    it("stays linear on repeated @ and : runs", () => {
+      for (const unit of [uri("x", "a@"), uri("x", "a@b:"), uri("x", "a@b:c/")]) {
+        const started = performance.now();
+        scrubGitHubEgressText(unit.repeat(8000));
+        expect(performance.now() - started).toBeLessThan(2000);
+      }
+    });
+  });
+
   describe("BLO-41262 regression: a hyphenated identifier is not a credential", () => {
     // `draft-ramadan-moq-multicast-00` scores 3.74 bits/char, above the 3.5
     // floor, so the entropy test alone read an RFC-XML <seriesInfo> element as
