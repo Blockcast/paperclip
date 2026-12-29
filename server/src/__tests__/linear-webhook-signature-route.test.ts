@@ -383,6 +383,18 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await storedLink(linearId)).toEqual([mirror]);
   });
 
+  it("does not backfill onto an issue linked to a different Linear issue", async () => {
+    const linearA = randomUUID();
+    const linearB = randomUUID();
+    const id = await seedIssue("SIG-905");
+    await db.insert(linearIssueLinks).values({
+      companyId: signingCompany, paperclipIssueId: id, linearIssueId: linearB, linearIdentifier: "SIG-905",
+    });
+    await sendWithCorruptLink(linearA, "SIG-905");
+    expect((await issueRow(id)).title).toBe("linked");
+    expect(await storedLink(linearA)).toEqual(["undefined"]);
+  });
+
   it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const before = (await db.select().from(issues)).length;

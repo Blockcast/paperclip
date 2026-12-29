@@ -11,7 +11,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks, agentWakeupRequests, heartbeatRuns } from "@paperclipai/db";
-import { eq, and, gt, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { eq, and, gt, inArray, isNotNull, lt, ne, notExists, or, sql } from "drizzle-orm";
 import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logger } from "../middleware/logger.js";
@@ -1425,7 +1425,15 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
           [match] = await db.select({ id: issuesTable.id })
             .from(issuesTable)
-            .where(and(eq(issuesTable.identifier, identifier), inArray(issuesTable.companyId, signedCompanyIds)))
+            .where(and(
+              eq(issuesTable.identifier, identifier),
+              inArray(issuesTable.companyId, signedCompanyIds),
+              // An issue already linked to a different Linear issue is not this one's counterpart.
+              notExists(db.select({ one: sql`1` }).from(linearIssueLinks).where(and(
+                eq(linearIssueLinks.paperclipIssueId, issuesTable.id),
+                ne(linearIssueLinks.linearIssueId, linearIssueId),
+              ))),
+            ))
             .limit(1);
         }
         if (match) {
