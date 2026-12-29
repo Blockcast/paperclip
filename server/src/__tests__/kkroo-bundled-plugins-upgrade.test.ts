@@ -18,10 +18,10 @@ describe("bundled plugin upgrade that adds a capability", () => {
         return Response.json([
           {
             id: "p1",
-            pluginKey: "paperclip-plugin-slack",
+            pluginKey: "paperclip-plugin-linear",
             status: "ready",
             version: "0.0.1",
-            packagePath: resolve(repoRoot, "packages/plugins/paperclip-plugin-slack"),
+            packagePath: resolve(repoRoot, "packages/plugins/paperclip-plugin-linear"),
           },
         ]);
       }
@@ -39,22 +39,19 @@ describe("bundled plugin upgrade that adds a capability", () => {
   });
 });
 
-describe("Linear plugin", () => {
-  it("stays off at start when an admin disabled it", async () => {
+describe("bundled plugin that an admin disabled", () => {
+  it.each([
+    ["an older version", resolve(repoRoot, "packages/plugins/paperclip-plugin-linear")],
+    ["another package path", null],
+  ])("stays off at start with %s", async (_case, packagePath) => {
     vi.spyOn(process, "cwd").mockReturnValue(repoRoot);
     const posts: string[] = [];
     const fetchInternal = vi.fn(async (input: string | URL, init?: RequestInit) => {
       const path = new URL(input).pathname;
-      if (init?.method === "POST") posts.push(path);
+      if (init?.method === "POST") posts.push(`${path} ${init.body ?? ""}`);
       if (path === "/api/plugins" && !init) {
         return Response.json([
-          {
-            id: "linear",
-            pluginKey: "paperclip-plugin-linear",
-            status: "disabled",
-            version: "0.0.1",
-            packagePath: resolve(repoRoot, "packages/plugins/paperclip-plugin-linear"),
-          },
+          { id: "p1", pluginKey: "paperclip-plugin-linear", status: "disabled", version: "0.0.1", packagePath },
         ]);
       }
       return Response.json({});
@@ -62,6 +59,7 @@ describe("Linear plugin", () => {
 
     await installKkrooLocalPlugins({ baseUrl: "http://internal", fetchInternal });
 
-    expect(posts.filter((path) => path.startsWith("/api/plugins/linear/"))).toEqual([]);
+    expect(posts.filter((post) => post.includes("/p1/") || post.includes("paperclip-plugin-linear"))).toEqual([]);
+    expect(posts.some((post) => post.includes("paperclip-plugin-slack"))).toBe(true);
   });
 });
