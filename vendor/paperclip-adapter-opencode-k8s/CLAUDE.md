@@ -41,7 +41,7 @@ This is a Paperclip adapter plugin that runs OpenCode agents as isolated Kuberne
 5. **Job manifest build** (`buildJobManifest`) — constructs a K8s Job with:
    - Prompt delivery: small prompts (< 256 KiB) via env var; large prompts via K8s Secret + busybox init container that copies to emptyDir, then piped via stdin
    - Prompt assembled as: `[instructionsContent] + [skillsBundleContent] + bootstrapPrompt + wakePrompt + sessionHandoff + heartbeatPrompt`
-   - Inherited env vars layered: Deployment env → PAPERCLIP_* vars → user overrides; always sets `HOME=/paperclip` and `OPENCODE_DISABLE_PROJECT_CONFIG=true`
+   - Inherited env vars layered: Deployment env → PAPERCLIP_* vars → user overrides; `HOME` is the agent's own workspace directory (`/paperclip/instances/<instance>/workspaces/<agent>`), or the isolation descriptor's; sets `OPENCODE_DISABLE_PROJECT_CONFIG=true`
    - Resource requests/limits, security contexts, tolerations, nodeSelector applied from config
 6. **Job creation** — creates the Job in the target namespace
 7. **Pod scheduling wait** — polls for the pod to be scheduled, checking init container states and image pull issues
@@ -51,7 +51,7 @@ This is a Paperclip adapter plugin that runs OpenCode agents as isolated Kuberne
 
 ### Adapter-managed OpenCode runtime (`src/server/runtime-pin.ts`)
 
-The Job image bundles whatever `opencode-ai` its cached Dockerfile layer froze (1.18.11 on 2026-10-06), root-owned, so Job pods (uid 1000) cannot upgrade it and model/provider support stays version-bound to that layer. The adapter pins the binary (`opencodeVersion`, default `DEFAULT_OPENCODE_VERSION`) and the main command installs it once into `<data PVC>/.local/lib/paperclip-k8s-runtimes/opencode/<version>` (mkdir lock, staged install, rename after `--version` succeeds, `.complete` marker) and prepends it to PATH before the launchers, the db-reset guard, `/compact` and the main run resolve `opencode`. If the install cannot complete the run falls back to the bundled binary and says so on stderr. Bumping the pin changes `opencode --version`, which the db-reset guard treats as an upgrade (one-time opencode.db reset per agent). Set `"image"` to opt out. Mirrors `claudeCodeVersion` in paperclip-adapter-claude-k8s.
+The Job image bundles whatever `opencode-ai` its cached Dockerfile layer froze (1.18.11 on 2026-10-06), root-owned, so Job pods (uid 1000) cannot upgrade it and model/provider support stays version-bound to that layer. The adapter pins the binary (`opencodeVersion`, default `DEFAULT_OPENCODE_VERSION`) and the main command installs it once per company into `<data PVC>/.local/lib/paperclip-k8s-runtimes/companies/<company>/opencode/<version>` (mkdir lock, staged install, rename after `--version` succeeds, `.complete` marker) and prepends it to PATH before the launchers, the db-reset guard, `/compact` and the main run resolve `opencode`. If the install cannot complete the run falls back to the bundled binary and says so on stderr. Bumping the pin changes `opencode --version`, which the db-reset guard treats as an upgrade (one-time opencode.db reset per agent). Set `"image"` to opt out. Mirrors `claudeCodeVersion` in paperclip-adapter-claude-k8s.
 
 ### Skill Materialization (`src/server/skills.ts` + `src/server/execute.ts`)
 
@@ -59,7 +59,7 @@ Skills operate in **ephemeral** mode: no symlinks are written to PVC. Instead, `
 
 ### `instructionsFilePath` Config Field
 
-Set `instructionsFilePath` to an absolute path (typically on the PVC, e.g. `/paperclip/.claude/projects/COMPANY/agents/AGENT/AGENTS.md`). The file is read by the adapter server before Job creation and its content prepended to every run prompt. `supportsInstructionsBundle: true` enables the Paperclip UI bundle editor for this field.
+Set `instructionsFilePath` to an absolute path on the data PVC that the run's pod can see: in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`), in the company's docs, skills or projects, or in a `<company>/agents/<name>` bundle set on the agent. Any other path stops the run. The file is read by the adapter server before Job creation and its content prepended to every run prompt. `supportsInstructionsBundle: true` enables the Paperclip UI bundle editor for this field.
 
 ### Key State: SelfPodInfo (`src/server/k8s-client.ts`)
 

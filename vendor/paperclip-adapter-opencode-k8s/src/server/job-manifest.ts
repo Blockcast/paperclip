@@ -18,6 +18,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import type { SelfPodInfo } from "./k8s-client.js";
 import {
+  bundleRoot,
   dataInstanceId,
   dataRoots,
   podLogDir,
@@ -1470,6 +1471,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     instanceId: dataInstanceId(),
     mountRoot: workspaceMountPath,
     managedRuntime: Boolean(opencodeVersion),
+    instructionsRoot: bundleRoot(config),
     bundle: input.externalBundle !== undefined || !workspaceClaim
       ? input.externalBundle
       : resolveExternalBundle({
