@@ -2753,13 +2753,17 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       // isContentDigestAssignment rather than inside it because the anchor is
       // the literal flag `--force-with-lease`, which only the surrounding
       // bytes can establish — the name this pattern captures is bare `lease`.
-      if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
+      // BLO-69144: the capture takes a sentence-ending period with the value.
+      // Re-checked per predicate: only the lease ref and the digest/identifier
+      // exemptions retry without it; isAngularPathBinding reads it on purpose.
+      const bare = value.endsWith(".") ? value.slice(0, -1) : value;
+      if (isForceWithLeaseBinding(name, whole, offset) && (isGitRefName(value) || isGitRefName(bare))) return match;
       if (isTerraformTargetBinding(name, value, whole, offset)) return match;
       if (isTestIdSelectorBinding(name, quote, value, whole, offset)) return match;
       if (isJavaModuleFlagBinding(name, value, whole, offset)) return match;
       if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
       if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
-      if (isContentDigestAssignment(name, value)) return match;
+      if (isContentDigestAssignment(name, value) || isContentDigestAssignment(name, bare)) return match;
       if (isMarkupIdentifierBinding(name, quote, value, whole, offset)) return match;
       if (!isOpaqueSecretValue(value)) return match;
       fired.add("high-entropy-assignment");
