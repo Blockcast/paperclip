@@ -3789,3 +3789,19 @@ describe("BLO-67654: Terraform resource addresses on the target flag", () => {
     }
   });
 });
+
+describe("BLO-69509: an exempt assignment value does not shield a suffix after `$`, `:` or `@`", () => {
+  const uuid = "123e4567-e89b-42d3-a456-426614174000";
+  const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+
+  it.each(["$", ":", "@"])("redacts an opaque token after %s on an exempt UUID", (sep) => {
+    const result = scrubGitHubEgressText(`companyId=${uuid}${sep}${opaque}`);
+    expect(result.classes).toEqual(["high-entropy-assignment"]);
+    expect(result.text).not.toContain(opaque);
+  });
+
+  it("still passes the bare exempt UUID byte-exact", () => {
+    const line = `companyId=${uuid}`;
+    expect(scrubGitHubEgressText(line).text).toBe(line);
+  });
+});

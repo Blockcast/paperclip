@@ -454,7 +454,8 @@ const ENVIRONMENT_DUMP_RES = [
 // `generic-api-key` is name-anchored too and misses all six forms, with the
 // `apiSecret` control and two name-free liveness controls (`github-pat` on a
 // bare tuple element, `private-key` on a PEM) firing alongside.
-const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})/g;
+// The optional 4th group is a `$`/`:`/`@` suffix, so an exempt prefix cannot shield what follows it.
+const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})([$:@][A-Za-z0-9+/_.\-]{16,})?/g;
 
 // PEN-3907: a cryptographic content digest bound to a name that says so.
 //
@@ -2691,18 +2692,24 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // not itself sensitive.
   text = text.replace(
     ASSIGNMENT_RE,
-    (match, name: string, quote: string, value: string, offset: number, whole: string) => {
+    (match, name: string, quote: string, value: string, suffix: string | undefined, offset: number, whole: string) => {
+      // An exempt value still has its suffix judged on its own.
+      const keep = () => {
+        if (!suffix || !isOpaqueSecretValue(suffix.slice(1))) return match;
+        fired.add("high-entropy-assignment");
+        return `${name}=${quote}${value}${suffix[0]}${redactionMarker("high-entropy-assignment")}`;
+      };
       // PEN-5734: the ref half of a pinned lease. Checked before
       // isContentDigestAssignment rather than inside it because the anchor is
       // the literal flag `--force-with-lease`, which only the surrounding
       // bytes can establish — the name this pattern captures is bare `lease`.
-      if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
-      if (isTerraformTargetBinding(name, value, whole, offset)) return match;
-      if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
-      if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
-      if (isContentDigestAssignment(name, value)) return match;
-      if (isMarkupIdentifierBinding(name, quote, value, whole, offset)) return match;
-      if (!isOpaqueSecretValue(value)) return match;
+      if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match; // `:<oid>` is the pinned half, handled above
+      if (isTerraformTargetBinding(name, value, whole, offset)) return keep();
+      if (isAndroidPermissionBinding(name, value, whole, offset)) return keep();
+      if (isAngularPathBinding(name, quote, value, whole, offset)) return keep();
+      if (isContentDigestAssignment(name, value)) return keep();
+      if (isMarkupIdentifierBinding(name, quote, value, whole, offset)) return keep();
+      if (!isOpaqueSecretValue(value)) return keep();
       fired.add("high-entropy-assignment");
       return `${name}=${quote}${redactionMarker("high-entropy-assignment")}`;
     },
