@@ -143,7 +143,7 @@ export function sanitizeErrorMessage(message: string | null | undefined) {
   if (!message) return null;
   return redactSensitiveText(message)
     .replace(/https?:\/\/[^\s<>()]+/gi, "[redacted-url]")
-    .replace(/\b(token|key|secret|authorization|bearer)(=|:\s*)\S+/gi, (_m, name: string, sep: string) =>
+    .replace(/\b(token|key|secret|authorization|bearer)(=|:[ \t]*)\S+/gi, (_m, name: string, sep: string) =>
       `${name}${sep.startsWith(":") ? ": " : "="}[redacted]`,
     );
 }
