@@ -1688,6 +1688,21 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(revisions[0]!.source).toBe("plugin:adapter-override");
     });
 
+    it("merges an env override per name, keeping the other names the agent holds", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db.update(agents).set({ adapterConfig: { command: "true", env: { OTHER: "keep" } } }).where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      const updated = await services.agents.updateAdapterOverrides({
+        companyId,
+        agentId,
+        overrides: { env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } },
+      });
+
+      const env = (updated.adapterConfig as { env: Record<string, unknown> }).env;
+      expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_BASE_URL", "OTHER"]);
+    });
+
     it("rejects (does not drop) an override carrying a disallowed key and writes nothing", async () => {
       const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());

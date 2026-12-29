@@ -3209,10 +3209,16 @@ export function buildHostServices(
 
         // Apply: allowlist-bound merge onto the live adapterConfig. Reject (not
         // drop) any disallowed key so a plugin can't smuggle arbitrary fields.
-        const { allowed, rejected } = partitionAdapterOverrideKeys(params.overrides);
+        const { allowed: requested, rejected } = partitionAdapterOverrideKeys(params.overrides);
         if (rejected.length > 0) {
           throw new Error(`Adapter override contains disallowed keys: ${rejected.join(", ")}`);
         }
+        // Merge the name map per name so a repoint keeps the other names the agent holds.
+        const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+        const allowed =
+          isMap(requested.env) && isMap(baseConfig.env)
+            ? { ...requested, env: { ...baseConfig.env, ...requested.env } }
+            : requested;
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         const before = sanitizeRecord(baseConfig);
