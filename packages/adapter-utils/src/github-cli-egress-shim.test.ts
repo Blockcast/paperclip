@@ -860,6 +860,26 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.rewrites).toEqual([]);
     });
 
+    it.each(["repos/o/r/{branch}/variables/NAME", "repos/o/r/la{branch}", "repos/o/r/{branch}/", "repos/o/r/{branch}/bug"])(
+      "refuses a credential sent to %s",
+      (endpoint) => {
+        const result = scrubGitHubCliInvocation(["api", endpoint, "-f", `name=${redactable}`], makeIo());
+
+        expect(result.refusals).toHaveLength(1);
+        expect(result.rewrites).toEqual([]);
+      },
+    );
+
+    it("still rewrites a contents write with the placeholder in the path", () => {
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/contents/{branch}", "-X", "PUT", "-f", `message=${redactable}`],
+        makeIo(),
+      );
+
+      expect(result.refusals).toEqual([]);
+      expect(result.rewrites).toHaveLength(1);
+    });
+
     it("still rewrites a contents write with the placeholder in the query", () => {
       const result = scrubGitHubCliInvocation(
         ["api", "repos/o/r/contents/labels/x.md?ref={branch}", "-X", "PUT", "-f", `message=${redactable}`],

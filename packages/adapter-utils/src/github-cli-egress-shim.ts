@@ -865,8 +865,8 @@ export function scrubGitHubCliInvocation(
   const storesValue =
     /^(secret|variable) set$/.test(commandName) ||
     variablePath !== undefined ||
-    // `gh` fills in `{branch}` after this check, so a final placeholder can supply a `labels` or `variables` segment.
-    (commandName === "api" && /(^|\/)\{branch\}$/.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint));
+    // `gh` fills in `{branch}` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
+    (commandName === "api" && endpoint.includes("{branch}") && !CONTENTS_ENDPOINT.test(endpoint));
   let variableNames: VariableNames | undefined;
   if (variablePath !== undefined) {
     const fields: string[] = [];
