@@ -1805,7 +1805,7 @@ describe("execute: job creation", () => {
   const earlierAttemptJob = () =>
     Promise.resolve({
       metadata: {
-        labels: { "paperclip.io/run-id": "run-test-001" },
+        labels: { "paperclip.io/run-id": envSecretRunId },
         annotations: { "paperclip.io/create-attempt": "earlier" },
       },
     });
@@ -2179,7 +2179,7 @@ describe("execute: job creation", () => {
     mockCoreReadSecret.mockResolvedValue({
       metadata: {
         resourceVersion: "42",
-        labels: { "app.kubernetes.io/managed-by": "paperclip", "paperclip.io/run-id": "run-test-001" },
+        labels: { "app.kubernetes.io/managed-by": "paperclip", "paperclip.io/run-id": envSecretRunId },
       },
     });
     mockCorePatchSecret.mockResolvedValue({});
