@@ -451,6 +451,17 @@ export interface GitAliasBypass {
   chain?: readonly string[];
 }
 
+/** Alias-carried globals git tolerates (git 2.47.3): -c, --config-env, -p/--paginate and the info options. */
+function aliasGlobalsTolerated(tokens: string[]): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "-c" || token === "--config-env") i += 1;
+    else if (/^(-c.+|--config-env=.*|-p|--paginate|--(exec|html|man|info)-path(=.*)?)$/.test(token)) continue;
+    else return false;
+  }
+  return true;
+}
+
 /**
  * Split an alias expansion the way git splits it, or return null.
  *
@@ -488,6 +499,7 @@ export function splitAliasExpansion(expansion: string): string[] | null {
   while (index < expansion.length) {
     const char = expansion[index]!;
 
+    // git's split_cmdline splits on ASCII whitespace only (isspace: space, \t, \n, \r), not \v/\f/NBSP/U+FEFF.
     if (/[ \t\n\r]/.test(char)) {
       if (started) {
         tokens.push(current);
@@ -530,7 +542,9 @@ export function splitAliasExpansion(expansion: string): string[] | null {
       continue;
     }
 
-    if (char === "\\" && index + 1 < expansion.length) {
+    if (char === "\\") {
+      // Git rejects an alias ending in a lone backslash.
+      if (index + 1 >= expansion.length) return null;
       current += expansion[index + 1]!;
       index += 2;
       continue;
@@ -810,6 +824,13 @@ export interface GitInvocationClassification {
   /** Index in argv at which the subcommand was found, or -1. */
   subcommandIndex: number;
   /**
+   * The command git will run, with aliases spliced in the way git splices them,
+   * and the index of its verb. Same as argv and `subcommandIndex` when the
+   * subcommand is not an alias, or the walk did not reach a verb.
+   */
+  expandedArgv: readonly string[];
+  verbIndex: number;
+  /**
    * A caller-supplied `core.hooksPath` override among argv's global options.
    *
    * Injecting the guard last already beats this one (git takes the LAST `-c`
@@ -919,6 +940,8 @@ export function classifyGitInvocation(
       isPush: false,
       hasNoVerify: false,
       subcommandIndex: -1,
+      expandedArgv: argv,
+      verbIndex: -1,
       hooksPathOverride: globals.hooksPathOverride,
       aliasBypass: null,
       shellAlias: null,
@@ -952,6 +975,10 @@ export function classifyGitInvocation(
   // The arguments git will hand that verb: an alias's own arguments come first,
   // then the caller's. Only `submodule` reads them, to admit `status` alone.
   let verbArgs: readonly string[] = rest;
+  // The global options expansions carry, which git applies after the caller's.
+  const aliasGlobals: string[] = [];
+  let expandedArgv = argv;
+  let verbIndex = subcommandIndex;
 
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
@@ -1006,6 +1033,12 @@ export function classifyGitInvocation(
       // drift of exactly that kind.
       if (!expansion) {
         judgeVerb(name);
+        // Git refuses an alias carrying any global but the few it tolerates ("alias changes
+        // environment variables"); leave argv untouched so git refuses it instead of the wrapper running it.
+        if (aliasGlobalsTolerated(aliasGlobals)) {
+          expandedArgv = [...argv.slice(0, subcommandIndex), ...aliasGlobals, name, ...verbArgs];
+          verbIndex = subcommandIndex + aliasGlobals.length;
+        }
         break;
       }
       chain.push(name);
@@ -1084,6 +1117,7 @@ export function classifyGitInvocation(
         verbArgs = [...expandedRest, ...verbArgs];
         break;
       }
+      aliasGlobals.push(...tokens.slice(0, expansionGlobals.subcommandIndex));
       verbArgs = [...expandedRest, ...verbArgs];
       name = expanded;
     }
@@ -1094,6 +1128,8 @@ export function classifyGitInvocation(
     isPush,
     hasNoVerify,
     subcommandIndex,
+    expandedArgv,
+    verbIndex,
     hooksPathOverride: globals.hooksPathOverride,
     // An alias bypass only matters on a push — EXCEPT for the two reasons that
     // exist because "is it a push?" is itself the question that went
