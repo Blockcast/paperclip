@@ -1779,8 +1779,15 @@ describe("execute: job creation", () => {
 
   // A sensitive-named adapterConfig env var forces the *env* Secret path
   // (isSensitiveEnvName routes it to a secretKeyRef — BLO-17980).
+  // Pod-log paths derive from runId, and execute() refuses while an earlier test's unlink of the same path is
+  // still outstanding (module-global); a fresh runId per test keeps a slow real unlink from leaking across tests.
+  let envSecretRunId = "";
+  beforeEach(() => {
+    envSecretRunId = `run-env-secret-${Math.random().toString(36).slice(2)}`;
+  });
   const envSecretCtx = () =>
     makeCtx({
+      runId: envSecretRunId,
       agent: {
         id: "agent-abc",
         companyId: "co1",
