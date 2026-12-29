@@ -518,7 +518,7 @@ export function isUnderRoot(candidate: string, roots: string | readonly string[]
     .some((root) => candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`));
 }
 
-const PATH_MAX = 4096;
+export const PATH_MAX = 4096;
 // Caps one argument, and the request as a whole. Fits four forms (`field=@value`) with PATH_MAX `#`
 // prefixes each; a `-<letters>` token has a form per letter, so with many `#` it can exceed this and is refused.
 const MAX_PATH_CANDIDATES = 5 * PATH_MAX;

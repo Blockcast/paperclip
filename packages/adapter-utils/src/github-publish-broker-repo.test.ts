@@ -274,6 +274,15 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(tip(remote)).toBe(tip(checkout));
   });
 
+  it("refuses a `gitdir:` pointer of PATH_MAX bytes before resolving it (BLO-69149)", async () => {
+    const pointed = path.join(workspaceRoot, "pointed");
+    mkdirSync(pointed);
+    writeFileSync(path.join(pointed, ".git"), `gitdir: ${"a/".repeat(2100)}\n`);
+    const result = await brokered(["push", "origin", "main"], { cwd: pointed });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("too long a path");
+  });
+
   it("lets a later `submodule.recurse=false` win, but not one from an included file", async () => {
     const remote = bare("remote.git");
     git(checkout, "config", "push.recurseSubmodules", "check");
