@@ -24,7 +24,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { isUnderRoot, PublishBrokerRefusal, wantsSubmoduleRecursion } from "./github-publish-broker-policy.js";
+import {
+  boundedRealpath,
+  createPathBudget,
+  isUnderRoot,
+  PATH_MAX,
+  PublishBrokerRefusal,
+  wantsSubmoduleRecursion,
+} from "./github-publish-broker-policy.js";
 import type { PublishBrokerRepoChanges } from "./github-publish-broker-protocol.js";
 
 const GIT = "/usr/bin/git";
@@ -44,6 +51,35 @@ const COPIED_CONFIG_KEY =
 
 // Never names the resolved path or quotes a line: either could be something only the broker can read.
 const refuseCheckout = (why: string) => new PublishBrokerRefusal(`refusing to publish from this checkout: ${why}`);
+
+type Realpath = (p: string) => string;
+
+const capped = (rp: Realpath): Realpath => (p) => {
+  // The kernel opens no path this long, and libc `realpath` walks all of it first.
+  if (Buffer.byteLength(p) >= PATH_MAX) throw refuseCheckout("a git directory it points at has too long a path");
+  return rp(p);
+};
+
+// The ref and object walks list up to MAX_REF_ENTRIES names, each resolved, so they get a larger allowance
+// than the few paths the setup resolves; it still bounds what each link may cost the broker.
+const WALK_LOOKUP_BUDGET = 16 * 32 * 5 * PATH_MAX;
+
+/**
+ * `realpath` for a path a checkout's git file names, walked through a budget of lookups per push (as the
+ * request's own paths are). The ref and object walks have their own entry caps, which the setup's budget would pre-empt.
+ */
+const boundedCheckoutRealpath = (max?: number): Realpath =>
+  capped(
+    boundedRealpath(
+      realpathSync.native,
+      createPathBudget(
+        (p) => readlinkSync(p, { encoding: "buffer" }),
+        max,
+        "refusing to publish from this checkout: its git directories take too many filesystem lookups to check",
+      ).readlink,
+      { noun: "a git directory a checkout file names", token: "(path not shown)" },
+    ),
+  );
 
 /** A checkout file's text, or null if there is none. Refuses one that is not a file under `roots`. */
 function readContained(file: string, roots: readonly string[], maxBytes = MAX_FILE_BYTES): string | null {
@@ -72,10 +108,11 @@ function readContained(file: string, roots: readonly string[], maxBytes = MAX_FI
 // Joined as text, never tidied: git follows a link before the `..` after it.
 const from = (base: string, value: string) => (path.isAbsolute(value) ? value : `${base}/${value}`);
 
-function realDir(base: string, value: string): string {
+function realDir(rp: Realpath, base: string, value: string): string {
   try {
-    return realpathSync.native(from(base, value));
-  } catch {
+    return rp(from(base, value));
+  } catch (error) {
+    if (error instanceof PublishBrokerRefusal) throw error;
     throw refuseCheckout("a git directory it points at cannot be resolved");
   }
 }
@@ -91,11 +128,12 @@ function list(dir: string): Dirent[] {
 }
 
 /** Where a directory really is, or null if there is none. Refuses one outside `roots`. */
-function resolveDir(dir: string, roots: readonly string[], what: string): string | null {
+function resolveDir(rp: Realpath, dir: string, roots: readonly string[], what: string): string | null {
   let real: string;
   try {
-    real = realpathSync.native(dir);
+    real = rp(dir);
   } catch (error) {
+    if (error instanceof PublishBrokerRefusal) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw refuseCheckout(`${what} cannot be resolved`);
@@ -113,11 +151,11 @@ function isDirectory(file: string): boolean {
 }
 
 /** Every ref git would read, as an object id or a `ref: ...` line. */
-function readRefs(dir: string, roots: readonly string[], maxEntries = MAX_REF_ENTRIES): Map<string, string> {
+function readRefs(rp: Realpath, dir: string, roots: readonly string[], maxEntries = MAX_REF_ENTRIES): Map<string, string> {
   const refs = new Map<string, string>();
   let entries = 0;
   const walk = (name: string) => {
-    const real = resolveDir(path.join(dir, name), roots, "one of its ref directories");
+    const real = resolveDir(rp, path.join(dir, name), roots, "one of its ref directories");
     if (real === null) return;
     const listed = list(real);
     // Links can show one directory under exponentially many names, and this walk is synchronous.
@@ -214,7 +252,7 @@ function formatConfig(entries: readonly [string, string][]): string {
     .join("");
 }
 
-function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; commonDir: string } {
+function findGitDir(rp: Realpath, cwd: string, roots: readonly string[]): { gitDir: string; commonDir: string } {
   for (let dir = cwd; isUnderRoot(dir, roots); dir = path.dirname(dir)) {
     const dotGit = path.join(dir, ".git");
     let gitDir: string | undefined;
@@ -225,14 +263,14 @@ function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; co
       if (pointer !== null) {
         const target = /^gitdir: (.+?)\r?\n?$/.exec(pointer)?.[1];
         if (!target) throw refuseCheckout("its `.git` file is not a `gitdir:` pointer");
-        gitDir = realDir(dir, target);
+        gitDir = realDir(rp, dir, target);
       } else if (existsSync(path.join(dir, "HEAD")) && existsSync(path.join(dir, "objects"))) {
         gitDir = dir;
       }
     }
     if (gitDir) {
       const common = readContained(path.join(gitDir, "commondir"), roots)?.trim();
-      return { gitDir, commonDir: common ? realDir(gitDir, common) : gitDir };
+      return { gitDir, commonDir: common ? realDir(rp, gitDir, common) : gitDir };
     }
     if (dir === path.dirname(dir)) break;
   }
@@ -243,11 +281,11 @@ function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; co
  * Make an object directory git may read. Only `pack` and the two-hex fan-out
  * are linked: they hold binary data, while `info/` holds text git would echo.
  */
-function linkObjects(source: string, target: string, roots: readonly string[]): void {
+function linkObjects(rp: Realpath, source: string, target: string, roots: readonly string[]): void {
   mkdirSync(path.join(target, "info"), { recursive: true });
   for (const entry of list(source)) {
     if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
-      const real = resolveDir(path.join(source, entry.name), roots, "its object store");
+      const real = resolveDir(rp, path.join(source, entry.name), roots, "its object store");
       if (real) symlinkSync(real, path.join(target, entry.name));
     }
   }
@@ -267,11 +305,15 @@ export function createBrokerGitDir(options: {
   privateDir: string;
   /** The subcommand and its arguments, `push` first. */
   pushArgs: readonly string[];
+  /** Lookups the ref and object walks may cost; for tests. */
+  walkLookupBudget?: number;
 }): BrokerGitDir {
+  const rp = boundedCheckoutRealpath();
+  const walkRp = boundedCheckoutRealpath(options.walkLookupBudget ?? WALK_LOOKUP_BUDGET);
   const roots = [options.workspaceRoot, ...(options.scratchRoot ? [options.scratchRoot] : [])].map((dir) =>
     realpathSync(dir),
   );
-  const source = findGitDir(options.cwd, roots);
+  const source = findGitDir(rp, options.cwd, roots);
   mkdirSync(options.privateDir, { recursive: true, mode: 0o700 });
   const gitDir = realpathSync(mkdtempSync(path.join(options.privateDir, "git-")));
   const cleanup = () => rmSync(gitDir, { recursive: true, force: true });
@@ -303,7 +345,7 @@ export function createBrokerGitDir(options: {
       ]),
     );
 
-    const refs = readRefs(source.commonDir, roots);
+    const refs = readRefs(walkRp, source.commonDir, roots);
     // Replace refs would let the pre-push scan read something other than what is sent.
     for (const name of refs.keys()) if (name.startsWith("refs/replace/")) refs.delete(name);
     mkdirSync(path.join(gitDir, "refs"));
@@ -330,14 +372,14 @@ export function createBrokerGitDir(options: {
     const alternates: string[] = [];
     for (const { listedAs, depth } of stores) {
       // git follows the links in an object directory before reading it, or anything it lists relative to itself.
-      const dir = resolveDir(listedAs, roots, "its object store");
+      const dir = resolveDir(rp, listedAs, roots, "its object store");
       if (dir === null) {
         if (depth === 0) throw refuseCheckout("it has no object store");
         continue; // git skips a missing alternate too
       }
       if (linked.has(dir)) continue;
       const target = path.join(gitDir, linked.size === 0 ? "objects" : `alternate-${linked.size}`);
-      linkObjects(dir, target, roots);
+      linkObjects(walkRp, dir, target, roots);
       if (linked.size > 0) alternates.push(target);
       linked.add(dir);
       // git limits how deeply alternates nest, not how many there are.
@@ -359,7 +401,7 @@ export function createBrokerGitDir(options: {
       gitDir,
       cleanup,
       changes() {
-        const after = readRefs(gitDir, [gitDir], MAX_OWN_REF_ENTRIES);
+        const after = readRefs(realpathSync.native, gitDir, [gitDir], MAX_OWN_REF_ENTRIES);
         const names = new Set([...refs.keys(), ...after.keys()]);
         const changedRefs = [...names]
           .filter((name) => name.startsWith("refs/remotes/") && refs.get(name) !== after.get(name))

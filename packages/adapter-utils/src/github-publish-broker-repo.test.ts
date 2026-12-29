@@ -20,6 +20,7 @@ import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createPublishBrokerServer, type PublishBrokerServer } from "./github-publish-broker.js";
+import { createBrokerGitDir } from "./github-publish-broker-repo.js";
 import { runPublishBrokerClient } from "./github-publish-broker-client.js";
 
 const SECRET = "only-the-broker-can-read-this";
@@ -272,6 +273,38 @@ describe("a brokered push does not take instructions from the checkout", () => {
     const remote = bare("remote.git");
     expect(await brokered(["push", remote, "main"], { cwd: pointed, allowFile: true })).toMatchObject({ code: 0 });
     expect(tip(remote)).toBe(tip(checkout));
+  });
+
+  it("refuses a `gitdir:` pointer of PATH_MAX bytes before resolving it (BLO-69149)", async () => {
+    const pointed = path.join(workspaceRoot, "pointed");
+    mkdirSync(pointed);
+    writeFileSync(path.join(pointed, ".git"), `gitdir: ${"a/".repeat(2100)}\n`);
+    const result = await brokered(["push", "origin", "main"], { cwd: pointed });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("too long a path");
+  });
+
+  it("does not echo a checkout-controlled path in a refusal (BLO-69149)", async () => {
+    const pointed = path.join(workspaceRoot, "pointed-echo");
+    mkdirSync(pointed);
+    writeFileSync(path.join(pointed, ".git"), "gitdir: /proc/self/secret-marker-69149\n");
+    const result = await brokered(["push", "origin", "main"], { cwd: pointed });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("(path not shown)");
+    expect(result.output).not.toContain("secret-marker-69149");
+  });
+
+  it("refuses ref directories whose links cost too many lookups to resolve (BLO-69149)", () => {
+    const deep = path.join(workspaceRoot, ...Array<string>(400).fill("a"));
+    mkdirSync(deep, { recursive: true });
+    const heads = path.join(checkout, ".git", "refs", "heads");
+    for (let i = 0; i < 20; i++) symlinkSync(deep, path.join(heads, `deep${i}`));
+    const privateDir = path.join(workdir, "private-69149");
+    mkdirSync(privateDir);
+    const make = (walkLookupBudget?: number) =>
+      createBrokerGitDir({ cwd: checkout, workspaceRoot, privateDir, pushArgs: ["push", "origin", "main"], walkLookupBudget });
+    expect(() => make(20_000)).toThrow(/this checkout: its git directories take too many filesystem lookups/);
+    make().cleanup(); // the default allowance admits the same repository
   });
 
   it("lets a later `submodule.recurse=false` win, but not one from an included file", async () => {
