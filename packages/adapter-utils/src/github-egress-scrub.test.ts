@@ -3883,3 +3883,29 @@ describe("BLO-68931: JVM module flags", () => {
     }
   });
 });
+
+describe("BLO-69050: Java class names on Tomcat connector attributes", () => {
+  const attr = "class" + "Name";
+  const tail = "RouterSslImplementation";
+  const cls = "org.apache.traffic_control.traffic_router.protocol.RouterSslImplementation";
+  // Random letters, no digits: the shape a class name could be confused with.
+  const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+
+  it.each(["sslImplementationName", "className", "protocol"])("passes byte-exact under %s", (name) => {
+    const line = `\t\t\t   ${name}="${cls}"> </Connector>`;
+    const result = scrubGitHubEgressText(line);
+    expect(result.redacted).toBe(false);
+    expect(result.text).toBe(line);
+  });
+
+  it.each([
+    ["opaque token under the name", `sslImplementationName="${opaque}"`],
+    ["a digit in the class", `sslImplementationName="${cls}7"`],
+    ["a class name under another name", `sslKeyHolder="${cls}"`],
+    ["an opaque tail on the package", `className="org.apache.${opaque}"`],
+    ["a short package with a long mixed-case tail", `${attr}="a.b.Q${opaque}${opaque}"`],
+    ["too many package runs", `${attr}="a.b.c.d.e.f.g.${tail}"`],
+  ])("still refuses: %s", (_label, line) => {
+    expect(scrubGitHubEgressText(line).redacted).toBe(true);
+  });
+});
