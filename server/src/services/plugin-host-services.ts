@@ -2259,6 +2259,39 @@ export function buildHostServices(
             },
           },
         });
+        // As PATCH /api/issues/:id does: a plugin that closes an issue (Linear's sync, for one)
+        // must not leave work running on it. Best-effort, so the plugin's write still succeeds.
+        if ((updated.status === "cancelled" || updated.status === "done") && existing.status !== updated.status) {
+          const cancelled = updated.status === "cancelled";
+          const reason = `Cancelled because a plugin ${cancelled ? "cancelled" : "completed"} the issue${cancelled ? "" : " before this run could start"}`;
+          try {
+            if (cancelled) {
+              await db.update(agentWakeupRequests)
+                .set({ status: "cancelled", finishedAt: new Date(), error: reason, updatedAt: new Date() })
+                .where(and(
+                  eq(agentWakeupRequests.companyId, companyId),
+                  eq(agentWakeupRequests.status, "deferred_issue_execution"),
+                  sql`${agentWakeupRequests.payload} ->> 'issueId' = ${updated.id}`,
+                ));
+            }
+            await issues.cancelStaleIssueContextRuns({
+              companyId,
+              issueId: updated.id,
+              keepRunId: actorRunId,
+              reason,
+              errorCode: cancelled ? "issue_cancelled" : "issue_terminal_status",
+            });
+            if (cancelled) {
+              // Read from `existing`: the update has already cleared the lock columns.
+              const holders = [existing.checkoutRunId, existing.executionRunId]
+                .filter((id): id is string => id != null && id !== actorRunId);
+              for (const runId of new Set(holders)) await heartbeat.cancelRun(runId, reason, { errorCode: "issue_cancelled" });
+            }
+            await issues.clearExecutionRunIfTerminal(updated.id);
+          } catch (err) {
+            logger.warn({ err, issueId: updated.id, status: updated.status }, "failed to stop work for an issue a plugin closed");
+          }
+        }
         return updated;
       },
       async getRelations(params) {

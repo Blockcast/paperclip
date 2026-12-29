@@ -11,7 +11,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { plugins, pluginConfig, pluginState, companies, labels, issueLabels, projects, cycles, issueCycles, linearIssueLinks, agentWakeupRequests, heartbeatRuns, issues } from "@paperclipai/db";
-import { eq, and, gt, inArray, lt, sql } from "drizzle-orm";
+import { eq, and, gt, inArray, lt, notInArray, or, sql } from "drizzle-orm";
 import { isUuidLike } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { logger } from "../middleware/logger.js";
@@ -288,14 +288,37 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
     return [...new Set([...running.map((run) => run.id), ...lockRunIds])];
   }
 
-  async function stopRuns(issueId: string, runIds: string[], reason: string) {
-    const running = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
-      .where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "running")));
+  async function stopRuns(issueId: string, savedRunIds: string[], reason: string) {
+    // Runs started by a retry of a stopped run go too, since a retry can replace one that was
+    // refused on the cancelled issue. Comment and resume runs may run on a closed issue: not these.
+    let runIds = savedRunIds;
+    for (;;) {
+      const retries = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+        inArray(heartbeatRuns.retryOfRunId, runIds),
+        notInArray(heartbeatRuns.id, runIds),
+        eq(heartbeatRuns.status, "running"),
+      ));
+      if (retries.length === 0) break;
+      runIds = [...runIds, ...retries.map((run) => run.id)];
+    }
+    // A run an earlier attempt cancelled can still hold its lease or Job: repair, as cancelRun does.
+    const running = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status }).from(heartbeatRuns)
+      .where(and(
+        inArray(heartbeatRuns.id, runIds),
+        or(
+          eq(heartbeatRuns.status, "running"),
+          and(eq(heartbeatRuns.status, "cancelled"), eq(heartbeatRuns.errorCode, "issue_cancelled")),
+        ),
+      ));
     if (running.length > 0) {
       const heartbeat = heartbeatService(db, { pluginWorkerManager: config.pluginWorkerManager });
       // Every run gets its attempt; one failure still fails the delivery.
       const results = await Promise.allSettled(
-        running.map((run) => heartbeat.cancelRun(run.id, reason, { errorCode: "issue_cancelled" })),
+        running.map((run) => heartbeat.cancelRun(run.id, reason, {
+          errorCode: "issue_cancelled",
+          // Not for a running run: the repair path can skip releasing its lease and locks.
+          ...(run.status === "cancelled" ? { repairTerminalRelease: true } : {}),
+        })),
       );
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
@@ -1511,7 +1534,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             namespace: LINEAR_DELIVERY_NAMESPACE,
             stateKey: stopKey,
             valueJson: runIds,
-          }).onConflictDoNothing();
+          }).onConflictDoUpdate({
+            target: [pluginStateTable.pluginId, pluginStateTable.scopeKind, pluginStateTable.scopeId, pluginStateTable.namespace, pluginStateTable.stateKey],
+            // Without an event time two closes share the key: keep both sets of runs.
+            set: { valueJson: sql`(select coalesce(jsonb_agg(distinct v), '[]'::jsonb) from jsonb_array_elements(${pluginStateTable.valueJson} || ${JSON.stringify(runIds)}::jsonb) v)` },
+          });
         };
         let fresh = true;
         if (!Number.isNaN(eventAt)) {
@@ -1548,7 +1575,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
 
           // Status
           const state = data.state as Record<string, unknown> | undefined;
-          if (state?.type) {
+          // Linear lists what changed in `updatedFrom`. An edit to something else repeats a state
+          // that may be older than a change made here, and must not reapply it.
+          const updatedFrom = payload.updatedFrom;
+          const stateChanged = typeof updatedFrom !== "object" || updatedFrom === null || "stateId" in updatedFrom;
+          if (state?.type && stateChanged) {
             const newStatus = statusMap[state.type as string];
             if (newStatus) {
               patch.status = newStatus;
@@ -1702,8 +1733,12 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
         .limit(1);
       if (stop) {
         await stopRuns(paperclipIssueId, stop.valueJson as string[], stopReason);
-        // Dropped once done: without an event time, a later close would share this key.
-        await db.delete(pluginStateTable).where(and(deliveries, eq(pluginStateTable.stateKey, stopKey)));
+        // Dropped only if unchanged: a later close without an event time shares this key.
+        await db.delete(pluginStateTable).where(and(
+          deliveries,
+          eq(pluginStateTable.stateKey, stopKey),
+          sql`${pluginStateTable.valueJson} = ${JSON.stringify(stop.valueJson)}::jsonb`,
+        ));
       }
       // Drops the lock of a drained run.
       if (finished) await issueService(db).clearExecutionRunIfTerminal(paperclipIssueId);
