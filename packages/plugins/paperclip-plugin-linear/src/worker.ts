@@ -3554,14 +3554,17 @@ async function handleWebhookEvent(
 
       // Also sync fields that syncFromLinear doesn't cover
       const extraPatch: Record<string, unknown> = {};
-      if (data.estimate !== undefined) extraPatch.estimate = data.estimate;
-      // Store the due date when this event changed it. Otherwise only fill an empty target
-      // date: one set in Paperclip may never have reached Linear, so an unrelated edit must not overwrite it.
-      if (updatedFrom && "dueDate" in updatedFrom) {
-        extraPatch.targetDate = data.dueDate ?? null;
-      } else if (data.dueDate != null && link.syncDirection !== "paperclip-to-linear") {
+      // Store a field when this event changed it. Otherwise only fill an empty one: a value set in
+      // Paperclip may never have reached Linear, so an unrelated edit must not overwrite or clear it.
+      if (link.syncDirection !== "paperclip-to-linear") {
         const current = await ctx.issues.get(link.paperclipIssueId, link.paperclipCompanyId);
-        if (!current?.targetDate) extraPatch.targetDate = data.dueDate;
+        for (const [field, key, value] of [
+          ["estimate", "estimate", data.estimate],
+          ["dueDate", "targetDate", data.dueDate],
+        ] as const) {
+          if (updatedFrom && field in updatedFrom) extraPatch[key] = value ?? null;
+          else if (value != null && !(current as Record<string, unknown> | null)?.[key]) extraPatch[key] = value;
+        }
       }
       if (link.syncDirection !== "paperclip-to-linear" && Object.keys(extraPatch).length > 0) {
         await ctx.issues.update(link.paperclipIssueId, extraPatch as any, link.paperclipCompanyId);

@@ -3629,10 +3629,30 @@ describe("paperclip-plugin-linear", () => {
       });
       const update = vi.spyOn(harness.ctx.issues, "update");
 
-      await deliver("Issue", "update", { id: "lin-iss-1", dueDate: "2027-01-01" }, { estimate: 1 });
+      await deliver("Issue", "update", { id: "lin-iss-1", dueDate: "2027-01-01" }, { title: "old" });
 
       const targetWrites = update.mock.calls.filter(([, p]) => "targetDate" in (p as object));
       expect(targetWrites.map(([, p]) => p)).toEqual(Object.keys(patch).length ? [patch] : []);
+    });
+
+    it("an unrelated Linear edit with no estimate does not clear a Paperclip estimate", async () => {
+      const issue = await outboundIssue();
+      await harness.ctx.issues.update(issue.id, { estimate: 5 } as any, "comp-1");
+      syncModule.getLinkByLinear.mockResolvedValue({
+        paperclipIssueId: issue.id,
+        paperclipCompanyId: "comp-1",
+        linearIssueId: "lin-iss-1",
+        linearIdentifier: "LUC-100",
+        linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+        syncDirection: "bidirectional",
+      });
+      const update = vi.spyOn(harness.ctx.issues, "update");
+
+      await deliver("Issue", "update", { id: "lin-iss-1", estimate: null }, { title: "old" });
+      expect(update.mock.calls.filter(([, p]) => "estimate" in (p as object))).toEqual([]);
+
+      await deliver("Issue", "update", { id: "lin-iss-1", estimate: null }, { estimate: 5 });
+      expect(update).toHaveBeenCalledWith(issue.id, { estimate: null }, "comp-1");
     });
 
     it("does not mirror a Linear comment onto a paperclip-to-linear link", async () => {
