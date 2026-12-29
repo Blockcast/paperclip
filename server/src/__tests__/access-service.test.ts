@@ -256,6 +256,23 @@ describeEmbeddedPostgres("access service", () => {
     expect(await pending).toMatchObject([{ companyId: company.id, status: "active", membershipRole: "viewer" }]);
   });
 
+  it("company access does not add role defaults on top of a membership another writer inserted", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `inserted-operator-${randomUUID()}`;
+
+    const { pending } = await duringUncommitted(
+      (tx) =>
+        tx
+          .insert(companyMemberships)
+          .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" }),
+      () => accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId }),
+    );
+
+    await pending;
+    // The other writer gave this operator no grants; the conflict path must not seed the defaults.
+    expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId))).toEqual([]);
+  });
+
   it("company access sees an instance-admin role committed while it waits for the membership rows", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const member = await createMember(company.id);

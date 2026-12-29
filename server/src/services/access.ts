@@ -623,33 +623,40 @@ export function accessService(db: Db) {
       }
 
       for (const companyId of target) {
-        const existingMembership = existingByCompany.get(companyId);
-        if (existingMembership?.status === "active") continue;
+        let existingMembership = existingByCompany.get(companyId);
         let membershipRole = existingMembership?.membershipRole ?? "operator";
+        if (!existingMembership) {
+          const inserted = await tx
+            .insert(companyMemberships)
+            .values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole })
+            .onConflictDoNothing()
+            .returning({ id: companyMemberships.id });
+          if (inserted.length === 0) {
+            // Another writer added it after the locked read: treat it as an existing row, not a new one.
+            existingMembership = await tx
+              .select({
+                id: companyMemberships.id,
+                companyId: companyMemberships.companyId,
+                status: companyMemberships.status,
+                membershipRole: companyMemberships.membershipRole,
+              })
+              .from(companyMemberships)
+              .where(and(
+                eq(companyMemberships.companyId, companyId),
+                eq(companyMemberships.principalType, "user"),
+                eq(companyMemberships.principalId, userId),
+              ))
+              .for("update")
+              .then((rows) => rows[0]);
+            membershipRole = existingMembership?.membershipRole ?? "operator";
+          }
+        }
+        if (existingMembership?.status === "active") continue;
         if (existingMembership) {
           await tx
             .update(companyMemberships)
             .set({ status: "active", membershipRole, updatedAt: new Date() })
             .where(eq(companyMemberships.id, existingMembership.id));
-        } else {
-          // Another writer can add this membership after the locked read; keep the role it gave.
-          membershipRole = await tx
-            .insert(companyMemberships)
-            .values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole })
-            .onConflictDoUpdate({
-              target: [
-                companyMemberships.companyId,
-                companyMemberships.principalType,
-                companyMemberships.principalId,
-              ],
-              set: {
-                status: "active",
-                membershipRole: sql`coalesce(${companyMemberships.membershipRole}, 'operator')`,
-                updatedAt: new Date(),
-              },
-            })
-            .returning({ membershipRole: companyMemberships.membershipRole })
-            .then((rows) => rows[0]!.membershipRole!);
         }
         // Restoring a suspended or pending member keeps the grants as they were narrowed.
         if (existingMembership && existingMembership.status !== "archived") continue;
