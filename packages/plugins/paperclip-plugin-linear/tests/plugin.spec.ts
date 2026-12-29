@@ -3333,6 +3333,8 @@ describe("paperclip-plugin-linear", () => {
       });
       expect(await unlink("theirs")).toEqual({ unlinked: true });
       expect(unlinkHost).not.toHaveBeenCalled();
+      // The tombstone is written even though the issue does not resolve.
+      expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-theirs` })).toBe(true);
     });
 
     it("finds, refuses, replaces and removes a link stored under the identifier", async () => {

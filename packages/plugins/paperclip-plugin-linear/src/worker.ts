@@ -641,7 +641,7 @@ async function unlinkIssueByRef(ctx: PluginContext, issueRef: string, companyId:
   const issue = await ctx.issues.get(issueRef, companyId);
   // Host first, so a failure keeps plugin state for a retry. Another company's issue resolves to null.
   const hostRemoved = issue ? await ctx.issues.unlinkLinearIssue({ issueId: issue.id, companyId }) : false;
-  const links = issue ? await findIssueLinks(ctx, issue.id, issue) : [];
+  const links = await findIssueLinks(ctx, issueRef, issue);
   for (const link of links) await sync.markUnlinked(ctx, link.linearIssueId);
   return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || hostRemoved;
 }
