@@ -26,7 +26,7 @@
 const WRAP_ISSUE_RE = /`([A-Z][A-Z0-9]+-\d+(?:\/\d+)*)`|\b[A-Z][A-Z0-9]+-\d+(?:\/\d+)*\b/gi;
 const COMPACT_ISSUE_REFERENCE_RE = /^([A-Z][A-Z0-9]+)-(\d+)((?:\/\d+)*)$/i;
 const PAPERCLIP_MARKDOWN_LINK_RE = /(!?)\[([^\]\n]*(?:\\.[^\]\n]*)*)\]\(([^)\s]+)((?:\s+["'][^"']*["'])?)\)/g;
-const PAPERCLIP_PROJECT_BACKLINK_RE = /\n{0,2}---\n_Paperclip sync:_ \[Open Paperclip project\]\([^)]+\)\s*$/;
+const PAPERCLIP_PROJECT_BACKLINK_RE = /(?:^|\n{0,2}---\n)_Paperclip sync:_ \[Open Paperclip project\]\([^)]+\)\s*$/;
 const PAPERCLIP_ROUTE_SEGMENTS = new Set([
   "agents",
   "approvals",
@@ -124,7 +124,12 @@ export function absolutizePaperclipMarkdownLinks(
 
 export function stripPaperclipProjectBacklink(description: string | null | undefined): string | null {
   if (description == null) return null;
-  const stripped = description.replace(PAPERCLIP_PROJECT_BACKLINK_RE, "").trimEnd();
+  // Loop so an already-doubled description heals; each pass drops one trailing copy.
+  let stripped = description;
+  for (let prev = ""; prev !== stripped; ) {
+    prev = stripped;
+    stripped = stripped.replace(PAPERCLIP_PROJECT_BACKLINK_RE, "").trimEnd();
+  }
   return stripped.length > 0 ? stripped : null;
 }
 

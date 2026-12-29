@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   extractLinearWorkspaceSlug,
+  appendPaperclipProjectBacklink,
   linkifyBareLinearIssueRefs,
+  stripPaperclipProjectBacklink,
 } from "../src/markdown.js";
 
 describe("extractLinearWorkspaceSlug", () => {
@@ -142,5 +144,20 @@ describe("linkifyBareLinearIssueRefs", () => {
 
   it("returns empty body unchanged", () => {
     expect(linkifyBareLinearIssueRefs("", "blockcast")).toBe("");
+  });
+});
+
+describe("project back-link", () => {
+  const url = "https://p.example/BLO/projects/x";
+  it("does not double when appended twice from an empty description", () => {
+    const once = appendPaperclipProjectBacklink("", url);
+    expect(appendPaperclipProjectBacklink(once, url)).toBe(once);
+    expect(stripPaperclipProjectBacklink(once)).toBeNull();
+  });
+
+  it("heals an already doubled description", () => {
+    const link = `_Paperclip sync:_ [Open Paperclip project](${url})`;
+    expect(stripPaperclipProjectBacklink(`${link}\n\n---\n${link}`)).toBeNull();
+    expect(stripPaperclipProjectBacklink(`text\n\n---\n${link}`)).toBe("text");
   });
 });
