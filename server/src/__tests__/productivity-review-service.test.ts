@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -8915,6 +8915,15 @@ describeEmbeddedPostgres("productivity review service", () => {
         scopeKind: "instance",
         stateKey: "oauth-token",
         valueJson: "linear-oauth-token",
+      },
+      {
+        pluginId: plugin.id,
+        scopeKind: "instance",
+        stateKey: "oauth-token-owner",
+        valueJson: {
+          companyId: seeded.companyId,
+          tokenSha256: createHash("sha256").update("linear-oauth-token").digest("hex"),
+        },
       },
       {
         pluginId: plugin.id,

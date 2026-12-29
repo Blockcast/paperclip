@@ -286,9 +286,9 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(settingsTokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
-    // A disconnect removes the secret but leaves the ref behind: fall through to OAuth, as linearApiToken does.
+    // A disconnect removes (or soft-deletes) the secret but leaves the ref behind: fall through to OAuth, as linearApiToken does.
     const configured = await secretService(db as Db).getById(settingsTokenRef);
-    if (configured) {
+    if (configured && configured.status !== "deleted") {
       const apiKey = await secretService(db as Db).resolveSecretValue(companyId, configured.id, "latest");
       return { apiKey, teamId: settingsTeamId };
     }

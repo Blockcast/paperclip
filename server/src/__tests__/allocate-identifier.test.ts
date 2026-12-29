@@ -315,6 +315,32 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
   });
 
+  it("linear path falls back to the OAuth connection when linearTokenRef names a soft-deleted secret", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const [secret] = await db
+      .insert(companySecrets)
+      .values({ companyId: company.id, key: "gone", name: "gone", status: "deleted" })
+      .returning();
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "linear-team", linearTokenRef: secret!.id },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-7", url: "" } } },
+        }),
+      ),
+    );
+
+    await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
   it("linear path ignores a legacy secret-token-ref and uses the owner's connected token", async () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();

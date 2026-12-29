@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 vi.mock("../services/secrets.js", () => ({
   secretService: () => ({
+    getById: async (id: string) => ({ id, status: "active" }),
     resolveSecretValue: async () => "fake-linear-pat-from-test",
   }),
 }));
