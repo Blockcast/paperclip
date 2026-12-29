@@ -3914,6 +3914,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       return;
     }
     expect((await readIssue()).assigneeAgentId).toBe(managerId);
+    // A quota failure by the holder itself must not retry the holder either.
+    await escalate(agentId, "provider_quota", "quota");
+    expect((await readIssue()).assigneeAgentId).not.toBe(agentId);
     // The takeover owner's own run is then lost, which would normally route back to the return owner.
     await escalate(managerId, "process_lost", "boom");
     await escalate(managerId, "process_lost", "boom again");
