@@ -39813,6 +39813,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // saved-session resume; widening that one instead would let a run
         // resume a session that is not under its `sessionRoot`.
         isolationKey: k8sIsolationIdentity.reservationKey,
+        adoptPersistedBinding: reattachFrom !== null,
       });
       if (externalRuntimeReservation.state !== "launched") {
         const realizingReservation = await markExternalRuntimeReservationLaunching(db, run.id);

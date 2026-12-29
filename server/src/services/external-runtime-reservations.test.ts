@@ -854,6 +854,15 @@ describeEmbeddedPostgres("external runtime reservations", () => {
       isolationKey: "workspace:workspace-2",
     })).rejects.toThrow(/binding drift/);
 
+    // BLO-68875: a reattach keeps the binding the run already holds.
+    await expect(bindExternalRuntimeReservationIsolation(db, {
+      runId,
+      reservationId: claim!.reservation.id,
+      isolationMode: "workspace",
+      isolationKey: "workspace:workspace-2",
+      adoptPersistedBinding: true,
+    })).resolves.toMatchObject({ isolationKey: "workspace:workspace-1" });
+
     await releaseExternalRuntimeReservation(db, { runId, reason: "cancelled" });
     await expect(bindExternalRuntimeReservationIsolation(db, {
       runId,

@@ -468,6 +468,14 @@ export async function bindExternalRuntimeReservationIsolation(
     reservationId: string;
     isolationMode: ExternalRuntimeIsolationMode;
     isolationKey: string;
+    /**
+     * BLO-68875: a reattach re-runs setup for a run whose Job is already live, and
+     * recomputes the reservation key from the issue as it is NOW -- once the first
+     * pass has attached an execution workspace to the issue that is `workspace:<id>`,
+     * not the `workspace-tree:<key>` the run bound. The run already owns its binding,
+     * so a differing key is not drift to fail on; keep what it holds.
+     */
+    adoptPersistedBinding?: boolean;
     now?: Date;
   },
 ): Promise<ExternalRuntimeReservation> {
@@ -521,6 +529,17 @@ export async function bindExternalRuntimeReservationIsolation(
         (existing.isolationMode === "legacy" && existing.isolationKey === `legacy:${input.runId}`);
       if (!replaceableBinding && (existing.isolationKey || existing.isolationMode)) {
         if (existing.isolationKey === input.isolationKey && existing.isolationMode === input.isolationMode) {
+          return existing;
+        }
+        if (input.adoptPersistedBinding) {
+          // Expected successor is workspace-tree:<key> -> workspace:<id>; warn only on any other drift.
+          const expectedSuccessor = existing.isolationKey?.startsWith("workspace-tree:") === true
+            && input.isolationKey.startsWith("workspace:");
+          logger[expectedSuccessor ? "debug" : "warn"]({
+            runId: input.runId,
+            persisted: `${existing.isolationMode}/${existing.isolationKey}`,
+            received: `${input.isolationMode}/${input.isolationKey}`,
+          }, "reattach adopted a persisted isolation binding that differs from the recomputed one");
           return existing;
         }
         throw new Error(
