@@ -346,6 +346,7 @@ import {
   buildWorkspaceReadyComment,
   cleanupExecutionWorkspaceArtifacts,
   ensureGitWorktreeBranchCoherent,
+  clearRecoveryRecord,
   ensurePersistedExecutionWorkspaceAvailable,
   ensureRuntimeServicesForRun,
   formatManagedGitWorktreeBranchInspection,
@@ -43283,6 +43284,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const finalizedRun = persistedRun ?? (await getRun(run.id));
       const terminalDecision = persistedRunTerminalDecision(finalizedRun, persistedDecision.outcome);
       outcome = terminalDecision.outcome;
+      // Clear only on the settled outcome: the overrides above can still fail a "succeeded" run.
+      if (outcome === "succeeded" && executionWorkspace.branchName) {
+        await clearRecoveryRecord(executionWorkspace.cwd, executionWorkspace.branchName);
+      }
       await setWakeupStatus(run.wakeupRequestId, terminalDecision.wakeupStatus, {
         finishedAt: new Date(),
         error: terminalDecision.error,
