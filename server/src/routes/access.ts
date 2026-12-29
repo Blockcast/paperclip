@@ -4315,6 +4315,7 @@ export function accessRoutes(
         if (!updatedAgent) {
           throw conflict("Approved join request agent not found");
         }
+        // The agent update is committed and replays are idempotent: an audit failure must not 500.
         await logActivity(db, {
           companyId,
           actorType: req.actor.type === "agent" ? "agent" : "user",
@@ -4326,6 +4327,8 @@ export function accessRoutes(
           entityType: "agent",
           entityId: updatedAgent.id,
           details: { inviteId: invite.id, joinRequestId: created.id }
+        }).catch((err) => {
+          logger.warn({ err, inviteId: invite.id }, "invite replay audit logging failed");
         });
       }
 
