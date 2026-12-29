@@ -1320,9 +1320,10 @@ export function commitsForRefUpdate(
 // A key body line (PEM wraps at 64, OpenSSH at 70), bare or as a quoted string literal, and the armor
 // lines that may precede the body, quoted the same way. A quoted body line needs mixed case and a digit,
 // so hex digests and most paths are not body. The lookaheads keep a long run of `+` from backtracking.
+// A comment tail may not be followed by code once it closes (`/* x */ loadKey(),` is code, not armor).
 // shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
-const KEY_QUOTE_OPEN = /[rRbBuU]{0,2}["'`]/.source;
-const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/[/*]|#).*\r?)?/.source;
+const KEY_QUOTE_OPEN = /(?:u8|[rRbBuU@]{0,2})(?:"""|'''|["'`])/.source;
+const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/\/|#|--).*|\/\*(?:(?!\*\/).)*(?:\*\/[ \t\r]*(?:(?:\/\*|\/\/|#|--).*)?)?)?\r?/.source;
 const KEY_BODY_LINE_RE = new RegExp(
   String.raw`^[ \t]*(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
     String.raw`[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:${KEY_QUOTE_CLOSE}|\\?[ \t\r]*)$`,
