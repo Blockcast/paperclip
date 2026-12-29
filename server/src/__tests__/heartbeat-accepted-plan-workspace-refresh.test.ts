@@ -1462,6 +1462,11 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       expect((await heartbeat.getRun(run!.id))?.status).toBe("succeeded");
     }, { timeout: 60_000 });
     expect(runContexts()).toHaveLength(1);
+    // The run reads succeeded before it releases the issue's execution lock; retrying earlier deadlocks on that row.
+    await vi.waitFor(async () => {
+      const [row] = await db.select({ lock: issues.executionRunId }).from(issues).where(eq(issues.id, deferredIssueId));
+      expect(row?.lock).toBeNull();
+    }, { timeout: 60_000 });
 
     await db
       .update(heartbeatRuns)
