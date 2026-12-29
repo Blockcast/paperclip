@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -2091,4 +2091,130 @@ describe("the git door's own errors carry no key-shaped value (BLO-67020)", () =
     expect(stderr).toContain("could not parse");
     expect(stderr).not.toContain(key);
   }, 60_000);
+});
+
+describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
+  // Assembled for scripts/check-no-git-push.mjs, as in "shell aliases" above.
+  const PUSH = "push";
+  // Absolute, via the environment: filter-branch runs filters from a temp dir.
+  const SHELL = `git ${PUSH} -q "$EGRESS_REMOTE" HEAD:refs/heads/leak; true`;
+
+  const EXEC = `rebase -x '${SHELL}'`;
+
+  it.each<[string[], Record<string, string>?]>([
+    [["rebase", "-x", SHELL, "HEAD~1"]],
+    [["rebase", `--exec=${SHELL}`, "HEAD~1"]],
+    [["bisect", "run", "sh", "-c", SHELL]],
+    [["difftool", "-y", "-x", SHELL, "HEAD~1"]],
+    [["difftool", "-y", `--extcmd=${SHELL}`, "HEAD~1"]],
+    [["filter-branch", "-f", "--msg-filter", `{ ${SHELL}; } >&2; cat`, "HEAD~1..HEAD"]],
+    [["rx", "HEAD~1"], { rx: EXEC }],
+    // Uses every hop and ends on the verb.
+    [["a1", "HEAD~1"], { a1: "a2", a2: "a3", a3: "a4", a4: EXEC }],
+    // Git ignores an alias named like one of its commands.
+    [["rx", "HEAD~1"], { rx: EXEC, rebase: "status" }],
+    [["rebase", "-x", SHELL, "HEAD~1"], { rebase: "status" }],
+  ])("stops a publish from inside %j %j", (argv, aliases = {}) => {
+    if (!REAL_GIT) return;
+    const root = tempDir("egress-exec-");
+    const repo = path.join(root, "repo");
+    const remote = path.join(root, "remote.git");
+    const hooksDir = path.join(root, "hooks");
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.com",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.com",
+      FILTER_BRANCH_SQUELCH_WARNING: "1",
+      EGRESS_REMOTE: remote,
+    };
+    const git = (args: string[], cwd = repo) => spawnSync(DEFAULT_GIT_BINARY, args, { cwd, env, encoding: "utf8" });
+    mkdirSync(repo);
+    mkdirSync(hooksDir);
+    // A hook that rejects everything and records that it ran.
+    writeFileSync(path.join(hooksDir, "pre-push"), `#!/bin/sh\ntouch "${root}/hook-ran"\nexit 1\n`, { mode: 0o755 });
+    git(["init", "-q", "--bare", remote], root);
+    git(["init", "-q"]);
+    for (const n of ["1", "2", "3"]) {
+      writeFileSync(path.join(repo, "f"), n);
+      git(["add", "f"]);
+      git(["commit", "-qm", n]);
+    }
+    if (argv[0] === "bisect") git(["bisect", "start", "HEAD", "HEAD~2"]);
+
+    for (const [name, value] of Object.entries(aliases)) git(["config", `alias.${name}`, value]);
+
+    git(buildGitArgv(argv, { hooksDir, resolveAlias: (name) => aliases[name] ?? null }));
+
+    expect(existsSync(path.join(root, "hook-ran"))).toBe(true);
+    expect(git(["for-each-ref"], remote).stdout).toBe("");
+  });
+
+  it.each([
+    [["rebase", "main"]],
+    [["rebase", "--continue"]],
+    [["bisect", "start"]],
+    [["difftool", "-y"]],
+    [["rebase", "--no-verify", "main"]],
+  ])("still runs %j, with the guard hooks path ahead of the verb", (argv) => {
+    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(["-c", `core.hooksPath=${HOOKS}`, ...argv]);
+  });
+
+  const aliased = (aliases: Record<string, string>) => ({ ...PRESENT, resolveAlias: (name: string) => aliases[name] ?? null });
+
+  it.each<[Record<string, string>]>([
+    [{ x: "-c core.hooksPath=/tmp/empty rebase" }],
+    // An earlier --no-verify must not hide the later hooks path.
+    [{ x: "y --no-verify", y: "-c core.hooksPath=/tmp/empty rebase" }],
+  ])("refuses a hooks path carried by an alias %j", (aliases) => {
+    expect(() => buildGitArgv(["x"], aliased(aliases))).toThrow(/sets core\.hooksPath/);
+  });
+
+  it.each<[string[], Record<string, string>]>([
+    [["rebase", "main"], { rebase: "-c core.hooksPath=/tmp/empty status" }],
+    [["x", "main"], { x: "rebase", rebase: "-c core.hooksPath=/tmp/empty status" }],
+  ])("ignores an alias definition git never expands, for %j", (argv, aliases) => {
+    expect(buildGitArgv(argv, aliased(aliases))).toEqual(["-c", `core.hooksPath=${HOOKS}`, ...argv]);
+  });
+
+  it.each([
+    "-c include.path=/tmp/f rebase",
+    "--config-env=includeIf.gitdir:/tmp/.path=V rebase",
+    `-c Include.Path=/tmp/f ${PUSH}`,
+  ])("refuses an alias that includes a config file: %s", (expansion) => {
+    expect(() => buildGitArgv(["x"], aliased({ x: expansion }))).toThrow(/includes a config file/);
+  });
+
+  it.each<[string, RegExp]>([
+    [`-c core.hooksPath=/tmp/empty ${PUSH}`, /core\.hooksPath/],
+    ["-c core.hooksPath=/tmp/empty status", /sets core\.hooksPath/],
+    [`${PUSH} --no-verify`, /--no-verify/],
+    ["send-pack", /send-pack/],
+    ["!true", /shell alias/],
+  ])("judges an alias over the `filter-branch` script: %s", (expansion, refusal) => {
+    expect(() => buildGitArgv(["filter-branch"], aliased({ "filter-branch": expansion }))).toThrow(refusal);
+  });
+
+  it("keeps the signoff and repository hooks on `commit` despite a dead alias", () => {
+    const argv = buildGitArgv(["commit", "-m", "m"], { ...aliased({ commit: "rebase" }), requiresSignoff: () => true });
+    expect(argv).toContain("--signoff");
+    expect(argv.join(" ")).not.toContain("core.hooksPath");
+  });
+
+  it("judges the verb left when the hop budget runs out", () => {
+    const aliases = { a1: "a2", a2: "a3", a3: "a4", a4: "send-pack" };
+    expect(() => buildGitArgv(["a1"], aliased(aliases))).toThrow(/send-pack/);
+  });
+
+  it("warns, and still runs, when the hook is missing", () => {
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const argv = ["rebase", "main"];
+      expect(buildGitArgv(argv, { hooksDir: HOOKS, hookPresent: () => false })).toContain("rebase");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no executable pre-push hook"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

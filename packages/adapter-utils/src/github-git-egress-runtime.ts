@@ -284,11 +284,15 @@ function prePushHookPresent(hooksDir: string): boolean {
 /**
  * Build the argv the real git is invoked with.
  *
- * `core.hooksPath` is injected only for a push. Setting it unconditionally
+ * `core.hooksPath` is injected only for a push and for the verbs that run a
+ * caller's command (`runsCommands`). Setting it unconditionally
  * would shadow every OTHER hook a repository defines — pre-commit, commit-msg —
  * because a hooks directory holding only `pre-push` makes the rest silently stop
- * running. Scoping the injection to the one command whose hook we supply keeps
- * that blast radius off unrelated workflows.
+ * running. Scoping the injection keeps that blast radius off unrelated
+ * workflows; `rebase`, `bisect`, `difftool` and `filter-branch` pay it, so the
+ * repository's own hooks do not run under them. Every git process they start
+ * inherits it too, including ones in unrelated repositories, so tests that
+ * install or configure hooks in scratch repositories can fail there falsely.
  *
  * Placement is a security property, not a style choice. Git takes the LAST `-c`
  * given for a key, so injecting at the FRONT lets a caller-supplied
@@ -324,7 +328,7 @@ function aliasBypassRefusal(bypass: GitAliasBypass): GitEgressRuntimeError {
     reason === "no-verify"
       ? "skips the pre-push hook with --no-verify"
       : reason === "hooks-path"
-        ? "points core.hooksPath somewhere else"
+        ? "points core.hooksPath somewhere else, or includes a config file that could"
         : "cannot be parsed the way git parses an alias (unterminated quote), so it cannot be checked for a bypass";
   return new GitEgressRuntimeError(
     `paperclip-github-egress: refusing to publish — the alias \`${alias}\` expands to a push that ${what} (\`${expansion}\`), which would bypass the check for credential-shaped material. Invoke the push directly instead of through the alias, or redefine the alias without it.`,
@@ -643,8 +647,28 @@ export function buildGitArgv(
     }
   }
 
+  // Ahead of the command-running verbs: git ignores an alias named `commit`, so
+  // one pointing at such a verb must not cost the signoff or the commit hooks.
   if (classification.subcommand === "commit") {
     return options.requiresSignoff?.() ? withSignoff(argv, classification) : [...argv];
+  }
+
+  // Ahead of the push checks: `rebase --no-verify` is legitimate. A missing hook
+  // only warns here, so an image without it still rebases. A `filter-branch`
+  // alias that reaches a push takes the push checks instead.
+  if (classification.runsCommands && !classification.isPush) {
+    const bypass = classification.aliasBypass;
+    if (bypass?.reason === "hooks-path") {
+      throw new GitEgressRuntimeError(
+        `paperclip-github-egress: refusing to run the alias \`${bypass.alias}\` — it sets core.hooksPath or includes a config file that could (\`${bypass.expansion}\`), which would replace the hook that checks publishes made by the commands git runs here. Run the underlying command directly, or redefine the alias without it.`,
+      );
+    }
+    if (!(options.hookPresent ?? prePushHookPresent)(options.hooksDir)) {
+      console.error(
+        `paperclip-github-egress: warning — no executable pre-push hook at \`${path.join(options.hooksDir, "pre-push")}\`, so a publish from inside this command is not checked for credential-shaped material. This is a deployment fault; report it.`,
+      );
+    }
+    return withGuardHooks(argv, classification.subcommandIndex, options.hooksDir);
   }
 
   if (!classification.isPush) return [...argv];
@@ -696,16 +720,16 @@ export function buildGitArgv(
     );
   }
 
-  // Immediately before the subcommand: after the caller's global options, so
-  // this is the last `core.hooksPath` git reads, and still ahead of the
-  // subcommand, which is where git requires global options to sit.
-  const at = classification.subcommandIndex;
-  return [
-    ...argv.slice(0, at),
-    "-c",
-    `core.hooksPath=${options.hooksDir}`,
-    ...argv.slice(at),
-  ];
+  return withGuardHooks(argv, classification.subcommandIndex, options.hooksDir);
+}
+
+/**
+ * Immediately before the subcommand: after the caller's global options, so this
+ * is the last `core.hooksPath` git reads, and still ahead of the subcommand,
+ * which is where git requires global options to sit.
+ */
+function withGuardHooks(argv: readonly string[], at: number, hooksDir: string): string[] {
+  return [...argv.slice(0, at), "-c", `core.hooksPath=${hooksDir}`, ...argv.slice(at)];
 }
 
 // Covers signature checks, fsmonitor and submodule diffs only, not a partial clone's lazy fetch.
