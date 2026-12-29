@@ -1825,9 +1825,9 @@ export interface PluginIssuesClient {
   }): Promise<void>;
   /**
    * Delete the issue's row in the host's `linear_issue_links` table.
-   * Returns false when it had none. Requires `issues.update`.
+   * Returns the removed Linear issue id, or null when it had none. Requires `issues.update`.
    */
-  unlinkLinearIssue(input: { issueId: string; companyId: string }): Promise<boolean>;
+  unlinkLinearIssue(input: { issueId: string; companyId: string }): Promise<string | null>;
   create(input: {
     companyId: string;
     projectId?: string;

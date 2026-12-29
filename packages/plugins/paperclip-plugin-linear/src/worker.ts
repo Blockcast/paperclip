@@ -640,10 +640,12 @@ async function removeLinkByIssueRef(ctx: PluginContext, issueRef: string, compan
 async function unlinkIssueByRef(ctx: PluginContext, issueRef: string, companyId: string): Promise<boolean> {
   const issue = await ctx.issues.get(issueRef, companyId);
   // Host first, so a failure keeps plugin state for a retry. Another company's issue resolves to null.
-  const hostRemoved = issue ? await ctx.issues.unlinkLinearIssue({ issueId: issue.id, companyId }) : false;
+  const hostLinearId = issue ? await ctx.issues.unlinkLinearIssue({ issueId: issue.id, companyId }) : null;
   const links = await findIssueLinks(ctx, issueRef, issue);
-  for (const link of links) await sync.markUnlinked(ctx, link.linearIssueId);
-  return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || hostRemoved;
+  // A host-only link has no plugin entry, but the webhook identifier fallback would still restore it.
+  const tombstones = new Set([...links.map((link) => link.linearIssueId), ...(hostLinearId ? [hostLinearId] : [])]);
+  for (const id of tombstones) await sync.markUnlinked(ctx, id);
+  return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || Boolean(hostLinearId);
 }
 
 /** Drop the entries a new link replaces. Runs after createLink, so a failed write keeps the old link. */
@@ -2648,7 +2650,7 @@ const plugin = definePlugin({
 
           // The other issue's host row would reject the new link.
           const movedHostRow = hostHolderId
-            ? await ctx.issues.unlinkLinearIssue({ issueId: hostHolderId, companyId })
+            ? Boolean(await ctx.issues.unlinkLinearIssue({ issueId: hostHolderId, companyId }))
             : false;
           try {
             issueLink = await sync.createLink(ctx, {

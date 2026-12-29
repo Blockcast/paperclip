@@ -2175,7 +2175,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const removed = await issues.unlinkLinearIssue(companyId, params.issueId);
-        if (!removed) return false;
+        if (!removed) return null;
         await logPluginActivity({
           companyId,
           action: "issue.linear_unlinked",
@@ -2183,7 +2183,7 @@ export function buildHostServices(
           entityId: params.issueId,
           details: removed,
         });
-        return true;
+        return removed.linearIssueId;
       },
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);

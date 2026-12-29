@@ -1574,7 +1574,7 @@ export interface WorkerToHostMethods {
   ];
   "issues.unlinkLinearIssue": [
     params: { issueId: string; companyId: string },
-    result: boolean,
+    result: string | null,
   ];
   "issues.create": [
     params: {

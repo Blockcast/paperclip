@@ -3324,6 +3324,8 @@ describe("paperclip-plugin-linear", () => {
       await actual.removeLink(harness.ctx, a.id);
       expect(await unlink(a.id)).toEqual({ unlinked: true });
       expect(await holder()).toBeNull();
+      // The host-only link is tombstoned too, so a webhook cannot restore it by identifier.
+      expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` })).toBe(true);
 
       // Another company's stored link is still cleared, without a host write.
       const unlinkHost = vi.spyOn(harness.ctx.issues, "unlinkLinearIssue");

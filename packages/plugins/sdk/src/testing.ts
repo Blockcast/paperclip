@@ -1800,10 +1800,10 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       async unlinkLinearIssue({ issueId, companyId }) {
         requireCapability(manifest, capabilitySet, "issues.update");
         const link = linearIssueLinksByPaperclipIssueId.get(issueId);
-        if (!link || link.companyId !== companyId) return false;
+        if (!link || link.companyId !== companyId) return null;
         linearIssueLinksByPaperclipIssueId.delete(issueId);
         linearIssueLinksByLinearIssueId.delete(linkKey(companyId, link.linearIssueId));
-        return true;
+        return link.linearIssueId;
       },
       async create(input) {
         requireCapability(manifest, capabilitySet, "issues.create");
