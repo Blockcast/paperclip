@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { companies, createDb, goals, projectGoals, projects } from "@paperclipai/db";
 import {
@@ -15,23 +15,32 @@ describeEmbeddedPostgres("project goal writes are atomic", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   const companyId = randomUUID();
-  const [g1, g2, g3] = [randomUUID(), randomUUID(), randomUUID()];
+  const [g1, g2, g3, unlinkable] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
 
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-project-goal-atomic-");
     db = createDb(tempDb.connectionString);
     await db.insert(companies).values({ id: companyId, name: "Atomic Co", issuePrefix: "ATM" });
-    await db.insert(goals).values([g1, g2, g3].map((id) => ({ id, companyId, title: id })));
+    await db.insert(goals).values([g1, g2, g3, unlinkable].map((id) => ({ id, companyId, title: id })));
+    // Makes the link insert itself fail, past the company check of the goal ids.
+    await db.execute(sql.raw(`
+      create function refuse_goal_link() returns trigger language plpgsql as $$
+      begin
+        if new.goal_id = '${unlinkable}' then raise exception 'refused'; end if;
+        return new;
+      end $$;
+      create trigger refuse_goal_link before insert on project_goals
+        for each row execute function refuse_goal_link();
+    `));
   }, 120_000);
 
   afterAll(async () => {
     await tempDb?.cleanup();
   });
 
-  // A repeated goal id makes the link insert fail (primary key violation).
   it("create whose link write fails leaves no project behind", async () => {
     await expect(
-      projectService(db).create(companyId, { name: "Ghost", goalIds: [g1, g1] }),
+      projectService(db).create(companyId, { name: "Ghost", goalIds: [g1, unlinkable] }),
     ).rejects.toThrow();
     expect(await db.select().from(projects).where(eq(projects.name, "Ghost"))).toHaveLength(0);
   });
@@ -39,7 +48,7 @@ describeEmbeddedPostgres("project goal writes are atomic", () => {
   it("update whose link write fails keeps goalId and links unchanged", async () => {
     const svc = projectService(db);
     const p = await svc.create(companyId, { name: "Stable", goalIds: [g1] });
-    await expect(svc.update(p.id, { goalIds: [g2, g2], name: "Renamed" })).rejects.toThrow();
+    await expect(svc.update(p.id, { goalIds: [g2, unlinkable], name: "Renamed" })).rejects.toThrow();
     const [row] = await db.select().from(projects).where(eq(projects.id, p.id));
     expect(row.goalId).toBe(g1);
     expect(row.name).toBe("Stable");
