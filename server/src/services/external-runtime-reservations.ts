@@ -468,6 +468,14 @@ export async function bindExternalRuntimeReservationIsolation(
     reservationId: string;
     isolationMode: ExternalRuntimeIsolationMode;
     isolationKey: string;
+    /**
+     * BLO-68875: a reattach re-runs setup for a run whose Job is already live, and
+     * recomputes the reservation key from the issue as it is NOW -- once the first
+     * pass has attached an execution workspace to the issue that is `workspace:<id>`,
+     * not the `workspace-tree:<key>` the run bound. The run already owns its binding,
+     * so a differing key is not drift to fail on; keep what it holds.
+     */
+    adoptPersistedBinding?: boolean;
     now?: Date;
   },
 ): Promise<ExternalRuntimeReservation> {
@@ -523,6 +531,7 @@ export async function bindExternalRuntimeReservationIsolation(
         if (existing.isolationKey === input.isolationKey && existing.isolationMode === input.isolationMode) {
           return existing;
         }
+        if (input.adoptPersistedBinding) return existing;
         throw new Error(
           `External runtime isolation binding drift for run ${input.runId}: `
           + `persisted ${existing.isolationMode ?? "<none>"}/${existing.isolationKey ?? "<none>"}, `
