@@ -293,6 +293,13 @@ export interface AlertStateRecord {
    * is treated as "suppression starts now".
    */
   operatorSuppressedAt?: string | null;
+  /**
+   * PEN-7554: the row's `rowClearedAt` value, carried only while a firing
+   * delivery could not apply its decision. The delivery clears the member's
+   * `resolved_at` regardless, so without this the retry would read a close
+   * made after the alert cleared as a mute.
+   */
+  unappliedClearedAt?: string | null;
   nextEscalationAt?: string | null;
   escalationAttempt?: number;
   escalationComplete?: boolean;

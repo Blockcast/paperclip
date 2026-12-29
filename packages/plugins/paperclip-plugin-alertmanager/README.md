@@ -1348,7 +1348,8 @@ from telemetry rather than by reading the issue body's `Started:` timestamp.
 | open (any non-terminal) | — | refresh description | `alertmanager.firing.deduped` |
 | `cancelled` | yes — `pluginClosedAt` set | re-open → `todo` | `alertmanager.firing.reopened` |
 | `cancelled` with `pluginClosedAt` **absent** | unknown — legacy row, or an aggregate member whose close a sibling landed; falls back to `resolvedAt` | re-open → `todo` | `alertmanager.firing.reopened` |
-| `done`, or `cancelled` with `pluginClosedAt: null` | no (**operator** closed it) — inside window | stay closed, stay quiet | `alertmanager.firing.suppressed` |
+| `done` or `cancelled`, closed at or after the alert cleared | no, but nothing was firing (PEN-7554) | re-open → `todo` | `alertmanager.firing.reopened` |
+| `done`, or `cancelled` with `pluginClosedAt: null`, closed while firing | no (**operator** closed it) — inside window | stay closed, stay quiet | `alertmanager.firing.suppressed` |
 | as above — window expired | no | re-open → `todo` + comment | `alertmanager.firing.suppression_expired` |
 | issue unreadable / deleted | — | leave state intact | `alertmanager.firing.issue_missing` |
 
@@ -1398,9 +1399,14 @@ permanently — the webhook kept delivering 200s, the state row kept updating, a
 nothing was visible in any open-status view. That is the failure mode behind the
 2026-08-08 investigation in BLO-23405/BLO-24234.
 
-Suppression is anchored on the **first re-fire observed against the closed
-issue**, not on the close itself (the plugin never sees the close), and the
-anchor is not refreshed by later re-fires — otherwise the window would slide
+"The alert cleared" means every member sharing the row had resolved: the
+latest member `resolved_at` is compared with the issue's `completedAt` /
+`cancelledAt`. A close made while any member was still firing is an operator
+close as before. This is the close the withheld-cancel comment asks for.
+
+Suppression is anchored on the issue's own close time when the row has one
+(BLO-57636), else on the **first re-fire observed against the closed issue**,
+and the anchor is not refreshed by later re-fires — otherwise the window would slide
 forever and never expire. Closing the issue again after a re-open starts a fresh
 window. Set `operatorSuppressionHours: 0` to restore the old unbounded mute.
 

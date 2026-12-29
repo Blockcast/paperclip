@@ -5,7 +5,7 @@ import { resolveAlertmanagerApiUrl } from "./escalation.js";
 import { isTerminalSeverity } from "./issue-mapping.js";
 import { routedTo, toWebhookAlert } from "./reconcile.js";
 import type { AlertmanagerAlert, AlertmanagerPluginConfig, AlertStateRecord } from "./types.js";
-import { decideRefire, findActiveAggregateIssue, handleWebhook } from "./webhook-handler.js";
+import { decideRefire, findActiveAggregateIssue, handleWebhook, rowClearedAt } from "./webhook-handler.js";
 
 /**
  * BLO-40673 AC4 — "an Alertmanager alert is active and nothing open tracks it"
@@ -85,7 +85,11 @@ export async function classifyAlertCoverage(
   // one of them is its `originId` — keying on that gave false positives.
   const aggregateKey = record.aggregateKey ?? aggregateKeyForAlert({ ...alert, annotations: alert.annotations ?? {}, status: "firing" });
   if (await findActiveAggregateIssue(ctx, companyId, aggregateKey)) return "covered";
-  const decision = decideRefire(issue, record, config, now.getTime());
+  const clearedAt = issue
+    ? record.unappliedClearedAt
+      ?? await rowClearedAt(ctx, companyId, aggregateKey, record.paperclipIssueId, record.resolvedAt)
+    : null;
+  const decision = decideRefire(issue, record, config, now.getTime(), clearedAt);
   if (decision.kind === "suppressed") return "exempt";
   return decision.kind === "reopen" && decision.reason === "suppression_expired" ? "reopen" : "uncovered";
 }
