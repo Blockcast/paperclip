@@ -12078,11 +12078,18 @@ export function issueService(db: Db) {
                 mode: executionWorkspaces.mode,
                 strategyType: executionWorkspaces.strategyType,
                 projectId: executionWorkspaces.projectId,
+                projectWorkspaceId: executionWorkspaces.projectWorkspaceId,
               })
               .from(executionWorkspaces)
               .where(eq(executionWorkspaces.id, workspaceSource.executionWorkspaceId))
               .then((rows) => rows[0] ?? null);
-            if (sourceWorkspace) {
+            // The caller's own project choice wins: a project-workspace they sent resolves
+            // the project later, so it counts as a choice too (test the input, not the local).
+            const callerChoseProject = issueData.projectId != null;
+            const workspaceProjectFits = callerChoseProject
+              ? sourceWorkspace?.projectId === issueData.projectId
+              : issueData.projectWorkspaceId == null;
+            if (sourceWorkspace && workspaceProjectFits) {
               // BLO-67460: a worktree can be on another branch by dispatch, which strands an issue
               // pinned to it. Unless the caller asked for this one, the new issue gets its own.
               const askedFor = Boolean(inheritExecutionWorkspaceFromIssueId) && !runDerivedWorkspaceInheritance;
@@ -12094,6 +12101,7 @@ export function issueService(db: Db) {
                 : issueExecutionWorkspaceModeForPersistedWorkspace(sourceWorkspace.mode);
               // The pinned workspace id used to supply a missing project.
               issueData.projectId ??= sourceWorkspace.projectId;
+              projectWorkspaceId ??= sourceWorkspace.projectWorkspaceId;
               executionWorkspaceId = ownWorktree ? null : sourceWorkspace.id;
               executionWorkspacePreference = ownWorktree ? "isolated_workspace" : "reuse_existing";
               executionWorkspaceSettings = {
