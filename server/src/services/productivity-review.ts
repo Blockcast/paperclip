@@ -2970,7 +2970,17 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         return { review: updated, finalized: true };
       });
     } catch (error) {
-      if (!input.discardOnFailure || error instanceof LinearIssueCreateUnconfirmedError || preserveReservation) {
+      const mayHaveLinearIssue = error instanceof LinearIssueCreateUnconfirmedError || preserveReservation;
+      if (mayHaveLinearIssue) {
+        // BLO-68683: the rollback left no trace of the Linear issue, so mark the row for the inserting attempt,
+        // whose delete below is conditional on `updatedAt` still being the value it inserted.
+        await db
+          .update(issues)
+          .set({ updatedAt: new Date(Math.max(Date.now(), input.review.updatedAt.getTime() + 1)) })
+          .where(and(eq(issues.id, input.review.id), isNull(issues.issueNumber), isNull(issues.identifier)))
+          .catch(() => {});
+      }
+      if (!input.discardOnFailure || mayHaveLinearIssue) {
         throw error;
       }
       if (createdLinearIssueId) {
@@ -2978,7 +2988,14 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       }
       await db
         .delete(issues)
-        .where(and(eq(issues.id, input.review.id), isNull(issues.issueNumber), isNull(issues.identifier)))
+        .where(
+          and(
+            eq(issues.id, input.review.id),
+            eq(issues.updatedAt, input.review.updatedAt),
+            isNull(issues.issueNumber),
+            isNull(issues.identifier),
+          ),
+        )
         .catch(() => {});
       throw error;
     }

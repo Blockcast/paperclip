@@ -9144,6 +9144,65 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(await db.select({ id: issues.id }).from(issues).where(eq(issues.id, reservationId))).toHaveLength(0);
   });
 
+  // BLO-68683: the inserting attempt must not delete a reservation whose Linear issue another pass created.
+  it("keeps a reservation another pass created a Linear issue for when the inserting attempt fails on configuration", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({
+      status: "in_progress",
+      startedAt: new Date(now.getTime() - 7 * 60 * 60 * 1000),
+    });
+    await db.update(companies).set({ identifierProvider: "linear" }).where(eq(companies.id, seeded.companyId));
+    const [plugin] = await db
+      .insert(plugins)
+      .values({
+        pluginKey: "paperclip-plugin-linear",
+        packageName: "@kkroo/paperclip-plugin-linear",
+        version: "0.9.3",
+        manifestJson: {} as never,
+      })
+      .returning();
+    await db.insert(pluginState).values([
+      { pluginId: plugin.id, scopeKind: "instance", stateKey: "oauth-team-id", valueJson: "linear-team-id" },
+      { pluginId: plugin.id, scopeKind: "instance", stateKey: "oauth-token", valueJson: "linear-oauth-token" },
+      { pluginId: plugin.id, scopeKind: "instance", stateKey: "company-id", valueJson: seeded.companyId },
+    ]);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let reservationId = "";
+
+    try {
+      await productivityReviewService(db, {
+        async afterFinalMonitorReviewReservation(_evidence, review) {
+          reservationId = review.id;
+          fetchSpy.mockImplementation(async () =>
+            new Response(
+              JSON.stringify({
+                data: { issue: { id: review.id, identifier: "LIN-8888", url: "https://linear.app/blockc/issue/LIN-8888/t" } },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+          await db.execute(sql`alter table linear_issue_links add constraint test_reject_link_68683 check (false)`);
+          try {
+            // The overlapping pass creates the Linear issue, fails to commit, and rolls back.
+            await productivityReviewService(db).reconcileProductivityReviews({
+              now: new Date(now.getTime() + 6 * 60_000),
+              companyId: seeded.companyId,
+              thresholds: { monitorLapseServiceGraceMs: 60_000 },
+            });
+          } finally {
+            await db.execute(sql`alter table linear_issue_links drop constraint test_reject_link_68683`);
+          }
+          await db.delete(pluginState).where(eq(pluginState.stateKey, "oauth-token"));
+        },
+      }).reconcileProductivityReviews({ now, companyId: seeded.companyId });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(reservationId).not.toBe("");
+    expect(await db.select({ id: issues.id }).from(issues).where(eq(issues.id, reservationId))).toHaveLength(1);
+  });
+
   it("recovers a stale reserved review only once when reconcilers race", async () => {
     const now = new Date("2026-04-28T12:00:00.000Z");
     const reservedAt = new Date(now.getTime() - 10 * 60_000);
