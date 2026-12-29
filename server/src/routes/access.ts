@@ -713,10 +713,10 @@ export function mergeJoinDefaultsPayloadForReplay(
     const saved = existingHeaders ?? {};
     // A saved Bearer that differs from the gateway token belongs to a proxy, so each is replaced alone.
     const savedBearer = tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "authorization"));
-    const savedToken = tokenFromAuthorizationHeader(
+    // x-openclaw-token is a raw value (as gatewayTokenFromHeaders reads it), so whitespace in it is still a token.
+    const savedToken =
       headerMapGetIgnoreCase(saved, "x-openclaw-token") ??
-        headerMapGetIgnoreCase(saved, "x-openclaw-auth")
-    );
+      tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "x-openclaw-auth"));
     const separate = savedBearer !== null && savedToken !== null && savedBearer !== savedToken;
     const isCredential = (entry: [string, string]) =>
       isGatewayCredentialHeader(entry) && !(separate && entry[0].toLowerCase() === "authorization");

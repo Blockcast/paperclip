@@ -121,6 +121,23 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
     });
   });
 
+  it("keeps a saved proxy Bearer on rotation when the saved x-openclaw-token contains whitespace", () => {
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      {
+        headers: {
+          "x-openclaw-token": "saved token 1234567890",
+          authorization: "Bearer proxy-credential-1234567890",
+        },
+      },
+      { headers: { "x-openclaw-token": "new-token-1234567890" } },
+    ) as { headers: Record<string, string> };
+
+    expect(merged.headers).toEqual({
+      "x-openclaw-token": "new-token-1234567890",
+      authorization: "Bearer proxy-credential-1234567890",
+    });
+  });
+
   it.each([
     ["alone", {}],
     ["beside a proxy Bearer", { authorization: "Bearer proxy-credential-1234567890" }],
