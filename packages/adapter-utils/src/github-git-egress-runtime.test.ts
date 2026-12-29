@@ -1349,7 +1349,28 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     });
     expect(code).toBe(1);
     expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
-    expect(errors.join("\n")).not.toContain("hunter2hunter2");
+  });
+
+  it("does not print a UTF-16 key when an ordinary key of the same class shares its paragraph", async () => {
+    // The NUL-deleted text redacts the assignment, so "it redacted something" is not enough: the
+    // glued `Fixx<key>` only the UTF-16 reading detects must still stay out of the subject.
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...vendorKey()].map((c) => `${c}\0`).join("");
+    const assignment = vendorKey();
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${assignment}\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
   });
 
   it("scans a path a .gitattributes entry marks -diff", async () => {

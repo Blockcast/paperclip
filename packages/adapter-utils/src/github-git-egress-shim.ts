@@ -1514,22 +1514,19 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // instead loses the line-anchored detectors, so the subject could print what
   // the full-message scan flagged. Each line is trimmed: a stored `\r` would
   // overwrite the refusal line on a terminal.
-  // A NUL-aware hit replaces `fired.text` with markers only, so the subject is taken from the
-  // message with its NULs deleted and then scrubbed: the author can still tell which commit it is.
-  // A NUL hit can come from the UTF-16 reading alone (a narrow prefix glued to a wide key), where
-  // deleting NULs breaks the detector's boundary: then the NUL-deleted text still holds the value,
-  // so the subject is the reading's markers-only text instead. The same holds when the NUL-deleted
-  // text covers only some of the classes the NUL-aware scan found (a second, ordinary flagged line).
-  const nulDeleted = fired?.message.includes("\0")
-    ? scrubGitHubEgressText(fired.message.replaceAll("\0", ""))
-    : undefined;
-  const subjectSource = !fired
+  // A NUL-aware hit prints per line: a NUL-free line is scrubbed as part of the NUL-deleted text, a line holding a NUL
+  // is dropped. Deleting NULs instead breaks the detectors' boundaries (a narrow prefix glued to a
+  // wide key), and no check on the joined result can tell which span was missed.
+  const subjectText = !fired
     ? scrubGitHubEgressText(stored).text
-    : nulDeleted && !fired.classes.every((cls) => nulDeleted.classes.includes(cls))
-      ? fired.text
-      : (nulDeleted?.text ?? fired.text);
+    : fired.message.includes("\0")
+      ? scrubGitHubEgressText(fired.message.replaceAll("\0", ""))
+          .text.split("\n")
+          .map((line, i) => (fired.message.split("\n")[i]!.includes("\0") ? "" : line))
+          .join("\n")
+      : fired.text;
   const subject = scrubGitHubEgressText(
-    subjectSource
+    subjectText
       .trim()
       .split(/\n\s*\n/)[0]!
       .split("\n")
