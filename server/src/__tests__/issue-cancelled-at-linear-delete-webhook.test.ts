@@ -388,4 +388,121 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
 
     expect(await state()).toMatchObject({ running: "running", queued: "queued", wake: "deferred_issue_execution" });
   });
+
+  async function seedAgent() {
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: `Extra ${agentId}`,
+      role: "engineer",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    return agentId;
+  }
+
+  async function failCancelOf(runId: string) {
+    await db.execute(sql.raw(`
+      create function refuse_cancel() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+      create trigger refuse_cancel before update of status on heartbeat_runs
+        for each row when (old.id = '${runId}') execute function refuse_cancel();
+    `));
+    return () => db.execute(sql.raw("drop trigger refuse_cancel on heartbeat_runs; drop function refuse_cancel();"));
+  }
+
+  it("keeps the status when an edit to another field repeats a stale canceled state", async () => {
+    const { linearId, state } = await seedWork("in_progress");
+
+    await deliver("update", { id: linearId, state: { type: "canceled" }, title: "edited" }, 200, undefined);
+    // Reopened in Paperclip; Linear never saw it, so its next edit still says canceled.
+    const { issue } = await state();
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issue.id));
+    const newer = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: newer, companyId, agentId: issue.assigneeAgentId!, status: "running",
+      invocationSource: "assignment", contextSnapshot: { issueId: issue.id },
+    });
+
+    const app = express();
+    registerBodyParsers(app);
+    app.use("/api/auth/linear", linearAuthRoutes(db, {} as never));
+    const body = JSON.stringify({
+      type: "Issue", action: "update", data: { id: linearId, state: { type: "canceled" }, title: "retitled" },
+      updatedFrom: { title: "edited" }, webhookTimestamp: Date.now(),
+    });
+    const res = await request(app).post("/api/auth/linear/webhook").set("Content-Type", "application/json")
+      .set("Linear-Signature", createHmac("sha256", secret).update(body).digest("hex")).send(body);
+    expect(res.status).toBe(200);
+
+    const [after] = await db.select().from(issues).where(eq(issues.id, issue.id));
+    expect(after).toMatchObject({ status: "in_progress", title: "retitled" });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, newer));
+    expect(run!.status).toBe("running");
+  });
+
+  it("stops a run that a retry of a stopped run started", async () => {
+    const agentId = await seedAgent();
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    const [holder, retry] = [randomUUID(), randomUUID()];
+    // The lock holder was woken for another issue, as the retry's follow-up can be.
+    await db.insert(heartbeatRuns).values({ id: holder, companyId, agentId, status: "running", invocationSource: "assignment" });
+    await db.insert(heartbeatRuns).values({
+      id: retry, companyId, agentId, status: "running", invocationSource: "assignment", retryOfRunId: holder,
+    });
+    await db.update(issues).set({ checkoutRunId: holder }).where(eq(issues.id, id));
+
+    await deliver("update", { id: linearId, state: { type: "canceled" } });
+
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs.map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+  });
+
+  it("repairs a run an earlier attempt cancelled but did not finish cleaning up", async () => {
+    const agentId = await seedAgent();
+    await db.update(agents).set({ status: "running" }).where(eq(agents.id, agentId));
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId, status: "cancelled", errorCode: "issue_cancelled",
+      finishedAt: new Date(), invocationSource: "assignment", contextSnapshot: { issueId: id },
+    });
+    await db.update(issues).set({ checkoutRunId: runId, executionRunId: runId, assigneeAgentId: agentId }).where(eq(issues.id, id));
+    await db.insert(pluginState).values({
+      pluginId, scopeKind: "instance", namespace: "linear-webhook-delivery",
+      stateKey: `stop:update:${linearId}:undefined`, valueJson: [runId],
+    });
+
+    await deliver("update", { id: linearId, state: { type: "canceled" }, title: "again" });
+
+    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+    expect(agent!.status).not.toBe("running");
+  });
+
+  it("stops the runs of two closes that share a key when the first stop is still failing", async () => {
+    const agentId = await seedAgent();
+    const { id, linearId } = await seedLinked({ status: "in_progress" });
+    const [first, second] = [randomUUID(), randomUUID()];
+    const insertRun = (runId: string) => db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId, status: "running", invocationSource: "assignment", contextSnapshot: { issueId: id },
+    });
+    await insertRun(first);
+    const cancel = { id: linearId, state: { type: "canceled" } };
+    const restore = await failCancelOf(first);
+    try {
+      await deliver("update", cancel, 500);
+    } finally {
+      await restore();
+    }
+    // Reopened, and a new run started, before Linear's next delivery.
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, id));
+    await insertRun(second);
+
+    await deliver("update", { ...cancel, title: "closed again" });
+
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs.map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+  });
 });
