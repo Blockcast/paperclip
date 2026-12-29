@@ -137,11 +137,14 @@ function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: string[]
   if (refused.length > 0) throw forbidden(`Plugins cannot set these fields (${refused.join(", ")}).`);
 }
 
+/** The only env names a plugin may change on a pod agent: the model API endpoints (PEN-255). A broader pattern would let it redirect other tools' traffic. */
+const PLUGIN_REPOINT_ENV_NAMES = new Set(["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"]);
+
 /** The same for an agent's configuration, which also decides which program runs. */
 function assertNoPluginHostExecutionChange(stored: AgentExecutionConfig, next: AgentExecutionConfig, outcome = "") {
   // A plugin may repoint a pod agent's API endpoint (PEN-255); other env stays with the board.
   const refusal = refuseHostExecutionChange("Plugins", stored, next, {
-    envNameAllowed: (name) => /^[A-Z][A-Z0-9_]*_BASE_URL$/.test(name),
+    envNameAllowed: (name) => PLUGIN_REPOINT_ENV_NAMES.has(name),
   });
   if (refusal) throw forbidden(outcome + refusal);
 }
