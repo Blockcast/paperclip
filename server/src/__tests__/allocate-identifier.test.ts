@@ -277,6 +277,25 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(sentToLinear(fetchSpy)).toEqual({ token: "own-token", teamId });
   });
 
+  it("linear path tells the owner to re-pick the team when Linear rejects a key paired with the picked team", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const secret = await createSecret(company.id, "own-token");
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "own-team", linearTokenRef: secret.id },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ errors: [{ message: "team not found" }] }), { status: 200 }),
+    );
+
+    await expect(
+      allocateIdentifier({ db, companyId: company.id, title: "x" }),
+    ).rejects.toThrow(/Pick the team again in the plugin's settings page/);
+  });
+
   it.each([
     { label: "a disconnect removed the secret", softDeleted: false },
     { label: "the secret is only soft-deleted", softDeleted: true },

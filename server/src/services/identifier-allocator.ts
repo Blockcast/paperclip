@@ -213,6 +213,9 @@ async function allocateFromLinear(
       if (existing) return allocationFromLinearIssue(existing, false);
       throw new LinearIssueCreateUnconfirmedError(linearIssueIdempotencyKey, error);
     }
+    if (cfg.teamOverrideHint && error instanceof Error) {
+      error.message = `${error.message} ${cfg.teamOverrideHint}`;
+    }
     throw error;
   }
   return allocationFromLinearIssue(created, true);
@@ -242,6 +245,9 @@ function allocationFromLinearIssue(
 interface LinearConfig {
   apiKey: string;
   teamId: string;
+  // Set when the owner's picked team overrides a different configured teamId: the team may
+  // belong to another workspace than the saved key.
+  teamOverrideHint?: string;
 }
 
 // State keys mirrored from packages/plugins/paperclip-plugin-linear/src/constants.ts
@@ -336,7 +342,14 @@ async function getLinearConfigForCompany(
     const secret = await svc.getById(tokenRef);
     if (secret && secret.status !== "deleted") {
       const apiKey = await svc.resolveSecretValue(companyId, tokenRef, "latest");
-      return { apiKey, teamId: ownTeamId };
+      const configuredTeamId = setting("teamId");
+      const teamOverrideHint =
+        configuredTeamId && configuredTeamId !== ownTeamId
+          ? `This company's own Linear key is paired with the team picked when Linear was connected, which differs from its Default Team ID. ` +
+            `Pick the team again in the plugin's settings page, or fix or clear the Linear API Key.`
+          : undefined;
+      if (teamOverrideHint) logger.warn({ companyId }, teamOverrideHint);
+      return { apiKey, teamId: ownTeamId, teamOverrideHint };
     }
     logger.warn(
       { companyId, secretId: tokenRef },
