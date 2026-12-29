@@ -1636,6 +1636,37 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(routineIssues[0]?.id).toBe(previousIssue.id);
   });
 
+  it("lists a live plugin_operation routine issue as the routine's active issue (BLO-68653)", async () => {
+    const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
+    const liveHeartbeatRunId = randomUUID();
+    const pluginIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      status: "in_progress",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "plugin:acme:operation",
+      originId: routine.id,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: liveHeartbeatRunId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "running",
+      contextSnapshot: { issueId: pluginIssue.id },
+      startedAt: new Date(),
+    });
+    await db
+      .update(issues)
+      .set({ checkoutRunId: liveHeartbeatRunId, executionRunId: liveHeartbeatRunId, executionLockedAt: new Date() })
+      .where(eq(issues.id, pluginIssue.id));
+
+    const listed = (await svc.list(companyId)).find((item) => item.id === routine.id);
+    expect(listed?.activeIssue?.id).toBe(pluginIssue.id);
+  });
+
   it("touches a coalesced routine issue for the manual runner's inbox", async () => {
     const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
     const userId = randomUUID();
