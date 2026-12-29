@@ -463,16 +463,17 @@ async function attachListMetrics(
   }));
 }
 
-/** Sync the project_goals join table for a single project. */
+/** Sync the project_goals join table for a single project. Call it in a transaction, so a failed insert keeps the old links. */
 async function syncGoalLinks(db: Pick<Db, "delete" | "insert">, projectId: string, companyId: string, goalIds: string[]) {
   // Delete existing links
   await db.delete(projectGoals).where(eq(projectGoals.projectId, projectId));
 
-  // Insert new links
+  // Insert new links. A repeated id makes one link.
   if (goalIds.length > 0) {
-    await db.insert(projectGoals).values(
-      goalIds.map((goalId) => ({ projectId, goalId, companyId })),
-    );
+    await db
+      .insert(projectGoals)
+      .values(goalIds.map((goalId) => ({ projectId, goalId, companyId })))
+      .onConflictDoNothing();
   }
 }
 
