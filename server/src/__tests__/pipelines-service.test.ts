@@ -33,6 +33,8 @@ import {
 import { REDACTED_SENTINEL } from "../services/secret-sentinel.js";
 import {
   PIPELINE_AUTOMATION_DEFAULT_TITLE_TEMPLATE,
+  descendantCaseIds,
+  hasChildrenTerminalEventForRollup,
   pipelineService,
   type PipelineActor,
 } from "../services/pipelines.ts";
@@ -2449,6 +2451,74 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(links.find((link) => link.automationAttemptId === retriedAttemptId))
       .toMatchObject({ retiredReason: "automation_retry", retiredByAttemptId: retry.automationLedger.id });
     expect(links.find((link) => link.automationAttemptId !== retriedAttemptId)).toMatchObject({ retiredAt: null });
+  });
+
+  it("finds descendants at every depth ingest allows", async () => {
+    const { company, pipeline } = await seedPipeline();
+    let parentCaseId: string | null = null;
+    const ids: string[] = [];
+    for (let index = 0; index < 32; index += 1) {
+      const created = await svc.ingestCase({
+        companyId: company.id, pipelineId: pipeline.id, caseKey: `deep-${index}`, title: `Deep ${index}`, parentCaseId, actor: userActor,
+      });
+      parentCaseId = created.case.id;
+      ids.push(created.case.id);
+    }
+    expect(new Set(await descendantCaseIds(db, company.id, [ids[0]!]))).toEqual(new Set(ids.slice(1)));
+  });
+
+  it("counts a children_terminal event only if it is from this transaction or the item's current stay", async () => {
+    const { company, pipeline, byKey } = await seedPipeline();
+    const root = (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "r", title: "r", actor: userActor })).case;
+    const stageId = byKey.get("done")!.id;
+    const rollup = { total: 1, done: 1, cancelled: 0, open: 0, complete: true };
+    const hour = 3_600_000;
+    const insertEvent = (tx: typeof db, type: string, at: Date | null, extra: Record<string, unknown> = {}) =>
+      tx.insert(pipelineCaseEvents).values({
+        companyId: company.id, caseId: root.id, type, actorType: "system", payload: extra,
+        createdAt: at ?? sql`clock_timestamp()`,
+        ...(type === "transitioned" ? { toStageId: stageId } : {}),
+      } as typeof pipelineCaseEvents.$inferInsert);
+    // The item re-entered the stage two hours from now; another transaction's event, an hour from now, predates that.
+    await insertEvent(db, "transitioned", new Date(Date.now() + 2 * hour));
+    await insertEvent(db, "children_terminal", new Date(Date.now() + hour), { rollup });
+    expect(await hasChildrenTerminalEventForRollup(db, root.id, stageId, rollup)).toBe(false);
+    // This transaction's own event counts even though the stay began after it.
+    await db.transaction(async (tx) => {
+      await insertEvent(tx, "children_terminal", null, { rollup: { ...rollup, total: 2 } });
+      expect(await hasChildrenTerminalEventForRollup(tx, root.id, stageId, { ...rollup, total: 2 })).toBe(true);
+    });
+  });
+
+  it("reparenting takes the deeper parent before touching the shallower one", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const oldRoot = await ingest("old-root");
+    const child = await ingest("child", oldRoot.id);
+    const newRoot = await ingest("new-root");
+    const mid = await ingest("mid", newRoot.id);
+    const deep = await ingest("deep", mid.id);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockedP = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${deep.id} for no key update`);
+      locked();
+      await held;
+    });
+    await lockedP;
+    const reparent = svc.patchCaseContent({ companyId: company.id, caseId: child.id, parentCaseId: deep.id, actor: userActor });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      // The reparent waits on the deep parent; the shallow old parent must not be held meanwhile.
+      await db.execute(sql`select id from pipeline_cases where id = ${oldRoot.id} for no key update nowait`);
+    } finally {
+      release();
+      await holder;
+      await reparent;
+    }
   });
 
   it.each(["a retry", "a reparent", "a stage deletion", "an empty breakdown"])(
