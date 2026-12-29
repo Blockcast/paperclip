@@ -1289,10 +1289,12 @@ function k8sGeneratedLayoutBudgetOk(parts: K8sNameParts, positional: number): bo
 /** BLO-69050: Tomcat `server.xml` attributes whose value is a fully qualified Java class name
  *  (`sslImplementationName`, `className`, `protocol`: measured in Traffic Router's connectors).
  *  Name AND shape: lowercase package runs (letters and `_`, at most 16 each), at least two of
- *  them, then an UpperCamel letters-only class; no digits, at most 100 characters. A random
- *  token does not carry dotted lowercase package runs before a capitalised tail. */
+ *  (2 to 6) then an UpperCamel letters-only class of at most 40 characters; no digits, at most
+ *  100 characters. Bounded so the exemption cannot carry an opaque letters-only payload. Residual:
+ *  a random token has no `.`, so it never matches; only a value built with 2+ dots, a capital
+ *  and a tail of 3-40 letters passes, which is carried content of at most ~40 letters. */
 const JAVA_CLASS_NAME_VALUE_NAMES = new Set(["sslImplementationName", "className", "protocol"]);
-const JAVA_CLASS_NAME_RE = /^(?:[a-z][a-z_]{0,15}\.){2,}[A-Z][A-Za-z]{2,}$/;
+const JAVA_CLASS_NAME_RE = /^(?:[a-z][a-z_]{0,15}\.){2,6}[A-Z][A-Za-z]{2,39}$/;
 const JAVA_CLASS_NAME_MAX_LENGTH = 100;
 
 /** PEN-6187: names whose values take the gbrain source-id shape. ONE name, on

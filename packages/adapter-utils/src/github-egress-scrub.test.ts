@@ -3540,6 +3540,8 @@ describe("BLO-65142: camelCase identifiers on markup attributes", () => {
   const attr = (name: string, value: string, rest = '"') => `<div ${name}="${value}${rest}></div>`;
   const id = "anonymousBlockingEnabled";
   // Random letters, no digits: the only refused class this shape could be confused with.
+  const attr = "class" + "Name";
+  const tail = "RouterSslImplementation";
   const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
 
   it.each([
@@ -3836,6 +3838,8 @@ describe("BLO-69050: Java class names on Tomcat connector attributes", () => {
     ["a digit in the class", `sslImplementationName="${cls}7"`],
     ["a class name under another name", `sslKeyHolder="${cls}"`],
     ["an opaque tail on the package", `className="org.apache.${opaque}"`],
+    ["a short package with a long mixed-case tail", `${attr}="a.b.Q${opaque}${opaque}"`],
+    ["too many package runs", `${attr}="a.b.c.d.e.f.g.${tail}"`],
   ])("still refuses: %s", (_label, line) => {
     expect(scrubGitHubEgressText(line).redacted).toBe(true);
   });
