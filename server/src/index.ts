@@ -1833,8 +1833,16 @@ export async function startServer(): Promise<StartedServer> {
           }
 
           if (heartbeatSchedulerStopped) return;
+          // A periodic sweep still running after a lease re-acquire would evaluate the same rows.
+          const startupSweepOwnsLatch = !productivitySweepInFlight;
+          if (startupSweepOwnsLatch) productivitySweepInFlight = true;
           try {
-            const reviewed = await heartbeat.reconcileProductivityReviews();
+            if (startupSweepOwnsLatch) {
+            // Short budget: the chain behind this pass waits on it; the periodic sweep takes the rest.
+            const reviewed = await heartbeat.reconcileProductivityReviews({
+              loopBudgetMs: Math.min(60_000, Number(process.env.PRODUCTIVITY_REVIEW_LOOP_BUDGET_MS) || 60_000),
+              shouldStop: () => heartbeatSchedulerStopped,
+            });
             // BLO-30303 AC4: log the funnel counters unconditionally. Gating this
             // on `created|updated|failed > 0` discarded the one record that
             // explains a zero — which is how a fleet-wide hard zero looked
@@ -1844,8 +1852,11 @@ export async function startServer(): Promise<StartedServer> {
             if (reviewed.created > 0 || reviewed.updated > 0 || reviewed.failed > 0) {
               logger.warn({ ...reviewed }, "startup productivity reconciliation created or updated review work");
             }
+            }
           } catch (err) {
             logger.error({ err }, "startup productivity reconciliation failed");
+          } finally {
+            if (startupSweepOwnsLatch) productivitySweepInFlight = false;
           }
 
           if (heartbeatSchedulerStopped) return;
@@ -2744,7 +2755,7 @@ export async function startServer(): Promise<StartedServer> {
               productivitySweepInFlight = true;
               productivitySweepStartedAt = Date.now();
               trackHeartbeatSchedulerWork(heartbeat
-                .reconcileProductivityReviews()
+                .reconcileProductivityReviews({ shouldStop: () => heartbeatSchedulerStopped })
                 .then((reviewed) => {
                   // BLO-30303 AC4: unconditional — see the startup pass above.
                   logger.info(

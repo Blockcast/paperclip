@@ -5699,6 +5699,38 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(scannedAt.get(extra[1]!.id)).toBeNull();
   }, 120_000);
 
+  // BLO-65713: a draining process stops between candidates and leaves the rest to its successor.
+  it("stops between candidates when shouldStop turns true (BLO-65713)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({ status: "in_progress", startedAt: new Date(now.getTime() - 60 * 1000) });
+    await db.update(issues).set({ productivityScannedAt: new Date("2026-04-20T00:00:00.000Z") }).where(eq(issues.id, seeded.issueId));
+    const otherId = randomUUID();
+    await db.insert(issues).values({
+      id: otherId,
+      companyId: seeded.companyId,
+      title: "Stop",
+      status: "in_progress" as const,
+      priority: "medium" as const,
+      assigneeAgentId: seeded.coderId,
+      originKind: "manual",
+      issueNumber: 21_000,
+      identifier: `${seeded.issuePrefix}-21000`,
+      startedAt: new Date(now.getTime() - 60 * 1000),
+      productivityScannedAt: new Date("2026-04-21T00:00:00.000Z"),
+      createdAt: new Date("2026-04-22T00:00:00.000Z"),
+      updatedAt: new Date("2026-04-22T00:00:00.000Z"),
+    });
+    const stops = [false];
+    const result = await productivityReviewService(db).reconcileProductivityReviews({
+      now,
+      companyId: seeded.companyId,
+      shouldStop: () => stops.shift() ?? true,
+    });
+    expect(result.reached).toBe(1);
+    const [other] = await db.select({ at: issues.productivityScannedAt }).from(issues).where(eq(issues.id, otherId));
+    expect(other!.at?.toISOString()).toBe("2026-04-21T00:00:00.000Z");
+  }, 120_000);
+
   it("does not mark unreached candidates as scanned when a pass dies midway (BLO-65713)", async () => {
     const now = new Date("2026-04-28T12:00:00.000Z");
     const seeded = await seedAssignedIssue({ status: "in_progress", startedAt: new Date(now.getTime() - 60 * 1000) });
