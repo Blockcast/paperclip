@@ -32,7 +32,11 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { allocateIdentifier, deleteLinearIssueForCompany } from "../services/identifier-allocator.js";
+import {
+  allocateIdentifier,
+  deleteLinearIssueForCompany,
+  LinearIssueCreateUnconfirmedError,
+} from "../services/identifier-allocator.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -222,6 +226,31 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
 
     expect(result.identifier).toBe("LIN-7");
     expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
+  it("linear path aborts a stalled fetch and a keyed create ends unconfirmed", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    // Never resolves unless the caller's signal aborts it.
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          if (init?.signal?.aborted) reject(new Error("aborted"));
+        }),
+    );
+
+    await expect(
+      allocateIdentifier({
+        db,
+        companyId: company.id,
+        title: "x",
+        linearIssueIdempotencyKey: "00000000-0000-4000-8000-000000000001",
+      }),
+    ).rejects.toBeInstanceOf(LinearIssueCreateUnconfirmedError);
+    expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Number));
   });
 
   it("linear path keeps a non-UUID linearTokenRef out of the query and its error", async () => {

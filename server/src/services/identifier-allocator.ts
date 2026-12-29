@@ -31,6 +31,8 @@ type IdentifierAllocatorDb = Pick<Db, "select" | "update">;
 
 const LINEAR_PLUGIN_KEY = "paperclip-plugin-linear";
 const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
+// Callers run inside the finalize transaction, so a stalled Linear connection would hold the advisory lock + a DB connection.
+const LINEAR_FETCH_TIMEOUT_MS = 15_000;
 // Every spelling Postgres parses as a uuid, so a stored ref that resolves today still does.
 const PG_UUID = "(?:[0-9a-f]{4}-?){7}[0-9a-f]{4}";
 const PG_UUID_RE = new RegExp(`^(?:${PG_UUID}|\\{${PG_UUID}\\})$`, "i");
@@ -407,6 +409,7 @@ async function createLinearIssue(params: {
   const { apiKey, teamId, title, description, idempotencyKey } = params;
   const response = await fetch(LINEAR_GRAPHQL_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(LINEAR_FETCH_TIMEOUT_MS),
     headers: {
       // Linear PATs are passed as the bare token (no "Bearer " prefix).
       // Mirrors the existing pattern in server/src/linear-tunnel.ts.
@@ -457,6 +460,7 @@ async function getLinearIssueById(params: {
   const { apiKey, issueId } = params;
   const response = await fetch(LINEAR_GRAPHQL_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(LINEAR_FETCH_TIMEOUT_MS),
     headers: {
       Authorization: apiKey,
       "Content-Type": "application/json",
@@ -504,6 +508,7 @@ async function deleteLinearIssue(params: { apiKey: string; issueId: string }): P
   const { apiKey, issueId } = params;
   const response = await fetch(LINEAR_GRAPHQL_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(LINEAR_FETCH_TIMEOUT_MS),
     headers: {
       Authorization: apiKey,
       "Content-Type": "application/json",
