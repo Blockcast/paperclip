@@ -59,7 +59,7 @@ Skills operate in **ephemeral** mode: no symlinks are written to PVC. Instead, `
 
 ### `instructionsFilePath` Config Field
 
-Set `instructionsFilePath` to an absolute path on the data PVC that the run's pod can see: in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`), in the company's docs, skills or projects, or in a `<company>/agents/<name>` bundle set on the agent. Any other path stops the run. The file is read by the adapter server before Job creation and its content prepended to every run prompt. `supportsInstructionsBundle: true` enables the Paperclip UI bundle editor for this field.
+Set `instructionsFilePath` to an absolute path on the data PVC that the run's pod can see: in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`), in the company's docs, skills or projects, or in a `<company id>/agents/<name>` bundle set on the agent. Any other path stops the run. The file is read by the adapter server before Job creation and its content prepended to every run prompt. `supportsInstructionsBundle: true` enables the Paperclip UI bundle editor for this field.
 
 ### Key State: SelfPodInfo (`src/server/k8s-client.ts`)
 

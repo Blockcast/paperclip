@@ -73,6 +73,7 @@ vi.mock("./k8s-client.js", () => ({
 vi.mock("./data-mounts.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./data-mounts.js")>()),
   assertVisiblePath: vi.fn(),
+  serverDataPath: vi.fn((file: string) => file),
   prepareDataDirs: vi.fn().mockResolvedValue(undefined),
   readVisibleFile: vi.fn().mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" })),
 }));
