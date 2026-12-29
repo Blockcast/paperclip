@@ -330,7 +330,7 @@ describeEmbeddedPostgres("access service", () => {
       await tx.select().from(companyMemberships).where(eq(companyMemberships.id, high!)).for("update");
     });
     await locked;
-    const calling = call(userId, owner.principalId).catch(() => undefined);
+    const calling = call(userId, owner.principalId);
     await expect.poll(() => waitersOn(holderPid), { timeout: 10_000 }).toBe(1);
     release();
     await expect(Promise.all([holder, calling])).resolves.toBeDefined();
