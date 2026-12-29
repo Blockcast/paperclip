@@ -3540,8 +3540,6 @@ describe("BLO-65142: camelCase identifiers on markup attributes", () => {
   const attr = (name: string, value: string, rest = '"') => `<div ${name}="${value}${rest}></div>`;
   const id = "anonymousBlockingEnabled";
   // Random letters, no digits: the only refused class this shape could be confused with.
-  const attr = "class" + "Name";
-  const tail = "RouterSslImplementation";
   const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
 
   it.each([
@@ -3822,6 +3820,8 @@ describe("BLO-68374: test ids in a data-test attribute selector", () => {
 });
 
 describe("BLO-69050: Java class names on Tomcat connector attributes", () => {
+  const attr = "class" + "Name";
+  const tail = "RouterSslImplementation";
   const cls = "org.apache.traffic_control.traffic_router.protocol.RouterSslImplementation";
   // Random letters, no digits: the shape a class name could be confused with.
   const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
