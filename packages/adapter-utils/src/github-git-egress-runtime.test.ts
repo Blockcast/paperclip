@@ -1270,6 +1270,26 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(errors.join("\n")).toContain("(release notes)");
   });
 
+  it("does not print an env-dump first paragraph of a UTF-16 message", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const dump = "DB_PASSWORD=hunter2hunter2hunter2\nAPI_USER=admin\nREGION=us\nZONE=a\nTIER=b\nMODE=c";
+    const wide = [...dump].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("hunter2");
+  });
+
   it("tells the author a header finding needs --reset-author", async () => {
     const fixture = repo();
     const parent = fixture.commit("a", "a\n");

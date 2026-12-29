@@ -1517,7 +1517,10 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // A NUL-aware hit replaces `fired.text` with markers only, so the subject is taken from the
   // message with its NULs deleted and then scrubbed: the author can still tell which commit it is.
   const subject = scrubGitHubEgressText(
-    (fired && !fired.message.includes("\0") ? fired.text : (fired?.message ?? stored).replaceAll("\0", ""))
+    // The NUL path scrubs the whole NUL-deleted message first: the line-anchored detectors need the lines.
+    (fired && !fired.message.includes("\0")
+      ? fired.text
+      : scrubGitHubEgressText((fired?.message ?? stored).replaceAll("\0", "")).text)
       .trim()
       .split(/\n\s*\n/)[0]!
       .split("\n")
@@ -1798,8 +1801,12 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   const oldest = commitFindings.length > 0 ? commitFindings[commitFindings.length - 1]! : null;
   lines.push("");
   if (oldest && commitFindings.length === 1) {
-    lines.push("To fix: remove the material, then `git commit --amend` if it is the tip commit,");
-    lines.push(`or \`git rebase -i ${oldest.shortCommit}~1\` to reach it if it is not.`);
+    if (commitFindings.every((finding) => finding.where === "header")) {
+      lines.push("To fix: see the `header` note below; the message is not the problem.");
+    } else {
+      lines.push("To fix: remove the material, then `git commit --amend` if it is the tip commit,");
+      lines.push(`or \`git rebase -i ${oldest.shortCommit}~1\` to reach it if it is not.`);
+    }
   } else if (oldest) {
     lines.push(
       `To fix: remove the material from each commit above. The oldest is ${oldest.shortCommit}, so \`git rebase -i ${oldest.shortCommit}~1\` reaches all of them.`,
@@ -1807,7 +1814,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   }
   if (commitFindings.some((finding) => finding.where === "header")) {
     lines.push(
-      "A `header` finding is in the commit's author, committer or merge-tag lines, which `git commit --amend` keeps: use `git commit --amend --reset-author` after fixing `user.name`/`user.email` (or `git rebase -i --root --exec 'git commit --amend --reset-author --no-edit'` for older commits), and redo a merge whose merge-tag message carries the material.",
+      "A `header` finding is in the commit's author, committer or merge-tag lines, which `git commit --amend` keeps: use `git commit --amend --reset-author` after fixing `user.name`/`user.email` (or `git rebase -i <oldest>~1 --exec 'git commit --amend --reset-author --no-edit'` for older commits), and redo a merge whose merge-tag message carries the material.",
     );
   }
   if (commitFindings.some((finding) => finding.merge)) {
