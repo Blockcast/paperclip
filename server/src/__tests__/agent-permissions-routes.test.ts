@@ -1596,7 +1596,7 @@ describe.sequential("agent permission routes", () => {
         name: "Injected",
         role: "engineer",
         adapterType: "openclaw_gateway",
-        adapterConfig: { env: { API_TOKEN: "plain-secret" } },
+        adapterConfig: { model: "plain-model" },
       }));
 
     expect(res.status).toBe(403);
@@ -1636,7 +1636,7 @@ describe.sequential("agent permission routes", () => {
         name: "Injected",
         role: "engineer",
         adapterType: "openclaw_gateway",
-        adapterConfig: { env: { API_TOKEN: "plain-secret" } },
+        adapterConfig: { model: "plain-model" },
       }));
 
     expect(res.status).toBe(403);
