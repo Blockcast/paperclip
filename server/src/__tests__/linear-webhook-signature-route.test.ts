@@ -194,6 +194,34 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).description).toBe("stale Linear text");
   });
 
+  it("copies a description edit whose event arrives after a newer title update, and ignores a non-object updatedFrom", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    const ev = (createdAt: string, updatedFrom: unknown, data: object) => ({
+      type: "Issue", action: "update", createdAt, updatedFrom, data: { id: issue.linearId, ...data },
+    });
+    expect((await send(ev("2026-01-02T00:00:00.000Z", { title: "old" }, { title: "newer" }), SECRET)).status).toBe(200);
+    expect((await send(ev("2026-01-01T00:00:00.000Z", { description: "old" }, { title: "older", description: "edited in Linear" }), SECRET)).status).toBe(200);
+    const row = await issueRow(issue.id);
+    expect(row.title).toBe("newer");
+    expect(row.description).toBe("edited in Linear");
+    expect((await send(ev("2026-01-03T00:00:00.000Z", "oops", { description: "x" }), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).description).toBe("edited in Linear");
+  });
+
+  it("skips a description edit when the unlinked company setting is paperclip-to-linear", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await db.update(issues).set({ description: "Paperclip edit" }).where(eq(issues.id, issue.id));
+    const setConfig = (configJson: object) => db.update(pluginConfig).set({ configJson }).where(eq(pluginConfig.companyId, signingCompany));
+    await setConfig({ linearWebhookSigningSecret: SECRET, syncDirection: "paperclip-to-linear" });
+    const event = { type: "Issue", action: "update", createdAt: "2026-01-01T00:00:00.000Z", updatedFrom: { description: "old" }, data: { id: issue.linearId, description: "Linear text" } };
+    try {
+      expect((await send(event, SECRET)).status).toBe(200);
+    } finally {
+      await setConfig({ linearWebhookSigningSecret: SECRET });
+    }
+    expect((await issueRow(issue.id)).description).toBe("Paperclip edit");
+  });
+
   it("does not reopen a removed issue with an older update", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const remove = { type: "Issue", action: "remove", createdAt: "2026-01-02T00:00:00.000Z", data: { id: issue.linearId } };

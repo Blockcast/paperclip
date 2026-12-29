@@ -1479,6 +1479,32 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
       const linearToken = type === "Issue" && action === "remove"
         ? await linearApiToken(db, plugin.id, companyId).catch((err: unknown) => err as Error)
         : null;
+      // Only when Linear says it changed (updatedFrom), so a title or label event cannot overwrite a Paperclip edit.
+      // Resolved before the transaction (see above); the link's direction wins, else the company's setting.
+      let copyDescription = false;
+      const updatedFrom = payload.updatedFrom;
+      if (
+        type === "Issue" && action === "update" && data.description !== undefined
+        && typeof updatedFrom === "object" && updatedFrom !== null && "description" in updatedFrom
+      ) {
+        const [linkState] = await db.select({ valueJson: pluginStateTable.valueJson }).from(pluginStateTable)
+          .where(and(
+            eq(pluginStateTable.pluginId, plugin.id),
+            eq(pluginStateTable.scopeKind, "instance"),
+            eq(pluginStateTable.stateKey, `link:${paperclipIssueId}`),
+          )).limit(1);
+        const linkJson = typeof linkState?.valueJson === "string" ? safeJson(linkState.valueJson) : linkState?.valueJson;
+        // A link row that cannot be read copies nothing: its direction is unknown.
+        if (!linkState || linkJson !== null) {
+          let direction = (linkJson as { syncDirection?: unknown } | undefined)?.syncDirection;
+          if (direction === undefined) {
+            const [cfg] = await db.select({ configJson: pluginConfig.configJson }).from(pluginConfig)
+              .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId))).limit(1);
+            direction = (cfg?.configJson as { syncDirection?: unknown } | null | undefined)?.syncDirection;
+          }
+          copyDescription = direction !== "paperclip-to-linear";
+        }
+      }
       await db.transaction(async (transaction) => {
         const tx = transaction as unknown as Db;
         let fresh = true;
@@ -1497,6 +1523,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           }
         }
         if (!fresh) {
+          // The shared key is claimed by every update, so a stale description edit is judged by its own key.
+          if (copyDescription && !Number.isNaN(eventAt) && await claimLinearIssueEvent(tx, plugin.id, `description:${linearIssueId}`, eventAt)) {
+            await tx.update(issuesTable)
+              .set({ description: data.description as string | null, updatedAt: new Date() })
+              .where(eq(issuesTable.id, paperclipIssueId));
+            console.log(`[linear-webhook] applied the description of a stale event for ${issueIdentifier}`);
+          }
           console.log(`[linear-webhook] skipped: ${issueIdentifier} has this change or a newer one, or Linear does not say it is gone`);
           return;
         }
@@ -1540,13 +1573,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           }
 
           // Description
-          // Only when Linear says it changed (updatedFrom), so a title or label event cannot overwrite a Paperclip edit.
-          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
-          const [linkState] = await tx.select({ valueJson: pluginStateTable.valueJson }).from(pluginStateTable)
-            .where(eq(pluginStateTable.stateKey, `link:${paperclipIssueId}`)).limit(1);
-          const linkJson = typeof linkState?.valueJson === "string" ? safeJson(linkState.valueJson) : linkState?.valueJson;
-          const paperclipToLinear = (linkJson as { syncDirection?: string } | null | undefined)?.syncDirection === "paperclip-to-linear";
-          if (data.description !== undefined && updatedFrom && "description" in updatedFrom && !paperclipToLinear) {
+          if (copyDescription && (Number.isNaN(eventAt) || await claimLinearIssueEvent(tx, plugin.id, `description:${linearIssueId}`, eventAt))) {
             patch.description = data.description as string | null;
             changedFields.push("description");
           }
