@@ -39,6 +39,12 @@ const PROGRAM_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Board decisions on every type, because a board user who switches the agent to a local type carries
+ * them over. Unlike program keys, an agent may not remove them either: they can hold board-set values.
+ */
+const BOARD_ONLY_ON_EVERY_TYPE: ReadonlySet<string> = new Set(["env", "extraArgs", "stateDir", "mcpServers"]);
+
+/**
  * What an agent may still change on a type that can run on the server. The rest is a board decision:
  * `extraArgs`, `env`, `mcpServers`, `stateDir`, `provider`, and the sandbox and permission switches.
  * Adapters pass some of these as arguments, so a value may not start like an option.
@@ -119,7 +125,7 @@ function changedKeys(stored: unknown, next: unknown, prefix: string, onServer: b
       // On other types, dropping a program key only restores the adapter's default.
       const refused = onServer
         ? !SETTINGS_WITHOUT_A_PROGRAM.has(key) || looksLikeAnOption(after[key])
-        : PROGRAM_KEYS.has(key) && after[key] != null;
+        : (PROGRAM_KEYS.has(key) && after[key] != null) || BOARD_ONLY_ON_EVERY_TYPE.has(key);
       return refused ? [key] : [];
     })
     .sort()

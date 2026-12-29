@@ -46,6 +46,19 @@ describe("workspace strategy, whose worktree the server creates for every adapte
   });
 });
 
+describe("settings that carry over when a board user changes the type", () => {
+  it("refuses agent changes and removals on every type, and lets unchanged values pass", () => {
+    for (const adapterType of ["claude_local", "claude_k8s"]) {
+      for (const key of ["env", "extraArgs", "stateDir", "mcpServers"]) {
+        const of = (value: unknown) => ({ adapterType, adapterConfig: { [key]: value } });
+        expect(refuseHostExecutionChange("Agents", of("a"), of("b"))).toContain(`adapterConfig.${key}`);
+        expect(refuseHostExecutionChange("Agents", of("a"), of(undefined))).toContain(`adapterConfig.${key}`);
+        expect(refuseHostExecutionChange("Agents", of("a"), of("a"))).toBeNull();
+      }
+    }
+  });
+});
+
 describe("project and routine env, in a program on the server", () => {
   it("keeps credentials and plain settings, and nothing else", () => {
     const kept = [
