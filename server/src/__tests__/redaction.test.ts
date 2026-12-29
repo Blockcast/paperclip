@@ -295,6 +295,13 @@ describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
     expect(redactSensitiveText(noAt)).toBe(noAt);
   });
 
+  it("scans many repeated URI starts in bounded time (BLO-67211)", () => {
+    const text = "x://a:".repeat(70000);
+    const t0 = performance.now();
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+
   it("redacts a PEM key via redactAgentConfigPayload too", () => {
     const pem = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE...\n-----END EC PRIVATE KEY-----";
 
