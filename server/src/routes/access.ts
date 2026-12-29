@@ -4422,7 +4422,11 @@ export function accessRoutes(
 
       const response = toJoinRequestResponse(created);
       if (claimSecret) {
-        const companyBranding = await getInviteCompanyBranding(invite.companyId);
+        // The invite is already committed, so a failed branding read must not lose the one-time secret.
+        const companyBranding = await getInviteCompanyBranding(invite.companyId).catch((err) => {
+          logger.warn({ err, inviteId: invite.id }, "invite accept branding read failed");
+          return { name: null };
+        });
         const onboardingManifest = buildInviteOnboardingManifest(
           req,
           token,
