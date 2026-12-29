@@ -185,7 +185,7 @@ const URI_SEPARATOR_HINT = "://";
 //
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
 // the run from every boundary. The lookbehind still requires a scheme that starts at a `\b`.
-const URI_CREDENTIAL_RE = /(?<![a-z0-9+.-])([a-z0-9+.-]*:\/\/)(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):((?!\d*[/?#])[^\s@]{1,256})@/gi;
+const URI_CREDENTIAL_RE = /(?<![a-z0-9+.-])([a-z0-9+.-]*:\/\/)(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):((?!\d*[/?#])[^\s@]{1,4096})@/gi;
 /**
  * Replacing sibling of {@link URL_CREDENTIAL_QUERY_RE}, which is a detector
  * (boolean) used by the Tier-2 value gate. The boundary class includes `#` so a

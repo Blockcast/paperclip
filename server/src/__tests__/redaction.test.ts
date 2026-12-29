@@ -287,6 +287,14 @@ describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
     expect(redactSensitiveText(port)).toBe(port);
   });
 
+  it("redacts a connection-string password longer than 256 characters (BLO-67211)", () => {
+    const pw = "Zq7".repeat(100);
+    const text = `postgres:` + `//app_user:${pw}@db.internal/prod`;
+    expect(redactSensitiveText(text)).not.toContain("Zq7Zq7Zq7");
+    const noAt = "x://a:" + "b".repeat(50000);
+    expect(redactSensitiveText(noAt)).toBe(noAt);
+  });
+
   it("redacts a PEM key via redactAgentConfigPayload too", () => {
     const pem = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE...\n-----END EC PRIVATE KEY-----";
 
