@@ -3390,72 +3390,68 @@ export function accessRoutes(
     if (input.joinRequest.requestType !== "human") {
       throw badRequest("Only human join requests can be approved through a human invite");
     }
-    if (!input.joinRequest.requestingUserId) {
-      throw conflict("Join request missing user identity");
+    // Grant to the person accepting, never to a user ID read off a reused row.
+    const userId = input.req.actor.userId ?? "local-board";
+    if (input.joinRequest.requestingUserId && input.joinRequest.requestingUserId !== userId) {
+      throw conflict("Join request belongs to another user");
     }
 
     const membershipRole = resolveHumanInviteRole(
       input.invite.defaultsPayload as Record<string, unknown> | null,
     );
-    await access.ensureMembership(
-      input.companyId,
-      "user",
-      input.joinRequest.requestingUserId,
-      membershipRole,
-      "active",
-    );
-    const grants = humanJoinGrantsFromDefaults(
-      input.invite.defaultsPayload as Record<string, unknown> | null,
-      membershipRole,
-    );
+    let result = input.joinRequest;
+    if (result.status !== "approved") {
+      const approvedAt = new Date();
+      const approvedByUserId =
+        input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
+      // Approve first, only while still pending: an admin rejection made since the read is not
+      // overwritten, and a failure after this leaves a replayable approved request, not a half-grant.
+      const approved = await db
+        .update(joinRequests)
+        .set({
+          status: "approved",
+          approvedByUserId,
+          approvedAt,
+          updatedAt: approvedAt,
+          requestingUserId: userId,
+        })
+        .where(
+          and(
+            eq(joinRequests.id, input.joinRequest.id),
+            eq(joinRequests.status, "pending_approval"),
+          ),
+        )
+        .returning()
+        .then((rows) => rows[0] ?? null);
+      if (!approved) throw conflict("Join request is no longer pending");
+      result = approved;
+      await logActivity(db, {
+        companyId: input.companyId,
+        actorType: "user",
+        actorId: approvedByUserId ?? "board",
+        action: "join.approved",
+        entityType: "join_request",
+        entityId: input.joinRequest.id,
+        details: {
+          requestType: "human",
+          inviteId: input.invite.id,
+          source: "human_invite_accept",
+        },
+      });
+    }
+
+    await access.ensureMembership(input.companyId, "user", userId, membershipRole, "active");
     await access.setPrincipalGrants(
       input.companyId,
       "user",
-      input.joinRequest.requestingUserId,
-      grants,
+      userId,
+      humanJoinGrantsFromDefaults(
+        input.invite.defaultsPayload as Record<string, unknown> | null,
+        membershipRole,
+      ),
       input.invite.invitedByUserId ?? null,
     );
-
-    if (input.joinRequest.status === "approved") {
-      return input.joinRequest;
-    }
-
-    const approvedAt = new Date();
-    const approvedByUserId =
-      input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
-    const approved = await db
-      .update(joinRequests)
-      .set({
-        status: "approved",
-        approvedByUserId,
-        approvedAt,
-        updatedAt: approvedAt,
-      })
-      .where(eq(joinRequests.id, input.joinRequest.id))
-      .returning()
-      .then((rows) => rows[0] ?? null);
-
-    await logActivity(db, {
-      companyId: input.companyId,
-      actorType: "user",
-      actorId: approvedByUserId ?? "board",
-      action: "join.approved",
-      entityType: "join_request",
-      entityId: input.joinRequest.id,
-      details: {
-        requestType: "human",
-        inviteId: input.invite.id,
-        source: "human_invite_accept",
-      },
-    });
-
-    return approved ?? {
-      ...input.joinRequest,
-      status: "approved",
-      approvedByUserId,
-      approvedAt,
-      updatedAt: approvedAt,
-    };
+    return result;
   }
 
   async function getInviteCompanyBranding(
