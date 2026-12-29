@@ -2655,7 +2655,13 @@ async function listPaperclipBundleIssues(ctx: PluginContext, input: PaperclipSou
       includeDocuments: true,
       includeAssignees: true,
     });
-    return filterAndSort(subtree.issues);
+    const windowed = filterAndSort(subtree.issues);
+    // Pages always use the root's fields, so keep it in the hash/refs/warnings even when the window excludes it.
+    const root = subtree.issues.find((issue) => issue.id === input.rootIssueId);
+    if (root && !windowed.some((issue) => issue.id === root.id) && !isLlmWikiOperationIssue(root)) {
+      windowed.unshift(root);
+    }
+    return windowed;
   }
 
   const issues = await ctx.issues.list({
@@ -3468,7 +3474,6 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
     };
   }
 
-  // A backfill window can leave the root issue out of the bundle, but pages still use its fields.
   const warnings = [...new Set([...bundle.warnings, ...(protectedRoot?.warnings ?? []), ...(protectedProject?.warnings ?? [])])];
   const confidence: "high" | "medium" | "low" = bundle.clipped ? "medium" : "high";
   const reviewRequired = bundle.clipped || warnings.length > 0;
