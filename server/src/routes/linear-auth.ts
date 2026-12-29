@@ -259,6 +259,10 @@ async function isGoneInLinear(token: string | Error | null, linearIssueId: strin
   return !!(data.issue.trashed || data.issue.archivedAt);
 }
 
+function safeJson(v: string): unknown {
+  try { return JSON.parse(v); } catch { return null; }
+}
+
 export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
   const router = Router();
   const svc = secretService(db);
@@ -1536,7 +1540,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           }
 
           // Description
-          if (data.description !== undefined) {
+          // Only when Linear says it changed (updatedFrom), so a title or label event cannot overwrite a Paperclip edit.
+          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
+          const [linkState] = await tx.select({ valueJson: pluginStateTable.valueJson }).from(pluginStateTable)
+            .where(eq(pluginStateTable.stateKey, `link:${paperclipIssueId}`)).limit(1);
+          const linkJson = typeof linkState?.valueJson === "string" ? safeJson(linkState.valueJson) : linkState?.valueJson;
+          const paperclipToLinear = (linkJson as { syncDirection?: string } | null | undefined)?.syncDirection === "paperclip-to-linear";
+          if (data.description !== undefined && updatedFrom && "description" in updatedFrom && !paperclipToLinear) {
             patch.description = data.description as string | null;
             changedFields.push("description");
           }

@@ -172,6 +172,28 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect((await issueRow(issue.id)).title).toBe("newest");
   });
 
+  it("copies the description only when Linear says it changed and the link is not paperclip-to-linear", async () => {
+    const issue = await seedLinkedIssue(signingCompany);
+    await db.update(issues).set({ description: "Paperclip edit" }).where(eq(issues.id, issue.id));
+    const withDescription = (createdAt: string, updatedFrom: object) => ({
+      type: "Issue", action: "update", createdAt, updatedFrom,
+      data: { id: issue.linearId, title: "t", description: "stale Linear text" },
+    });
+    expect((await send(withDescription("2026-01-01T00:00:00.000Z", { title: "old" }), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).description).toBe("Paperclip edit");
+
+    await db.insert(pluginState).values({
+      pluginId, scopeKind: "instance", stateKey: `link:${issue.id}`,
+      valueJson: JSON.stringify({ syncDirection: "paperclip-to-linear" }),
+    });
+    expect((await send(withDescription("2026-01-02T00:00:00.000Z", { description: "old" }), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).description).toBe("Paperclip edit");
+
+    await db.delete(pluginState).where(eq(pluginState.stateKey, `link:${issue.id}`));
+    expect((await send(withDescription("2026-01-03T00:00:00.000Z", { description: "old" }), SECRET)).status).toBe(200);
+    expect((await issueRow(issue.id)).description).toBe("stale Linear text");
+  });
+
   it("does not reopen a removed issue with an older update", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const remove = { type: "Issue", action: "remove", createdAt: "2026-01-02T00:00:00.000Z", data: { id: issue.linearId } };
