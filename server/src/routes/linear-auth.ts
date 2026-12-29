@@ -204,7 +204,7 @@ async function linearApiToken(db: Db, pluginId: string, companyId: string) {
   if (ref && !isUuidLike(ref)) throw new Error("Linear plugin setting linearTokenRef is not a secret ID");
   // A disconnect removes the secret but leaves the ref behind.
   const configured = ref ? await svc.getById(ref) : null;
-  if (configured) {
+  if (configured && configured.status !== "deleted") {
     return svc.resolveSecretValue(companyId, configured.id, "latest").catch((cause: unknown) => {
       throw new Error("Linear plugin setting linearTokenRef names a secret that could not be resolved", { cause });
     });
