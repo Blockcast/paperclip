@@ -18,6 +18,6 @@ directory. The list and the reasons for it are in `src/server/data-mounts.ts`.
 - The pod log moves to `run-logs/<company>/<agent>/isolated/opencode/`, a layout
   the server already reads and sweeps.
 
-An external instructions bundle (`<company>/agents/<name>`, set on the agent
+An external instructions bundle (`<company id>/agents/<name>`, set on the agent
 itself) is mounted writable, because it is the agent's AGENT_HOME. Its company
 `docs/` are read-only.

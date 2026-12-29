@@ -1455,7 +1455,6 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const runCwd = isolation.mode === "run"
     ? workspaceCwd || configuredCwd
     : isolation.workspaceRoot || workspaceCwd || configuredCwd;
-  const workingDir = runCwd || "/paperclip";
   // The run works in its own clone and only reads the source checkout.
   const clonesWorkspace = isolation.mode === "run" && Boolean(workspaceCwd) && workspaceCwd !== isolation.workspaceRoot;
 
@@ -1465,6 +1464,11 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
   const workspaceClaim = input.workspaceVolumeClaim ?? selfPod.pvcClaimName;
   const serverHoldsDataVolume = input.serverHoldsDataVolume ?? workspaceClaim === selfPod.pvcClaimName;
   const workspaceMountPath = input.workspaceMountPath ?? SERVER_DATA_ROOT;
+  // Not the data root: that is pod-local, so files there would not outlive the run.
+  const agentWorkspace = workspaceClaim
+    ? path.posix.join(workspaceMountPath, "instances", dataInstanceId(), "workspaces", agentId)
+    : SERVER_DATA_ROOT;
+  const workingDir = runCwd || agentWorkspace;
   const ownTrees = {
     companyId,
     agentId,
@@ -1615,10 +1619,7 @@ export function buildJobManifest(input: JobBuildInput): JobBuildResult {
     config,
     isolation,
     envSecretName,
-    // Not the data root: that is pod-local, so a HOME there would not outlive the run.
-    dataPlan
-      ? path.posix.join(workspaceMountPath, "instances", dataInstanceId(), "workspaces", agentId)
-      : SERVER_DATA_ROOT,
+    agentWorkspace,
   );
   const envVars = builtEnv.envVars;
   let runtimePromptUrl: string | undefined;

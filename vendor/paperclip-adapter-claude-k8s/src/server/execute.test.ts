@@ -1541,7 +1541,7 @@ describe("execute: concurrency guard", () => {
     const result = await execute(
       makeCtx({
         context: { taskId: "task-match" },
-        runtime: { sessionId: "sess-current", sessionParams: null, sessionDisplayId: null, taskKey: null },
+        runtime: { ...makeCtx().runtime, sessionId: "sess-current" },
       } as Partial<AdapterExecutionContext>),
     );
     expect(result.errorCode).toBe("k8s_concurrent_run_blocked");
@@ -1590,7 +1590,7 @@ describe("execute: concurrency guard", () => {
     const result = await execute(
       makeCtx({
         context: { taskId: "task-match" },
-        runtime: { sessionId: "sess-match", sessionParams: null, sessionDisplayId: null, taskKey: null },
+        runtime: { ...makeCtx().runtime, sessionId: "sess-match" },
       } as Partial<AdapterExecutionContext>),
     );
 

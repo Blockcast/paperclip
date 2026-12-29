@@ -106,7 +106,7 @@ const RUNTIME = `.local/lib/paperclip-k8s-runtimes/companies/${COMPANY}/opencode
 const POD_LOGS = `${INSTANCE}/data/run-logs/${COMPANY}/${AGENT}/isolated/opencode`;
 const runtime = `rw /paperclip/${RUNTIME} <- ${RUNTIME}`;
 const podLogs = `rw /paperclip/${POD_LOGS} <- ${POD_LOGS}`;
-const BUNDLE = ".paperclip/instances/default/companies/Acme/agents/devops";
+const BUNDLE = `.paperclip/${INSTANCE}/companies/${COMPANY}/agents/devops`;
 const DB = `.opencode-db/${COMPANY}/${AGENT}/task`;
 const bundleConfig = {
   instructionsBundleMode: "external",
@@ -143,7 +143,7 @@ const PRIVATE_PATHS = [
   ".kube/config",
   ".local/lib/paperclip-k8s-runtimes/opencode/1.19.6/node_modules/.bin/opencode",
   `.local/lib/paperclip-k8s-runtimes/companies/${OTHER_COMPANY}/opencode/1.19.6/node_modules/.bin/opencode`,
-  ".paperclip/instances/default/companies/Acme/agents/ceo/AGENTS.md",
+  `.paperclip/instances/default/companies/${COMPANY}/agents/ceo/AGENTS.md`,
   ".paperclip/instances/default/companies/Other/agents/devops/AGENTS.md",
   `${INSTANCE}/companies/${OTHER_COMPANY}/agents/${OTHER_AGENT}/instructions/AGENTS.md`,
   `${INSTANCE}/companies/${OTHER_COMPANY}/docs/secret.md`,
@@ -351,7 +351,7 @@ describe("opencode_k8s data volume mounts", () => {
 
   it("external bundle: only that directory, and its company docs read-only", () => {
     const result = scenarios["external bundle"]!();
-    const docs = ".paperclip/instances/default/companies/Acme/docs";
+    const docs = `.paperclip/instances/default/companies/${COMPANY}/docs`;
     expect(dataMounts(result).filter((line) => line.includes(".paperclip/"))).toEqual([
       `rw /paperclip/${BUNDLE} <- ${BUNDLE}`,
       `ro /paperclip/${docs} <- ${docs}`,
@@ -361,10 +361,10 @@ describe("opencode_k8s data volume mounts", () => {
 
   it.each([
     ["is not set on the agent", bundleConfig, {}],
-    ["differs from the agent's own", bundleConfig, { ...bundleConfig, instructionsRootPath: "/paperclip/.paperclip/instances/default/companies/Acme/agents/ceo" }],
+    ["differs from the agent's own", bundleConfig, { ...bundleConfig, instructionsRootPath: `/paperclip/.paperclip/instances/default/companies/${COMPANY}/agents/ceo` }],
     ["is the volume root", { instructionsRootPath: "/paperclip" }, null],
     ["traverses", { instructionsRootPath: `/paperclip/${BUNDLE}/../../../Other/agents/x` }, null],
-    ["is a company's directory", { instructionsRootPath: "/paperclip/.paperclip/instances/default/companies/Acme" }, null],
+    ["is a company's directory", { instructionsRootPath: `/paperclip/.paperclip/instances/default/companies/${COMPANY}` }, null],
     ["is another company's managed directory", { instructionsRootPath: `/paperclip/${INSTANCE}/companies/${OTHER_COMPANY}/agents/${OTHER_AGENT}` }, null],
     ["is another company's, under the legacy root", { instructionsRootPath: `/paperclip/.paperclip/${INSTANCE}/companies/${OTHER_COMPANY}/agents/${OTHER_AGENT}` }, null],
     ["is server state", { instructionsFilePath: `/paperclip/${INSTANCE}/.env` }, null],
@@ -436,7 +436,7 @@ describe("reading and preparing the volume in the server process", () => {
     await expect(readVisibleFile(path.join(root, "foreign", "secret.md"), mounts, root)).rejects.toThrow(/resolves outside/);
   });
 
-  const locate = (name = "Acme") => {
+  const locate = (name: string = COMPANY) => {
     const subPath = `.paperclip/instances/default/companies/${name}/agents/devops`;
     const config = { instructionsRootPath: `/paperclip/${subPath}` };
     const bundle = resolveExternalBundle({
@@ -446,26 +446,27 @@ describe("reading and preparing the volume in the server process", () => {
   };
 
   it("mounts the real directory of a bundle reached through a link, at the configured path", async () => {
-    mkdirSync(path.join(root, "instances/default/companies/Acme/agents/devops"), { recursive: true });
-    mkdirSync(path.join(root, "instances/default/companies/Acme/docs"));
+    mkdirSync(path.join(root, `instances/default/companies/${COMPANY}/agents/devops`), { recursive: true });
+    mkdirSync(path.join(root, `instances/default/companies/${COMPANY}/docs`));
     symlinkSync(".", path.join(root, ".paperclip"));
     expect(await locate()).toEqual({
-      subPath: "instances/default/companies/Acme/agents/devops",
-      podPath: ".paperclip/instances/default/companies/Acme/agents/devops",
-      docsSubPath: "instances/default/companies/Acme/docs",
-      docsPodPath: ".paperclip/instances/default/companies/Acme/docs",
+      subPath: `instances/default/companies/${COMPANY}/agents/devops`,
+      podPath: `.paperclip/instances/default/companies/${COMPANY}/agents/devops`,
+      docsSubPath: `instances/default/companies/${COMPANY}/docs`,
+      docsPodPath: `.paperclip/instances/default/companies/${COMPANY}/docs`,
     });
   });
 
   it("refuses a bundle that links to another tree, and skips docs that are missing or do", async () => {
     const companies = path.join(root, ".paperclip/instances/default/companies");
-    mkdirSync(path.join(companies, "Acme/agents/devops"), { recursive: true });
+    mkdirSync(path.join(companies, `${COMPANY}/agents/devops`), { recursive: true });
     expect((await locate()).docsSubPath).toBeNull();
-    symlinkSync(path.join(root, "foreign"), path.join(companies, "Acme/docs"));
+    symlinkSync(path.join(root, "foreign"), path.join(companies, `${COMPANY}/docs`));
     expect((await locate()).docsSubPath).toBeNull();
-    mkdirSync(path.join(companies, "Beta/agents"), { recursive: true });
-    symlinkSync(path.join(root, "foreign"), path.join(companies, "Beta/agents/devops"));
-    await expect(locate("Beta")).rejects.toThrow(/refusing instructionsRootPath/);
+    rmSync(path.join(companies, COMPANY, "agents/devops"), { recursive: true });
+    symlinkSync(path.join(root, "foreign"), path.join(companies, COMPANY, "agents/devops"));
+    await expect(locate()).rejects.toThrow(/refusing instructionsRootPath/);
+    expect(() => locate("Acme")).toThrow(/refusing instructionsRootPath/);
   });
 
   it("does not hang on a planted FIFO", async () => {

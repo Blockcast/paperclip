@@ -29,7 +29,7 @@ const OTHER_COMPANY = "22222222-2222-4222-8222-222222222222";
 const AGENT = "aaaaaaaa-1111-4111-8111-111111111111";
 const HOME = `/paperclip/instances/default/workspaces/${AGENT}`;
 const INSTRUCTIONS = `/paperclip/instances/default/companies/${COMPANY}/agents/${AGENT}/instructions/AGENTS.md`;
-const BUNDLE = "/paperclip/.paperclip/instances/default/companies/Acme/agents/devops";
+const BUNDLE = `/paperclip/.paperclip/instances/default/companies/${COMPANY}/agents/devops`;
 
 const createNamespacedJob = vi.fn();
 
@@ -93,6 +93,34 @@ describe("execute and the data volume", () => {
     expect(createdPod().containers[0]!.volumeMounts).toContainEqual({
       name: "data", mountPath: BUNDLE, subPath: BUNDLE.slice("/paperclip/".length),
     });
+  });
+
+  it("reads instructions in the company's scratch directory where the server has it", async () => {
+    await run({ instructionsRootPath: INSTRUCTIONS.replace("/AGENTS.md", ""), instructionsFilePath: "/paperclip/work/notes/AGENTS.md" });
+    expect(vi.mocked(readVisibleFile).mock.calls[0]![0]).toBe(`/paperclip/work/${COMPANY}/notes/AGENTS.md`);
+  });
+
+  it("warns about instructions that are not a readable file and still runs", async () => {
+    const { readVisibleFile: read } = await vi.importActual<typeof import("./data-mounts.js")>("./data-mounts.js");
+    vi.mocked(readVisibleFile).mockImplementationOnce(() => read("/usr/share/doc", [{ subPath: "share", podPath: "share", readOnly: true }], "/usr"));
+    const onLog = vi.fn().mockResolvedValue(undefined);
+    await run({ instructionsFilePath: INSTRUCTIONS }, { onLog });
+    expect(onLog.mock.calls.map(([, line]) => line).join("")).toContain("instructionsFilePath not readable");
+    expect(createNamespacedJob).toHaveBeenCalledOnce();
+  });
+
+  it("does not follow a bundle's links on the server when the Job mounts another claim", async () => {
+    await run(
+      { instructionsRootPath: BUNDLE, instructionsFilePath: `${BUNDLE}/AGENTS.md` },
+      { executionTarget: { kind: "remote", transport: "k8s", config: { workspaceVolumeClaim: "other" } } },
+    );
+    expect(locateExternalBundle).not.toHaveBeenCalled();
+    expect(createdPod().containers[0]!.volumeMounts!.some((mount) => mount.mountPath === BUNDLE)).toBe(true);
+  });
+
+  it("starts in the agent's workspace on the volume when the run has no cwd", async () => {
+    await run({}, { context: {} });
+    expect(createdPod().containers[0]!.workingDir).toBe(HOME);
   });
 
   it("reads instructions named by their path in the pod", async () => {

@@ -1760,7 +1760,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     ctx,
     selfPod,
     serverHoldsDataVolume,
-    externalBundle: configuredBundle && (await locateExternalBundle(configuredBundle, ctx.agent.companyId)),
+    // Links can only be followed on the volume that the Job mounts.
+    externalBundle:
+      configuredBundle && serverHoldsDataVolume
+        ? await locateExternalBundle(configuredBundle, ctx.agent.companyId)
+        : configuredBundle,
     skillsBundleContent: skillsBundleContent || undefined,
     ...(agentDbWorkspaceSubPath !== undefined
       ? { agentDbWorkspaceSubPath }
@@ -1776,7 +1780,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // Config and context choose these paths, so the server reads on the run's
   // behalf only what the run's own pod can see. This throws when a workspace,
   // isolation or instructions path is not the run's own.
-  const { dataMounts } = buildJobManifest(baseArgs);
+  // The build below logs its warnings, so this one does not.
+  const { dataMounts } = buildJobManifest({ ...baseArgs, ctx: { ...ctx, onLog: async () => {} } });
   const missingTools = unmountedToolPaths(config, dataMounts, mountRoot);
   if (missingTools.length > 0) {
     await onLog(
@@ -1791,10 +1796,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } else if (instructionsFilePath) {
     assertVisiblePath("instructionsFilePath", instructionsFilePath, dataMounts, mountRoot);
     try {
-      instructionsContent = (await readVisibleFile(serverDataPath(instructionsFilePath, mountRoot), dataMounts)).trim();
+      instructionsContent = (await readVisibleFile(serverDataPath(instructionsFilePath, dataMounts, mountRoot), dataMounts)).trim();
     } catch (err) {
       if (!(err as NodeJS.ErrnoException).code) throw err;
-      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath}\n`);
+      await onLog("stderr", `[paperclip] Warning: instructionsFilePath not readable: ${instructionsFilePath} (${(err as Error).message})\n`);
     }
   }
   if (!serverHoldsDataVolume) {

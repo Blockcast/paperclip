@@ -3065,6 +3065,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   let jobUid: string;
   try {
   const selfPod = await getSelfPodInfo(kubeconfigPath);
+  // Without isolation roots the manifest builder can only mount the whole data
+  // volume. The server supplies a descriptor for every claude_k8s run, so a run
+  // without one is a caller bug: stop it instead of widening the mount.
+  const dataClaim = resolveDataClaimName({
+    workspaceVolumeClaim: config.workspaceVolumeClaim,
+    agentWorkspaceClaimName: resolveAgentWorkspaceClaimName({ config, agentId }),
+    selfPodPvcClaimName: selfPod.pvcClaimName,
+  });
+  if (!jobIsolation.enabled && dataClaim) {
+    const errorMessage =
+      "claude_k8s: refusing to start a run without an isolation descriptor, because its Job would mount the whole data volume";
+    await onLog("stderr", `[paperclip] ${errorMessage}\n`);
+    return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_isolation_key_invalid" };
+  }
   const guardNamespace = asString(config.namespace, "") || selfPod.namespace;
   // Best-effort, rate-limited sweep of run Secrets orphaned by a control-plane
   // crash between Secret creation and the ownerReferences patch (BLO-21857).
@@ -3827,15 +3841,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const { stageRuntimePrompt } = effectiveCtx as AdapterExecutionContext & {
       stageRuntimePrompt?: (prompt: string) => Promise<string>;
     };
-    // Without isolation roots the manifest builder can only mount the whole data
-    // volume. The server supplies a descriptor for every claude_k8s run, so a run
-    // without one is a caller bug: stop it instead of widening the mount.
-    if (!jobIsolation.enabled && resolvedDataClaim) {
-      const errorMessage =
-        "claude_k8s: refusing to start a run without an isolation descriptor, because its Job would mount the whole data volume";
-      await onLog("stderr", `[paperclip] ${errorMessage}\n`);
-      return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_isolation_key_invalid" };
-    }
     let built = buildJobManifest({ ctx: effectiveCtx, selfPod, promptBundle, promptBundleProjection, promptBundleSkillLinks });
     if (stageRuntimePrompt) {
       try {

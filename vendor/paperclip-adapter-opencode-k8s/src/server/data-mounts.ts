@@ -86,7 +86,6 @@ function volumePath(field: string, value: string, mountRoot: string): string | n
   return null;
 }
 
-const COMPANY_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const BUNDLE_RE = /^((?:\.paperclip\/)?instances\/[A-Za-z0-9_-]+\/companies\/([A-Za-z0-9_-]+))\/agents\/[A-Za-z0-9_-]+$/;
 
 /**
@@ -105,14 +104,14 @@ function bundleCompanyDir(rel: string, companyId: string): string | null {
   const match = BUNDLE_RE.exec(rel);
   if (!match) return null;
   const [, dir, company] = match;
-  return COMPANY_ID_RE.test(company!) && company !== companyId ? null : dir!;
+  return company === companyId ? dir! : null;
 }
 
 /**
  * The bundle named by `instructionsRootPath`, or null when it is already in the
- * run's own trees. Its path does not say which company owns it, so the only
- * evidence is that an operator wrote it on the agent itself: an agent may not
- * change that field, and a value from an issue or a profile does not match it.
+ * run's own trees. It has to be in a directory named by the company's id, and
+ * an operator has to have written it on the agent itself: an agent may not change
+ * that field, and a value from an issue or a profile does not match it.
  */
 export function resolveExternalBundle(input: {
   config: Record<string, unknown>;
@@ -130,7 +129,7 @@ export function resolveExternalBundle(input: {
   if (ownTree(rel, input) || inCompanyFiles(rel, input)) return null;
   const companyDir = bundleCompanyDir(rel, input.companyId);
   if (!companyDir) {
-    refuse("instructionsRootPath", root, "it is neither in this agent's own directory nor a <company>/agents/<name> bundle");
+    refuse("instructionsRootPath", root, "it is neither in this agent's own directory nor a bundle in agents/ of a directory named by its company's id");
   }
   const agentConfig = input.agentConfig && typeof input.agentConfig === "object" ? input.agentConfig : {};
   if (bundleRoot(agentConfig as Record<string, unknown>) !== root) {
@@ -299,8 +298,12 @@ export function unmountedToolPaths(config: Record<string, unknown>, mounts: Data
 }
 
 /** Where the server finds a file that the config names by its path in the pod. */
-export function serverDataPath(value: string, mountRoot: string): string {
-  return value.startsWith(`${mountRoot}/`) ? SERVER_DATA_ROOT + value.slice(mountRoot.length) : value;
+export function serverDataPath(value: string, mounts: DataMount[], mountRoot: string): string {
+  const rel = volumePath("file", value, mountRoot);
+  const mount = mounts
+    .filter((entry) => rel !== null && isMounted(rel, [entry]))
+    .sort((a, b) => b.podPath.length - a.podPath.length)[0];
+  return mount ? `${SERVER_DATA_ROOT}/${mount.subPath}${rel!.slice(mount.podPath.length)}` : value;
 }
 
 /** Refuse an instructions path that is outside what the run's pod may see. */
@@ -333,8 +336,9 @@ export async function readVisibleFile(
       refuse("file", file, "it resolves outside the directories this agent may read");
     }
     const stat = await handle.stat();
-    if (!stat.isFile()) refuse("file", file, "it is not a regular file");
-    if (stat.size > MAX_FILE_BYTES) refuse("file", file, `it is larger than ${MAX_FILE_BYTES} bytes`);
+    // Unlike the refusal above, these have a code, as other read errors do.
+    if (!stat.isFile()) throw Object.assign(new Error("it is not a regular file"), { code: "EINVAL" });
+    if (stat.size > MAX_FILE_BYTES) throw Object.assign(new Error(`it is larger than ${MAX_FILE_BYTES} bytes`), { code: "EFBIG" });
     return await handle.readFile("utf8");
   } finally {
     await handle.close();
