@@ -96,6 +96,29 @@ describe("git workspace sync", () => {
     }
   });
 
+  it("fails on a git error with an exit code, and still reads a plain folder or an empty repository as having no history (BLO-68917)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-damaged-"));
+    cleanupDirs.push(rootDir);
+
+    const empty = path.join(rootDir, "empty");
+    await mkdir(empty);
+    await git(empty, ["init"]);
+    await expect(readGitWorkspaceSnapshot(empty)).resolves.toBeNull();
+    await expect(readGitWorkspaceSnapshot(rootDir)).resolves.toBeNull();
+
+    // An empty HEAD: git says "not a git repository", but the folder has a `.git` entry.
+    const damaged = path.join(rootDir, "damaged");
+    await mkdir(damaged);
+    await git(damaged, ["init"]);
+    await writeFile(path.join(damaged, ".git", "HEAD"), "", "utf8");
+    await expect(readGitWorkspaceSnapshot(damaged)).rejects.toThrow(/not a git repository/);
+
+    // A failing `ls-files`, past the HEAD checks.
+    const repo = await createRepo(rootDir);
+    await writeFile(path.join(repo, ".git", "index"), "not an index", "utf8");
+    await expect(readGitWorkspaceSnapshot(repo)).rejects.toThrow(/index/);
+  });
+
   it("lists more untracked and ignored files than one megabyte of names", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-git-sync-names-"));
     cleanupDirs.push(rootDir);
