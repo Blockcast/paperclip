@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -135,6 +135,26 @@ test("main() runs when the script path contains a space", () => {
       status = error.status;
     }
     assert.equal(status, 1, "main() must run and fail delivery, not silently exit 0");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("main() runs when the script is invoked through a symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "egress-link-"));
+  try {
+    const link = join(dir, "post.mjs");
+    symlinkSync(new URL("../post-git-egress-residual-trigger-alert.mjs", import.meta.url).pathname, link);
+    let status = 0;
+    try {
+      execFileSync(process.execPath, [link], {
+        env: { ...process.env, ALERTMANAGER_URL: "http://127.0.0.1:1", EXIT_CODE: "1" },
+        stdio: "pipe",
+      });
+    } catch (error) {
+      status = error.status;
+    }
+    assert.equal(status, 1, "main() must run via a symlink, not silently exit 0");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

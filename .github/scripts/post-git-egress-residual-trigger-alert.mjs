@@ -13,6 +13,7 @@
  * condition nobody has observed.
  */
 
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const DEFAULT_ALERTMANAGER_URL = 'http://alertmanager.monitoring.svc.cluster.local:9093';
@@ -137,6 +138,6 @@ async function main() {
   console.log(`Pushed ${alert.labels.alertname} to ${url}; firing until ${alert.endsAt}.`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main();
 }
