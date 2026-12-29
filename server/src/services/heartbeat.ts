@@ -42542,6 +42542,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             !isSuccessfulAdapterResult(adapterResult) ||
             Boolean(adapterResult.silentFailure));
         // A throw before the finalize path builds the full verdict must still keep the adapter's.
+        // shortcut: uses the adapter's raw errorFamily/retryNotBefore; the finalize path's transient_upstream/rate-limit overrides and retry-time clamp+dispersion are not applied. Upgrade by sharing that derivation if a throw here proves common.
         if (resultFailed && adapterResult) {
           failedVerdict = {
             outcome: isConfirmedAdapterTimeout(adapterResult) ? "timed_out" : "failed",
