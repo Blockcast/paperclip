@@ -14,7 +14,7 @@ const ESCAPED_OPENER = String.raw`(?:\\\\){0,31}\\["']|(?:(?:\\\\){1,31}|\\{64,}
 // escaped quote: only the escaped rules can mask that one, and they need its name.
 const NEXT_NAME = SECRET_NAME_PATTERN.replace(/\*/g, "{0,64}");
 const NOT_A_NEXT_SECRET =
-  String.raw`(?!\\+["'](?:-{1,2}${NEXT_NAME}\s+|${NEXT_NAME}\s*=\s*)\\+["'][^\s"'\\,\]}:` + "`])";
+  String.raw`(?!\\+["'](?:-{1,2}${NEXT_NAME}\s+|${NEXT_NAME}\s*=\s*)\\+["']\\*[^\s"'\\,\]}:` + "`])";
 const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
 // The env name starts only where a run of name characters does, so each run is scanned once.
@@ -33,28 +33,56 @@ const ESCAPED_RULES = secretNameRules(
   String.raw`\\{0,63}`,
 );
 
-// Every rule reads the original text and the union of their values is masked, so no rule can
-// remove a name another rule needs. Values hold no quote, so masking them cannot close a string.
+// Each rule set is scanned twice and the union of their values is masked: once on the original text, so
+// no rule can remove a name another rule needs, and once with earlier rules' values overwritten by `*`
+// (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
+// hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
+const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
 function maskNamedValues(text: string, redactedValue: string) {
   const spans: [number, number][] = [];
   // Backslashes around an unquoted value escape the quotes there, so they stay.
-  const add = (start: number, value: string) => {
+  const add = (start: number, value: string): [number, number] | undefined => {
     const open = /^\\+["']/.exec(value)?.[0] ?? "";
     let end = value.length;
     while (end > open.length && value[end - 1] === "\\") end--;
-    if (end > open.length) spans.push([start + open.length, start + end]);
+    if (end <= open.length) return undefined;
+    const span: [number, number] = [start + open.length, start + end];
+    spans.push(span);
+    return span;
   };
+  // A quoted match whose name sits inside a value already found, and whose text is only JSON structure,
+  // pairs that name with a string's closing quote and would eat the comma: drop it. Not on the first
+  // character alone, which would expose a quoted secret that starts with a delimiter.
+  const nameInsideValue = (at: number) => spans.some(([start, end]) => at >= start && at < end);
   // Without an escaped quote the two sets match the same text.
   for (const rules of /\\["']/.test(text) ? [PLAIN_RULES, ESCAPED_RULES] : [PLAIN_RULES]) {
-    for (const match of text.matchAll(rules.bearer)) {
-      add(match.index + match[1].length, match[0].slice(match[1].length));
-    }
-    for (const match of text.matchAll(rules.cli)) {
-      add(match.index + match[1].length, match[0].slice(match[1].length, match[0].length - match[3].length));
-    }
-    for (const match of text.matchAll(rules.env)) {
-      // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
-      add(match.index + match[1].length + (match[2]?.length ?? 0), match[3] ?? match[4]);
+    for (const sequential of [false, true]) {
+      let scan = text;
+      for (const rule of ["bearer", "cli", "env"] as const) {
+        const found: [number, number][] = [];
+        for (const match of scan.matchAll(rules[rule])) {
+          let start: number;
+          let value: string;
+          let quoted: string | undefined;
+          if (rule === "bearer") {
+            start = match.index + match[1].length;
+            value = match[0].slice(match[1].length);
+          } else if (rule === "cli") {
+            start = match.index + match[1].length;
+            value = match[0].slice(match[1].length, match[0].length - match[3].length);
+            quoted = match[2] ? value : undefined;
+          } else {
+            // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
+            start = match.index + match[1].length + (match[2]?.length ?? 0);
+            value = match[3] ?? match[4];
+            quoted = match[2] ? match[3] : undefined;
+          }
+          if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && nameInsideValue(match.index)) continue;
+          const span = add(start, value);
+          if (span) found.push(span);
+        }
+        if (sequential) for (const [start, end] of found) scan = scan.slice(0, start) + "*".repeat(end - start) + scan.slice(end);
+      }
     }
   }
   let masked = "";

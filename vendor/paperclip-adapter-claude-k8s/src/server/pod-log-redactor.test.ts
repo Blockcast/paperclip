@@ -129,6 +129,11 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   const corpus: string[] = [
     // Serialized quoted values (BLO-67097).
     ...[
+      'Authorization: Bearer --token --password synthetic-second',
+      'run --token TOKEN= password ="synthetic-second"',
+      'run --token \\"--password \\"\\synthetic-second"',
+      JSON.stringify(["run --token TOKEN=", "x"]),
+      JSON.stringify(["Authorization: Bearer --token ", "x"]),
       'TOKEN="synthetic value"',
       'TOKEN="synthetic-value',
       'run --token "synthetic-value"',

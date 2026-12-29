@@ -291,6 +291,22 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     },
   );
 
+  it.each([
+    `Authorization: Bearer --token --password ${value}`,
+    `run --token TOKEN= password ="${value}"`,
+    `run --token ${one}"--password ${one}"${one}${value}${one}"`,
+  ])("masks a value after a name that is itself another rule's value, case %#", (input) => {
+    expect(redactCommandText(input)).not.toContain(value);
+  });
+
+  it.each([`run --token TOKEN=`, `Authorization: Bearer --token `])(
+    "keeps a line parseable when a name sits inside an earlier value, case %#",
+    (name) => {
+      const line = JSON.stringify([name, "x"]);
+      expect(JSON.parse(redactCommandText(line))).toHaveLength(2);
+    },
+  );
+
   it("still masks a quoted secret that only looks like an assignment", () => {
     expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
   });
