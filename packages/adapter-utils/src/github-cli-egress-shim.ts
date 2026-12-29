@@ -875,7 +875,7 @@ export function scrubGitHubCliInvocation(
     // The path's name is stored only when nothing renames the variable. With `--input`, fields go to
     // the query, so only the body's `name` does.
     const renamed = fields.length > 0 && !flags.some(({ name }) => name === "--input");
-    const fromPath = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)\/?$/i.exec(variablePath.split(/[?#]/)[0])?.slice(1) ?? [];
+    const fromPath = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(variablePath.split(/[?#]/)[0])?.slice(1) ?? [];
     variableNames = { fields, unrenamed: renamed ? fields : [...fields, ...fromPath] };
   }
   const refuse = (refusal: GitHubCliContentRefusal) => {

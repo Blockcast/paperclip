@@ -1591,6 +1591,10 @@ describe("gh argv spellings (BLO-64621)", () => {
       "-F name over a later -f name",
       () => ["api", variables, "-F", "name=API_TOKEN", "-f", "name=IMAGE_SHA256", "-f", `value=${digest}`],
     ],
+    [
+      "a name followed by slashes, in an owner named actions and a repository named variables",
+      () => ["api", "-X", "PATCH", "repos/actions/variables/actions/variables/API_TOKEN//", "-f", `value=${digest}`],
+    ],
   ])("refuses a variable value only its name gives away: %s", (_name, args, file) => {
     const result = run(args, { file });
 
