@@ -1403,6 +1403,8 @@ function outwardTextRe(value) {
 }
 // Two patterns, not one alternation: a value both could match would backtrack exponentially.
 // The bare one still reads a value holding an unpaired quote.
+// shortcut: one command mixing an unpaired quote in one option value with a quoted, space-containing value in another is missed;
+// letting QUOTED_VALUE take a lone quote makes quoted strings match two ways and backtrack exponentially. Upgrade by lexing the program text.
 const OUTWARD_TEXT_RES = [outwardTextRe("\\S+"), outwardTextRe(QUOTED_VALUE)];
 function outwardWords(words, depth) {
   const wrapped = words.some((w) => COMMAND_POSITION_WRAPPERS.indexOf(basename(w)) !== -1);
