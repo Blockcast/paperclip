@@ -3613,6 +3613,28 @@ describe("paperclip-plugin-linear", () => {
       expect(update).toHaveBeenCalledWith(issue.id, patch, "comp-1");
     });
 
+    it.each([
+      ["keeps an existing target date on an unrelated edit", "2026-06-01", {}],
+      ["fills an empty target date on an unrelated edit", null, { targetDate: "2027-01-01" }],
+    ])("a Linear due date the event did not change %s", async (_name, existing, patch) => {
+      const issue = await outboundIssue();
+      await harness.ctx.issues.update(issue.id, { targetDate: existing } as any, "comp-1");
+      syncModule.getLinkByLinear.mockResolvedValue({
+        paperclipIssueId: issue.id,
+        paperclipCompanyId: "comp-1",
+        linearIssueId: "lin-iss-1",
+        linearIdentifier: "LUC-100",
+        linearUrl: "https://linear.app/lucitra/issue/LUC-100",
+        syncDirection: "bidirectional",
+      });
+      const update = vi.spyOn(harness.ctx.issues, "update");
+
+      await deliver("Issue", "update", { id: "lin-iss-1", dueDate: "2027-01-01" }, { estimate: 1 });
+
+      const targetWrites = update.mock.calls.filter(([, p]) => "targetDate" in (p as object));
+      expect(targetWrites.map(([, p]) => p)).toEqual(Object.keys(patch).length ? [patch] : []);
+    });
+
     it("does not mirror a Linear comment onto a paperclip-to-linear link", async () => {
       const issue = await outboundIssue();
 
