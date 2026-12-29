@@ -701,7 +701,9 @@ describe("MarkdownEditor", () => {
     await act(async () => {
       root.render(<MarkdownEditor value="Body" onChange={() => {}} readOnly />);
     });
-    await flushReact();
+    await vi.waitFor(() => {
+      expect(container.querySelector("textarea")).not.toBeNull();
+    });
 
     const textarea = container.querySelector("textarea");
     expect(textarea?.value).toBe("Body");
