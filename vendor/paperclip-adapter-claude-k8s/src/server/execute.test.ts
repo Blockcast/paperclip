@@ -1892,8 +1892,15 @@ describe("execute: job creation", () => {
 
   // A sensitive-named adapterConfig env var forces the *env* Secret path
   // (isSensitiveEnvName routes it to a secretKeyRef — BLO-17980).
+  // Pod-log paths derive from runId, and execute() refuses while an earlier test's unlink of the same path is
+  // still outstanding (module-global); a fresh runId per test keeps a slow real unlink from leaking across tests.
+  let envSecretRunId = "";
+  beforeEach(() => {
+    envSecretRunId = `run-env-secret-${Math.random().toString(36).slice(2)}`;
+  });
   const envSecretCtx = () =>
     makeCtx({
+      runId: envSecretRunId,
       agent: {
         id: "agent-abc",
         companyId: "co1",
@@ -1911,7 +1918,7 @@ describe("execute: job creation", () => {
   const earlierAttemptJob = () =>
     Promise.resolve({
       metadata: {
-        labels: { "paperclip.io/run-id": "run-test-001" },
+        labels: { "paperclip.io/run-id": envSecretRunId },
         annotations: { "paperclip.io/create-attempt": "earlier" },
       },
     });
@@ -2285,7 +2292,7 @@ describe("execute: job creation", () => {
     mockCoreReadSecret.mockResolvedValue({
       metadata: {
         resourceVersion: "42",
-        labels: { "app.kubernetes.io/managed-by": "paperclip", "paperclip.io/run-id": "run-test-001" },
+        labels: { "app.kubernetes.io/managed-by": "paperclip", "paperclip.io/run-id": envSecretRunId },
       },
     });
     mockCorePatchSecret.mockResolvedValue({});
