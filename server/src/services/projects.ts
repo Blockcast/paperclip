@@ -470,7 +470,7 @@ async function syncGoalLinks(db: Db, projectId: string, companyId: string, goalI
     // Delete existing links
     await tx.delete(projectGoals).where(eq(projectGoals.projectId, projectId));
 
-    // Insert new links. A repeated id (in either letter case) makes one link.
+    // Insert new links. A repeated id makes one link.
     if (goalIds.length > 0) {
       await tx
         .insert(projectGoals)

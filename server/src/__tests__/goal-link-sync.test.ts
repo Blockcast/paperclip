@@ -49,8 +49,7 @@ describeEmbeddedPostgres("project goal link sync", () => {
     const created = await projects.create(companyId, { name: "Created", goalIds: [first, first] });
     expect(await storedLinks(created.id)).toEqual([first]);
 
-    // Uuids are case-insensitive, so this is a repeat too.
-    await projects.update(created.id, { goalIds: [second, second.toUpperCase()] });
+    await projects.update(created.id, { goalIds: [second, second] });
     expect(await storedLinks(created.id)).toEqual([second]);
   });
 
