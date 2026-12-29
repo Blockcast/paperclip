@@ -51,6 +51,7 @@ function harness(opts: {
       list: vi.fn(async (q: { originFingerprint?: string }) =>
         opts.openAggregate && q.originFingerprint === AGG ? [{ id: "winner", status: "todo" }] : []),
     },
+    db: { namespace: "alertmanager", query: vi.fn(async () => []) },
     metrics: { write },
     logger: { warn: vi.fn(), info: vi.fn() },
   } as unknown as PluginContext;

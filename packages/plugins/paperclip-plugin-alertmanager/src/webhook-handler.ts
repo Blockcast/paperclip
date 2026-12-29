@@ -2299,10 +2299,12 @@ export function closedByPlugin(
  * driving a whole webhook delivery.
  *
  * A terminal issue the plugin closed when the alert cleared means a re-fire is
- * a genuine recurrence → re-open. A terminal issue closed by anyone else means
- * a human or an agent dispositioned it while the alert was still firing →
- * honour that, but only until the suppression window expires (BLO-24234). See
- * `closedByPlugin` for why that distinction cannot be read off `resolvedAt`.
+ * a genuine recurrence → re-open. So does one anyone else closed after the
+ * alert had cleared (`clearedAt`, see `rowClearedAt`): nothing was firing, so
+ * there was nothing to mute (PEN-7554). A close made while the alert was still
+ * firing is honoured, but only until the suppression window expires
+ * (BLO-24234). See `closedByPlugin` for why authorship cannot be read off
+ * `resolvedAt`.
  */
 type RefireDecision =
   | { kind: "refresh" }
@@ -2325,6 +2327,7 @@ export function decideRefire(
   >,
   config: AlertmanagerPluginConfig,
   nowMs: number,
+  clearedAt: string | null = existing.resolvedAt,
 ): RefireDecision {
   if (!issue) return { kind: "issue_missing" };
 
@@ -2345,6 +2348,9 @@ export function decideRefire(
   // next recurrence days later.
   const closedAt = issue.status === "done" ? issue.completedAt : issue.cancelledAt;
   const closedAtMs = closedAt ? new Date(closedAt).getTime() : NaN;
+  if (clearedAt && closedAtMs >= Date.parse(clearedAt)) {
+    return { kind: "reopen", reason: "plugin_resolved" };
+  }
   const suppressedAt =
     existing.operatorSuppressedAt ??
     new Date(Number.isFinite(closedAtMs) && closedAtMs <= nowMs ? closedAtMs : nowMs).toISOString();
@@ -2366,6 +2372,34 @@ export function decideRefire(
     return { kind: "reopen", reason: "suppression_expired" };
   }
   return { kind: "suppressed", suppressedAt, firstObservation };
+}
+
+/**
+ * PEN-7554: when the alert behind a row cleared, or `null` while any member is
+ * still firing. Row-wide because members share one issue, and a close that
+ * followed one member's resolve may still have been made while a sibling fired.
+ * A record with no member rows falls back to its own `resolvedAt`.
+ */
+export async function rowClearedAt(
+  ctx: PluginContext,
+  companyId: string,
+  aggregateKey: string,
+  issueId: string,
+  resolvedAt: string | null,
+): Promise<string | null> {
+  const members = await ctx.db.query<{ resolved_at: string | Date | null }>(
+    `SELECT resolved_at
+     FROM ${q(ctx.db.namespace, AGGREGATE_MEMBERS_TABLE)}
+     WHERE company_id = $1 AND aggregate_key = $2 AND issue_id = $3`,
+    [companyId, aggregateKey, issueId],
+  );
+  if (members.length === 0) return resolvedAt;
+  let latestMs = 0;
+  for (const member of members) {
+    if (!member.resolved_at) return null;
+    latestMs = Math.max(latestMs, new Date(member.resolved_at).getTime());
+  }
+  return new Date(latestMs).toISOString();
 }
 
 /**
@@ -2899,6 +2933,18 @@ export async function handleFiring(
       // landed, and the next re-fire would reason from a fiction.
       let decision: RefireDecision = { kind: "issue_missing" };
       let decisionApplied = false;
+      // PEN-7554: read only when a closed or unreadable row needs it, and
+      // before the member upsert below clears our own `resolved_at`. A carried
+      // value wins: an earlier delivery read it and could not apply it.
+      const readClearedAt = async () =>
+        existing.unappliedClearedAt ??
+        (await rowClearedAt(
+          ctx,
+          existing.paperclipCompanyId,
+          aggregateKey,
+          existing.paperclipIssueId,
+          existing.resolvedAt,
+        ));
       // Set once the row is known to be live; woken after the owner retrofit,
       // whether or not the rest of the re-sync succeeds.
       let parked: { row: IssueReference; returned: boolean } | null = null;
@@ -2919,7 +2965,15 @@ export async function handleFiring(
           ? issue
             ? { kind: "refresh" }
             : { kind: "issue_missing" }
-          : decideRefire(issue, existing, config, Date.now());
+          : decideRefire(
+              issue,
+              existing,
+              config,
+              Date.now(),
+              issue && (issue.status === "done" || issue.status === "cancelled")
+                ? await readClearedAt()
+                : null,
+            );
 
         // Barrier before the first issue mutation. Placed *after* the reads
         // above so the window between proving ownership and acting on it holds
@@ -3275,6 +3329,14 @@ export async function handleFiring(
       // `repeat_interval` of paging nobody, with nothing logged. Hence the
       // unconditional clear in the literal below.
 
+      // PEN-7554: a re-open that did not land, or a row we could not read,
+      // must still know on the retry that the alert had cleared. A refresh
+      // that failed saw the row open, so there is no close to judge.
+      const unappliedClearedAt =
+        decision.kind === "issue_missing" || (!decisionApplied && decision.kind !== "refresh")
+          ? await readClearedAt()
+          : null;
+
       await upsertAggregateMember(
         ctx,
         tracked.paperclipCompanyId,
@@ -3297,6 +3359,7 @@ export async function handleFiring(
         severity,
         lastFiredAt: nowIso,
         resolvedAt: null,
+        unappliedClearedAt,
         ...pluginClosureUpdate,
         operatorSuppressedAt: suppressionAnchor,
         nextEscalationAt: ladderRestart
@@ -3924,7 +3987,10 @@ async function ensureCancelWithheldComment(
     `This issue is held by execution run \`${runId}\`, so \`paperclip-plugin-alertmanager\` left`,
     "the status untouched rather than cancelling the row and clearing the execution lock.",
     "",
-    "- The underlying alert is no longer firing. If your investigation is done, close this issue yourself.",
+    "- The underlying alert is no longer firing. If your investigation is done, close this issue yourself:",
+    "  a close made after the alert cleared does not mute it, and the next re-fire re-opens this issue.",
+    "- If it has already started firing again, leave this open. Closing it then mutes re-fires for the",
+    "  operator suppression window.",
     "- The lock is intact: nothing was released out from under the holding run.",
     "- Cancelling here is the holder's decision, not the bridge's ([BLO-29908](/BLO/issues/BLO-29908)).",
   ].join("\n");

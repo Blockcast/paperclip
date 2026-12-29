@@ -86,6 +86,7 @@ import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { classifyAlertCoverage } from "../coverage.js";
 import { __firingReplayCacheForTests, handleWebhook } from "../webhook-handler.js";
 import { DEFAULT_ISSUE_ROUTE_MAP } from "../constants.js";
 import type {
@@ -676,5 +677,121 @@ describe("BLO-42850 — an aggregate row's body describes every active member", 
     await deliver(ctx, alertFor(FP_A, "build", STARTS_B_EARLIER));
     expect(row.description).toContain(`**Started**: ${STARTS_B_LATER}`);
     expect(row.description).toContain(`**Latest firing**: ${STARTS_B_EARLIER}`);
+  });
+});
+
+/**
+ * PEN-7554 — a resolve that finds the row held by a run withholds the cancel and
+ * asks the holder to close it. That close must not read as a mute.
+ */
+describe("a close made after the alert cleared does not mute the next re-fire", () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const fireA = () => alertFor(FP_A, "build", STARTS_A);
+  const resolveA = () => alertFor(FP_A, "build", STARTS_A, "resolved");
+  const fireB = () => alertFor(FP_B, "deploy", STARTS_B_LATER);
+  const resolveB = () => alertFor(FP_B, "deploy", STARTS_B_LATER, "resolved");
+
+  /** A store whose resolve-cancel fails the execution-lock precondition, as a held row does. */
+  function mkHeldCtx() {
+    const made = mkCtx();
+    const apply = made.issues.api.update.getMockImplementation()!;
+    made.issues.api.update.mockImplementation(async (id, patch) => {
+      if ("expectedCurrentExecutionRunId" in patch) {
+        Object.assign(made.issues.rows.get(id)!, { executionRunId: "run-1" });
+        throw new Error("Issue execution owner changed before the update could be applied");
+      }
+      return apply(id, patch);
+    });
+    return made;
+  }
+
+  async function close(row: { status: string }, status: "done" | "cancelled") {
+    await tick();
+    const stamp = status === "done" ? "completedAt" : "cancelledAt";
+    Object.assign(row, { status, [stamp]: new Date(), executionRunId: null });
+    await tick();
+  }
+
+  async function refire(ctx: PluginContext, alert: AlertmanagerAlert) {
+    __firingReplayCacheForTests(ctx).clear();
+    await deliver(ctx, alert);
+  }
+
+  const coverage = (ctx: PluginContext) =>
+    classifyAlertCoverage(ctx, COMPANY_ID, fireA() as never, baseConfig(), new Date());
+
+  it.each(["done", "cancelled"] as const)("re-opens a row the holder closed `%s` after a withheld cancel", async (status) => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+    expect(issues.api.createComment).toHaveBeenCalledWith(
+      row.id,
+      expect.stringContaining("does not mute it"),
+      COMPANY_ID,
+    );
+
+    await close(row, status);
+    expect(await coverage(ctx)).toBe("uncovered");
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe("todo");
+  });
+
+  it.each(["done", "cancelled"] as const)("re-opens when a member that resolved earlier fires first (`%s`)", async (status) => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    await deliver(ctx, fireB());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+    await deliver(ctx, resolveB());
+
+    await close(row, status);
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe("todo");
+  });
+
+  it.each(["done", "cancelled"] as const)("still suppresses a `%s` close made while the alert was firing", async (status) => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    const row = onlyIssue(issues);
+
+    await close(row, status);
+    await deliver(ctx, resolveA());
+    expect(await coverage(ctx)).toBe("exempt");
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe(status);
+  });
+
+  it("still suppresses a close made while a sibling was firing, before and after it resolves", async () => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    await deliver(ctx, fireB());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+
+    await close(row, "done");
+    expect(await coverage(ctx)).toBe("exempt");
+    await deliver(ctx, resolveB());
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe("done");
+  });
+
+  it("re-opens on the retry when the first re-open failed", async () => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+    await close(row, "done");
+
+    issues.api.update.mockRejectedValueOnce(new Error("transient"));
+    await refire(ctx, fireA());
+    expect(row.status).toBe("done");
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe("todo");
   });
 });

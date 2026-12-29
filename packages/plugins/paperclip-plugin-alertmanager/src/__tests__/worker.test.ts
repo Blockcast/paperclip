@@ -3500,13 +3500,16 @@ describe("handleWebhook — closure authorship across cycles (BLO-31736)", () =>
     // so the whole second episode was suppressed and no row was open for it.
     const { ctx, mocks } = mkCtx();
     const config = baseConfig({ autoCloseOnResolve: true });
+    const closedAtMs = Date.now() - 48 * 60 * 60 * 1000;
     const world = mkCycleWorld(mocks, {
       issueStatus: "done",
       state: freshlyFiredState(),
-      completedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      completedAt: new Date(closedAtMs).toISOString(),
     });
+    // Closed while still firing: the resolve arrives 18 minutes later.
+    const resolvedAt = new Date(closedAtMs + 18 * 60_000).toISOString();
 
-    await handleWebhook(ctx, config, true, resolvedDelivery("2026-04-29T10:00:00Z"));
+    await handleWebhook(ctx, config, true, resolvedDelivery(resolvedAt));
     expect(world.issue.status).toBe("done");
 
     await handleWebhook(ctx, config, true, firingDelivery());
@@ -3521,13 +3524,16 @@ describe("handleWebhook — closure authorship across cycles (BLO-31736)", () =>
   it("CONTROL — still suppresses a re-fire inside the window after a `done` close", async () => {
     const { ctx, mocks } = mkCtx();
     const config = baseConfig({ autoCloseOnResolve: true });
+    const closedAtMs = Date.now() - 60 * 60 * 1000;
     const world = mkCycleWorld(mocks, {
       issueStatus: "done",
       state: freshlyFiredState(),
-      completedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      completedAt: new Date(closedAtMs).toISOString(),
     });
+    // Closed while still firing: the resolve arrives 18 minutes later.
+    const resolvedAt = new Date(closedAtMs + 18 * 60_000).toISOString();
 
-    await handleWebhook(ctx, config, true, resolvedDelivery("2026-04-29T10:00:00Z"));
+    await handleWebhook(ctx, config, true, resolvedDelivery(resolvedAt));
     await handleWebhook(ctx, config, true, firingDelivery());
     expect(world.issue.status).toBe("done");
     expect(mocks.metrics.write).toHaveBeenCalledWith(
