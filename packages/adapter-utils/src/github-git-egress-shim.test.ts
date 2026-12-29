@@ -1460,6 +1460,7 @@ describe("merge commits (BLO-46233)", () => {
     ].map(([form, line]) => [`as ${form}`, [`"${begin}",`, `"${end}",`], [`"${begin}",`, line, `"${end}",`], true])),
     ["before a trailing comment in a CRLF file", [`"${begin}",`, `"${end}",`], [`"${begin}",`, `"${body}", // part 1`, `"${end}",`], true, { eol: "\r\n" }],
     ["after code that follows a closed block comment", [`"${begin}",`], [`"${begin}",`, `"", /* default */ loadKey(),`, `"${body}",`], false],
+    ["after code that follows chained block comments", [`"${begin}",`], [`"${begin}",`, `"", /* a */ /* b */ loadKey(),`, `"${body}",`], false],
     ["as quoted digests under a header constant", [`"${begin}",`], [`"${begin}",`, `"${"ab3f".repeat(16)}",`], false],
     ["far below the header", [begin, ...Array<string>(100).fill(body), end], [begin, ...Array<string>(100).fill(body), body, end], true],
     ["far below the header, in a merge resolution", [begin, ...Array<string>(100).fill(body), end], [begin, ...Array<string>(100).fill(body), body, end], true, { merge: true }],
