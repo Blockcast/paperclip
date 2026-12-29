@@ -122,7 +122,6 @@ import {
   CANCELLED_MONITOR_HANDOFF_HORIZON_MS,
   type ModelProfileKey,
   type RequestConfirmationResult,
-  type RoutineRevisionSnapshotV1,
   type RunLivenessState,
   type SourceTrustMetadata,
 } from "@paperclipai/shared";
@@ -170,7 +169,6 @@ import {
   projects,
   routineTriggers,
   projectWorkspaces,
-  routineRevisions,
   routineRuns,
   routines,
   toolMcpGateways,
