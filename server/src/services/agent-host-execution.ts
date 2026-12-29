@@ -132,6 +132,8 @@ function changedKeys(
     .flatMap((key) => {
       if (key === "workspaceStrategy") return refusedStrategyKeys(after[key], before[key]).map((name) => `${key}.${name}`);
       if (key === "env" && !onServer && options.envNameAllowed) {
+        // A non-map env would read as empty below and pass the name check vacuously.
+        if (after.env != null && (typeof after.env !== "object" || Array.isArray(after.env))) return [key];
         const [was, now] = [record(before.env), record(after.env)];
         const names = new Set([...Object.keys(was), ...Object.keys(now)]);
         const changed = [...names].filter((name) => !isDeepStrictEqual(settled(was[name]), settled(now[name])));

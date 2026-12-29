@@ -67,6 +67,8 @@ describe("env a caller may set on a type that never runs on the server", () => {
     expect(refuseHostExecutionChange("Plugins", of({ ANTHROPIC_BASE_URL: "u" }), of({}), options)).toBeNull();
     expect(refuseHostExecutionChange("Plugins", of({}), of({ PATH: "/tmp" }), options)).toContain("adapterConfig.env");
     expect(refuseHostExecutionChange("Plugins", of({}), of({ ANTHROPIC_BASE_URL: "u" }))).toContain("adapterConfig.env");
+    expect(refuseHostExecutionChange("Plugins", of({}), of("PATH=/tmp"), options)).toContain("adapterConfig.env");
+    expect(refuseHostExecutionChange("Plugins", of({}), of(["PATH"]), options)).toContain("adapterConfig.env");
   });
 });
 
