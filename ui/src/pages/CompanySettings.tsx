@@ -950,7 +950,7 @@ export function CompanySettings() {
                                   : "(driver default namespace)";
                               const auth =
                                 typeof environment.config.kubeconfigSecretRef === "string" &&
-                                  (environment.config.kubeconfigSecretRef as string).length > 0
+                                  (environment.config.kubeconfigSecretRef as string).trim().length > 0
                                   ? `kubeconfig: ${(secrets ?? []).find((secret) => secret.id === (environment.config.kubeconfigSecretRef as string).trim())?.name ?? unknownSecretLabel}`
                                   : "in-cluster auth";
                               return `${ns} · ${auth}`;
