@@ -48,9 +48,12 @@ type MemberArchiveInput = {
 export function accessService(db: Db) {
   const authorization = authorizationService(db);
 
-  async function isInstanceAdmin(userId: string | null | undefined): Promise<boolean> {
+  async function isInstanceAdmin(
+    userId: string | null | undefined,
+    reader: Pick<Db, "select"> = db,
+  ): Promise<boolean> {
     if (!userId) return false;
-    const row = await db
+    const row = await reader
       .select({ id: instanceUserRoles.id })
       .from(instanceUserRoles)
       .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
@@ -142,16 +145,29 @@ export function accessService(db: Db) {
       .orderBy(sql`${companyMemberships.createdAt} asc`);
   }
 
+  // Call with the membership row locked: an archive deletes grants, so none may be written after it.
+  function assertCanHoldGrants(status: string, grants: GrantInput[]) {
+    if (status === "archived" && grants.length > 0) {
+      throw conflict("Archived members cannot be granted permissions");
+    }
+  }
+
   async function setMemberPermissions(
     companyId: string,
     memberId: string,
     grants: GrantInput[],
     grantedByUserId: string | null,
   ) {
-    const member = await getMemberById(companyId, memberId);
-    if (!member) return null;
+    return db.transaction(async (tx) => {
+      const member = await tx
+        .select(membershipColumns)
+        .from(companyMemberships)
+        .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
+        .for("update")
+        .then((rows) => rows[0] ?? null);
+      if (!member) return null;
+      assertCanHoldGrants(member.status, grants);
 
-    await db.transaction(async (tx) => {
       await tx
         .delete(principalPermissionGrants)
         .where(
@@ -175,9 +191,9 @@ export function accessService(db: Db) {
           })),
         );
       }
-    });
 
-    return member;
+      return member;
+    });
   }
 
   async function updateMemberAndPermissions(
@@ -205,12 +221,14 @@ export function accessService(db: Db) {
         .select(membershipColumns)
         .from(companyMemberships)
         .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
+        .for("update")
         .then((rows) => rows[0] ?? null);
       if (!existing) return null;
 
       const nextMembershipRole =
         data.membershipRole !== undefined ? data.membershipRole : existing.membershipRole;
       const nextStatus = data.status ?? existing.status;
+      assertCanHoldGrants(nextStatus, data.grants);
 
       if (
         existing.principalType === "user" &&
@@ -464,20 +482,29 @@ export function accessService(db: Db) {
   }
 
   async function promoteInstanceAdmin(userId: string) {
-    const existing = await db
-      .select()
-      .from(instanceUserRoles)
-      .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
-      .then((rows) => rows[0] ?? null);
-    if (existing) return existing;
-    return db
-      .insert(instanceUserRoles)
-      .values({
-        userId,
-        role: "instance_admin",
-      })
-      .returning()
-      .then((rows) => rows[0]);
+    return db.transaction(async (tx) => {
+      // The rows company access locks, so its instance-admin check cannot miss this promotion.
+      await tx
+        .select({ id: companyMemberships.id })
+        .from(companyMemberships)
+        .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
+        .orderBy(companyMemberships.id)
+        .for("update");
+      const existing = await tx
+        .select()
+        .from(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
+        .then((rows) => rows[0] ?? null);
+      if (existing) return existing;
+      return tx
+        .insert(instanceUserRoles)
+        .values({
+          userId,
+          role: "instance_admin",
+        })
+        .returning()
+        .then((rows) => rows[0]);
+    });
   }
 
   async function demoteInstanceAdmin(userId: string) {
@@ -502,8 +529,6 @@ export function accessService(db: Db) {
     options: { actorUserId?: string | null } = {},
   ) {
     const target = new Set(companyIds);
-    // Read before the transaction: a second pool connection taken while holding row locks can starve.
-    const targetIsInstanceAdmin = await isInstanceAdmin(userId);
 
     // PEN-6577: see `archiveMember` — logged on `tx`, published after commit.
     const publishes: ActivityPublish[] = [];
@@ -513,6 +538,7 @@ export function accessService(db: Db) {
         .select(membershipColumns)
         .from(companyMemberships)
         .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
+        .orderBy(companyMemberships.id)
         .for("update");
       const existingByCompany = new Map(existing.map((row) => [row.companyId, row]));
       // Only active access can be deselected; suspended and pending rows are left to member management.
@@ -520,7 +546,8 @@ export function accessService(db: Db) {
       if (toArchive.length > 0 && options.actorUserId && options.actorUserId === userId) {
         throw conflict("You cannot remove yourself");
       }
-      if (toArchive.length > 0 && targetIsInstanceAdmin) {
+      // Read on `tx`: after the row locks, and without taking a second pool connection.
+      if (toArchive.length > 0 && (await isInstanceAdmin(userId, tx))) {
         throw conflict("Instance admins cannot be removed from company access");
       }
       const protectedArchives = toArchive.filter((row) => row.membershipRole === "owner" || row.membershipRole === "admin");
@@ -603,22 +630,35 @@ export function accessService(db: Db) {
       }
 
       for (const companyId of target) {
-        const existingMembership = existingByCompany.get(companyId);
+        let existingMembership = existingByCompany.get(companyId);
+        let membershipRole = existingMembership?.membershipRole ?? "operator";
+        if (!existingMembership) {
+          const inserted = await tx
+            .insert(companyMemberships)
+            .values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole })
+            .onConflictDoNothing()
+            .returning({ id: companyMemberships.id });
+          if (inserted.length === 0) {
+            // Another writer added it after the locked read: treat it as an existing row, not a new one.
+            existingMembership = await tx
+              .select(membershipColumns)
+              .from(companyMemberships)
+              .where(and(
+                eq(companyMemberships.companyId, companyId),
+                eq(companyMemberships.principalType, "user"),
+                eq(companyMemberships.principalId, userId),
+              ))
+              .for("update")
+              .then((rows) => rows[0]);
+            membershipRole = existingMembership?.membershipRole ?? "operator";
+          }
+        }
         if (existingMembership?.status === "active") continue;
-        const membershipRole = existingMembership?.membershipRole ?? "operator";
         if (existingMembership) {
           await tx
             .update(companyMemberships)
             .set({ status: "active", membershipRole, updatedAt: new Date() })
             .where(eq(companyMemberships.id, existingMembership.id));
-        } else {
-          await tx.insert(companyMemberships).values({
-            companyId,
-            principalType: "user",
-            principalId: userId,
-            status: "active",
-            membershipRole,
-          });
         }
         // Restoring a suspended or pending member keeps the grants as they were narrowed.
         if (existingMembership && existingMembership.status !== "archived") continue;
