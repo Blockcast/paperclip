@@ -8,6 +8,23 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 
+// Run ids whose cancelRun is forced to reject, to exercise the per-holder failure isolation.
+const failCancelFor = new Set<string>();
+vi.mock("../services/heartbeat.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/heartbeat.js")>();
+  return {
+    ...actual,
+    heartbeatService: (...args: Parameters<typeof actual.heartbeatService>) => {
+      const svc = actual.heartbeatService(...args);
+      return {
+        ...svc,
+        cancelRun: (runId: string, ...rest: any[]) =>
+          failCancelFor.has(runId) ? Promise.reject(new Error("cancel failed")) : (svc.cancelRun as any)(runId, ...rest),
+      };
+    },
+  };
+});
+
 const support = await getEmbeddedPostgresTestSupport();
 const describeDb = support.supported ? describe : describe.skip;
 
@@ -115,5 +132,23 @@ describeDb("plugin host issues.update closing an issue", () => {
     await update(issueId, { status: "cancelled", title: "edited" });
 
     expect((await read(issueId, agentId)).runs).toEqual({ [running]: "running", [queued]: "queued" });
+  });
+
+  it("still cancels the other lock holder when one cancel fails", async () => {
+    const { agentId, issueId, running } = await seedWork();
+    const other = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: other, companyId, agentId, status: "running", invocationSource: "assignment", contextSnapshot: { issueId },
+    });
+    // checkout and execution locks held by different running runs; the first cancel rejects.
+    await db.update(issues).set({ checkoutRunId: running, executionRunId: other }).where(eq(issues.id, issueId));
+    failCancelFor.add(running);
+    try {
+      await update(issueId, { status: "cancelled" });
+    } finally {
+      failCancelFor.delete(running);
+    }
+
+    expect((await read(issueId, agentId)).runs[other]).toBe("cancelled");
   });
 });

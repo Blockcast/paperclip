@@ -2285,7 +2285,13 @@ export function buildHostServices(
               // Read from `existing`: the update has already cleared the lock columns.
               const holders = [existing.checkoutRunId, existing.executionRunId]
                 .filter((id): id is string => id != null && id !== actorRunId);
-              for (const runId of new Set(holders)) await heartbeat.cancelRun(runId, reason, { errorCode: "issue_cancelled" });
+              // allSettled: one holder's failure must not skip the other holder or the lock clear below.
+              const results = await Promise.allSettled(
+                [...new Set(holders)].map((runId) => heartbeat.cancelRun(runId, reason, { errorCode: "issue_cancelled" })),
+              );
+              for (const r of results) {
+                if (r.status === "rejected") logger.warn({ err: r.reason, issueId: updated.id }, "failed to cancel a run holding a plugin-closed issue");
+              }
             }
             await issues.clearExecutionRunIfTerminal(updated.id);
           } catch (err) {
