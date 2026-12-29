@@ -794,4 +794,68 @@ describe("a close made after the alert cleared does not mute the next re-fire", 
 
     expect(row.status).toBe("todo");
   });
+
+  /** A firing delivery that could not read the row, after the alert had cleared once. */
+  async function unreadableRefire() {
+    const made = mkHeldCtx();
+    await deliver(made.ctx, fireA());
+    const row = onlyIssue(made.issues);
+    await deliver(made.ctx, resolveA());
+    made.issues.api.get.mockResolvedValueOnce(null as never);
+    await refire(made.ctx, fireA());
+    return { ...made, row };
+  }
+
+  it.each([true, false])(
+    "still suppresses a close made while firing after an unreadable re-fire (resolved since: %s)",
+    async (resolvedSince) => {
+      const { ctx, row } = await unreadableRefire();
+
+      await close(row, "done");
+      if (resolvedSince) await deliver(ctx, resolveA());
+      expect(await coverage(ctx)).toBe("exempt");
+      await refire(ctx, fireA());
+
+      expect(row.status).toBe("done");
+    },
+  );
+
+  it.each([1, 2])("still re-opens when the alert clears again before a failed re-open is retried (failures: %s)", async (failures) => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+    await close(row, "done");
+    for (let attempt = 0; attempt < failures; attempt++) {
+      issues.api.update.mockRejectedValueOnce(new Error("transient"));
+      await refire(ctx, fireA());
+      expect(row.status).toBe("done");
+      await deliver(ctx, resolveA());
+    }
+    await refire(ctx, fireA());
+
+    expect(row.status).toBe("todo");
+  });
+
+  it("fails the delivery, writing nothing, when the cleared-at read throws", async () => {
+    const { ctx, issues } = mkHeldCtx();
+    await deliver(ctx, fireA());
+    const row = onlyIssue(issues);
+    await deliver(ctx, resolveA());
+    await close(row, "done");
+
+    const db = ctx.db as unknown as { query: (sql: string, params?: unknown[]) => Promise<unknown[]> };
+    const query = db.query;
+    let failures = 2; // the read inside the re-sync, then the one carrying it over
+    db.query = async (sql, params) => {
+      if (sql.includes("SELECT resolved_at") && failures-- > 0) throw new Error("transient");
+      return query(sql, params);
+    };
+    __firingReplayCacheForTests(ctx).clear();
+    await expect(deliver(ctx, fireA())).rejects.toThrow();
+    expect(row.status).toBe("done");
+
+    await deliver(ctx, fireA());
+    expect(row.status).toBe("todo");
+  });
 });

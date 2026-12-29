@@ -1404,6 +1404,11 @@ latest member `resolved_at` is compared with the issue's `completedAt` /
 `cancelledAt`. A close made while any member was still firing is an operator
 close as before. This is the close the withheld-cancel comment asks for.
 
+A member whose resolve was never delivered still counts as firing, so a close
+stays muted for the window. The lost-resolve sweep resolves such a member once
+Alertmanager no longer holds the alert, but it runs only when
+`reconcileReceivers` is set.
+
 Suppression is anchored on the issue's own close time when the row has one
 (BLO-57636), else on the **first re-fire observed against the closed issue**,
 and the anchor is not refreshed by later re-fires — otherwise the window would slide

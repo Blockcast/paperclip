@@ -2403,6 +2403,25 @@ export async function rowClearedAt(
 }
 
 /**
+ * The clear to judge a closed row's close against: the carried one for a close
+ * it answers for, else the member rows.
+ */
+export async function clearedAtForClose(
+  ctx: PluginContext,
+  companyId: string,
+  aggregateKey: string,
+  record: Pick<AlertStateRecord, "paperclipIssueId" | "resolvedAt" | "unappliedClear">,
+  issue: { status: string; completedAt?: Date | string | null; cancelledAt?: Date | string | null },
+): Promise<string | null> {
+  const carried = record.unappliedClear;
+  const closedAt = issue.status === "done" ? issue.completedAt : issue.cancelledAt;
+  if (carried && closedAt && new Date(closedAt).getTime() <= Date.parse(carried.firedAt)) {
+    return carried.clearedAt;
+  }
+  return rowClearedAt(ctx, companyId, aggregateKey, record.paperclipIssueId, record.resolvedAt);
+}
+
+/**
  * Human-readable suppression window for log lines and the re-open comment.
  */
 function operatorSuppressionHoursLabel(config: AlertmanagerPluginConfig): string {
@@ -2942,18 +2961,6 @@ export async function handleFiring(
       // landed, and the next re-fire would reason from a fiction.
       let decision: RefireDecision = { kind: "issue_missing" };
       let decisionApplied = false;
-      // PEN-7554: read only when a closed or unreadable row needs it, and
-      // before the member upsert below clears our own `resolved_at`. A carried
-      // value wins: an earlier delivery read it and could not apply it.
-      const readClearedAt = async () =>
-        existing.unappliedClearedAt ??
-        (await rowClearedAt(
-          ctx,
-          existing.paperclipCompanyId,
-          aggregateKey,
-          existing.paperclipIssueId,
-          existing.resolvedAt,
-        ));
       // Set once the row is known to be live; woken after the owner retrofit,
       // whether or not the rest of the re-sync succeeds.
       let parked: { row: IssueReference; returned: boolean } | null = null;
@@ -2979,8 +2986,9 @@ export async function handleFiring(
               existing,
               config,
               Date.now(),
+              // Read before the member upsert below clears our `resolved_at`.
               issue && (issue.status === "done" || issue.status === "cancelled")
-                ? await readClearedAt()
+                ? await clearedAtForClose(ctx, existing.paperclipCompanyId, aggregateKey, existing, issue)
                 : null,
             );
 
@@ -3340,11 +3348,22 @@ export async function handleFiring(
 
       // PEN-7554: a re-open that did not land, or a row we could not read,
       // must still know on the retry that the alert had cleared. A refresh
-      // that failed saw the row open, so there is no close to judge.
-      const unappliedClearedAt =
-        decision.kind === "issue_missing" || (!decisionApplied && decision.kind !== "refresh")
-          ? await readClearedAt()
-          : null;
+      // that failed saw the row open, so there is no close to judge. A later
+      // failure keeps the first clear and moves `firedAt` only if the alert
+      // cleared again, so a repeat failure cannot mute a close it covered.
+      let unappliedClear: AlertStateRecord["unappliedClear"] = null;
+      if (decision.kind === "issue_missing" || (!decisionApplied && decision.kind !== "refresh")) {
+        const clearedAt = await rowClearedAt(
+          ctx,
+          existing.paperclipCompanyId,
+          aggregateKey,
+          existing.paperclipIssueId,
+          existing.resolvedAt,
+        );
+        unappliedClear = clearedAt
+          ? { clearedAt: existing.unappliedClear?.clearedAt ?? clearedAt, firedAt: nowIso }
+          : (existing.unappliedClear ?? null);
+      }
 
       await upsertAggregateMember(
         ctx,
@@ -3368,7 +3387,7 @@ export async function handleFiring(
         severity,
         lastFiredAt: nowIso,
         resolvedAt: null,
-        unappliedClearedAt,
+        unappliedClear,
         ...pluginClosureUpdate,
         operatorSuppressedAt: suppressionAnchor,
         nextEscalationAt: ladderRestart
