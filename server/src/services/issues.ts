@@ -11503,6 +11503,105 @@ export function issueService(db: Db) {
       };
     },
 
+    // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
+    // Found by the run's issue: a later wake can overwrite the run's `interactionId`.
+    listPlanAcceptancesDeferredBy: async (claim: {
+      companyId: string;
+      sourceIssueId: string;
+      createdAt: Date;
+    }) => {
+      const deferredRuns = await db
+        .select({
+          agentId: heartbeatRuns.agentId,
+          issueId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'issueId'`,
+          startedAt: heartbeatRuns.startedAt,
+        })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.companyId, claim.companyId),
+          // A run can start shortly before the claim it then defers to; the margin also covers clock skew.
+          gte(heartbeatRuns.startedAt, new Date(claim.createdAt.getTime() - 60 * 60 * 1000)),
+          sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'otherActiveClaimIssueId' = ${claim.sourceIssueId}`,
+        ));
+      const issueIds = [...new Set(deferredRuns.map((run) => run.issueId))]
+        .filter((id): id is string => id !== null && isUuidLike(id));
+      if (issueIds.length === 0) return [];
+
+      const cards = await db
+        .select({
+          issue: { id: issues.id, assigneeAgentId: issues.assigneeAgentId, status: issues.status },
+          interaction: issueThreadInteractions,
+        })
+        .from(issueThreadInteractions)
+        .innerJoin(issues, eq(issues.id, issueThreadInteractions.issueId))
+        .where(and(
+          eq(issueThreadInteractions.companyId, claim.companyId),
+          inArray(issueThreadInteractions.issueId, issueIds),
+          eq(issueThreadInteractions.kind, "request_confirmation"),
+        ))
+        .orderBy(desc(issueThreadInteractions.createdAt));
+
+      const waiting: typeof cards = [];
+      const seenIssueIds = new Set<string>();
+      for (const row of cards) {
+        const { issue, interaction } = row;
+        const target = readAcceptedPlanConfirmationTarget(interaction.payload);
+        if (target?.key !== "plan" || target.issueId !== issue.id || seenIssueIds.has(issue.id)) continue;
+        // Only the newest plan card counts: it supersedes any earlier acceptance.
+        seenIssueIds.add(issue.id);
+        const assigneeAgentId = issue.assigneeAgentId;
+        if (interaction.status !== "accepted" || !assigneeAgentId) continue;
+        if (!deferredRuns.some((run) => run.issueId === issue.id && run.agentId === assigneeAgentId)) continue;
+
+        // A wake from any claim covers the deferrals that started before it; a run deferred again starts later.
+        const newestDeferredStart = deferredRuns
+          .filter((run) => run.issueId === issue.id && run.agentId === assigneeAgentId)
+          .reduce((max, run) => (run.startedAt && run.startedAt > max ? run.startedAt : max), new Date(0));
+        const [decomposed, humanComments, woken] = await Promise.all([
+          db
+            .select({ id: issuePlanDecompositions.id })
+            .from(issuePlanDecompositions)
+            .where(and(
+              eq(issuePlanDecompositions.companyId, claim.companyId),
+              eq(issuePlanDecompositions.sourceIssueId, issue.id),
+              eq(issuePlanDecompositions.acceptedPlanRevisionId, target.revisionId),
+            ))
+            .limit(1),
+          // A human comment since the acceptance may have withdrawn it; its own run handles it.
+          db
+            .select({ id: issueComments.id })
+            .from(issueComments)
+            .where(and(
+              eq(issueComments.companyId, claim.companyId),
+              eq(issueComments.issueId, issue.id),
+              isNotNull(issueComments.authorUserId),
+              isNull(issueComments.createdByRunId),
+              isNull(issueComments.deletedAt),
+              gt(issueComments.createdAt, interaction.resolvedAt ?? interaction.createdAt),
+            ))
+            .limit(1),
+          // A replay, or a later claim, must not wake an acceptance twice; a deferral newer than the wake is owed its own.
+          // A wake that was never delivered still goes out, including one merged into a cancelled run.
+          db
+            .select({ id: agentWakeupRequests.id })
+            .from(agentWakeupRequests)
+            .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, agentWakeupRequests.runId))
+            .where(and(
+              eq(agentWakeupRequests.companyId, claim.companyId),
+              eq(agentWakeupRequests.agentId, assigneeAgentId),
+              sql`${agentWakeupRequests.payload} ->> 'deferredPlanAcceptanceId' = ${interaction.id}`,
+              gt(agentWakeupRequests.requestedAt, newestDeferredStart),
+              notInArray(agentWakeupRequests.status, ["skipped", "cancelled", "dispatch_failed"]),
+              sql`${heartbeatRuns.status} is distinct from 'cancelled'`,
+            ))
+            .limit(1),
+        ]);
+        if (decomposed.length > 0 || humanComments.length > 0 || woken.length > 0) continue;
+        waiting.push(row);
+      }
+      return waiting;
+    },
+
     decomposeAcceptedPlan: async (
       sourceIssueId: string,
       data: AcceptedPlanDecompositionInput,

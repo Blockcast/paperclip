@@ -30,6 +30,7 @@ const mockIssueService = vi.hoisted(() => ({
   create: vi.fn(),
   createChild: vi.fn(),
   decomposeAcceptedPlan: vi.fn(),
+  listPlanAcceptancesDeferredBy: vi.fn(async () => [] as unknown[]),
   getAttachmentById: vi.fn(),
   getByIdentifier: vi.fn(),
   getById: vi.fn(),
@@ -7265,6 +7266,24 @@ describe("agent issue mutation checkout ownership", () => {
           actorAgentId: peerAgentId,
         }),
       );
+    });
+
+    it("looks up deferred plan acceptances right after accepted-plan decomposition, and tolerates failure", async () => {
+      const decompose = async () =>
+        request(await createApp(ownerActor()))
+          .post(`/api/issues/${issueId}/accepted-plan-decompositions`)
+          .send({
+            acceptedPlanRevisionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            children: [{ title: "Implement backend" }],
+          });
+
+      mockIssueService.listPlanAcceptancesDeferredBy.mockRejectedValueOnce(new Error("boom"));
+      expect((await decompose()).status).toBe(200);
+
+      mockIssueService.listPlanAcceptancesDeferredBy.mockClear();
+      mockLogActivity.mockRejectedValueOnce(new Error("boom") as never);
+      expect((await decompose()).status).toBe(500);
+      expect(mockIssueService.listPlanAcceptancesDeferredBy).toHaveBeenCalledTimes(1);
     });
 
     it("preserves normal accepted-plan decomposition parallel wakeups outside watchdog context", async () => {
