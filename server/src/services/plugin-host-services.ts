@@ -1910,7 +1910,7 @@ export function buildHostServices(
         );
         return (await projects.update(params.projectId, {
           ...params.patch,
-          ...parsedPatch, // schema-normalised values (trims) win over the raw ones
+          ...parsedPatch, // schema-validated values win over the raw ones
           ...(archivedAt && { archivedAt: new Date(archivedAt) }),
         } as any)) as Project;
       },
