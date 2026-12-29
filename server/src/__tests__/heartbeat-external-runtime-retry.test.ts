@@ -5,6 +5,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  agentWakeupRequests,
   agents,
   companies,
   createDb,
@@ -3612,6 +3613,25 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
       permissions: {},
     });
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Relaunch fails",
+      identifier: "RFC-1",
+      status: "in_review",
+      assigneeAgentId: agentId,
+    });
+    const wakeId = randomUUID();
+    await db.insert(agentWakeupRequests).values({
+      id: wakeId,
+      companyId,
+      agentId,
+      source: "automation",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      payload: { issueId },
+    });
     await db.insert(heartbeatRuns).values({
       id: runId,
       companyId,
@@ -3619,7 +3639,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       invocationSource: "assignment",
       triggerDetail: "system",
       status: "queued",
-      contextSnapshot: {},
+      contextSnapshot: { issueId },
     });
 
     mockAdapterExecute
@@ -3646,6 +3666,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
     const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
     expect(runs).toHaveLength(1);
+    // A deferred wake would start a run whose stale-Job guard deletes the earlier Job.
+    const wake = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId)).then((rows) => rows[0]!);
+    expect(wake.status).toBe("deferred_issue_execution");
   }, 120_000);
 
   const jobMayExistMessage = "this run may already have a Job (see the run log)";

@@ -44537,7 +44537,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
 
       // A run whose Job may be live must not start a new run, which would delete that Job as stale.
-      // Deferred wakes stay parked; the block below records why.
+      // Deferred wakes stay parked until a later run on the issue finishes; the Job's owner must settle it first.
       while (!isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)) {
         const deferred = await tx
           .select()
