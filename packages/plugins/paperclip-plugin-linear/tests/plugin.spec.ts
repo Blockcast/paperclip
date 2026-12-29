@@ -4344,6 +4344,38 @@ describe("paperclip-plugin-linear", () => {
         expect(create).not.toHaveBeenCalled();
       });
 
+      it("a ProjectUpdate webhook ignores a link from another company", async () => {
+        await connect();
+        syncModule.getProjectLinkByLinear.mockResolvedValue({
+          linearProjectId: "lin-proj-1", paperclipProjectId: "proj-theirs", paperclipCompanyId: "comp-2",
+        });
+        const log = vi.spyOn(harness.ctx.activity, "log");
+
+        await deliver("ProjectUpdate", "create", { project: { id: "lin-proj-1" }, body: "hi" });
+
+        expect(log).not.toHaveBeenCalled();
+      });
+
+      it("an Issue.create webhook for a goal mirror still being created does not import a duplicate", async () => {
+        await connect();
+        harness.setConfig({ teamId: "team-1", syncDirection: "bidirectional", disableLinearOriginatedCreates: false });
+        await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.initiativesSupported }, false);
+        const goal = { id: "goal-1", companyId: "comp-1", title: "Racing goal", description: null, level: "team", status: "active" } as never;
+        vi.spyOn(harness.ctx.goals, "get").mockResolvedValue(goal);
+        const create = vi.spyOn(harness.ctx.issues, "create");
+        const { createIssue } = await import("../src/linear.js");
+        vi.mocked(createIssue).mockImplementationOnce(async () => {
+          // Linear's webhook lands before createGoalLink has stored the link.
+          await deliver("Issue", "create", { id: "lin-mirror", identifier: "L-1", title: "Racing goal" });
+          return { id: "lin-mirror", identifier: "L-1", url: "u" } as never;
+        });
+
+        await harness.emit("goal.created", {}, { entityId: "goal-1", companyId: "comp-1" });
+
+        expect(createIssue).toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      });
+
       it("milestone reconcile does not stamp a paperclip-to-linear issue", async () => {
         await connect();
         await seedLink(STATE_KEYS.milestoneLinkPrefix, "ms-1", {
@@ -7266,6 +7298,7 @@ describe("paperclip-plugin-linear", () => {
         lastCommentSyncAt: null,
       });
 
+      harness.seed({ milestones: [{ id: "pc-ms-1", companyId: "comp-reconcile", projectId: "pc-proj-A", name: "M1" } as never] });
       harness.seed({
         issues: [
           {
@@ -7291,6 +7324,57 @@ describe("paperclip-plugin-linear", () => {
 
       expect(result.membershipBackfilled).toBe(0);
       expect(update).not.toHaveBeenCalled();
+    });
+
+    it("restamps a PC issue whose milestoneId points at a deleted milestone", async () => {
+      await seedReconcileEnv(harness);
+      await seedMilestoneLink(harness, { pcMilestoneId: "pc-ms-1", linearMilestoneId: "lin-ms-1", name: "M1", pcProjectId: "pc-proj-A" });
+
+      const { listIssuesByMilestone, listProjectMilestones } = await import("../src/linear.js");
+      (listProjectMilestones as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+      (listIssuesByMilestone as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        issues: [{ id: "lin-iss-3", identifier: "LUC-3" }],
+        hasNextPage: false,
+        endCursor: null,
+      });
+
+      syncModule.getLinkByLinear.mockResolvedValueOnce({
+        paperclipIssueId: "pc-iss-3",
+        paperclipCompanyId: "comp-reconcile",
+        linearIssueId: "lin-iss-3",
+        linearIdentifier: "LUC-3",
+        linearUrl: "https://linear.app/t/LUC-3",
+        syncDirection: "bidirectional",
+        lastSyncAt: "2020-01-01T00:00:00.000Z",
+        lastLinearStateType: "unstarted",
+        lastCommentSyncAt: null,
+      });
+
+      harness.seed({
+        issues: [
+          {
+            id: "pc-iss-3",
+            companyId: "comp-reconcile",
+            projectId: "pc-proj-A",
+            title: "T",
+            status: "todo",
+            priority: "low",
+            milestoneId: "pc-ms-gone", // orphaned
+            assigneeAgentId: null,
+            assigneeUserId: null,
+          } as never,
+        ],
+      });
+
+      const update = vi.spyOn(harness.ctx.issues, "update");
+
+      const result = await harness.performAction<{ membershipBackfilled: number }>(
+        ACTION_KEYS.reconcileMilestones,
+        { companyId: "comp-reconcile" },
+      );
+
+      expect(result.membershipBackfilled).toBe(1);
+      expect(update).toHaveBeenCalledWith("pc-iss-3", expect.objectContaining({ milestoneId: "pc-ms-1" }), "comp-reconcile");
     });
 
     it("paginates across multiple pages and stamps issues on each page", async () => {

@@ -565,6 +565,9 @@ async function isOtherTeamEvent(ctx: PluginContext, teamIds: unknown): Promise<b
   return boundTeamId === null || !teamIds.includes(boundTeamId);
 }
 
+// shortcut: keyed by title and per-process; a multi-worker deploy would need a shared marker.
+const inFlightGoalMirrorTitles = new Set<string>();
+
 async function getCompanyId(ctx: PluginContext): Promise<string | null> {
   const stored = await ctx.state.get({
     scopeKind: "instance",
@@ -1480,6 +1483,7 @@ const plugin = definePlugin({
       // Pre-load all PC milestones once so both phase 1 and phase 2 can do
       // name-based dedup without repeated list calls.
       const allPcMilestones = await ctx.milestones.list({ companyId });
+      const livePcMilestoneIds = new Set(allPcMilestones.map((m) => m.id));
       // projectId:normalizedName → milestone (used to avoid creating duplicates
       // when a title-backfill milestone already exists for a Linear milestone)
       const pcMilestoneByProjectAndName = new Map<
@@ -1662,7 +1666,8 @@ const plugin = definePlugin({
                 membershipSkipped++;
                 continue;
               }
-              if (pcIssue.milestoneId) {
+              // A milestone id that no longer exists is orphaned: restamp it.
+              if (pcIssue.milestoneId && livePcMilestoneIds.has(pcIssue.milestoneId)) {
                 // Already set — idempotent skip.
                 membershipSkipped++;
                 continue;
@@ -3658,6 +3663,8 @@ async function handleWebhookEvent(
       if (existing) return;
       // A goal mirror is already represented by its Paperclip goal.
       if (await sync.getGoalLinkByLinear(ctx, linearIssueId)) return;
+      // The mirror's link is stored only after createIssue returns, so the webhook can win the race.
+      if (inFlightGoalMirrorTitles.has((data.title as string | undefined) ?? "")) return;
 
       // Host-side link dedup: when a paperclip issue is created via the
       // host's allocator path (companies.identifier_provider='linear' →
@@ -4426,6 +4433,8 @@ async function handleWebhookEvent(
 
     const link = await sync.getProjectLinkByLinear(ctx, linearProjectId);
     if (!link) return;
+    // A link from another company must not log activity under it.
+    if (link.paperclipCompanyId !== (await getCompanyId(ctx))) return;
 
     const body = (data.body as string) ?? "";
     const author = ((data.user as Record<string, unknown> | undefined)?.name as string) ?? "Linear user";
@@ -6121,29 +6130,35 @@ async function pushGoalToLinear(
     const states = await linear.getWorkflowStates(fetch, token, teamId);
     const stateId = states.find((s) => s.type === targetStateType)?.id;
 
-    const created = await linear.createIssue(fetch, token, {
-      title: goal.title,
-      description: goalDescription(goal),
-      teamId,
-    });
-    const followUp: Record<string, unknown> = { projectId: linearProjectId };
-    if (goal.targetDate) followUp.dueDate = goal.targetDate;
-    if (stateId) followUp.stateId = stateId;
-    await linear.updateIssue(fetch, token, created.id, followUp);
+    inFlightGoalMirrorTitles.add(goal.title);
+    let created: Awaited<ReturnType<typeof linear.createIssue>>;
+    try {
+      created = await linear.createIssue(fetch, token, {
+        title: goal.title,
+        description: goalDescription(goal),
+        teamId,
+      });
+      const followUp: Record<string, unknown> = { projectId: linearProjectId };
+      if (goal.targetDate) followUp.dueDate = goal.targetDate;
+      if (stateId) followUp.stateId = stateId;
+      await linear.updateIssue(fetch, token, created.id, followUp);
 
-    await sync.createGoalLink(ctx, {
-      paperclipGoalId: goal.id,
-      paperclipCompanyId: companyId,
-      linearIssueId: created.id,
-      linearIdentifier: created.identifier,
-      linearUrl: created.url,
-      linearProjectId,
-      lastSyncAt: new Date().toISOString(),
-      lastTitle: goal.title,
-      lastStatus: goal.status,
-      lastTargetDate: goal.targetDate ?? null,
-      lastLevel: goal.level,
-    });
+      await sync.createGoalLink(ctx, {
+        paperclipGoalId: goal.id,
+        paperclipCompanyId: companyId,
+        linearIssueId: created.id,
+        linearIdentifier: created.identifier,
+        linearUrl: created.url,
+        linearProjectId,
+        lastSyncAt: new Date().toISOString(),
+        lastTitle: goal.title,
+        lastStatus: goal.status,
+        lastTargetDate: goal.targetDate ?? null,
+        lastLevel: goal.level,
+      });
+    } finally {
+      inFlightGoalMirrorTitles.delete(goal.title);
+    }
     ctx.logger.info(`Created Linear issue (initiative fallback) for goal: ${goal.title} → ${created.identifier}`);
     return "created";
   }
