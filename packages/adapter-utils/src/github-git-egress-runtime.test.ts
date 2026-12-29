@@ -1237,6 +1237,57 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(await refusals({ "payload.bin": blob })).toContain("vendor-key");
   });
 
+  it("passes a large clean binary add, and the NUL-aware scan stays fast", async () => {
+    // Four readings of the patch run for any commit that adds a NUL-bearing blob. It must not
+    // refuse, or stall the push, on a plain binary (a few MB with NULs throughout).
+    const blob = Buffer.alloc(6 * 1024 * 1024);
+    for (let i = 0; i < blob.length; i += 1) blob[i] = (i * 31) % 7 === 0 ? 0 : 97 + (i % 26);
+    const { runGit, input } = repoWithCommit({ "image.bin": blob });
+    const errors: string[] = [];
+    const started = Date.now();
+    const code = await runPrePushHook({ input, runGit, stderr: (message) => errors.push(message) });
+    expect(errors.join("\n")).toBe("");
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(20_000);
+  }, 60_000);
+
+  it("keeps the subject when a UTF-16 message fires", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nrelease notes\n\n${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("(release notes)");
+  });
+
+  it("tells the author a header finding needs --reset-author", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const head = fixture.git(
+      ["hash-object", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author ${vendorKey()} <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nclean\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("--reset-author");
+  });
+
   it("scans a path a .gitattributes entry marks -diff", async () => {
     // The wider hole, and it needs no binary content: `-diff` makes git print
     // the same `Binary files ... differ` summary for plain ASCII. `*` applies

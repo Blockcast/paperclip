@@ -1514,8 +1514,10 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // instead loses the line-anchored detectors, so the subject could print what
   // the full-message scan flagged. Each line is trimmed: a stored `\r` would
   // overwrite the refusal line on a terminal.
+  // A NUL-aware hit replaces `fired.text` with markers only, so the subject is taken from the
+  // message with its NULs deleted and then scrubbed: the author can still tell which commit it is.
   const subject = scrubGitHubEgressText(
-    (fired?.text ?? stored)
+    (fired && !fired.message.includes("\0") ? fired.text : (fired?.message ?? stored).replaceAll("\0", ""))
       .trim()
       .split(/\n\s*\n/)[0]!
       .split("\n")
@@ -1801,6 +1803,11 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   } else if (oldest) {
     lines.push(
       `To fix: remove the material from each commit above. The oldest is ${oldest.shortCommit}, so \`git rebase -i ${oldest.shortCommit}~1\` reaches all of them.`,
+    );
+  }
+  if (commitFindings.some((finding) => finding.where === "header")) {
+    lines.push(
+      "A `header` finding is in the commit's author, committer or merge-tag lines, which `git commit --amend` keeps: use `git commit --amend --reset-author` after fixing `user.name`/`user.email` (or `git rebase -i --root --exec 'git commit --amend --reset-author --no-edit'` for older commits), and redo a merge whose merge-tag message carries the material.",
     );
   }
   if (commitFindings.some((finding) => finding.merge)) {
