@@ -463,7 +463,8 @@ export function splitAliasExpansion(expansion: string): string[] | null {
   while (index < expansion.length) {
     const char = expansion[index]!;
 
-    if (/\s/.test(char)) {
+    // git's split_cmdline splits on ASCII whitespace only (isspace), not NBSP/U+FEFF.
+    if (/[ \t\n\v\f\r]/.test(char)) {
       if (started) {
         tokens.push(current);
         current = "";
@@ -505,7 +506,9 @@ export function splitAliasExpansion(expansion: string): string[] | null {
       continue;
     }
 
-    if (char === "\\" && index + 1 < expansion.length) {
+    if (char === "\\") {
+      // Git rejects an alias ending in a lone backslash.
+      if (index + 1 >= expansion.length) return null;
       current += expansion[index + 1]!;
       index += 2;
       continue;
@@ -979,8 +982,12 @@ export function classifyGitInvocation(
             ...(hop === 0 ? {} : { chain: [...chain, name] }),
           };
         }
-        expandedArgv = [...argv.slice(0, subcommandIndex), ...aliasGlobals, name, ...verbArgs];
-        verbIndex = subcommandIndex + aliasGlobals.length;
+        // Git rejects an alias that changes the repository ("alias changes environment
+        // variables"); leave argv untouched so git refuses it instead of the wrapper running it.
+        if (!aliasGlobals.some((token) => /^(-C|--git-dir|--work-tree|--namespace|--super-prefix|--bare)/.test(token))) {
+          expandedArgv = [...argv.slice(0, subcommandIndex), ...aliasGlobals, name, ...verbArgs];
+          verbIndex = subcommandIndex + aliasGlobals.length;
+        }
         break;
       }
       chain.push(name);

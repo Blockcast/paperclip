@@ -164,6 +164,20 @@ describe("buildGitArgv", () => {
     expect(buildGitArgv(argv, { ...PRESENT, resolveAlias })).toEqual(argv);
   });
 
+  it("splits an alias like git: NBSP is a word character, a trailing backslash is refused", () => {
+    const argv = ["cm", "x"];
+    const nbsp = buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\u00a0b" });
+    expect(nbsp).toEqual(["commit", "--signoff", "-m", "a\u00a0b", "x"]);
+    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\\" })).toThrow(
+      GitEgressRuntimeError,
+    );
+  });
+
+  it("leaves an alias that changes the repository to git, which rejects it", () => {
+    const argv = ["cm", "x"];
+    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "-C /other commit" })).toEqual(argv);
+  });
+
   it("refuses the flag that would skip the hook", () => {
     // Without this the whole control is one flag away from being off.
     expect(() => buildGitArgv(["push", "--no-verify"], { ...PRESENT })).toThrow(
