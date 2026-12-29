@@ -3,7 +3,7 @@
 // `docs/security/PEN-3183-git-egress-enforcement-boundary-decision.md`.
 //
 // Usage: node scripts/check-git-egress-residual-triggers.mjs
-//   env: LOKI_URL     (default http://loki.monitoring.svc.cluster.local:3100)
+//   env: LOKI_URL     (default http://loki-read.monitoring.svc.cluster.local:3100)
 //        WINDOW_MINUTES (default 90)
 // Exit 0 = clear, 1 = trigger 2 FIRED, 2 = could not run (NOT "clear").
 //
@@ -60,7 +60,8 @@
 //   * It observes RENDERS, not the mount a running pod actually got. Those agree
 //     by construction today because one variable decides both.
 
-const DEFAULT_LOKI_URL = "http://loki.monitoring.svc.cluster.local:3100";
+// loki:3100 is denied to arc-runners since the loki-deny policy (BLO-68295); loki-read is the read-only route.
+const DEFAULT_LOKI_URL = "http://loki-read.monitoring.svc.cluster.local:3100";
 const DEFAULT_WINDOW_MINUTES = 90;
 
 /**
