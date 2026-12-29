@@ -1138,6 +1138,59 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       },
     ],
     [
+      "a graft hides what the commit adds",
+      ({ dir, git, commit }) => {
+        const base = commit("base", "base\n");
+        const head = commit("secret", `${vendorKey()}\n`);
+        // The graft gives the commit a parent that already has its tree, so its diff is empty.
+        git(["checkout", "-q", "-b", "same-tree", base]);
+        const twin = git(["commit-tree", `${head}^{tree}`, "-p", base, "-m", "twin"]);
+        // The twin counts as published, so only the grafted commit is in range.
+        git(["update-ref", "refs/remotes/origin/twin", twin]);
+        writeFileSync(path.join(dir, ".git", "info", "grafts"), `${head} ${twin}\n`);
+        return head;
+      },
+    ],
+    [
+      "an author name carries the key",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            `author ${vendorKey()} <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nclean\n`,
+        );
+      },
+    ],
+    [
+      "an embedded mergetag message carries the key",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            "author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n" +
+            `mergetag object ${parent}\n type commit\n tag v1\n tagger T <t@example.invalid> 1 +0000\n \n ${vendorKey()}\n\nclean\n`,
+        );
+      },
+    ],
+    [
+      "the message is UTF-16 text",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
+        return git(
+          ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${wide}\n`,
+        );
+      },
+    ],
+    [
+      "a file is UTF-16 text",
+      ({ commit }) => commit("wide.txt", [...vendorKey()].map((c) => `${c}\0`).join("")),
+    ],
+    [
       "log.showRoot hides a root commit's files",
       ({ git, commit }) => {
         const head = commit("secret", `${vendorKey()}\n`);
