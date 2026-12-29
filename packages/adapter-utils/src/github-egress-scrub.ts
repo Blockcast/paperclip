@@ -146,6 +146,11 @@ export function hasSplitPrivateKey(text: string): boolean {
 // or `port`, `*`, `%NAME%` or 2-5 `x` then one of `/?#`; opens with digits then one of `/?#,;&`, or 2-5 digits
 // then `)`, `]`, `}`, `**`, `${` or `|`; holds whitespace, `@`, a quote, a backtick or an angle bracket;
 // or runs past 256 characters. With an empty user, one holding a quote then `,;:}])` passes.
+// shortcut: one `@` is allowed in the user (`a@b:pw@host`), not two. A port written as a placeholder or
+// service name before a later `/@` (`host:web/@x`), and a long random public id as userinfo (a Sentry DSN
+// key), are read as secrets and redacted: over-redaction is the safe side, narrow it if measured.
+// shortcut: an unquoted query value is cut at `)`, `]` or a quote, and a quoted one at an inner quote
+// followed by a quote or backtick, or at whitespace or an angle bracket: the rest of that value stays.
 // Matching starts once per run of scheme characters, so it stays linear; a `\b` start would rescan
 // the run from every boundary. The lookbehind captures the scheme from its leftmost `\b`.
 const URI_SCHEME = String.raw`(?<![a-z0-9+.\-])[a-z0-9+.\-]*:(?<=(\b[a-z][a-z0-9+.\-]*):)\/\/`;
@@ -175,7 +180,7 @@ const URI_TAIL =
 const CREDENTIALED_URI_RE = new RegExp(
   URI_SCHEME +
     String.raw`(?!:[^\s/@"']*["'][,;:}\])])` +
-    String.raw`[^\s/@:]*:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)` +
+    String.raw`[^\s/@:]*(?:@[^\s/@:]*)?:(?:[^\s/@]*|(?<!\/\/\[[^\s/@:]*:)` +
     String.raw`(?!\d*[/?#,;&]|\d{2,5}(?:[)\]}]|\*\*|\$\{|\|)|(?:port|x{2,5}|\*|%[a-z_]+%)[/?#]|[$\{<]|%[sdv])[^\s@"'${"`"}<>]{0,256})@`,
   "gi",
 );
@@ -2670,7 +2675,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
     text = kept + text.slice(done);
     fired.add("credentialed-uri");
   };
-  redactUris(CREDENTIALED_URI_RE, () => true, true);
+  redactUris(CREDENTIALED_URI_RE, () => true, false);
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 

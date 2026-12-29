@@ -279,6 +279,14 @@ describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
     expect(result?.connectionString).toBe(REDACTED_EVENT_VALUE);
   });
 
+  it("redacts a connection-string password that holds a slash, and leaves a port path alone (BLO-67211)", () => {
+    const pw = "ab/s7Kq2Vt9Lm4Xb8Nd3";
+    const text = `postgres:` + `//app_user:${pw}@db.internal/prod`;
+    expect(redactSensitiveText(text)).not.toContain("s7Kq2Vt9Lm4Xb8Nd3");
+    const port = "http:" + "//host:8080/a@b";
+    expect(redactSensitiveText(port)).toBe(port);
+  });
+
   it("redacts a PEM key via redactAgentConfigPayload too", () => {
     const pem = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE...\n-----END EC PRIVATE KEY-----";
 
