@@ -6262,6 +6262,12 @@ export async function realizeExecutionWorkspace(input: {
   if (!await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`)) {
     // A record left by a `git branch` that created nothing would describe whatever is created now.
     await runGit(["config", "--unset", recoveredFromKey(branchName)], repoRoot).catch(() => null);
+    // A branch pushed from another clone has no tracking ref until fetched. A new branch is missing on every remote, which is normal.
+    // shortcut: a remote whose name contains "/" is not fetched (parseRemoteTrackingRef rejects it); fetch it by hand.
+    for (const remote of (await runGit(["remote"], repoRoot)).split("\n").filter(Boolean)) {
+      const failures = await refreshRemoteTrackingBaseRef(repoRoot, `${remote}/${branchName}`, false);
+      baseRefreshWarnings.push(...failures.filter((message) => !message.includes("couldn't find remote ref")));
+    }
     const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 1) {
       throw conflict(

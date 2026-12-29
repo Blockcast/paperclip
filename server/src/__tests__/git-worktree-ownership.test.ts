@@ -883,6 +883,24 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     expect(workspace.baseRefSha).toBe(forkPoint);
   }, 60_000);
 
+  it("fetches a branch pushed from another clone since the last fetch", async () => {
+    const { repo, realize } = setup([]);
+    const upstream = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-upstream-"));
+    git(["init", "--bare", upstream], repo);
+    git(["remote", "add", "up", upstream], repo);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-other-"));
+    git(["clone", repo, other], repo);
+    git(["commit", "--allow-empty", "-m", "pushed from elsewhere"], other);
+    const pushed = git(["rev-parse", "HEAD"], other);
+    git(["push", upstream, "HEAD:refs/heads/pushed"], other);
+    // A second remote that cannot be reached must not fail creation.
+    git(["remote", "add", "dead", path.join(os.tmpdir(), "paperclip-no-such-remote")], repo);
+
+    const workspace = await realize();
+
+    expect(git(["rev-parse", "HEAD"], workspace.cwd)).toBe(pushed);
+  }, 60_000);
+
   it("fails naming both refs when two remotes carry it", async () => {
     const { repo, realize } = setup(["a", "fork/b"]);
 
