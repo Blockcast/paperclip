@@ -1518,13 +1518,14 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // message with its NULs deleted and then scrubbed: the author can still tell which commit it is.
   // A NUL hit can come from the UTF-16 reading alone (a narrow prefix glued to a wide key), where
   // deleting NULs breaks the detector's boundary: then the NUL-deleted text still holds the value,
-  // so the subject is the reading's markers-only text instead.
+  // so the subject is the reading's markers-only text instead. The same holds when the NUL-deleted
+  // text covers only some of the classes the NUL-aware scan found (a second, ordinary flagged line).
   const nulDeleted = fired?.message.includes("\0")
     ? scrubGitHubEgressText(fired.message.replaceAll("\0", ""))
     : undefined;
   const subjectSource = !fired
     ? scrubGitHubEgressText(stored).text
-    : nulDeleted && !nulDeleted.redacted
+    : nulDeleted && !fired.classes.every((cls) => nulDeleted.classes.includes(cls))
       ? fired.text
       : (nulDeleted?.text ?? fired.text);
   const subject = scrubGitHubEgressText(
