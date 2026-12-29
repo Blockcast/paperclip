@@ -109,9 +109,9 @@
 //
 // Usage:
 //   node scripts/github-publish-broker-soak-queries.mjs [--window 24h] [--json]
-//   PAPERCLIP_LOKI_URL=http://loki.monitoring.svc.cluster.local:3100
+//   PAPERCLIP_LOKI_URL=http://loki-read.monitoring.svc.cluster.local:3100
 
-export const LOKI_BASE_URL = process.env.PAPERCLIP_LOKI_URL ?? "http://loki.monitoring.svc.cluster.local:3100";
+export const LOKI_BASE_URL = process.env.PAPERCLIP_LOKI_URL ?? "http://loki-read.monitoring.svc.cluster.local:3100";
 
 /** Must stay in step with GITHUB_BROKER_CONTAINER_NAME (job-manifest.ts:2776). */
 export const BROKER_CONTAINER = "github-publish-broker";
