@@ -1702,6 +1702,9 @@ async function getCaseOrThrow(db: PipelineDb, companyId: string, caseId: string)
   return row;
 }
 
+// Ingest and reparenting refuse a parent chain this deep; every walk down the tree must reach as far.
+const MAX_PARENT_DEPTH = 32;
+
 async function assertValidParentCase(
   db: PipelineDb,
   input: { companyId: string; caseId?: string | null; parentCaseId?: string | null },
@@ -1718,13 +1721,13 @@ async function assertValidParentCase(
     if (input.caseId && current.parentCaseId === input.caseId) {
       throw conflict("Pipeline case parent cycle detected", { code: "parent_cycle" });
     }
-    if (depth >= 32) {
+    if (depth >= MAX_PARENT_DEPTH) {
       throw unprocessable("Pipeline case parent depth exceeds 32", { code: "parent_depth_exceeded" });
     }
     current = await getCaseOrThrow(db, input.companyId, current.parentCaseId);
     depth += 1;
   }
-  if (depth >= 32) {
+  if (depth >= MAX_PARENT_DEPTH) {
     throw unprocessable("Pipeline case parent depth exceeds 32", { code: "parent_depth_exceeded" });
   }
   return parent;
@@ -1792,7 +1795,7 @@ async function hasBlockersResolvedForLatestBlockerSet(db: PipelineDb, caseId: st
   return Boolean(row);
 }
 
-async function hasChildrenTerminalEventForRollup(
+export async function hasChildrenTerminalEventForRollup(
   db: PipelineDb,
   caseId: string,
   stageId: string,
@@ -1816,10 +1819,11 @@ async function hasChildrenTerminalEventForRollup(
       eq(pipelineCaseEvents.caseId, caseId),
       eq(pipelineCaseEvents.type, "children_terminal"),
       sql`${pipelineCaseEvents.payload} -> 'rollup' = ${JSON.stringify(rollup)}::jsonb`,
-      // now() is the transaction start: one transaction records a rollup once, even after moving the case.
+      // An event written by this transaction: it records a rollup once, even after moving the case.
+      // Not created_at >= now(): that also matches a later transaction's event, committed before this read.
       stageEntry
         ? sql`(${pipelineCaseEvents.createdAt} > ${stageEntry.createdAt.toISOString()}::timestamptz
-            or ${pipelineCaseEvents.createdAt} >= now())`
+            or ${pipelineCaseEvents}.xmin::text::bigint = txid_current() % 4294967296)`
         : undefined,
     ))
     .limit(1)
@@ -2284,7 +2288,7 @@ async function resolveAutomationAttemptForActorRun(db: PipelineDb, companyId: st
   return row?.execution ?? null;
 }
 
-async function descendantCaseIds(db: PipelineDb, companyId: string, rootCaseIds: string[]) {
+export async function descendantCaseIds(db: PipelineDb, companyId: string, rootCaseIds: string[]) {
   if (rootCaseIds.length === 0) return [];
   const rootIdList = sql.join(rootCaseIds.map((id) => sql`${id}::uuid`), sql`, `);
   const result = await db.execute(sql`
@@ -2296,7 +2300,7 @@ async function descendantCaseIds(db: PipelineDb, companyId: string, rootCaseIds:
       select child.id, child.parent_case_id, parent.depth + 1
       from pipeline_cases child
       join descendants parent on child.parent_case_id = parent.id
-      where child.company_id = ${companyId} and parent.depth < 25
+      where child.company_id = ${companyId} and parent.depth < ${MAX_PARENT_DEPTH}
     )
     select id from descendants where id not in (${rootIdList})
   `);
@@ -4046,6 +4050,8 @@ export function pipelineService(
       : null;
     if (parentCaseChanged) {
       const terminalDelta = isTerminalKind(current.terminalKind) ? 1 : 0;
+      // Both parents are written below, so take them (and their ancestors) deepest first, like a completion does.
+      await lockCasesDeepestFirst(tx, input.companyId, [current.parentCaseId, input.parentCaseId].filter((id): id is string => Boolean(id)));
       await adjustParentCounts(tx, {
         parentCaseId: current.parentCaseId,
         childDelta: -1,
