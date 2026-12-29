@@ -490,3 +490,17 @@ describe("mergeCoalescedContextSnapshot non-assignee comment wake (BLO-65422)", 
     expect(merge(reason, wakesNonAssignee)).toMatchObject({ wakeReason: reason, source: "other" });
   });
 });
+
+describe("deferred plan re-wake marker", () => {
+  const rewake = { issueId: "i", rewokenPlanRevisionId: "r" };
+  const other = { issueId: "i", wakeReason: "issue_assigned" };
+
+  it("is dropped as soon as the run also carries other work, in either order", () => {
+    expect(mergeCoalescedContextSnapshot(rewake, other)).not.toHaveProperty("rewokenPlanRevisionId");
+    expect(mergeCoalescedContextSnapshot(other, rewake)).not.toHaveProperty("rewokenPlanRevisionId");
+  });
+
+  it("survives a merge with a repeat of the same re-wake", () => {
+    expect(mergeCoalescedContextSnapshot(rewake, rewake)).toMatchObject(rewake);
+  });
+});

@@ -11373,7 +11373,6 @@ type AcceptedPlanWakeRoutingDecision = {
   otherActiveClaimIdentifier: string | null;
   otherActiveClaimTitle: string;
   forceFreshSession: boolean;
-  suppressAcceptedContinuation: boolean;
 };
 
 // The issue whose in-flight decomposition claim deferred this run's accepted plan, if any.
@@ -11388,7 +11387,6 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
   agentId: string;
   issueId: string | null;
   acceptedPlanContinuationWake: boolean;
-  contextSnapshot: Record<string, unknown>;
 }): Promise<AcceptedPlanWakeRoutingDecision | null> {
   if (args.issueId === null) return null;
   if (!args.acceptedPlanContinuationWake) return null;
@@ -11414,16 +11412,11 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
   const otherActiveClaim = activeClaims[0];
   if (!otherActiveClaim) return null;
 
-  const hasAcceptedContinuationWake =
-    readNonEmptyString(args.contextSnapshot.interactionKind) === "request_confirmation" &&
-    readNonEmptyString(args.contextSnapshot.interactionStatus) === "accepted";
-
   return {
     otherActiveClaimIssueId: otherActiveClaim.sourceIssueId,
     otherActiveClaimIdentifier: otherActiveClaim.identifier ?? null,
     otherActiveClaimTitle: otherActiveClaim.title,
     forceFreshSession: true,
-    suppressAcceptedContinuation: hasAcceptedContinuationWake,
   };
 }
 
@@ -11520,6 +11513,8 @@ export function mergeCoalescedContextSnapshot(
       if (!(key in incoming)) delete merged[key];
     }
   }
+  // Marks a run that carries only a deferred-acceptance re-wake, which the claim-time check may cancel.
+  if (existing.rewokenPlanRevisionId !== incoming.rewokenPlanRevisionId) delete merged.rewokenPlanRevisionId;
   // BLO-23395: each merge-queue-eviction wake owns its notice body outright,
   // for the same reason a review-instance wake owns the review-content block.
   const isNewMergeQueueEviction =
@@ -14483,6 +14478,7 @@ export function buildPaperclipTaskMarkdown(input: {
   const acceptedPlanContinuation =
     !wakeComment &&
     !input.planRejected &&
+    !input.acceptedPlanDeferredFor &&
     (input.acceptedPlanContinuation || (
       input.interaction?.kind === "request_confirmation" &&
       input.interaction.status === "accepted" &&
@@ -28553,7 +28549,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           | "issue_not_in_progress"
           | "issue_execution_lock_changed"
           | "issue_review_participant_changed"
-          | "issue_continuation_waiting_on_review";
+          | "issue_continuation_waiting_on_review"
+          | "accepted_plan_already_decomposed";
         details: Record<string, unknown>;
       };
 
@@ -28731,6 +28728,44 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const isNonOwnershipRetryWake = isNonOwnershipRetryLineage(context);
     const interactionResolvedAt = readNonEmptyString(context.interactionResolvedAt);
     const hasResolvedInteractionEvidence = interactionResolvedAt !== null && !Number.isNaN(Date.parse(interactionResolvedAt));
+
+    // A re-woken deferred acceptance whose plan another run has since decomposed.
+    const rewokenPlanRevisionId = readNonEmptyString(context.rewokenPlanRevisionId);
+    // An older pod's merge keeps the marker but overwrites `source`, so a run carrying other work is kept.
+    if (
+      !wakeCommentId &&
+      rewokenPlanRevisionId &&
+      UUID_PATTERN.test(rewokenPlanRevisionId) &&
+      readNonEmptyString(context.source) === "issue.accepted_plan_decomposition"
+    ) {
+      const [decomposed] = await db
+        .select({ id: issuePlanDecompositions.id, ownerRunId: issuePlanDecompositions.ownerRunId })
+        .from(issuePlanDecompositions)
+        .where(and(
+          eq(issuePlanDecompositions.companyId, run.companyId),
+          eq(issuePlanDecompositions.sourceIssueId, issueId),
+          eq(issuePlanDecompositions.acceptedPlanRevisionId, rewokenPlanRevisionId),
+          eq(issuePlanDecompositions.status, "completed"),
+        ))
+        .limit(1);
+      // A retry of the run that decomposed still has that run's later work to do.
+      let lineageRunId: string | null = decomposed ? run.id : null;
+      while (lineageRunId && lineageRunId !== decomposed?.ownerRunId) {
+        const [ancestor] = await db
+          .select({ retryOfRunId: heartbeatRuns.retryOfRunId })
+          .from(heartbeatRuns)
+          .where(eq(heartbeatRuns.id, lineageRunId));
+        lineageRunId = ancestor?.retryOfRunId ?? null;
+      }
+      if (decomposed && !lineageRunId) {
+        return {
+          stale: true,
+          errorCode: "accepted_plan_already_decomposed",
+          reason: "Cancelled because the accepted plan was already decomposed before the queued run could start",
+          details: { issueId, rewokenPlanRevisionId, decompositionId: decomposed.id },
+        };
+      }
+    }
 
     if (
       issue.status === "in_progress" &&
@@ -39359,31 +39394,42 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         clearInteractionContinuationWakeContext(context);
       }
     }
-    const acceptedPlanWakeRoutingDecision = issueContext
-      ? await resolveAcceptedPlanWakeRoutingDecision({
-          db,
-          companyId: agent.companyId,
-          agentId: agent.id,
-          issueId,
-          acceptedPlanContinuationWake,
-          contextSnapshot: context,
-        })
-      : null;
-    if (acceptedPlanWakeRoutingDecision) {
+    const resolveAcceptedPlanRouting = async () =>
+      issueContext
+        ? resolveAcceptedPlanWakeRoutingDecision({
+            db,
+            companyId: agent.companyId,
+            agentId: agent.id,
+            issueId,
+            acceptedPlanContinuationWake,
+          })
+        : null;
+    let acceptedPlanWakeRoutingDecision = await resolveAcceptedPlanRouting();
+    // The acceptance keys stay: a retry built from this context must recompute the deferral.
+    // Save, then re-read the claim: its completion looks up saved runs, so one that already ran is seen here.
+    while (acceptedPlanWakeRoutingDecision) {
       context.forceFreshSession = true;
-      context.acceptedPlanWakeRouting = {
+      const acceptedPlanWakeRouting = {
         reason: "other_issue_claim_in_flight",
         otherActiveClaimIssueId: acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId,
         otherActiveClaimIdentifier: acceptedPlanWakeRoutingDecision.otherActiveClaimIdentifier,
         otherActiveClaimTitle: acceptedPlanWakeRoutingDecision.otherActiveClaimTitle,
       };
-      if (acceptedPlanWakeRoutingDecision.suppressAcceptedContinuation) {
-        clearInteractionContinuationWakeContext(context);
-        delete context.workspaceRefreshReason;
-      }
-    } else {
-      delete context.acceptedPlanWakeRouting;
+      context.acceptedPlanWakeRouting = acceptedPlanWakeRouting;
+      // Merge only these keys: a wake may have coalesced into the row since `context` was read.
+      const deferral = JSON.stringify({ forceFreshSession: true, acceptedPlanWakeRouting });
+      await db
+        .update(heartbeatRuns)
+        .set({
+          contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${deferral}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(eq(heartbeatRuns.id, run.id));
+      const current = await resolveAcceptedPlanRouting();
+      if (current?.otherActiveClaimIssueId === acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId) break;
+      acceptedPlanWakeRoutingDecision = current;
     }
+    if (!acceptedPlanWakeRoutingDecision) delete context.acceptedPlanWakeRouting;
     const routineEnvContext = await getRoutineEnvForExecutionIssue(agent.companyId, issueContext);
     const responsibleUserId = await resolveResponsibleUserIdForRun({
       run,

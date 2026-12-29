@@ -2843,6 +2843,8 @@ function queueResolvedInteractionContinuationWakeup(input: {
   workspaceRefreshReason?: string | null;
   newlyResolvedItemIds?: string[];
   idempotencyKey?: string | null;
+  // Set on the re-wake of an acceptance that this completed decomposition had deferred.
+  deferredByDecompositionId?: string;
 }) {
   if (
     input.interaction.continuationPolicy !== "wake_assignee"
@@ -2894,6 +2896,13 @@ function queueResolvedInteractionContinuationWakeup(input: {
       ...(checkboxSelection ? { checkboxSelection } : {}),
       ...(toolAction ? { toolAction } : {}),
       ...(itemVerdicts ? { itemVerdicts, newlyResolvedItemIds } : {}),
+      // Survives coalescing and deferral, so a replay can tell this wake was already requested.
+      ...(input.deferredByDecompositionId
+        ? {
+            deferredPlanAcceptanceId: input.interaction.id,
+            deferredPlanDecompositionId: input.deferredByDecompositionId,
+          }
+        : {}),
       mutation: "interaction",
     },
     idempotencyKey: input.idempotencyKey ?? null,
@@ -2915,6 +2924,9 @@ function queueResolvedInteractionContinuationWakeup(input: {
       source: input.source,
       ...(forceFreshSession ? { forceFreshSession: true } : {}),
       ...(workspaceRefreshReason ? { workspaceRefreshReason } : {}),
+      ...(input.deferredByDecompositionId && planTarget?.revisionId
+        ? { rewokenPlanRevisionId: planTarget.revisionId }
+        : {}),
     },
   }).catch((err) => logger.warn({
     err,
@@ -13149,6 +13161,31 @@ export function issueRoutes(
       actorUserId: actor.actorType === "user" ? actor.actorId : null,
       actorRunId: actor.runId ?? null,
     });
+
+    // This claim is now complete, so re-wake the plan acceptances it deferred. First, so a failure in a
+    // later write cannot skip it. The decomposition is committed: a failure here is logged, not returned.
+    try {
+      const deferred = await svc.listPlanAcceptancesDeferredBy({
+        companyId: sourceIssue.companyId,
+        sourceIssueId: sourceIssue.id,
+        createdAt: new Date(result.decomposition.createdAt),
+      });
+      for (const { issue, interaction } of deferred) {
+        const planTarget = readPlanConfirmationTargetForIssue(interaction.payload, issue.id);
+        queueResolvedInteractionContinuationWakeup({
+          heartbeat,
+          issue,
+          interaction,
+          actor,
+          source: "issue.accepted_plan_decomposition",
+          deferredByDecompositionId: result.decomposition.id,
+          forceFreshSession: planTarget !== null,
+          workspaceRefreshReason: planTarget ? "accepted_plan_confirmation" : null,
+        });
+      }
+    } catch (err) {
+      logger.warn({ err, issueId: sourceIssue.id }, "failed to wake deferred plan acceptances");
+    }
 
     await logActivity(db, {
       companyId: sourceIssue.companyId,

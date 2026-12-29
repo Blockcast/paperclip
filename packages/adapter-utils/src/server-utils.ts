@@ -1658,6 +1658,7 @@ export function renderPaperclipWakePrompt(
     const acceptedPlanContinuation =
       !hasWakeComments &&
       !normalized.planRejected &&
+      !normalized.acceptedPlanDeferredFor &&
       (normalized.acceptedPlanContinuation ||
         (normalized.interactionKind === "request_confirmation" && normalized.interactionStatus === "accepted"));
     let directive = "Make the plan only. Do not write code or perform implementation work.";
