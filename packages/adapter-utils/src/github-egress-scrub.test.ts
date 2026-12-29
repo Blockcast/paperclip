@@ -3806,6 +3806,14 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     expect(result.text).not.toContain(second);
   });
 
+  it.each(["$", ":", "@"])("redacts a base64 suffix with `=` padding after %s", (sep) => {
+    for (const pad of ["=", "=="]) {
+      const result = scrubGitHubEgressText(`companyId=${uuid}${sep}${opaque}${pad}`);
+      expect(result.classes).toEqual(["high-entropy-assignment"]);
+      expect(result.text).not.toContain(opaque);
+    }
+  });
+
   it("still passes the bare exempt UUID byte-exact", () => {
     const line = `companyId=${uuid}`;
     expect(scrubGitHubEgressText(line).text).toBe(line);
