@@ -1180,6 +1180,59 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       },
     ],
     [
+      "a graft hides what the commit adds",
+      ({ dir, git, commit }) => {
+        const base = commit("base", "base\n");
+        const head = commit("secret", `${vendorKey()}\n`);
+        // The graft gives the commit a parent that already has its tree, so its diff is empty.
+        git(["checkout", "-q", "-b", "same-tree", base]);
+        const twin = git(["commit-tree", `${head}^{tree}`, "-p", base, "-m", "twin"]);
+        // The twin counts as published, so only the grafted commit is in range.
+        git(["update-ref", "refs/remotes/origin/twin", twin]);
+        writeFileSync(path.join(dir, ".git", "info", "grafts"), `${head} ${twin}\n`);
+        return head;
+      },
+    ],
+    [
+      "an author name carries the key",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            `author ${vendorKey()} <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nclean\n`,
+        );
+      },
+    ],
+    [
+      "an embedded mergetag message carries the key",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        return git(
+          ["hash-object", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            "author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n" +
+            `mergetag object ${parent}\n type commit\n tag v1\n tagger T <t@example.invalid> 1 +0000\n \n ${vendorKey()}\n\nclean\n`,
+        );
+      },
+    ],
+    [
+      "the message is UTF-16 text",
+      ({ git, commit }) => {
+        const parent = commit("a", "a\n");
+        const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
+        return git(
+          ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+          `tree ${git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+            `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${wide}\n`,
+        );
+      },
+    ],
+    [
+      "a file is UTF-16 text",
+      ({ commit }) => commit("wide.txt", [...vendorKey()].map((c) => `${c}\0`).join("")),
+    ],
+    [
       "log.showRoot hides a root commit's files",
       ({ git, commit }) => {
         const head = commit("secret", `${vendorKey()}\n`);
@@ -1224,6 +1277,166 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       Buffer.from(`${vendorKey()}\n`),
     ]);
     expect(await refusals({ "payload.bin": blob })).toContain("vendor-key");
+  });
+
+  it("passes a large clean binary add, and the NUL-aware scan stays fast", async () => {
+    // Four readings of the patch run for any commit that adds a NUL-bearing blob. It must not
+    // refuse, or stall the push, on a plain binary (a few MB with NULs throughout).
+    const blob = Buffer.alloc(6 * 1024 * 1024);
+    for (let i = 0; i < blob.length; i += 1) blob[i] = (i * 31) % 7 === 0 ? 0 : 97 + (i % 26);
+    const { runGit, input } = repoWithCommit({ "image.bin": blob });
+    const errors: string[] = [];
+    const started = Date.now();
+    const code = await runPrePushHook({ input, runGit, stderr: (message) => errors.push(message) });
+    expect(errors.join("\n")).toBe("");
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(20_000);
+  }, 60_000);
+
+  it("shows only the scrub marker as the subject when a UTF-16 message fires", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nrelease notes\n\n${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    const out = errors.join("\n");
+    expect(out).toContain("[paperclip-egress-scrub redacted: vendor-key]");
+    expect(out).not.toContain("release notes");
+  });
+
+  it("does not print an env-dump first paragraph of a UTF-16 message", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const dump = "DB_PASSWORD=hunter2hunter2hunter2\nAPI_USER=admin\nREGION=us\nZONE=a\nTIER=b\nMODE=c";
+    const wide = [...dump].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("hunter2");
+  });
+
+  it("tells the author a header finding needs --reset-author", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const head = fixture.git(
+      ["hash-object", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author ${vendorKey()} <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nclean\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("--reset-author");
+    expect(errors.join("\n")).not.toContain("git commit --amend` if it is the tip commit");
+  });
+
+  it("does not print a key that only the UTF-16 reading detects", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const key = vendorKey();
+    const wide = [...key].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
+  });
+
+  it("does not print a UTF-16 key when an ordinary secret shares its paragraph", async () => {
+    // The NUL-deleted text redacts the assignment, so "it redacted something" is not enough: the
+    // glued `Fixx<key>` only the UTF-16 reading detects must still stay out of the subject.
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...vendorKey()].map((c) => `${c}\0`).join("");
+    const assignment = ["API_TOKEN", "hunter2hunter2hunter2"].join("=");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${assignment}\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
+  });
+
+  it("does not print a UTF-16 key when an ordinary key of the same class shares its paragraph", async () => {
+    // The NUL-deleted text redacts the assignment, so "it redacted something" is not enough: the
+    // glued `Fixx<key>` only the UTF-16 reading detects must still stay out of the subject.
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...vendorKey()].map((c) => `${c}\0`).join("");
+    const assignment = vendorKey();
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${assignment}\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
+  });
+
+  it("does not print a UTF-16 key glued after a multi-line span the scrub collapses", async () => {
+    // A PEM block collapses to one marker line, shifting later lines relative to the original.
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const wide = [...vendorKey()].map((c) => `${c}\0`).join("");
+    const dashes = "-".repeat(5);
+    const pem = `${dashes}BEGIN PRIVATE KEY${dashes}\nAAAA\nBBBB\n${dashes}END PRIVATE KEY${dashes}`;
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\n${pem}\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
   });
 
   it("scans a path a .gitattributes entry marks -diff", async () => {
