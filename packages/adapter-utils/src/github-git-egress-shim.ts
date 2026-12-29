@@ -427,6 +427,17 @@ export interface GitAliasBypass {
   chain?: readonly string[];
 }
 
+/** Alias-carried globals git tolerates (git 2.47.3): -c, --config-env, -p/--paginate and the info options. */
+function aliasGlobalsTolerated(tokens: string[]): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "-c" || token === "--config-env") i += 1;
+    else if (/^(-c.+|--config-env=.*|-p|--paginate|--(exec|html|man|info)-path(=.*)?)$/.test(token)) continue;
+    else return false;
+  }
+  return true;
+}
+
 /**
  * Split an alias expansion the way git splits it, or return null.
  *
@@ -463,8 +474,8 @@ export function splitAliasExpansion(expansion: string): string[] | null {
   while (index < expansion.length) {
     const char = expansion[index]!;
 
-    // git's split_cmdline splits on ASCII whitespace only (isspace), not NBSP/U+FEFF.
-    if (/[ \t\n\v\f\r]/.test(char)) {
+    // git's split_cmdline splits on ASCII whitespace only (isspace: space, \t, \n, \r), not \v/\f/NBSP/U+FEFF.
+    if (/[ \t\n\r]/.test(char)) {
       if (started) {
         tokens.push(current);
         current = "";
@@ -982,9 +993,9 @@ export function classifyGitInvocation(
             ...(hop === 0 ? {} : { chain: [...chain, name] }),
           };
         }
-        // Git rejects an alias that changes the repository ("alias changes environment
-        // variables"); leave argv untouched so git refuses it instead of the wrapper running it.
-        if (!aliasGlobals.some((token) => /^(-C|--git-dir|--work-tree|--namespace|--super-prefix|--bare)/.test(token))) {
+        // Git refuses an alias carrying any global but the few it tolerates ("alias changes
+        // environment variables"); leave argv untouched so git refuses it instead of the wrapper running it.
+        if (aliasGlobalsTolerated(aliasGlobals)) {
           expandedArgv = [...argv.slice(0, subcommandIndex), ...aliasGlobals, name, ...verbArgs];
           verbIndex = subcommandIndex + aliasGlobals.length;
         }

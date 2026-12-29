@@ -168,6 +168,8 @@ describe("buildGitArgv", () => {
     const argv = ["cm", "x"];
     const nbsp = buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\u00a0b" });
     expect(nbsp).toEqual(["commit", "--signoff", "-m", "a\u00a0b", "x"]);
+    // \v and \f are not git whitespace: "commit\v-m" is one unknown verb, not commit plus a flag.
+    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit\v-m" })).toThrow(GitEgressRuntimeError);
     expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "commit -m a\\" })).toThrow(
       GitEgressRuntimeError,
     );
@@ -176,6 +178,13 @@ describe("buildGitArgv", () => {
   it("leaves an alias that changes the repository to git, which rejects it", () => {
     const argv = ["cm", "x"];
     expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "-C /other commit" })).toEqual(argv);
+    for (const globals of ["--no-replace-objects", "--no-pager"]) {
+      expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => `${globals} commit` })).toEqual(argv);
+    }
+    // -c and its value are tolerated by git, so the hoist still applies.
+    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: () => "-c a.b=c commit" })).toEqual([
+      "-c", "a.b=c", "commit", "--signoff", "x",
+    ]);
   });
 
   it("refuses the flag that would skip the hook", () => {
