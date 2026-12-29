@@ -173,3 +173,10 @@ test("a rejected query is not retried", async () => {
   await assert.rejects(queryLoki("http://loki", options), /400/);
   assert.equal(calls.count, 1);
 });
+
+// BLO-50610: loki-deny (onprem-k8s) refuses arc-runners on loki:3100; only the loki-read route is admitted.
+test("the default Loki URL is the loki-read route, never direct loki:3100", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("./check-git-egress-residual-triggers.mjs", import.meta.url), "utf8");
+  assert.match(src, /DEFAULT_LOKI_URL = "http:\/\/loki-read\.monitoring\.svc\.cluster\.local:3100"/);
+});
