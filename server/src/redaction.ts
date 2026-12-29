@@ -133,8 +133,16 @@ const ESCAPED_JSON_SECRET_FIELD_TEXT_RE = new RegExp(
   "gi",
 );
 const PRIVATE_KEY_HEADER_RE = /^-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-// Any END marker but a complete one of another kind, so a cut-off key end still counts.
-const PRIVATE_KEY_END_RE = /-----END (?:[A-Z0-9 ]*PRIVATE KEY|(?![A-Z0-9 ]*-----))/;
+const PRIVATE_KEY_END_PART_RE = /-----END ((?:(?!-----)[^\r\n])*)(-----)?/g;
+// An END marker ends the key only if it names the header's own type, or is a cut-off prefix of that label.
+function endsPrivateKeyBlock(block: string): boolean {
+  const label = /^-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/.exec(block)?.[1];
+  if (!label) return false;
+  for (const [, end, closed] of block.matchAll(PRIVATE_KEY_END_PART_RE)) {
+    if (closed ? end === label : label.startsWith(end)) return true;
+  }
+  return false;
+}
 // Key body on the header's own line. No `+` or `\s*` here: both go quadratic on long runs.
 const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
 // The next line that holds more than escapes, tested for what the key rule would take after the header.
@@ -2136,7 +2144,7 @@ export function redactSensitiveText(input: string): string {
         const next = NEXT_LINE_RE.exec(source)?.[1] ?? "";
         return KEY_CONTINUATION_RE.test(next.replace(/\\+[rn]?/g, ""));
       };
-      const ended = closed || PRIVATE_KEY_END_RE.test(block) || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
+      const ended = closed || endsPrivateKeyBlock(block) || (INLINE_KEY_BODY_RE.test(block) && !carriesOn());
       // A key header left open before a later block on the same line outlives that block's end.
       // Cut both before and after the later BEGIN's dashes, as they may close a header or an end marker.
       const open = !closed && [lastBegin, lastBegin + 5].some((end) => findOpenPrivateKeyHeader(value.slice(0, end)));
