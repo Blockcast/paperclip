@@ -412,13 +412,10 @@ function publishVerbRefusal(publishVerb: GitPublishVerb): GitEgressRuntimeError 
  *
  * Scoped to `commit`. `revert` and `cherry-pick` also create commits and also
  * take `--signoff`; neither has been measured failing the gate, so neither is
- * swept in here. `classification.subcommand` is the token the caller TYPED, so
- * a commit reached through `alias.ci=commit` goes unsigned — the resolved verb
- * lives inside `classifyGitInvocation` and is surfaced only as `publishVerb`,
- * i.e. only when it is not allowlisted. Left that way on purpose: this is a
- * convenience that fails toward the status quo, which does not earn widening
- * the surface of a classifier whose four measured bypasses were all drift of
- * exactly that kind.
+ * swept in here.
+ *
+ * An aliased commit is signed by handing git the expanded command: after the
+ * typed `cm` of `alias.cm=commit -m`, the flag would become the message.
  */
 /** Does the checkout at `toplevel` carry a DCO gate workflow? See {@link withSignoff}. */
 export function repoGatesOnDco(toplevel: string): boolean {
@@ -429,11 +426,8 @@ export function repoGatesOnDco(toplevel: string): boolean {
   }
 }
 
-function withSignoff(
-  argv: readonly string[],
-  classification: { subcommandIndex: number },
-): string[] {
-  const at = classification.subcommandIndex + 1;
+function withSignoff(argv: readonly string[], verbIndex: number): string[] {
+  const at = verbIndex + 1;
   return [...argv.slice(0, at), "--signoff", ...argv.slice(at)];
 }
 
@@ -634,11 +628,13 @@ export function buildGitArgv(
   // as missing and the prune deregisters it (locked entries survive, the rest
   // do not). That cannot be made safe from inside the pod, so refuse it; a
   // dry run deletes nothing and stays allowed.
-  if (classification.subcommand === "worktree" && argv[classification.subcommandIndex + 1] === "prune") {
+  const { expandedArgv, verbIndex } = classification;
+  const verb = expandedArgv[verbIndex];
+  if (verb === "worktree" && expandedArgv[verbIndex + 1] === "prune") {
     // `--dry-run` is a negatable bool and the last value wins, so
     // `-n --no-dry-run` really prunes; scan in order rather than test membership.
     let dryRun = false;
-    for (const arg of argv.slice(classification.subcommandIndex + 2)) {
+    for (const arg of expandedArgv.slice(verbIndex + 2)) {
       if (arg === "-n" || arg === "--dry-run") dryRun = true;
       else if (arg === "--no-dry-run") dryRun = false;
     }
@@ -651,8 +647,14 @@ export function buildGitArgv(
 
   // Ahead of the command-running verbs: git ignores an alias named `commit`, so
   // one pointing at such a verb must not cost the signoff or the commit hooks.
-  if (classification.subcommand === "commit") {
-    return options.requiresSignoff?.() ? withSignoff(argv, classification) : [...argv];
+  // The other way round, an alias named like such a verb keeps the guard hooks:
+  // git may run the verb itself, whatever the alias says.
+  const typedCommit = classification.subcommand === "commit";
+  if (typedCommit || (verb === "commit" && !classification.runsCommands)) {
+    if (!options.requiresSignoff?.()) return [...argv];
+    return typedCommit
+      ? withSignoff(argv, classification.subcommandIndex)
+      : withSignoff(expandedArgv, verbIndex);
   }
 
   // Ahead of the push checks: `rebase --no-verify` is legitimate. A missing hook
