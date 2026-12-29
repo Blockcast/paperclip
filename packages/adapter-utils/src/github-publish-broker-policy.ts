@@ -549,13 +549,17 @@ export function createPathBudget(readlink: FilePathConfinement["readlink"]) {
 /**
  * `realpath`, after a walk of the same path through a budgeted `readlink`. libc's own walk is uncounted,
  * so a long path, or a short one through long links, could otherwise hold the broker for minutes.
+ *
+ * shortcut: libc walks `p` again after the budgeted walk, and a writer of the workspace can change a link
+ * between the two, so the budget bounds the first walk and not strictly the second. Which paths are admitted
+ * is unaffected (libc's result is what is checked against the roots); upgrade if that writer must be bounded.
  */
 export function boundedRealpath(
   realpath: (p: string) => string,
   readlink: FilePathConfinement["readlink"],
 ): (p: string) => string {
   return (p) => {
-    followPath(p, readlink, p);
+    followPath(p, readlink, p, "a working directory");
     return realpath(p);
   };
 }
@@ -629,6 +633,8 @@ export interface FilePathConfinement {
   realpath: (p: string) => string;
   /** Raw bytes: a target that is not UTF-8 does not survive decoding. */
   readlink: (p: string) => Buffer;
+  /** When set, `readlink` is already charged to the caller's {@link createPathBudget}, and this charges the same one. */
+  charge?: (units: number) => void;
 }
 
 /**
@@ -636,7 +642,12 @@ export interface FilePathConfinement {
  * there is nothing to open. Refuses what the broker cannot check for the tool: `/proc` and
  * `/dev/fd`, whose names depend on which process opens them, and any path it cannot read.
  */
-function followPath(file: string, readlink: FilePathConfinement["readlink"], token: string): string | null {
+function followPath(
+  file: string,
+  readlink: FilePathConfinement["readlink"],
+  token: string,
+  noun = "an argument",
+): string | null {
   // A stack with the next part last: `shift` is quadratic on a long argument.
   const parts = file.split("/").reverse();
   let current = "/";
@@ -650,9 +661,9 @@ function followPath(file: string, readlink: FilePathConfinement["readlink"], tok
     }
     const next = path.join(current, part);
     if (/^\/(proc|dev\/fd)(\/|$)/.test(next)) {
-      throw new PublishBrokerRefusal(`refusing an argument that goes through /proc or /dev/fd: \`${token}\``);
+      throw new PublishBrokerRefusal(`refusing ${noun} that goes through /proc or /dev/fd: \`${token}\``);
     }
-    const unchecked = () => new PublishBrokerRefusal(`refusing an argument whose path cannot be checked: \`${token}\``);
+    const unchecked = () => new PublishBrokerRefusal(`refusing ${noun} whose path cannot be checked: \`${token}\``);
     let target: Buffer;
     try {
       target = readlink(next);
@@ -744,7 +755,9 @@ export function admitCallerFilePaths(argv: readonly string[], confinement: FileP
     }
   });
   let total = 0;
-  const { charge, readlink } = createPathBudget(confinement.readlink);
+  const { charge, readlink } = confinement.charge
+    ? { charge: confinement.charge, readlink: confinement.readlink }
+    : createPathBudget(confinement.readlink);
   for (const token of argv) {
     const candidates = filePathCandidates(token);
     // Per request too: many arguments under the cap still add up to minutes of `realpath`.
