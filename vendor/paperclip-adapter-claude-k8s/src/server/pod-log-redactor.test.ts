@@ -126,6 +126,7 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   // Shared corpus, run through BOTH implementations. This is what catches a
   // reorder — the regexes can all be present and still leak if the two GitHub
   // rules fall behind JWT, or if the OpenAI rule rises above it.
+  const JWT_FIXTURE = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
   const corpus: string[] = [
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
@@ -136,6 +137,8 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     ]),
     `${vendor("github", "_pat_AAAABBBBCCCCDDDDEEEEFFFF1111")}.${SEG(1)}.${SEG(2)}`,
     "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+    `{"a":"x\\n${JWT_FIXTURE}${" tail"}"}`,
+    `{"a":"x\\t${JWT_FIXTURE}${""}"}`,
     `--api-key ${vendor("sk", "-AAAABBBBCCCCDDDDEEEE1111")}`,
     `GITHUB_TOKEN=${HEAD}`,
     vendor("AKIA", "IOSFODNN7EXAMPLE"),

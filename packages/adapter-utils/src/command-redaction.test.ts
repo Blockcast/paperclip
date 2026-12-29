@@ -214,3 +214,13 @@ describe("redactCommandText cost on long runs of name characters (BLO-66856)", (
     expect(redactCommandText(input)).toBe(expected);
   });
 });
+
+describe("redactCommandText: a token right after a serialized escape (BLO-69438)", () => {
+  const jwt = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
+
+  it.each(["n", "r", "t"])("masks it and keeps the escape, so the JSON still parses (\\%s)", (c) => {
+    const out = redactCommandText(JSON.stringify({ a: `x${JSON.parse(`"\\${c}"`)}${jwt} tail` }));
+    expect(out).toBe(`{"a":"x\\${c}${REDACTED_COMMAND_TEXT_VALUE} tail"}`);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+});
