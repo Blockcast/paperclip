@@ -1730,4 +1730,9 @@ describe("external object error messages (BLO-69438)", () => {
     expect(out).not.toContain("abcdef1234567890abcdef");
     expect(out).not.toContain("s3cretvalue99");
   });
+
+  it("does not let the colon separator swallow the next line", async () => {
+    const { sanitizeErrorMessage } = await import("../services/external-objects.js");
+    expect(sanitizeErrorMessage("Missing key:\nrepo not found")).toBe("Missing key:\nrepo not found");
+  });
 });
