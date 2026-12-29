@@ -179,6 +179,20 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Allowlisted verbs that run a caller's command. Git puts its exec-path ahead of
+ * PATH for it, so a `git` inside skips this wrapper. The guard's `-c
+ * core.hooksPath` is inherited by child git processes, so injecting it keeps the
+ * pre-push hook on. Matched by verb, not by `-x`/`run` flags, so todo `exec`
+ * lines and `rebase --continue` are covered without copying git's option parser.
+ */
+const COMMAND_RUNNING_GIT_VERBS: ReadonlySet<string> = new Set([
+  "bisect", "difftool", "filter-branch", "rebase",
+]);
+
+/** A `-c`/`--config-env` token that pulls in a file, which could set `core.hooksPath` unseen. */
+const CONFIG_INCLUDE_PATTERN = /(^|=)include(if\..*)?\.path=/i;
+
+/**
  * Verbs known to publish, as opposed to merely unrecognised.
  *
  * {@link NON_PUBLISHING_GIT_VERBS} decides what is refused, so a publishing verb
@@ -824,6 +838,8 @@ export interface GitInvocationClassification {
    * them, which is the bug it exists to close.
    */
   publishVerb: GitPublishVerb | null;
+  /** A name on the alias walk is in {@link COMMAND_RUNNING_GIT_VERBS}. */
+  runsCommands: boolean;
   /**
    * A blind force push, when this invocation is one. Null on anything that is
    * not a push, and on a push carrying an explicit
@@ -903,6 +919,7 @@ export function classifyGitInvocation(
       aliasBypass: null,
       shellAlias: null,
       publishVerb: null,
+      runsCommands: false,
       forcePush: null,
     };
   }
@@ -925,6 +942,9 @@ export function classifyGitInvocation(
   // The verb git will actually run, when it is neither `push` nor cleared as
   // non-publishing. Set at the one place the walk learns what that verb is.
   let publishVerb: GitPublishVerb | null = null;
+  let runsCommands = false;
+  // Tracked apart from `pendingBypass`, which keeps only the first reason.
+  let aliasHooksPath: GitAliasBypass | null = null;
   // The arguments git will hand that verb: an alias's own arguments come first,
   // then the caller's. Only `submodule` reads them, to admit `status` alone.
   let verbArgs: readonly string[] = rest;
@@ -932,7 +952,11 @@ export function classifyGitInvocation(
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
     // Command-line definitions beat config files, as they do in git.
+    // Git never expands an alias named after a builtin command-running verb, so
+    // the walk ends there (case-sensitive: git does expand `Rebase`).
+    // `filter-branch` is a script, so `--exec-path` can make git expand its alias.
     const lookup = (name: string): string | null => {
+      if (name !== "filter-branch" && COMMAND_RUNNING_GIT_VERBS.has(name)) return null;
       const kind = gitCommandKind?.(name);
       // Git runs the alias when it cannot execute a `git-<name>` program (broken shebang, an
       // `--exec-path` without it), so an admitted program's alias is judged too.
@@ -952,8 +976,20 @@ export function classifyGitInvocation(
     // Names walked, for the refusal message when the cap is exhausted.
     const chain: string[] = [];
     let hop = 0;
+    const judgeVerb = (verb: string): void => {
+      if (isNonPublishingGitVerb(verb) || isReadOnlySubmoduleInvocation(verb, verbArgs)) return;
+      publishVerb = {
+        verb,
+        known: isKnownPublishingGitVerb(verb),
+        alias: hop === 0 ? null : subcommand,
+        ...(hop === 0 ? {} : { chain: [...chain, verb] }),
+      };
+    };
     // `<=`: the last pass judges the name the final hop produced.
     for (; hop <= ALIAS_HOP_LIMIT && name && !isPush; hop += 1) {
+      // Every name walked, so the verb left when the hops run out is not the
+      // only one judged.
+      runsCommands ||= COMMAND_RUNNING_GIT_VERBS.has(name);
       const expansion = lookup(name);
       // No expansion means `name` is not an alias, so it is the verb git will
       // actually run — and this is the ONLY place in the walk where that is
@@ -965,14 +1001,7 @@ export function classifyGitInvocation(
       // drift, and the four bypasses already closed on this path were all
       // drift of exactly that kind.
       if (!expansion) {
-        if (!isNonPublishingGitVerb(name) && !isReadOnlySubmoduleInvocation(name, verbArgs)) {
-          publishVerb = {
-            verb: name,
-            known: isKnownPublishingGitVerb(name),
-            alias: hop === 0 ? null : subcommand,
-            ...(hop === 0 ? {} : { chain: [...chain, name] }),
-          };
-        }
+        judgeVerb(name);
         break;
       }
       chain.push(name);
@@ -1027,8 +1056,13 @@ export function classifyGitInvocation(
       for (const [alias, value] of expansionGlobals.aliasDefinitions) {
         definitions.set(alias, value);
       }
-      if (!pendingBypass && expansionGlobals.hooksPathOverride) {
-        pendingBypass = { alias: name, expansion, reason: "hooks-path" };
+      const includesConfig = tokens
+        .slice(0, expansionGlobals.subcommandIndex)
+        .some((token) => CONFIG_INCLUDE_PATTERN.test(token));
+      if (expansionGlobals.hooksPathOverride || includesConfig) {
+        const bypass: GitAliasBypass = { alias: name, expansion, reason: "hooks-path" };
+        aliasHooksPath ??= bypass;
+        pendingBypass ??= bypass;
       }
 
       const expanded: string | null = tokens[expansionGlobals.subcommandIndex] ?? null;
@@ -1075,12 +1109,17 @@ export function classifyGitInvocation(
     //
     // Where the two parsers disagree the guard must be the stricter one; a
     // visible refusal is the safe direction, a silent pass is not.
+    // An alias's hooks path also matters on a verb that runs commands: git
+    // applies it after the injected one.
     aliasBypass:
-      isPush || aliasDepthExhausted || pendingBypass?.reason === "unquotable"
-        ? pendingBypass
-        : null,
+      runsCommands && aliasHooksPath
+        ? aliasHooksPath
+        : isPush || aliasDepthExhausted || pendingBypass?.reason === "unquotable"
+          ? pendingBypass
+          : null,
     shellAlias,
     publishVerb,
+    runsCommands,
     // Only a push can force, so this is not even asked on anything else. That
     // is the rollout property PEN-4869 required: a wrong answer in
     // `classifyForcePush` refuses a force push, never an ordinary one.
