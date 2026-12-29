@@ -37,7 +37,7 @@ vi.mock("../services/secrets.js", () => ({
   }),
 }));
 
-import { companies, createDb, pluginCompanySettings, plugins } from "@paperclipai/db";
+import { companies, createDb, pluginConfig, plugins } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -74,7 +74,7 @@ describeEmbeddedPostgres("allocateFromLinear (happy path, mocked fetch + secrets
   afterEach(async () => {
     fetchSpy?.mockRestore();
     fetchSpy = null;
-    await db.delete(pluginCompanySettings);
+    await db.delete(pluginConfig);
     await db.delete(plugins);
     await db.delete(companies);
   });
@@ -97,10 +97,10 @@ describeEmbeddedPostgres("allocateFromLinear (happy path, mocked fetch + secrets
         manifestJson: {} as never,
       })
       .returning();
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: {
+      configJson: {
         teamId: opts.teamId ?? "team-uuid-from-linear",
         // The actual UUID doesn't matter — secretService is mocked and the
         // resolveSecretValue stub above ignores all its arguments.

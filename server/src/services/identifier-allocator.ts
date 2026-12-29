@@ -18,7 +18,7 @@ import type { Db } from "@paperclipai/db";
 import {
   companies,
   issues,
-  pluginCompanySettings,
+  pluginConfig,
   pluginState,
   plugins,
 } from "@paperclipai/db";
@@ -245,7 +245,7 @@ interface LinearConfig {
 // are the identifiers under which the linear plugin's worker stores OAuth state
 // at scope_kind="instance".
 const LINEAR_STATE_KEY_OAUTH_TOKEN = "oauth-token";
-const LINEAR_STATE_KEY_SECRET_TOKEN_REF = "secret-token-ref";
+const LINEAR_OAUTH_SECRET_NAME = "linear-oauth-token";
 const LINEAR_STATE_KEY_OAUTH_TEAM_ID = "oauth-team-id";
 const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
 
@@ -266,31 +266,19 @@ async function getLinearConfigForCompany(
   // Two configuration paths the linear plugin supports — match its
   // `resolveToken()` precedence in worker.ts so the server-side and worker-side
   // resolution agree:
-  //   1. Per-company `linearTokenRef` (PAT) in plugin_company_settings
+  //   1. Per-company `linearTokenRef` (PAT) in plugin_config
   //   2. Instance-scoped OAuth state in plugin_state
   //
   // OAuth state is keyed by (plugin_id, scope_kind="instance", state_key).
-  // `secret-token-ref` is the newer key (token stored via secret-ref);
-  // `oauth-token` is the legacy direct-storage key, still in use on instances
-  // that connected before the migration. We try secret-token-ref first.
   const [settings] = await db
-    .select({ json: pluginCompanySettings.settingsJson })
-    .from(pluginCompanySettings)
-    .where(
-      and(
-        eq(pluginCompanySettings.pluginId, plugin.id),
-        eq(pluginCompanySettings.companyId, companyId),
-      ),
-    );
+    .select({ json: pluginConfig.configJson })
+    .from(pluginConfig)
+    .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)));
+  // plugin_config is what the settings page writes and the worker reads.
   const settingsJson = (settings?.json ?? {}) as Record<string, unknown>;
-  const settingsTeamId =
-    typeof settingsJson.teamId === "string" && settingsJson.teamId !== ""
-      ? settingsJson.teamId
-      : null;
-  const settingsTokenRef =
-    typeof settingsJson.linearTokenRef === "string" && settingsJson.linearTokenRef !== ""
-      ? settingsJson.linearTokenRef
-      : null;
+  const trimmed = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  const settingsTeamId = trimmed(settingsJson.teamId);
+  const settingsTokenRef = trimmed(settingsJson.linearTokenRef);
 
   // PAT path takes precedence (matches worker.ts:resolveToken).
   if (settingsTokenRef && settingsTeamId) {
@@ -322,17 +310,10 @@ async function getLinearConfigForCompany(
   }
   const oauthTeamId = oauthTeamIdRaw;
 
-  // Token: prefer the new secret-ref key, fall back to legacy direct-storage.
-  const tokenRefValue = await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_SECRET_TOKEN_REF);
-  if (typeof tokenRefValue === "string" && tokenRefValue !== "") {
-    if (!PG_UUID_RE.test(tokenRefValue)) {
-      throw new Error(`${LINEAR_PLUGIN_KEY} state secret-token-ref is not a secret ID`);
-    }
-    const apiKey = await secretService(db as Db).resolveSecretValue(
-      companyId,
-      tokenRefValue,
-      "latest",
-    );
+  // The company's own OAuth secret, as in routes/linear-auth.ts linearApiToken.
+  const oauthSecret = await secretService(db as Db).getByName(companyId, LINEAR_OAUTH_SECRET_NAME);
+  if (oauthSecret) {
+    const apiKey = await secretService(db as Db).resolveSecretValue(companyId, oauthSecret.id, "latest");
     return { apiKey, teamId: oauthTeamId };
   }
 

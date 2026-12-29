@@ -12,7 +12,7 @@ import {
   createDb,
   issues,
   linearIssueLinks,
-  pluginCompanySettings,
+  pluginConfig,
   plugins,
 } from "@paperclipai/db";
 import {
@@ -45,7 +45,7 @@ describeEmbeddedPostgres("issueService.create Alertmanager aggregate arbitration
     fetchSpy = null;
     await db.delete(linearIssueLinks);
     await db.delete(issues);
-    await db.delete(pluginCompanySettings);
+    await db.delete(pluginConfig);
     await db.delete(plugins);
     await db.delete(companies);
   });
@@ -73,10 +73,10 @@ describeEmbeddedPostgres("issueService.create Alertmanager aggregate arbitration
         manifestJson: {} as never,
       })
       .returning();
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: {
+      configJson: {
         teamId: "team-id-test-aggregate",
         linearTokenRef: "00000000-0000-0000-0000-000000000001",
       },

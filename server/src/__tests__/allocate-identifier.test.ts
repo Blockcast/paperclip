@@ -17,21 +17,27 @@
 // identifier_provider='linear' without configuring the plugin first), so
 // tightening the messages here is what shields operators from confusion.
 import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   companies,
+  companySecretVersions,
+  companySecrets,
   createDb,
   issues,
   pluginCompanySettings,
+  pluginConfig,
   pluginState,
   plugins,
-  pluginState,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { secretService } from "../services/secrets.js";
 import { allocateIdentifier, deleteLinearIssueForCompany } from "../services/identifier-allocator.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -41,13 +47,21 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
+  const previousKeyFile = process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
+  const secretsTmpDir = path.join(os.tmpdir(), `paperclip-allocate-id-${randomUUID()}`);
+
   beforeAll(async () => {
+    mkdirSync(secretsTmpDir, { recursive: true });
+    process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = path.join(secretsTmpDir, "master.key");
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-allocate-id-");
     db = createDb(tempDb.connectionString);
   });
 
   afterAll(async () => {
     await tempDb?.cleanup();
+    if (previousKeyFile === undefined) delete process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
+    else process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = previousKeyFile;
+    rmSync(secretsTmpDir, { recursive: true, force: true });
   });
 
   afterEach(async () => {
@@ -55,7 +69,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     await db.delete(issues);
     await db.delete(pluginState);
     await db.delete(pluginCompanySettings);
+    await db.delete(pluginConfig);
     await db.delete(plugins);
+    await db.delete(companySecretVersions);
+    await db.delete(companySecrets);
     await db.delete(companies);
   });
 
@@ -146,10 +163,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     // oauth-team-id seeded either, throws "has no teamId for company".
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: { linearTokenRef: "00000000-0000-0000-0000-000000000000" },
+      configJson: { linearTokenRef: "00000000-0000-0000-0000-000000000000" },
     });
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "x" }),
@@ -163,10 +180,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     // legacy oauth-token is seeded → throws "is not authenticated".
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: { teamId: "fake-linear-team-id" },
+      configJson: { teamId: "fake-linear-team-id" },
     });
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "x" }),
@@ -195,10 +212,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
     await seedOAuthConnection(plugin.id, randomUUID());
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: { linearTokenRef: randomUUID() },
+      configJson: { linearTokenRef: randomUUID() },
     });
 
     await expect(
@@ -228,10 +245,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
     const mispasted = "lin_api_mispasted_into_the_ref_setting";
-    await db.insert(pluginCompanySettings).values({
+    await db.insert(pluginConfig).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: { teamId: "team-1", linearTokenRef: mispasted },
+      configJson: { teamId: "team-1", linearTokenRef: mispasted },
     });
 
     const error = await allocateIdentifier({ db, companyId: company.id, title: "x" }).catch(
@@ -241,27 +258,68 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
   });
 
-  it("linear path keeps a non-UUID secret-token-ref out of the query and its error", async () => {
+  it("linear path ignores plugin_company_settings, which the worker never reads", async () => {
     const company = await createTestCompany({ identifierProvider: "linear" });
     const plugin = await installLinearPlugin();
-    const mispasted = "lin_api_mispasted_into_plugin_state";
     await db.insert(pluginCompanySettings).values({
       companyId: company.id,
       pluginId: plugin.id,
-      settingsJson: { teamId: "team-1" },
+      settingsJson: { teamId: "stale-team", linearTokenRef: randomUUID() },
     });
+
+    await expect(
+      allocateIdentifier({ db, companyId: company.id, title: "x" }),
+    ).rejects.toThrow(/has no teamId for company/);
+  });
+
+  it("linear path ignores a legacy secret-token-ref and uses the owner's connected token", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, company.id);
     await db.insert(pluginState).values({
       pluginId: plugin.id,
       scopeKind: "instance",
       stateKey: "secret-token-ref",
-      valueJson: mispasted,
+      valueJson: randomUUID(),
     });
-
-    const error = await allocateIdentifier({ db, companyId: company.id, title: "x" }).catch(
-      (e: unknown) => e,
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-8", url: "" } } },
+        }),
+      ),
     );
-    expect(String(error)).toMatch(/secret-token-ref is not a secret ID/);
-    expect(inspect(error, { depth: 10 })).not.toContain(mispasted);
+
+    await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "shared-oauth-token" });
+  });
+
+  it("linear path uses the company's linear-oauth-token secret, as linear-auth does", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await db.insert(pluginConfig).values({
+      companyId: company.id,
+      pluginId: plugin.id,
+      configJson: { teamId: "team-1" },
+    });
+    await secretService(db).create(company.id, {
+      name: "linear-oauth-token",
+      provider: "local_encrypted",
+      value: "company-oauth-secret",
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "linear-issue", identifier: "LIN-9", url: "" } } },
+        }),
+      ),
+    );
+
+    const result = await allocateIdentifier({ db, companyId: company.id, title: "x" });
+
+    expect(result.identifier).toBe("LIN-9");
+    expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "company-oauth-secret" });
   });
 
   it.each(["0123456789abcdef0123456789abcdef", "{01234567-89ab-cdef-0123-456789abcdef}"])(
@@ -269,10 +327,10 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     async (linearTokenRef) => {
       const company = await createTestCompany({ identifierProvider: "linear" });
       const plugin = await installLinearPlugin();
-      await db.insert(pluginCompanySettings).values({
+      await db.insert(pluginConfig).values({
         companyId: company.id,
         pluginId: plugin.id,
-        settingsJson: { teamId: "team-1", linearTokenRef },
+        configJson: { teamId: "team-1", linearTokenRef },
       });
 
       await expect(
