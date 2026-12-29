@@ -1,6 +1,7 @@
 import { CREDENTIAL_VALUE_RES } from "@paperclipai/shared";
 import { describe, expect, it } from "vitest";
 import { sanitizeRunLogChunkForStorage } from "../services/heartbeat.js";
+import { createFeedbackRedactionState, sanitizeFeedbackText } from "../services/feedback-redaction.js";
 
 /**
  * PEN-3139 — run-log transcripts retained vendor credential shapes that the
@@ -285,4 +286,128 @@ describe("PEN-3139: widening the free-text scrub does not blank benign identifie
       expect(sanitized).toContain(value);
     });
   }
+});
+
+describe("BLO-67473: serialized input", () => {
+  const body = "NOTAREAL0123456789abcdefghijklmn";
+
+  it("run-log storage", () => {
+    const line = JSON.stringify({ text: `got\nAIza${body} \u001bghp_${body}` });
+    const stored = sanitizeRunLogChunkForStorage(line, { enabled: false }, []);
+
+    expect(stored).not.toContain(body);
+    expect(() => JSON.parse(stored)).not.toThrow();
+  });
+
+  it("feedback export text, name and URL rules", () => {
+    const url = ["postgres://u", `${body}@h/db`].join(":");
+    for (const text of [`got\npassword: ${body}`, `got\n${url}`]) {
+      const out = sanitizeFeedbackText(JSON.stringify({ text }), createFeedbackRedactionState(), "log", 10_000);
+      expect(out).not.toContain(body);
+      expect(() => JSON.parse(out)).not.toThrow();
+    }
+  });
+
+  it("feedback export text", () => {
+    const line = JSON.stringify({ text: `got\nghp_${body} \u001bsk-${body}` });
+    const out = sanitizeFeedbackText(line, createFeedbackRedactionState(), "log", 10_000);
+
+    expect(out).not.toContain(body);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+});
+
+describe("BLO-67473: feedback export", () => {
+  const body = "NOTAREAL0123456789abcdefghijklmn";
+  const sanitize = (text: string) => sanitizeFeedbackText(text, createFeedbackRedactionState(), "log", 10_000);
+
+  it("plain text holding a literal escape", () => {
+    for (const value of [`Authorization: Bearer ${body}`, `ghs_${body}.${body}.${body}`]) {
+      expect(sanitize(`got\\n${value}`)).not.toContain(body);
+    }
+  });
+
+  it("JSON lines and documents", () => {
+    const pem = (edge: string) => ["-----", edge, " PRIVATE KEY-----"].join("");
+    const lines = [{ text: `got\npassword: ${body}` }, { at: 1798310913000 }, { ok: true }];
+    const documents = [
+      lines.map((line) => JSON.stringify(line)).join("\n"),
+      JSON.stringify(lines, null, 2),
+    ];
+    for (const out of documents.map(sanitize)) {
+      expect(out).not.toContain(body);
+      expect(out).not.toContain("1798310913000");
+      expect(out).toContain('"ok"');
+    }
+    expect(sanitize(documents[0]!).split("\n").map((line) => JSON.parse(line))).toHaveLength(3);
+    expect(() => JSON.parse(sanitize(documents[1]!))).not.toThrow();
+
+    const split = [pem("BEGIN"), body, pem("END")].map((text) => JSON.stringify({ text })).join("\n");
+    expect(sanitize(split)).not.toContain(body);
+  });
+
+  it("URL values", () => {
+    const url = ["postgres://u", `ab;${body}@db:5432/x`].join(":");
+    for (const value of [url, `"${url}"`, `jdbc:${url}`]) {
+      for (const text of [`got\\npassword: ${value}`, JSON.stringify({ text: `got\npassword: ${value}` })]) {
+        expect(sanitize(text)).not.toContain(body);
+      }
+    }
+    const next = JSON.stringify({ text: `got\nconnectionstring: ${url}\npassword: ${body}` });
+    expect(sanitize(next)).not.toContain(body);
+    for (const tail of [`${url};password: ${body}`, `redis://h;password = ${body}`]) {
+      expect(sanitize(`connectionstring: ${tail}`)).not.toContain(body);
+    }
+  });
+
+  it("overlapping rules", () => {
+    const url = ["postgres://u", `ab;cd/${body}@db:5432/x`].join(":");
+    for (const text of [
+      `got\\npassword: ${url}`,
+      JSON.stringify({ text: `got\npassword: ${url}` }),
+      `got\\npassword: secret: ${body}`,
+      `jdbc:postgresql://u:authorization = x;${body}`,
+      `aaa.bbb.ccc.ddd.${body}`,
+    ]) {
+      expect(sanitize(text)).not.toContain(body);
+    }
+    // A bare JSON string takes the text rules, and must still parse after them.
+    expect(JSON.parse(sanitize(`"got\\naaa.bbb.ccc"`))).toBe("got[REDACTED_JWT]");
+  });
+
+  it("placeholder boundaries", () => {
+    for (const text of ["CORP\\bsmith@corp.com", JSON.stringify({ user: "CORP\\bsmith@corp.com" })]) {
+      expect(sanitize(text)).not.toContain("smith");
+    }
+    expect(sanitize("CORP\\u1234smith@corp.com")).not.toContain("1234");
+  });
+
+  it("long inputs", () => {
+    const started = performance.now();
+    sanitize("-.".repeat(100_000));
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("repeated keys", () => {
+    const earlier = JSON.stringify(`ghp_${body}`);
+    expect(sanitize(`{"a":${earlier},"a":1}`)).not.toContain(body);
+  });
+
+  it("lines after a colon", () => {
+    const line = JSON.stringify({ text: `password: ${body}` });
+    const [, second] = sanitize(`Output:\n${line}`).split("\n");
+    expect(second).not.toContain(body);
+    expect(() => JSON.parse(second!)).not.toThrow();
+  });
+
+  it("object keys", () => {
+    const out = JSON.parse(sanitize(JSON.stringify({ "src/a.test.ts": 1, "src/b.test.ts": 2 })));
+    expect(Object.values(out)).toEqual([1, 2]);
+  });
+
+  it("nested input", () => {
+    const depth = 20_000;
+    const text = `${"[".repeat(depth)}"ghp_${body}"${"]".repeat(depth)}`;
+    expect(sanitize(text)).not.toContain(body);
+  });
 });
