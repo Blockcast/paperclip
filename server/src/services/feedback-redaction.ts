@@ -19,8 +19,20 @@ type RedactionPattern = {
   replacement: PatternReplacement;
 };
 
-const SECRET_ASSIGNMENT_RE =
-  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
+const SECRET_KEYS =
+  "api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring";
+const DSN_SCHEME = String.raw`(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/`;
+// A connection string's user info may hold `,` or `;`, so a value takes it through the `@`.
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*)`,
+  "gi",
+);
+const OPEN_LABEL_RE = new RegExp(String.raw`(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
+const MAX_JSON_DEPTH = 100;
+// The letters of a serialized escape such as `\n`: a backslash not itself escaped comes right before.
+const ESCAPE_LETTERS_RE = /(?<=(?<!\\)(?:\\\\)*\\)(?:[bfnrt]|u[0-9a-fA-F]{4})/y;
+// Longer than any secret label with its `:` or `=`.
+const MATCH_RESCAN = 32;
 
 // A `kept` group marks text a rule consumes only so it is not scanned again. It is put back as it was.
 const unlessKept = (replacement: string) => (match: string, kept?: string) =>
@@ -46,12 +58,12 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "github_token",
-    regex: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g,
     replacement: "[REDACTED_GITHUB_TOKEN]",
   },
   {
     kind: "provider_api_key",
-    regex: /\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-(?:ant-)?[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+)*\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
   {
@@ -64,7 +76,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "dsn",
-    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/[^\s<>'")]+/gi,
+    regex: new RegExp(String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})${DSN_SCHEME}[^\s<>'")]+`, "gi"),
     replacement: "[REDACTED_CONNECTION_STRING]",
   },
   {
@@ -93,19 +105,6 @@ function recordField(state: FeedbackRedactionState, fieldPath: string) {
   state.redactedFields.add(fieldPath);
 }
 
-function applyPattern(input: string, pattern: RedactionPattern) {
-  const matches = Array.from(input.matchAll(pattern.regex)).filter(
-    (match) => match.groups?.kept === undefined,
-  ).length;
-  if (matches === 0) {
-    pattern.regex.lastIndex = 0;
-    return { output: input, matches: 0 };
-  }
-  const output = input.replace(pattern.regex, pattern.replacement as never);
-  pattern.regex.lastIndex = 0;
-  return { output, matches };
-}
-
 export function createFeedbackRedactionState(): FeedbackRedactionState {
   return {
     redactedFields: new Set<string>(),
@@ -114,6 +113,143 @@ export function createFeedbackRedactionState(): FeedbackRedactionState {
     notes: new Set<string>(),
     counts: new Map<string, number>(),
   };
+}
+
+type Span = { kind: string; start: number; end: number; text: string };
+
+function findSpans(input: string, patterns: RedactionPattern[]) {
+  const spans: Span[] = [];
+  for (const { kind, regex, replacement } of patterns) {
+    regex.lastIndex = 0;
+    for (let match = regex.exec(input); match; match = regex.exec(input)) {
+      const end = match.index + match[0].length;
+      // A `kept` match is text a rule only consumes so it is not scanned again.
+      if (match.groups?.kept !== undefined) {
+        regex.lastIndex = Math.max(match.index + 1, end);
+        continue;
+      }
+      const text = typeof replacement === "string" ? replacement : replacement(match[0], ...match.slice(1));
+      spans.push({ kind, start: match.index, end, text });
+      // A rule can hide its own later match, as in `password: token: x`, so look again from near the end.
+      regex.lastIndex = Math.max(match.index + 1, end - MATCH_RESCAN);
+    }
+  }
+  return spans;
+}
+
+/** Joins overlapping spans. The sort is stable, so of two with one start the earlier one names the placeholder. */
+function mergeSpans(spans: Span[]) {
+  const merged: Span[] = [];
+  for (const span of spans.sort((left, right) => left.start - right.start)) {
+    const last = merged.at(-1);
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
+  }
+  return merged;
+}
+
+function replaceSpans(input: string, spans: Span[], replacement: (span: Span) => string) {
+  let output = "";
+  let copiedTo = 0;
+  for (const span of spans) {
+    output += input.slice(copiedTo, span.start) + replacement(span);
+    copiedTo = span.end;
+  }
+  return output + input.slice(copiedTo);
+}
+
+// Every rule matches the same text and the union is masked, so no rule can hide another's match.
+function applyPatterns(
+  input: string,
+  patterns: RedactionPattern[],
+  state: FeedbackRedactionState,
+  fieldPath: string,
+) {
+  const first = mergeSpans(findSpans(input, patterns));
+  // A connection string runs on once a space or quote inside it is masked, so look again without those.
+  const filled = replaceSpans(input, first, (span) => input.slice(span.start, span.end).replace(/[\s<>'")]/g, "~"));
+  const spans = mergeSpans([...first, ...findSpans(filled, patterns)]);
+  for (const span of spans) {
+    recordField(state, fieldPath);
+    increment(state, span.kind, 1);
+    // A letter after a backslash may be an escape or part of the value, so a placeholder takes
+    // both: that keeps no part of a value and leaves no lone backslash.
+    ESCAPE_LETTERS_RE.lastIndex = span.start;
+    if (span.text.startsWith("[") && ESCAPE_LETTERS_RE.test(input)) span.start -= 1;
+  }
+  return replaceSpans(input, spans, (span) => span.text);
+}
+
+function redactJsonValue(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === "string") return redact(value);
+  if (typeof value === "number") {
+    const redacted = redact(String(value));
+    return redacted === String(value) ? value : redacted;
+  }
+  if (Array.isArray(value)) return value.map((entry) => redactJsonValue(entry, redact));
+  if (!isPlainRecord(value)) return value;
+  const output: Record<string, unknown> = {};
+  const suffixes = new Map<string, number>();
+  for (const [key, entry] of Object.entries(value)) {
+    const name = redact(key);
+    let unique = name;
+    let suffix = suffixes.get(name) ?? 2;
+    while (Object.hasOwn(output, unique)) unique = `${name}_${suffix++}`;
+    suffixes.set(name, suffix);
+    assignRecordKey(output, unique, redactJsonValue(entry, redact));
+  }
+  return output;
+}
+
+function isTooDeep(value: unknown, depth = 0): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return depth >= MAX_JSON_DEPTH || Object.values(value).some((entry) => isTooDeep(entry, depth + 1));
+}
+
+/** Returns null when `text` is not a JSON object or array, or is too deeply nested to walk. */
+function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: string): string | null {
+  if (!/^\s*[[{]/.test(text)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (isTooDeep(parsed)) return null;
+  // Always re-serialized: the parse keeps only the last of duplicated keys, so `text` was not all scanned.
+  const output = redactJsonValue(parsed, (value) => redactText(value, state, fieldPath));
+  const indent = text.trim().includes("\n") ? 2 : 0;
+  return JSON.stringify(output, null, indent) + text.slice(text.trimEnd().length);
+}
+
+// JSON is redacted value by value, so a match cannot take the closing quotes and braces with it.
+function redactText(input: string, state: FeedbackRedactionState, fieldPath: string): string {
+  // PEM blocks go first, over the whole text, because one can span several serialized lines.
+  const text = applyPatterns(input, FREE_TEXT_PATTERNS.slice(0, 1), state, fieldPath);
+  const document = redactJsonText(text, state, fieldPath);
+  if (document !== null) return document;
+
+  const output: string[] = [];
+  let plain: string[] = [];
+  const flush = () => {
+    if (plain.length === 0) return;
+    output.push(applyPatterns(plain.join("\n"), FREE_TEXT_PATTERNS, state, fieldPath));
+    plain = [];
+  };
+  // A label at the end of a line takes its value from the next one, so those two stay together.
+  let openLabel = false;
+  for (const line of text.split("\n")) {
+    const json = openLabel ? null : redactJsonText(line, state, fieldPath);
+    if (line.trim()) openLabel = OPEN_LABEL_RE.test(line);
+    if (json === null) {
+      plain.push(line);
+    } else {
+      flush();
+      output.push(json);
+    }
+  }
+  flush();
+  return output.join("\n");
 }
 
 export function sanitizeFeedbackText(
@@ -128,14 +264,7 @@ export function sanitizeFeedbackText(
     increment(state, "current_user", 1);
   }
 
-  for (const pattern of FREE_TEXT_PATTERNS) {
-    const result = applyPattern(output, pattern);
-    if (result.matches > 0) {
-      output = result.output;
-      recordField(state, fieldPath);
-      increment(state, pattern.kind, result.matches);
-    }
-  }
+  output = redactText(output, state, fieldPath);
 
   if (output.length > maxLength) {
     output = `${output.slice(0, Math.max(0, maxLength - 1))}...`;
