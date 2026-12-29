@@ -33,6 +33,10 @@ const LINEAR_DELIVERY_NAMESPACE = "linear-webhook-delivery";
 // Per Linear issue: the time of the newest event applied.
 const LINEAR_APPLIED_NAMESPACE = "linear-webhook-applied";
 
+// The plugin's DEFAULT_CONFIG.paperclipBaseUrl, used only when the key is absent; a blank value
+// registers no plugin hook, so it must keep the tunnel.
+const PLUGIN_DEFAULT_PAPERCLIP_BASE_URL = "https://paperclip.blockcast.net";
+
 type LinearPluginSettingKey = "teamId" | "linearWebhookSigningSecret" | "linearTokenRef" | "paperclipBaseUrl";
 
 /** A trimmed string from this company's Linear plugin config. Throws on a database error. */
@@ -53,6 +57,7 @@ async function queryLinearPluginSetting(
     .where(and(eq(pluginConfig.pluginId, plugin.id), eq(pluginConfig.companyId, companyId)))
     .limit(1);
   const configured = (cfg?.configJson as Record<string, unknown> | null | undefined)?.[key];
+  if (configured === undefined && key === "paperclipBaseUrl") return PLUGIN_DEFAULT_PAPERCLIP_BASE_URL;
   return typeof configured === "string" && configured.trim() ? configured.trim() : null;
 }
 
@@ -90,7 +95,10 @@ export async function findLinearTunnelTarget(
     if (!teamId) continue;
     if (publicUrl) {
       const pluginUrl = await queryLinearPluginSetting(db, companyId, "paperclipBaseUrl");
-      if (pluginUrl && isSameHttpsOrigin(pluginUrl, publicUrl)) continue;
+      if (pluginUrl && isSameHttpsOrigin(pluginUrl, publicUrl)) {
+        logger.info({ companyId }, "[linear-tunnel] skipped: the Linear plugin owns this instance's webhook");
+        continue;
+      }
     }
     // One company's unresolvable token must not end the search for the rest.
     const linearToken = await readToken(companyId).catch((err) => {

@@ -429,6 +429,17 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await target()).toMatchObject({ teamId: "team" });
   });
 
+  it("treats a missing paperclipBaseUrl as the plugin's default, and a blank one as none", async () => {
+    const target = () =>
+      findLinearTunnelTarget(db, [signingCompany], async () => "token", "https://paperclip.blockcast.net");
+    await db.update(pluginConfig).set({ configJson: { teamId: "team" } }).where(eq(pluginConfig.companyId, signingCompany));
+    expect(await target()).toBeNull();
+    await db.update(pluginConfig)
+      .set({ configJson: { teamId: "team", paperclipBaseUrl: " " } })
+      .where(eq(pluginConfig.companyId, signingCompany));
+    expect(await target()).toMatchObject({ teamId: "team" });
+  });
+
   it("moves on to the next company when one company's token fails to resolve", async () => {
     for (const [companyId, secret] of [[signingCompany, SECRET], [otherCompany, undefined]] as const) {
       await db.update(pluginConfig)

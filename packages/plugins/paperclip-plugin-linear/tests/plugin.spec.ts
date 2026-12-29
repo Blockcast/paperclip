@@ -51,6 +51,7 @@ vi.mock("../src/linear.js", () => ({
     url: "https://linear.app/lucitra/issue/LUC-1",
     assignee: { name: "Alice" },
   }),
+  isIssueGone: vi.fn().mockResolvedValue(false),
   getIssueByIdentifier: vi.fn().mockResolvedValue({
     id: "lin-iss-1",
     identifier: "LUC-1",
@@ -3600,6 +3601,7 @@ describe("paperclip-plugin-linear", () => {
         syncDirection: "bidirectional",
       });
       vi.spyOn(harness.ctx.issues, "update").mockResolvedValue(undefined as never);
+      return harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_test");
     });
 
     function deliver(action: string, createdAt: string, title: string) {
@@ -3647,6 +3649,42 @@ describe("paperclip-plugin-linear", () => {
       await deliver("remove", newer, "gone");
 
       expect(harness.ctx.issues.update).toHaveBeenCalledWith("iss-1", { status: "cancelled" }, "comp-1");
+    });
+
+    it("hides the issue on removal only when Linear says it is gone", async () => {
+      const linearModule = await import("../src/linear.js");
+      vi.mocked(linearModule.isIssueGone).mockResolvedValueOnce(true);
+      await deliver("remove", newer, "gone");
+      expect(harness.ctx.issues.update).toHaveBeenLastCalledWith(
+        "iss-1",
+        { status: "cancelled", hiddenAt: expect.any(String) },
+        "comp-1",
+      );
+
+      await deliver("remove", newer, "late");
+      expect(harness.ctx.issues.update).toHaveBeenLastCalledWith("iss-1", { status: "cancelled" }, "comp-1");
+    });
+
+    it("copies a changed description from Linear's full text", async () => {
+      const linearModule = await import("../src/linear.js");
+      vi.mocked(linearModule.getIssue).mockResolvedValueOnce({ description: "full text" } as never);
+      await deliverSigned({
+        endpointKey: "linear-events",
+        headers: {},
+        rawBody: "",
+        parsedBody: {
+          type: "Issue",
+          action: "update",
+          createdAt: newer,
+          data: { id: "lin-iss-1", title: "t", description: "trunc" },
+        },
+        requestId: "desc",
+      });
+      expect(harness.ctx.issues.update).toHaveBeenCalledWith(
+        "iss-1",
+        expect.objectContaining({ description: "full text" }),
+        "comp-1",
+      );
     });
 
     it("still applies an update when the event time cannot be recorded", async () => {

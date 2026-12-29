@@ -576,7 +576,7 @@ export async function syncToLinear(
   // States and labels must come from the issue's own team, which need not be the bound one.
   if (teamId && (changes.status || changes.labelIds?.length)) {
     const issue = paperclipLinkOptions?.currentLinearIssue
-      // A failed lookup falls back to the bound team, so it cannot lose the other fields.
+      // A failed lookup falls back to the bound team: right for a bound-team issue; for another team's, Linear may refuse the state or labels and the whole update with them.
       ?? await linear.getIssue(ctx.http.fetch.bind(ctx.http), token, link.linearIssueId).catch(() => null);
     teamId = issue?.team?.id ?? teamId;
   }

@@ -3391,6 +3391,14 @@ const plugin = definePlugin({
       if (config && !(config.linearWebhookSigningSecret as string | undefined)?.trim()) {
         ctx.logger.warn(MISSING_SIGNING_SECRET_WARNING);
       }
+      // The server tunnel no longer repoints this hook, so one an older tunnel moved is repaired here.
+      if (config?.teamId) {
+        const hook = await refreshLinearWebhookRegistration(ctx, config).catch((err) => ({
+          registered: false,
+          reason: String(err),
+        }));
+        if (!hook.registered) ctx.logger.warn(`Periodic sync could not confirm the Linear webhook: ${hook.reason}`);
+      }
       try {
         const result = await runFullSync(ctx);
         ctx.logger.info(`Periodic sync complete: ${JSON.stringify(result)}`);
@@ -3615,6 +3623,17 @@ async function handleWebhookEvent(
       const extraPatch: Record<string, unknown> = {};
       if (data.estimate !== undefined) extraPatch.estimate = data.estimate;
       if (data.dueDate !== undefined) extraPatch.dueDate = data.dueDate;
+      // The webhook payload truncates long descriptions, so the full text comes from Linear.
+      if (data.description !== undefined && link.syncDirection !== "paperclip-to-linear") {
+        try {
+          const full = await linear.getIssue(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
+          extraPatch.description = full.description
+            ? linkifyBareLinearIssueRefs(full.description, await resolveLinearWorkspaceSlug(ctx, link.linearUrl))
+            : null;
+        } catch (err) {
+          ctx.logger.warn(`Webhook update: could not fetch the full description for ${link.linearIdentifier}: ${err}`);
+        }
+      }
       if (link.syncDirection !== "paperclip-to-linear" && Object.keys(extraPatch).length > 0) {
         await ctx.issues.update(link.paperclipIssueId, extraPatch as any, link.paperclipCompanyId);
       }
@@ -3941,9 +3960,17 @@ async function handleWebhookEvent(
       // Recorded so an older update cannot follow the removal; the removal itself always applies.
       await claimIssueEvent(ctx, linearIssueId, eventAt);
 
+      // Hidden only when Linear says the issue is trashed or archived, so a late remove cannot hide a live one.
+      let gone = false;
+      try {
+        gone = await linear.isIssueGone(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
+      } catch (err) {
+        ctx.logger.warn(`Webhook remove: not hiding ${link.linearIdentifier}, could not confirm it is gone: ${err}`);
+      }
       await ctx.issues.update(link.paperclipIssueId, {
         status: "cancelled" as any,
-      }, link.paperclipCompanyId);
+        ...(gone ? { hiddenAt: new Date().toISOString() } : {}),
+      } as any, link.paperclipCompanyId);
 
       ctx.logger.info(`Webhook archived issue (deleted in Linear): ${link.linearIdentifier}`);
     }
