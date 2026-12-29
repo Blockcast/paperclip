@@ -22,6 +22,7 @@ const accessServiceMock = vi.hoisted(() => ({
   hasPermission: vi.fn(),
   decide: vi.fn(),
 }));
+const logActivityMock = vi.hoisted(() => vi.fn());
 const agentServiceMock = vi.hoisted(() => ({
   getById: vi.fn(),
   update: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock("../services/index.js", () => ({
   agentService: () => agentServiceMock,
   boardAuthService: () => ({}),
   deduplicateAgentName: vi.fn(),
-  logActivity: vi.fn(),
+  logActivity: logActivityMock,
   notifyHireApproved: vi.fn(),
 }));
 
@@ -290,6 +291,18 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
+  });
+
+  it("still succeeds when the replay audit log write fails after the agent update", async () => {
+    accessServiceMock.canUser.mockResolvedValue(true);
+    accessServiceMock.decide.mockResolvedValue({ allowed: true });
+    logActivityMock.mockImplementation(async (_db: unknown, e: { action: string }) => {
+      if (e.action === "agent.updated_from_join_replay") throw new Error("activity_log down");
+    });
+    const { app } = createReplayApp(BOARD);
+    const res = await replay(app);
+    expect(res.status).toBe(202);
+    expect(agentServiceMock.update).toHaveBeenCalled();
   });
 
   it("stores the forwarded IP from a trusted proxy", async () => {
