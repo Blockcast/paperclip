@@ -350,4 +350,22 @@ describe("workspace restore merge", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("keeps the run's copy and names it when the merge lock cannot be acquired", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const sourceDir = path.join(rootDir, "source");
+    await mkdir(sourceDir, { recursive: true });
+    await writeFile(path.join(sourceDir, "a.txt"), "run output");
+    const baseline = await captureDirectorySnapshot(sourceDir);
+    // The target's parent is missing, so creating the lock throws (not EEXIST).
+    const targetDir = path.join(rootDir, "missing-parent", "target");
+
+    const error = await mergeDirectoryWithBaseline({ baseline, sourceDir, targetDir }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    const kept = /files are in (\S+) until/.exec((error as Error).message)?.[1];
+    expect(kept).toBeTruthy();
+    cleanupDirs.push(path.dirname(kept!));
+    expect(await readFile(path.join(kept!, "a.txt"), "utf8")).toBe("run output");
+  });
 });
