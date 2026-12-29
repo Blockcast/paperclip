@@ -216,4 +216,22 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
       await db.execute(sql`alter table company_logos_off rename to company_logos`);
     }
   });
+
+  it("still returns the claim secret when the activity log write fails after the commit", async () => {
+    const companyId = await createCompany();
+    const invite = await createInvite(companyId);
+    await db.execute(sql`alter table activity_log rename to activity_log_off`);
+    try {
+      const res = await accept(null, invite.token, {
+        requestType: "agent",
+        agentName: "Gateway Agent",
+        adapterType: "openclaw_gateway",
+        agentDefaultsPayload: { url: "wss://gateway.example", headers: { "x-openclaw-token": "gateway-token-1234567890" } },
+      });
+      expect(res.status).toBe(202);
+      expect(res.body.claimSecret).toMatch(/^pcp_claim_/);
+    } finally {
+      await db.execute(sql`alter table activity_log_off rename to activity_log`);
+    }
+  });
 });

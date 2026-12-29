@@ -4329,6 +4329,8 @@ export function accessRoutes(
         });
       }
 
+      // The invite is committed: diagnostics/audit failures must not lose the one-time claimSecret.
+      try {
       if (requestType === "agent" && adapterType === "openclaw_gateway") {
         const expectedDefaults = summarizeOpenClawGatewayDefaultsForLog(
           joinDefaults.normalized
@@ -4410,6 +4412,9 @@ export function accessRoutes(
             Boolean(existingHumanJoinRequest) && !inviteAlreadyAccepted
         }
       });
+      } catch (err) {
+        logger.warn({ err, inviteId: invite.id }, "invite accept post-commit logging failed");
+      }
 
       if (requestType === "human") {
         created = await approveHumanJoinRequestFromInvite({
