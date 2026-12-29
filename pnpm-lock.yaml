@@ -17,7 +17,7 @@ overrides:
   lodash-es: ^4.18.0
   path-to-regexp@8: ^8.4.0
   fast-xml-parser: ^5.5.6
-  tar: ^8.0.5
+  tar: ^8.1.4
   vitest>vite: ^7.3.8
   hono: ^4.13.11
   qs: ^6.16.1
@@ -7741,8 +7741,8 @@ packages:
   tar-stream@3.2.0:
     resolution: {integrity: sha512-ojzvCvVaNp6aOTFmG7jaRD0meowIAuPc3cMMhSgKiVWws1GyHbGd/xvnyuRKcKlMpt3qvxx6r0hreCNITP9hIg==}
 
-  tar@8.0.5:
-    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
+  tar@8.2.3:
+    resolution: {integrity: sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==}
     engines: {node: '>=22'}
 
   tdigest@0.1.2:
@@ -12429,7 +12429,7 @@ snapshots:
       promise-inflight: 1.0.1
       rimraf: 3.0.2
       ssri: 8.0.1
-      tar: 8.0.5
+      tar: 8.2.3
       unique-filename: 1.1.1
     transitivePeerDependencies:
       - bluebird
@@ -14510,7 +14510,7 @@ snapshots:
       npmlog: 6.0.2
       rimraf: 3.0.2
       semver: 7.8.6
-      tar: 8.0.5
+      tar: 8.2.3
       which: 2.0.2
     transitivePeerDependencies:
       - bluebird
@@ -15498,7 +15498,7 @@ snapshots:
       bindings: 1.5.0
       node-addon-api: 7.1.1
       prebuild-install: 7.1.3
-      tar: 8.0.5
+      tar: 8.2.3
     optionalDependencies:
       node-gyp: 8.4.1
     transitivePeerDependencies:
@@ -15709,7 +15709,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@8.0.5:
+  tar@8.2.3:
     optional: true
 
   tdigest@0.1.2:
