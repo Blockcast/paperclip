@@ -2312,6 +2312,26 @@ function isTerraformTargetBinding(name: string, value: string, whole: string, of
   );
 }
 
+/** BLO-68374: a test id in a CSS attribute selector, `[data-test=report-window-24h]`. `24h`
+ *  opens with a digit, so the lexical rule refuses it. Anchored on the literal `[data-test=`
+ *  (ASSIGNMENT_RE captures bare `test`), the closing `]`, and lowercase hyphenated segments:
+ *  a word, or up to three digits with at most one unit letter. At most 48 characters.
+ *  shortcut: `data-testid`, the HTML attribute form, `^=`-style matchers and uppercase ids
+ *  are not handled, widen if measured. */
+const TEST_ID_SEGMENT_RE = /^(?:[a-z]{1,16}|[0-9]{1,3}[a-z]?)$/;
+const TEST_ID_MAX_LENGTH = 48;
+
+function isTestIdSelectorBinding(name: string, quote: string, value: string, whole: string, offset: number): boolean {
+  return (
+    name === "test" &&
+    whole.slice(offset - 6, offset) === "[data-" &&
+    whole.startsWith(`${quote}]`, offset + name.length + 1 + quote.length + value.length) &&
+    value.length <= TEST_ID_MAX_LENGTH &&
+    digitRunCount(value) <= ALERT_NAME_MAX_DIGIT_RUNS &&
+    value.split("-").every((segment) => TEST_ID_SEGMENT_RE.test(segment))
+  );
+}
+
 /** Character classes a value must draw from at least two of, before the entropy
  *  test is allowed to run. `----------------------------` and `aaaa...` are
  *  not secrets, and counting classes is the cheap guard that says so.
@@ -2621,6 +2641,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       // bytes can establish — the name this pattern captures is bare `lease`.
       if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
       if (isTerraformTargetBinding(name, value, whole, offset)) return match;
+      if (isTestIdSelectorBinding(name, quote, value, whole, offset)) return match;
       if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
       if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
       if (isContentDigestAssignment(name, value)) return match;
