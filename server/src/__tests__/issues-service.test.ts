@@ -4086,6 +4086,80 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(followUp.executionWorkspaceSettings).toEqual({ mode: "isolated_workspace" });
   });
 
+  async function seedProjectlessSourceOnWorktreeOfProjectA() {
+    const companyId = randomUUID();
+    const projectA = randomUUID();
+    const projectB = randomUUID();
+    const pwsB = randomUUID();
+    const sourceIssueId = randomUUID();
+    const executionWorkspaceId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      defaultResponsibleUserId: "responsible-user",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
+    await db.insert(projects).values([
+      { id: projectA, companyId, name: "A", status: "in_progress" },
+      { id: projectB, companyId, name: "B", status: "in_progress" },
+    ]);
+    await db.insert(projectWorkspaces).values({
+      id: pwsB, companyId, projectId: projectB, name: "B primary", isPrimary: true, sharedWorkspaceKey: "b-key",
+    });
+    await db.insert(executionWorkspaces).values({
+      id: executionWorkspaceId,
+      companyId,
+      projectId: projectA,
+      mode: "shared_workspace",
+      strategyType: "git_worktree",
+      name: "Issue worktree",
+      status: "active",
+      providerType: "git_worktree",
+      providerRef: `/tmp/${executionWorkspaceId}`,
+    });
+    await db.insert(issues).values({
+      id: sourceIssueId,
+      companyId,
+      title: "Source issue",
+      status: "in_progress",
+      priority: "medium",
+      executionWorkspaceId,
+      executionWorkspacePreference: "reuse_existing",
+    });
+    return { companyId, projectB, pwsB, sourceIssueId };
+  }
+
+  it("BLO-67460: a caller-chosen project workspace is not overridden by the source worktree's project", async () => {
+    const { companyId, projectB, pwsB, sourceIssueId } = await seedProjectlessSourceOnWorktreeOfProjectA();
+
+    const followUp = await svc.create(companyId, {
+      parentId: sourceIssueId,
+      projectWorkspaceId: pwsB,
+      title: "Follow-up",
+    });
+
+    expect(followUp.projectId).toBe(projectB);
+    expect(followUp.projectWorkspaceId).toBe(pwsB);
+    expect(followUp.executionWorkspaceId).toBeNull();
+  });
+
+  it("BLO-67460: an explicit project that differs from the source worktree's project skips its settings", async () => {
+    const { companyId, projectB, sourceIssueId } = await seedProjectlessSourceOnWorktreeOfProjectA();
+
+    const followUp = await svc.create(companyId, {
+      parentId: sourceIssueId,
+      projectId: projectB,
+      title: "Follow-up",
+    });
+
+    expect(followUp.projectId).toBe(projectB);
+    expect(followUp.executionWorkspaceId).toBeNull();
+    expect(followUp.executionWorkspacePreference).not.toBe("isolated_workspace");
+    expect(followUp.executionWorkspaceSettings).toBeNull();
+  });
+
   it("BLO-18760: defaults projectId to the assignee's sole led project when no other workspace signal is present", async () => {
     const companyId = randomUUID();
     const projectId = randomUUID();
