@@ -2260,6 +2260,9 @@ export function readServerJobFailedProviderCapacityNotBefore(
   return parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
 }
 
+// Only the Job create call itself prefixes its error this way.
+const K8S_JOB_CREATE_CALL_FAILURE_PREFIX = "Failed to create Kubernetes Job:";
+
 // Refusals a k8s adapter returns before it creates or adopts a Job. Bounded-retried,
 // unless this run's own Job is live or unreadable (restart reattach): then the run stays
 // running, so no successor can reap that Job and redo its work.
@@ -39042,6 +39045,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // Set only while the restore-failed flag write has failed.
     let retryRestoreFailureFlag = null as (() => Promise<void>) | null;
     let adapterReturned = false;
+    // A Job create failed in this run: a relaunch's later failure, returned or thrown, must not queue a new run.
+    let jobCreateFailed = false;
     let resultFailed = false;
     // What a failed run's finalize write was about to record; the fallback writes keep it.
     let failedVerdict = null as {
@@ -42170,7 +42175,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // throttle. A replacement launch that fails before its pod runs is
             // finalized with THIS verdict, not the launch failure's.
             let lastInRunThrottleResult: Awaited<ReturnType<typeof adapter.execute>> | null = null;
-            let jobCreateFailed = false;
             while (true) {
               const executionReservation = externalRuntimeReservation;
               if (executionReservation) {
@@ -42295,7 +42299,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               // Pre-create failures (e.g. the agent DB PVC) share this code; only the create call has this prefix.
               jobCreateFailed ||=
                 adapterResult.errorCode === "k8s_job_create_failed" &&
-                adapterResult.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true;
+                adapterResult.errorMessage?.startsWith(K8S_JOB_CREATE_CALL_FAILURE_PREFIX) === true;
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||
@@ -42431,7 +42435,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
             // no Job, and a new run would delete that Job as stale. The upstream text is replaced
             // because it alone can tag the run for retry.
-            if (jobCreateFailed && adapterResult.errorCode && K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode)) {
+            // The adapter reuses `k8s_job_create_failed` for PVC and prompt staging, which carry no marker.
+            const unmarkedCreateFailure =
+              adapterResult.errorCode === "k8s_job_create_failed" &&
+              adapterResult.errorMessage?.startsWith(K8S_JOB_CREATE_CALL_FAILURE_PREFIX) !== true &&
+              !isK8sJobCreateThatMayHaveLanded(adapterResult.errorCode, adapterResult.errorMessage);
+            if (
+              jobCreateFailed &&
+              adapterResult.errorCode &&
+              (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) || unmarkedCreateFailure)
+            ) {
               adapterResult = {
                 ...adapterResult,
                 errorCode: "k8s_job_create_failed",
@@ -43486,7 +43499,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (await leaveReattachRunning(err, lastOutputFlushAt)) return;
         await revokeRunGatewayTokens();
       }
-      const message = redactCurrentUserText(
+      const thrownMessage = redactCurrentUserText(
         // BLO-19085: a drizzle write failure's `message` is the "Failed query"
         // wrapper with every bind param inlined — the agent's whole stdout
         // stream — while the SQLSTATE that actually explains it hangs off
@@ -43500,6 +43513,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             : "Unknown adapter failure",
         await getCurrentUserRedactionOptions(),
       );
+      // A relaunch that throws after a failed create is marked like one that returns (BLO-68311).
+      const message = jobCreateFailed
+        ? `An earlier Job create in this run may have landed, so the relaunch failure is not retried as a new run: ${thrownMessage}`
+        : thrownMessage;
       const workspaceValidationFailure = isWorkspaceValidationFailure(err) ? err : null;
       const configurationIncompleteFailure = isConfigurationIncompleteFailure(err) ? err : null;
       const recordedResponsibleUserDenialCode =
@@ -43520,6 +43537,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // re-attempts the identical mkdir against the identical root, so the
         // attempts buy nothing and the run ends at the same place later.
         ?? (isRunLogUnwritableError(err) ? RUN_LOG_UNWRITABLE_ERROR_CODE : null)
+        ?? (jobCreateFailed ? "k8s_job_create_failed" : null)
         ?? failedVerdict?.errorCode
         ?? "adapter_failed";
       logger.error({ err, runId }, "heartbeat execution failed");
@@ -44518,7 +44536,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
 
-      while (true) {
+      // A run whose Job may be live must not start a new run, which would delete that Job as stale.
+      // Deferred wakes stay parked; the block below records why.
+      while (!isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)) {
         const deferred = await tx
           .select()
           .from(agentWakeupRequests)

@@ -3580,6 +3580,74 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
 
+  it.each([
+    ["returns an unmarked create failure (PVC setup)", () => ({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      errorCode: "k8s_job_create_failed",
+      errorMessage: "Failed to set up the agent database PVC: boom",
+    })],
+    ["throws", () => { throw new Error("relaunch exploded"); }],
+  ])("queues no new run when a relaunch after a 504 create %s (BLO-68311)", async (_, secondAttempt) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Relaunch Fails Co",
+      issuePrefix: "RFC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: {},
+    });
+
+    mockAdapterExecute
+      .mockResolvedValueOnce({
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        errorCode: "k8s_job_create_failed",
+        errorMessage: "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout",
+        resultJson: { retry_after_seconds: 1 },
+      })
+      .mockImplementationOnce(async () => secondAttempt());
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    const run = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0]!);
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+    expect(run).toMatchObject({ status: "failed", errorCode: "k8s_job_create_failed" });
+    expect(shouldScheduleAutomaticRunRetry(run)).toBe(false);
+    expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    expect(runs).toHaveLength(1);
+  }, 120_000);
+
   const jobMayExistMessage = "this run may already have a Job (see the run log)";
 
   it.each(
