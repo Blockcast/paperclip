@@ -14324,6 +14324,55 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
+  it.each([
+    { name: "escalates alternating failure codes", runs: ["adapter_failed", "setup_failed", "adapter_failed"], status: "failed", escalated: 1, requeued: 0 },
+    { name: "keeps requeueing below the cancellation ceiling", runs: Array(9).fill("cancelled"), status: "cancelled", escalated: 0, requeued: 1 },
+    { name: "escalates at the cancellation ceiling", runs: Array(10).fill("cancelled"), status: "cancelled", escalated: 1, requeued: 0 },
+    { name: "keeps requeueing below the interruption ceiling", runs: Array(9).fill("server_shutdown_interrupted"), status: "interrupted", escalated: 0, requeued: 1 },
+    { name: "escalates at the interruption ceiling", runs: Array(10).fill("server_shutdown_interrupted"), status: "interrupted", escalated: 1, requeued: 0 },
+    { name: "spaces repeated cancellations", runs: ["cancelled"], status: "cancelled", secondsAgo: 0, escalated: 0, requeued: 0 },
+  ])("$name of accepted interaction continuations", async ({ runs, status, secondsAgo = 3_600, escalated, requeued }) => {
+    const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
+    const interactionId = randomUUID();
+    const resolvedAt = new Date(Date.now() - 7_200_000);
+    await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, issueId));
+    await db.update(heartbeatRuns).set({ createdAt: new Date(0), finishedAt: new Date(0) }).where(eq(heartbeatRuns.id, runId));
+    await db.insert(issueThreadInteractions).values({
+      id: interactionId,
+      companyId,
+      issueId,
+      kind: "request_confirmation",
+      status: "accepted",
+      continuationPolicy: "wake_assignee",
+      createdByAgentId: agentId,
+      resolvedAt,
+      updatedAt: resolvedAt,
+      payload: { version: 1, prompt: "Approve the plan?" },
+      result: { outcome: "accepted" },
+    });
+    const newest = Date.now() - secondsAgo * 1_000;
+    await db.insert(heartbeatRuns).values(runs.map((errorCode, index) => ({
+      companyId,
+      agentId,
+      status,
+      errorCode,
+      contextSnapshot: {
+        issueId,
+        interactionId,
+        continuationRecoveryInteractionId: interactionId,
+        retryReason: "issue_continuation_needed",
+        source: "issue.interaction_continuation_recovery",
+      },
+      createdAt: new Date(newest - index * 1_000),
+      finishedAt: new Date(newest - index * 1_000),
+    })));
+
+    const result = await createHeartbeat().reconcileStrandedAssignedIssues();
+
+    expect(result.escalated).toBe(escalated);
+    expect(result.continuationRequeued).toBe(requeued);
+  });
+
   it("skips accepted interaction recovery after its continuation succeeds", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
