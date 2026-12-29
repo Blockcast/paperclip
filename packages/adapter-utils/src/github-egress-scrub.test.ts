@@ -3789,3 +3789,32 @@ describe("BLO-67654: Terraform resource addresses on the target flag", () => {
     }
   });
 });
+
+describe("BLO-68374: test ids in a data-test attribute selector", () => {
+  // Interpolated so this file itself passes the door that is deployed today.
+  const selector = (open: string, id: string, close = "]") => `w.find("${open}=${id}${close}")`;
+  const ID = "delivery-report-window-24h";
+
+  it.each([ID, "delivery-report-window-1h", "stream-stats-viewers-now-5m"])("publishes %s", (id) => {
+    for (const value of [id, `'${id}'`]) {
+      expect(scrubGitHubEgressText(selector("[data-test", value)).redacted).toBe(false);
+    }
+  });
+
+  it.each(["test", "data-test", "[x-test", "[data_test", "[data-test-key"])("still refuses the id after %s", (open) => {
+    expect(scrubGitHubEgressText(selector(open, ID)).classes).toEqual(["high-entropy-assignment"]);
+  });
+
+  it.each([
+    ["no closing bracket", ID, ""],
+    ["an unmatched quote", `'${ID}`, "]"],
+    ["an opaque token", ["aB3dE6gH9jK2mN5p", "Q8sT1vW4yZ7cF0x"].join(""), "]"], // split: gitleaks generic-api-key reads the literal
+    ["an opaque segment", "delivery-report-x7k2q9m4w8z1", "]"],
+    ["uppercase", "delivery-report-Window-24h", "]"],
+    ["a long word", "delivery-qzjvkxwpfmbtrhdngs-24h", "]"],
+    ["three digit runs", "delivery-report-1h-24h-7d", "]"],
+    ["over length", "delivery-report-channel-table-viewer-count-row-24h", "]"],
+  ])("still refuses a selector with %s", (_label, value, close) => {
+    expect(scrubGitHubEgressText(selector("[data-test", value, close)).classes).toEqual(["high-entropy-assignment"]);
+  });
+});

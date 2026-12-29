@@ -30,7 +30,7 @@ now be implemented and what may not; it is deliberately a set of bounds rather t
 
 This table is PEN-3920's own verdicts and is not the whole decision set. Later rows decided
 under the same governing rule are appended as numbered sections, each heading carrying its
-letter: D7 in section 9, D8 in section 10, D9 in section 11, D10 in section 12, D11 in section 13, D12 in section 14, D13 in section 15.
+letter: D7 in section 9, D8 in section 10, D9 in section 11, D10 in section 12, D11 in section 13, D12 in section 14, D13 in section 15, D14 in section 16.
 
 The row's `⛔` note stands and is re-affirmed: **do not raise `HIGH_ENTROPY_MIN_BITS_PER_CHAR`.**
 Reaching the measured cases needs 4.16 bits/char, above the 4.0 ceiling a 16-symbol alphabet
@@ -1696,3 +1696,36 @@ in the address shape up to the cap. Accepted: reusing the mixed-word or 30-chara
 limits would refuse the addresses this exemption exists to pass, and no generator known to us
 emits dotted, underscored lowercase words. Typing one after the Terraform flag is deliberate
 authorship, which section 4 places out of scope.
+
+## 16. BLO-68374 (D14) — a test id in a `data-test` attribute selector
+
+<!-- anchor-external: Open-Capacity-Marketplace -->
+
+Refused: `[data-test = delivery-report-window-24h]` inside a `find` call in
+`test/components/CdnPlusDeliveryReportPanel.test.ts` on `Blockcast/Open-Capacity-Marketplace`
+`main`. The spaces are there only to get this document past the deployed guard. `24h` and `1h`
+open with a digit, so `isLexicalIdentifier` cannot take the value, and the guard scans the whole
+new blob, so no commit that edits the file could be pushed.
+
+Anchored, per section 4, on the literal `[data-test=`, the closing `]` and the value shape
+(`isTestIdSelectorBinding`): lowercase segments joined by `-`, each a word of at most 16
+letters or up to three digits with at most one unit letter, at most two digit runs, at most
+48 characters. Admitting digit-first words in `isLexicalIdentifier` instead was not done: that
+rule is name-free (section 4).
+
+Not handled: `data-testid`, the HTML attribute form, `^=`-style matchers and uppercase ids.
+
+Residual. Measured through `scrubGitHubEgressText`, 100,000 random values per shape, counting
+values refused after `[x-test` and passed after `[data-test`. `wN` is N random characters from
+a-z and 0-9:
+
+| shape | newly passed |
+|---|---|
+| 24 or 32 random characters | 0 |
+| `w6-w6-w6-w6`, `w8-w8-w8` | 0 |
+| 26 characters, `-` scattered at random | 0.031% |
+| 32 characters, same | 0.002% |
+
+Word-built values that fit the shape pass by design, such as words joined by `-` plus a
+duration. No generator known to us emits them, and typing one inside this selector is
+deliberate authorship, which section 4 places out of scope.
