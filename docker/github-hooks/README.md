@@ -37,10 +37,13 @@ change to open.
   for as long as both exist, which is how the staged rollout stays safe.
 - **`*.md` is excluded from the `COPY`.** Everything installed from here lands 0755, so
   a doc file added later would ship executable. Same rule as `../github-wrappers/`.
-- **Do not add a second hook here casually.** `core.hooksPath` is injected for `push`
-  only, and a hooks directory holding only `pre-push` makes every *other* hook a
-  repository defines silently stop running. Adding `pre-commit` here would change that
-  blast radius.
+- **Do not add a second hook here casually.** `core.hooksPath` is injected
+  for `push` and for `rebase`, `bisect`, `difftool` and `filter-branch`, and a hooks
+  directory holding only `pre-push` makes every *other* hook a repository defines
+  silently stop running under those. Every git process they start inherits the
+  setting too, including ones in unrelated scratch repositories, so tests that
+  install or configure hooks under `rebase -x` or `bisect run` can fail falsely.
+  Adding `pre-commit` here would change that blast radius.
 
 ## The runtime runs this copy
 
