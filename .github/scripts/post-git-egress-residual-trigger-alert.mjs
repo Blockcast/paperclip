@@ -14,7 +14,7 @@
  */
 
 import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const DEFAULT_ALERTMANAGER_URL = 'http://alertmanager.monitoring.svc.cluster.local:9093';
 export const ALERT_TTL_MS = 2 * 60 * 60 * 1000;
@@ -138,6 +138,6 @@ async function main() {
   console.log(`Pushed ${alert.labels.alertname} to ${url}; firing until ${alert.endsAt}.`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   main();
 }

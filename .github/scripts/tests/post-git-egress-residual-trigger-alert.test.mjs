@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { renderReport } from "../../../scripts/check-git-egress-residual-triggers.mjs";
@@ -144,7 +145,7 @@ test("main() runs when the script is invoked through a symlink", () => {
   const dir = mkdtempSync(join(tmpdir(), "egress-link-"));
   try {
     const link = join(dir, "post.mjs");
-    symlinkSync(new URL("../post-git-egress-residual-trigger-alert.mjs", import.meta.url).pathname, link);
+    symlinkSync(fileURLToPath(new URL("../post-git-egress-residual-trigger-alert.mjs", import.meta.url)), link);
     let status = 0;
     try {
       execFileSync(process.execPath, [link], {
