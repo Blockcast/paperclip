@@ -1595,13 +1595,13 @@ async function getCaseWithStageForUpdateOrThrow(
 }
 
 // Locks these cases and everything above them, deepest first: the order a completion takes its own case
-// and then its ancestors in. "no key update" leaves a child ingest's foreign-key lock free.
+// and then its ancestors in. The ids bind as one JSON value, so a large stage cannot exceed the parameter limit. "no key update" leaves a child ingest's foreign-key lock free.
 async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds: string[]) {
   if (caseIds.length === 0) return;
   await db.execute(sql`
     with recursive chain as (
       select id, parent_case_id from pipeline_cases
-      where company_id = ${companyId} and id in (${sql.join(caseIds.map((id) => sql`${id}::uuid`), sql`, `)})
+      where company_id = ${companyId} and id in (select jsonb_array_elements_text(${JSON.stringify(caseIds)}::jsonb)::uuid)
       union
       select parent.id, parent.parent_case_id
       from pipeline_cases parent
@@ -1618,6 +1618,10 @@ async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds:
     order by levels.level desc, locked.id
     for no key update of locked
   `);
+}
+
+function stageChangedConflict() {
+  return conflict("Pipeline stage cases changed while deleting; retry the request", { code: "stage_cases_changed" });
 }
 
 async function expireLeaseIfNeeded(db: PipelineDb, row: typeof pipelineCases.$inferSelect, actor: PipelineActor) {
@@ -4831,7 +4835,10 @@ export function pipelineService(
         const inStage = and(eq(pipelineCases.pipelineId, input.pipelineId), eq(pipelineCases.stageId, stage.id));
         const idsInStage = await tx.select({ id: pipelineCases.id }).from(pipelineCases).where(inStage);
         await lockCasesDeepestFirst(tx, input.companyId, idsInStage.map((row) => row.id));
+        const lockedIds = new Set(idsInStage.map((row) => row.id));
         const casesInStage = await tx.select().from(pipelineCases).where(inStage);
+        // A case that entered the stage after the id read was not locked in order: let the caller retry.
+        if (casesInStage.some((row) => !lockedIds.has(row.id))) throw stageChangedConflict();
         if (casesInStage.length > 0 && !targetStage) {
           throw unprocessable("Cannot delete a stage that holds cases without moveCasesToStageId", { code: "stage_has_cases" });
         }
@@ -4846,8 +4853,10 @@ export function pipelineService(
               terminalAt: isTerminalKind(targetStage.kind) ? nowDate() : null,
               updatedAt: nowDate(),
             })
-            .where(and(eq(pipelineCases.pipelineId, input.pipelineId), eq(pipelineCases.stageId, stage.id)))
+            .where(and(inStage, sql`${pipelineCases.id} in (select jsonb_array_elements_text(${JSON.stringify([...lockedIds])}::jsonb)::uuid)`))
             .returning();
+          const [leftover] = await tx.select({ id: pipelineCases.id }).from(pipelineCases).where(inStage).limit(1);
+          if (leftover) throw stageChangedConflict();
           const finishedParentIds = new Set<string>();
           for (const movedCase of movedCases) {
             const previous = casesInStage.find((row) => row.id === movedCase.id);
@@ -4896,7 +4905,14 @@ export function pipelineService(
           }
         }
         await tx.delete(pipelineTransitions).where(or(eq(pipelineTransitions.fromStageId, stage.id), eq(pipelineTransitions.toStageId, stage.id)));
-        await tx.delete(pipelineStages).where(eq(pipelineStages.id, stage.id));
+        try {
+          await tx.delete(pipelineStages).where(eq(pipelineStages.id, stage.id));
+        } catch (error) {
+          // A case entered the stage after the check above.
+          if ((error as { code?: string; cause?: { code?: string } })?.code === "23503"
+            || (error as { cause?: { code?: string } })?.cause?.code === "23503") throw stageChangedConflict();
+          throw error;
+        }
         const routineId = stageAutomationRoutineIdFromConfig(stageConfig(stage));
         if (routineId) {
           await clearPipelineAutomationRoutineIfUnreferenced(tx, {
@@ -5604,6 +5620,12 @@ export function pipelineService(
         // The retry writes the items below this one too, so they are locked with it, deepest first.
         const below = await descendantCaseIds(tx, input.companyId, [input.caseId]);
         await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, ...below]);
+        // A case ingested below after the read was not locked in order: let the caller retry.
+        const belowLocked = await descendantCaseIds(tx, input.companyId, [input.caseId]);
+        const belowSet = new Set(below);
+        if (belowLocked.some((id) => !belowSet.has(id))) {
+          throw conflict("Pipeline case changed while retrying; retry the request", { code: "descendants_changed" });
+        }
         const detail = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
         if (detail.case.version !== input.expectedVersion) {
           throw conflict("Pipeline case version conflict", {
