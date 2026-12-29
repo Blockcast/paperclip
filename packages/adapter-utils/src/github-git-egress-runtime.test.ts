@@ -1251,7 +1251,7 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(Date.now() - started).toBeLessThan(20_000);
   }, 60_000);
 
-  it("keeps the subject when a UTF-16 message fires", async () => {
+  it("shows only the scrub marker as the subject when a UTF-16 message fires", async () => {
     const fixture = repo();
     const parent = fixture.commit("a", "a\n");
     const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
@@ -1267,7 +1267,9 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       stderr: (message) => errors.push(message),
     });
     expect(code).toBe(1);
-    expect(errors.join("\n")).toContain("(release notes)");
+    const out = errors.join("\n");
+    expect(out).toContain("[paperclip-egress-scrub redacted: vendor-key]");
+    expect(out).not.toContain("release notes");
   });
 
   it("does not print an env-dump first paragraph of a UTF-16 message", async () => {

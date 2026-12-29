@@ -1799,7 +1799,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   const tagFindings = findings.filter((finding) => finding.where === "tag-message");
   const oldest = commitFindings.length > 0 ? commitFindings[commitFindings.length - 1]! : null;
   lines.push("");
-  if (oldest && commitFindings.length === 1) {
+  if (oldest && new Set(commitFindings.map((finding) => finding.commit)).size === 1) {
     if (commitFindings.every((finding) => finding.where === "header")) {
       lines.push("To fix: see the `header` note below; the message is not the problem.");
     } else {
