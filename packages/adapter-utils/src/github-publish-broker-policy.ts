@@ -529,12 +529,16 @@ const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
 const MAX_PATH_LOOKUP_COST = 32 * MAX_PATH_CANDIDATES;
 
 /** An allowance of path work: `readlink` charges each lookup to it, and `charge` anything else. */
-export function createPathBudget(readlink: FilePathConfinement["readlink"], max = MAX_PATH_LOOKUP_COST) {
+export function createPathBudget(
+  readlink: FilePathConfinement["readlink"],
+  max = MAX_PATH_LOOKUP_COST,
+  refusal = "refusing a request whose paths take too many filesystem lookups to check",
+) {
   let cost = 0;
   const charge = (units: number) => {
     cost += units;
     if (cost > max) {
-      throw new PublishBrokerRefusal("refusing a request whose paths take too many filesystem lookups to check");
+      throw new PublishBrokerRefusal(refusal);
     }
   };
   return {

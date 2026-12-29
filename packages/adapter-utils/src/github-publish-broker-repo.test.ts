@@ -284,6 +284,16 @@ describe("a brokered push does not take instructions from the checkout", () => {
     expect(result.output).toContain("too long a path");
   });
 
+  it("does not echo a checkout-controlled path in a refusal (BLO-69149)", async () => {
+    const pointed = path.join(workspaceRoot, "pointed-echo");
+    mkdirSync(pointed);
+    writeFileSync(path.join(pointed, ".git"), "gitdir: /proc/self/secret-marker-69149\n");
+    const result = await brokered(["push", "origin", "main"], { cwd: pointed });
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("(path not shown)");
+    expect(result.output).not.toContain("secret-marker-69149");
+  });
+
   it("refuses ref directories whose links cost too many lookups to resolve (BLO-69149)", () => {
     const deep = path.join(workspaceRoot, ...Array<string>(400).fill("a"));
     mkdirSync(deep, { recursive: true });
@@ -293,7 +303,7 @@ describe("a brokered push does not take instructions from the checkout", () => {
     mkdirSync(privateDir);
     const make = (walkLookupBudget?: number) =>
       createBrokerGitDir({ cwd: checkout, workspaceRoot, privateDir, pushArgs: ["push", "origin", "main"], walkLookupBudget });
-    expect(() => make(20_000)).toThrow(/too many filesystem lookups/);
+    expect(() => make(20_000)).toThrow(/this checkout: its git directories take too many filesystem lookups/);
     make().cleanup(); // the default allowance admits the same repository
   });
 

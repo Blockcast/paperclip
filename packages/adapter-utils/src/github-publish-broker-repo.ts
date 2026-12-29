@@ -72,7 +72,11 @@ const boundedCheckoutRealpath = (max?: number): Realpath =>
   capped(
     boundedRealpath(
       realpathSync.native,
-      createPathBudget((p) => readlinkSync(p, { encoding: "buffer" }), max).readlink,
+      createPathBudget(
+        (p) => readlinkSync(p, { encoding: "buffer" }),
+        max,
+        "refusing to publish from this checkout: its git directories take too many filesystem lookups to check",
+      ).readlink,
       { noun: "a git directory a checkout file names", token: "(path not shown)" },
     ),
   );
