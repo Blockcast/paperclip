@@ -264,8 +264,8 @@ async function getLinearConfigForCompany(
     );
   }
 
-  // Configuration paths — PAT/team resolution matches worker.ts `resolveToken()`;
-  // the company-secret step matches routes/linear-auth.ts only:
+  // Configuration paths — PAT/company-secret resolution matches routes/linear-auth.ts `linearApiToken`
+  // (the worker's resolveToken() instead throws on an unresolvable linearTokenRef):
   //   1. Per-company `linearTokenRef` (PAT) in plugin_config
   //   2. Instance-scoped OAuth state in plugin_state
   //
@@ -280,7 +280,7 @@ async function getLinearConfigForCompany(
   const settingsTeamId = trimmed(settingsJson.teamId);
   const settingsTokenRef = trimmed(settingsJson.linearTokenRef);
 
-  // PAT path takes precedence (matches worker.ts:resolveToken).
+  // PAT path takes precedence (as in linearApiToken).
   if (settingsTokenRef && settingsTeamId) {
     // Kept so the error names the bad setting; the lookup alone would only say "Secret not found".
     if (!PG_UUID_RE.test(settingsTokenRef)) {
@@ -313,8 +313,15 @@ async function getLinearConfigForCompany(
   // The company's own OAuth secret, as in routes/linear-auth.ts linearApiToken.
   const oauthSecret = await secretService(db as Db).getByName(companyId, LINEAR_OAUTH_SECRET_NAME);
   if (oauthSecret) {
+    // The instance oauth-team-id may belong to another company: pair a company secret only with its own teamId.
+    if (!settingsTeamId) {
+      throw new Error(
+        `${LINEAR_PLUGIN_KEY} has no teamId in plugin_config for company ${companyId}; ` +
+          `set teamId to use the company's ${LINEAR_OAUTH_SECRET_NAME} secret.`,
+      );
+    }
     const apiKey = await secretService(db as Db).resolveSecretValue(companyId, oauthSecret.id, "latest");
-    return { apiKey, teamId: oauthTeamId };
+    return { apiKey, teamId: settingsTeamId };
   }
 
   // One statement, so the token cannot be paired with an owner written after it was read.

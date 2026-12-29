@@ -391,6 +391,23 @@ describeEmbeddedPostgres("allocateIdentifier", () => {
     expect(fetchSpy.mock.calls[0]![1]!.headers).toMatchObject({ Authorization: "company-oauth-secret" });
   });
 
+  it("linear path does not pair a company secret with the instance oauth-team-id", async () => {
+    const company = await createTestCompany({ identifierProvider: "linear" });
+    const plugin = await installLinearPlugin();
+    await seedOAuthConnection(plugin.id, null);
+    await secretService(db).create(company.id, {
+      name: "linear-oauth-token",
+      provider: "local_encrypted",
+      value: "company-oauth-secret",
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    await expect(allocateIdentifier({ db, companyId: company.id, title: "x" })).rejects.toThrow(
+      /no teamId in plugin_config/,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it.each(["0123456789abcdef0123456789abcdef", "{01234567-89ab-cdef-0123-456789abcdef}"])(
     "linear path still looks up a ref Postgres parses as a uuid: %s",
     async (linearTokenRef) => {
