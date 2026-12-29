@@ -6390,7 +6390,8 @@ export function recoveryService(
     }
     if (input.recoveryCause === "provider_quota") {
       const retryAgentId = await resolveInvokableRecoveryAgentId(input.issue, originalAgentId, dbOrTx);
-      if (!retryAgentId) {
+      // A holder's quota retry would wake it, and its next run deletes the Job.
+      if (!retryAgentId || input.jobHolderAgentIds.includes(retryAgentId)) {
         return {
           ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
           returnOwnerAgentId: originalAgentId,
@@ -9103,7 +9104,9 @@ export function recoveryService(
           "A new run by the same agent would delete that Job as stale and repeat its work. " +
           "Check the Job before resuming or reassigning this issue." +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
-        : input.comment;
+        : jobMayExist
+          ? `${input.comment}\n\nThe assignee's earlier Kubernetes Job create may have left a Job. Check it before resuming or reassigning this issue.`
+          : input.comment;
       let notice: SuccessfulRunHandoffNotice | null = null;
       // The handoff notice says nothing about the Job, so the Job warning replaces it.
       if (!jobMayExist && recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON && input.successfulRunHandoffEvidence) {
