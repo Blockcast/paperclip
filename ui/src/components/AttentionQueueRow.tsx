@@ -808,7 +808,7 @@ function JoinRequestResolver({ item, companyId }: { item: AttentionItem; company
       {isAgent && requests.isError && (
         <p className="w-full text-sm text-destructive">Could not load the requested settings.</p>
       )}
-      <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && (!request || requests.isError))}>
+      <Button size="sm" onClick={() => approve.mutate()} disabled={pending || (isAgent && (!request || requests.isError || requests.isFetching))}>
         {approve.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         Approve
       </Button>
