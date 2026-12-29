@@ -300,11 +300,11 @@ async function probeK8sEnvironment(
       return {
         ok: false,
         driver: "k8s",
-        summary: `k8s probe failed: could not resolve kubeconfig secret '${secretRef}'.`,
+        summary: `k8s probe failed: could not resolve kubeconfig secret.`,
+        // No ref here: a lookup that failed has not shown the value is a secret ID, and a uuid-shaped paste can be a credential.
         details: {
           error: message,
           stage: "secret-resolution",
-          secretRef,
           namespace,
           authMode,
         },

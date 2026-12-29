@@ -148,8 +148,9 @@ describe("probeEnvironment — k8s", () => {
     expect(result.details).toMatchObject({
       authMode: "kubeconfig-secret",
       stage: "secret-resolution",
-      secretRef: "11111111-1111-1111-1111-111111111111",
     });
+    // An unresolved ref is never echoed, in any uuid spelling.
+    expect(JSON.stringify(result)).not.toContain("11111111");
   });
 
   it("returns a static error when kubeconfig YAML fails to parse (does not echo content)", async () => {
