@@ -98,14 +98,26 @@ describeEmbeddedPostgres("pending-migration dry-run (BLO-48353)", () => {
     const { url, sql } = await startDatabase();
     const holder = postgres(url, { max: 1, onnotice: () => {} });
     cleanups.push(async () => holder.end());
+    // Hold the lock on an explicit gate, not a pg_sleep + setTimeout: the lock is
+    // provably held while the dry-run runs, and cannot lapse on a slow runner (BLO-69263).
+    let locked!: () => void;
+    let open!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const gate = new Promise<void>((resolve) => (open = resolve));
     const release = holder.begin(async (tx) => {
-      await tx`LOCK TABLE cost_events IN ACCESS SHARE MODE`;
-      await tx`SELECT pg_sleep(3)`;
+      await tx`LOCK TABLE cost_events IN ACCESS EXCLUSIVE MODE`;
+      locked();
+      await gate;
     });
-
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const result = await dryRunPendingMigrations(url, { lockTimeoutMs: 200, readMigration: preFix });
-    await release;
+    release.catch(() => locked());
+    await isLocked;
+    let result;
+    try {
+      result = await dryRunPendingMigrations(url, { lockTimeoutMs: 200, readMigration: preFix });
+    } finally {
+      open();
+      await release;
+    }
 
     expect(result.verdict).toBe("inconclusive");
     expect(result.detail).toMatch(/^55P03/);
