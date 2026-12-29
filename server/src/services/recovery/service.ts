@@ -6327,7 +6327,9 @@ export function recoveryService(
         return {
           ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
           returnOwnerAgentId: originalAgentId,
-          routingFallbackReason: "The original assignee is not invokable; quota recovery fell through to the manager ladder.",
+          routingFallbackReason: retryAgentId
+            ? "The quota-retry agent may hold a Kubernetes Job, so quota recovery fell through to the manager ladder."
+            : "The original assignee is not invokable; quota recovery fell through to the manager ladder.",
         };
       }
       return {
@@ -8789,7 +8791,7 @@ export function recoveryService(
           "Check the Job before resuming or reassigning this issue." +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
         : jobMayExist
-          ? `${input.comment}\n\nThe assignee's earlier Kubernetes Job create may have left a Job. Check it before resuming or reassigning this issue.`
+          ? `${input.comment}\n\nAn earlier Kubernetes Job create by an agent on this issue may have left a Job. Check it before resuming or reassigning this issue.`
           : input.comment;
       let notice: SuccessfulRunHandoffNotice | null = null;
       // The handoff notice says nothing about the Job, so the Job warning replaces it.
