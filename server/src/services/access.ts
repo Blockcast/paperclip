@@ -484,6 +484,7 @@ export function accessService(db: Db) {
         .select({ id: companyMemberships.id })
         .from(companyMemberships)
         .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
+        .orderBy(companyMemberships.id)
         .for("update");
       const existing = await tx
         .select()
@@ -533,6 +534,7 @@ export function accessService(db: Db) {
         .select(membershipColumns)
         .from(companyMemberships)
         .where(and(eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
+        .orderBy(companyMemberships.id)
         .for("update");
       const existingByCompany = new Map(existing.map((row) => [row.companyId, row]));
       const toArchive = existing.filter((row) => !target.has(row.companyId) && row.status !== "archived");

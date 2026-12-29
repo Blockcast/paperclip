@@ -173,7 +173,9 @@ describeEmbeddedPostgres("access service", () => {
     let markLocked!: () => void;
     const locked = new Promise<void>((resolve) => (markLocked = resolve));
     // Takes the locks in company access's order: the membership row, then the grants.
+    let holderPid = 0;
     const writing = db.transaction(async (tx) => {
+      holderPid = await backendPid(tx);
       await tx.select().from(companyMemberships).where(eq(companyMemberships.id, member.id)).for("update");
       markLocked();
       await held;
@@ -182,18 +184,22 @@ describeEmbeddedPostgres("access service", () => {
     await locked;
 
     const archiving = accessService(db).archiveMember(company.id, member.id);
-    await expect
-      .poll(async () => {
-        const rows = await db.execute(
-          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
-        );
-        return Array.from(rows).length;
-      })
-      .toBe(1);
+    await expect.poll(() => waitersOn(holderPid)).toBe(1);
     writeGrants();
 
     await expect(Promise.all([writing, archiving])).resolves.toBeDefined();
   });
+
+  // Counts lock waits blocked by `holderPid`, so a lock wait from anywhere else cannot satisfy a poll.
+  async function waitersOn(holderPid: number) {
+    const rows = await db.execute(
+      sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and ${holderPid} = any(pg_blocking_pids(pid))`,
+    );
+    return Array.from(rows).length;
+  }
+
+  const backendPid = async (tx: Pick<typeof db, "execute">) =>
+    Number((Array.from(await tx.execute(sql`select pg_backend_pid() as pid`))[0] as { pid: number }).pid);
 
   // Starts `call` while `write` is uncommitted, and commits once the call is waiting on a lock or has finished.
   async function duringUncommitted<T>(
@@ -204,16 +210,12 @@ describeEmbeddedPostgres("access service", () => {
     let finished = false;
     let waited = false;
     await db.transaction(async (tx) => {
+      const holderPid = await backendPid(tx);
       await write(tx);
       pending = call();
       pending.then(() => (finished = true), () => (finished = true));
       await expect
-        .poll(async () => {
-          const rows = await db.execute(
-            sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
-          );
-          return finished || Array.from(rows).length > 0;
-        }, { timeout: 10_000 })
+        .poll(async () => finished || (await waitersOn(holderPid)) > 0, { timeout: 10_000 })
         .toBe(true);
       waited = !finished;
     });
@@ -301,6 +303,37 @@ describeEmbeddedPostgres("access service", () => {
 
     expect(waited).toBe(true);
     expect(await pending).toMatchObject({ userId: member.principalId, role: "instance_admin" });
+  });
+
+  it.each([
+    ["setUserCompanyAccess", (userId: string, actor: string) => accessService(db).setUserCompanyAccess(userId, [], { actorUserId: actor })],
+    ["promoteInstanceAdmin", (userId: string) => accessService(db).promoteInstanceAdmin(userId)],
+  ])("%s locks the user's memberships in id order, so a writer holding the first row cannot deadlock it", async (_name, call) => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const { company: other } = await createCompanyWithOwner(db);
+    const userId = `ordered-${randomUUID()}`;
+    const [low, high] = [randomUUID(), randomUUID()].sort();
+    // Insert the larger id first, so an unordered scan would lock it before the smaller one.
+    for (const [id, companyId] of [[high!, company.id], [low!, other.id]] as const) {
+      await db.insert(companyMemberships).values({ id, companyId, principalType: "user", principalId: userId, status: "active", membershipRole: "viewer" });
+    }
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let holderPid = 0;
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (markLocked = resolve));
+    const holder = db.transaction(async (tx) => {
+      holderPid = await backendPid(tx);
+      await tx.select().from(companyMemberships).where(eq(companyMemberships.id, low!)).for("update");
+      markLocked();
+      await held;
+      await tx.select().from(companyMemberships).where(eq(companyMemberships.id, high!)).for("update");
+    });
+    await locked;
+    const calling = call(userId, owner.principalId).catch(() => undefined);
+    await expect.poll(() => waitersOn(holderPid), { timeout: 10_000 }).toBe(1);
+    release();
+    await expect(Promise.all([holder, calling])).resolves.toBeDefined();
   });
 
   it.each([
