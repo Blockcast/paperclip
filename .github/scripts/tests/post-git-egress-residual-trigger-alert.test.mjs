@@ -7,9 +7,10 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { renderReport } from "../../../scripts/check-git-egress-residual-triggers.mjs";
@@ -115,4 +116,47 @@ test("a printed fired verdict still pages as fired through the workflow step", (
   const detector = `console.log(${JSON.stringify(report)}); process.exit(1);`;
   const alert = buildAlert({ ...base, ...runCheckStep(detector) });
   assert.equal(alert.labels.alertname, "GitEgressResidualTriggerFired");
+});
+
+// BLO-69464: a `file://${argv[1]}` main-guard skips main() for any path that
+// URL-encodes (space, %), exiting 0 with no alert pushed. Unreachable
+// Alertmanager makes a ran-main() observable: it must exit 1, not 0.
+test("main() runs when the script path contains a space", () => {
+  const dir = mkdtempSync(join(tmpdir(), "egress alert "));
+  try {
+    const script = join(dir, "post.mjs");
+    writeFileSync(script, readFileSync(new URL("../post-git-egress-residual-trigger-alert.mjs", import.meta.url)));
+    let status = 0;
+    try {
+      execFileSync(process.execPath, [script], {
+        env: { ...process.env, ALERTMANAGER_URL: "http://127.0.0.1:1", EXIT_CODE: "1" },
+        stdio: "pipe",
+      });
+    } catch (error) {
+      status = error.status;
+    }
+    assert.equal(status, 1, "main() must run and fail delivery, not silently exit 0");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("main() runs when the script is invoked through a symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "egress-link-"));
+  try {
+    const link = join(dir, "post.mjs");
+    symlinkSync(fileURLToPath(new URL("../post-git-egress-residual-trigger-alert.mjs", import.meta.url)), link);
+    let status = 0;
+    try {
+      execFileSync(process.execPath, [link], {
+        env: { ...process.env, ALERTMANAGER_URL: "http://127.0.0.1:1", EXIT_CODE: "1" },
+        stdio: "pipe",
+      });
+    } catch (error) {
+      status = error.status;
+    }
+    assert.equal(status, 1, "main() must run via a symlink, not silently exit 0");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
