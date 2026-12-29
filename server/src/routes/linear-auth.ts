@@ -1392,7 +1392,11 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
           .where(and(eq(linearIssueLinks.linearIssueId, linearIssueId), inArray(linearIssueLinks.companyId, signedCompanyIds)))
           .limit(1);
         // A new Linear issue has no Paperclip counterpart yet; another issue may hold its identifier.
-        if (!match && identifier && action !== "create") {
+        // An explicit unlink leaves a tombstone; matching by identifier would restore the link.
+        const [unlinked] = match ? [] : await db.select({ k: pluginStateTable.stateKey }).from(pluginStateTable)
+          .where(and(eq(pluginStateTable.pluginId, plugin.id), eq(pluginStateTable.stateKey, `unlinked:${linearIssueId}`)))
+          .limit(1);
+        if (!match && !unlinked && identifier && action !== "create") {
           console.log(`[linear-webhook] no link for linear:${linearIssueId}, trying identifier: ${identifier}`);
           [match] = await db.select({ id: issuesTable.id })
             .from(issuesTable)

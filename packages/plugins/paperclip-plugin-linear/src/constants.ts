@@ -75,6 +75,8 @@ export const DATA_KEYS = {
 export const STATE_KEYS = {
   linkPrefix: "link:",
   linearPrefix: "linear:",
+  /** Tombstone for a Linear issue whose link was removed on purpose; the webhook must not re-match it by identifier. */
+  unlinkedPrefix: "unlinked:",
   oauthToken: "oauth-token", // legacy — kept for migration
   oauthActor: "oauth-actor",
   /** Company that connected `oauth-token`, and that token's SHA-256; the server webhook uses it for no other. */

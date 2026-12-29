@@ -11,6 +11,7 @@ import {
   getLink,
   getGoalLinkByLinear,
   getLinkByLinear,
+  getSyncLinkByLinear,
   getProjectLink,
   getProjectLinkByLinear,
   updateGoalLink,
@@ -122,6 +123,19 @@ describe("link lookup", () => {
       paperclipIssueId: "pc-1",
       linearIssueId: "lin-current",
     });
+  });
+
+  it("does not hand inbound sync an identifier-keyed entry whose issue is now linked to another Linear issue", async () => {
+    const harness = createTestHarness({ manifest });
+    // The harness resolves issues by id only; the host also resolves identifiers.
+    vi.spyOn(harness.ctx.issues, "get").mockResolvedValue({ id: "uuid-1", identifier: "BLO-5" } as never);
+    const key = (k: string) => ({ scopeKind: "instance" as const, stateKey: k });
+    await harness.ctx.state.set(key(`${STATE_KEYS.linkPrefix}BLO-5`), makeLink({ paperclipIssueId: "BLO-5", linearIssueId: "lin-a" }));
+    await harness.ctx.state.set(key(`${STATE_KEYS.linearPrefix}lin-a`), "BLO-5");
+    await harness.ctx.state.set(key(`${STATE_KEYS.linkPrefix}uuid-1`), makeLink({ paperclipIssueId: "uuid-1", linearIssueId: "lin-b" }));
+
+    await expect(getSyncLinkByLinear(harness.ctx, "lin-a")).resolves.toBeNull();
+    await expect(getLink(harness.ctx, "uuid-1")).resolves.toMatchObject({ linearIssueId: "lin-b" });
   });
 
   it("writes the host Linear issue link when creating plugin link state", async () => {

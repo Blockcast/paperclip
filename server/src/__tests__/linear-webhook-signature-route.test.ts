@@ -383,6 +383,16 @@ describeDb("POST /api/auth/linear/webhook signature", () => {
     expect(await storedLink(linearId)).toEqual([mirror]);
   });
 
+  it("does not restore an unlinked issue by identifier match", async () => {
+    const linearId = randomUUID();
+    const id = await seedIssue("SIG-905");
+    await db.insert(pluginState).values({ pluginId, scopeKind: "instance", stateKey: `unlinked:${linearId}`, valueJson: "true" });
+    const event = update(linearId, "2026-01-01T00:00:00.000Z", "from Linear");
+    expect((await send({ ...event, data: { ...event.data, identifier: "SIG-905" } }, SECRET)).status).toBe(200);
+    expect((await issueRow(id)).title).toBe("linked");
+    expect(await storedLink(linearId)).toEqual([]);
+  });
+
   it("creates nothing for an Issue create event: the plugin webhook owns creation", async () => {
     const issue = await seedLinkedIssue(signingCompany);
     const before = (await db.select().from(issues)).length;

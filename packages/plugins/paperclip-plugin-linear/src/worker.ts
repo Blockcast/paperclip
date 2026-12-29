@@ -641,6 +641,8 @@ async function unlinkIssueByRef(ctx: PluginContext, issueRef: string, companyId:
   const issue = await ctx.issues.get(issueRef, companyId);
   // Host first, so a failure keeps plugin state for a retry. Another company's issue resolves to null.
   const hostRemoved = issue ? await ctx.issues.unlinkLinearIssue({ issueId: issue.id, companyId }) : false;
+  const links = issue ? await findIssueLinks(ctx, issue.id, issue) : [];
+  for (const link of links) await sync.markUnlinked(ctx, link.linearIssueId);
   return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || hostRemoved;
 }
 
@@ -5494,7 +5496,9 @@ async function runFullSync(ctx: PluginContext, requestedCompanyId?: string | nul
         }
 
         try {
-          await sync.syncFromLinear(ctx, await sync.rekeyLink(ctx, link), linearIssue);
+          const current = await sync.rekeyLink(ctx, link);
+          if (!current) continue;
+          await sync.syncFromLinear(ctx, current, linearIssue);
           synced++;
         } catch (err) {
           if (sync.isPaperclipIssueNotFoundError(err)) {

@@ -180,6 +180,7 @@ const syncModule = vi.hoisted(() => ({
   getSyncLinkByLinear: vi.fn(),
   rekeyLink: vi.fn(),
   removeReverseLink: vi.fn(),
+  markUnlinked: vi.fn(),
 }));
 
 vi.mock("../src/sync.js", () => syncModule);
@@ -255,6 +256,7 @@ describe("paperclip-plugin-linear", () => {
     syncModule.getSyncLinkByLinear.mockImplementation((ctx: unknown, id: string) => syncModule.getLinkByLinear(ctx, id));
     syncModule.rekeyLink.mockImplementation(async (_ctx: unknown, link: unknown) => link);
     syncModule.removeReverseLink.mockResolvedValue(undefined);
+    syncModule.markUnlinked.mockResolvedValue(undefined);
   }
 
   beforeEach(async () => {
@@ -3280,7 +3282,7 @@ describe("paperclip-plugin-linear", () => {
 
     it("drops the host link on unlink so either side can be linked again", async () => {
       const actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
-      for (const name of ["getLink", "getLinkByLinear", "createLink", "removeLink"] as const) {
+      for (const name of ["getLink", "getLinkByLinear", "createLink", "removeLink", "markUnlinked"] as const) {
         syncModule[name].mockImplementation(actual[name]);
       }
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.oauthToken }, "lin_token_123");
@@ -3301,7 +3303,10 @@ describe("paperclip-plugin-linear", () => {
       // The freed Linear issue links to another Paperclip issue.
       expect(await link(a.id)).toMatchObject({ ok: true });
       expect(await unlink(a.id)).toEqual({ unlinked: true });
+      // The tombstone keeps the webhook's identifier fallback from restoring the link.
+      expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` })).toBe(true);
       expect(await link(b.id)).toMatchObject({ ok: true });
+      expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` })).toBeNull();
       expect(await holder()).toBe(b.id);
 
       // The freed Paperclip issue links to another Linear issue.
@@ -3442,7 +3447,7 @@ describe("paperclip-plugin-linear", () => {
     beforeEach(async () => {
       actual = await vi.importActual<typeof import("../src/sync.js")>("../src/sync.js");
       for (const name of [
-        "getLink", "getLinkByLinear", "createLink", "removeLink", "removeReverseLink",
+        "getLink", "getLinkByLinear", "createLink", "removeLink", "removeReverseLink", "markUnlinked",
         "getSyncLinkByLinear", "rekeyLink", "syncFromLinear", "repairReverseLink",
       ] as const) {
         syncModule[name].mockImplementation(actual[name] as never);
