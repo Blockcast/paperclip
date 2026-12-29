@@ -126,6 +126,7 @@
     "src/__tests__/pr-reconciler-work-product-repair.test.ts",
     "src/__tests__/process-crash-guard-exit.test.ts",
     "src/__tests__/process-mapping-metrics.test.ts",
+    "src/__tests__/project-goal-atomic-writes.test.ts",
     "src/__tests__/project-goal-references.test.ts",
     "src/__tests__/pull-request-work-product-review-state.test.ts",
     "src/__tests__/queued-run-claim-refusal-instrumentation.test.ts",
