@@ -185,7 +185,7 @@ Agent-level configuration fields:
 | `agentCommand` | no | `opencode` | One executable used to launch OpenCode; set to the reviewed Caveman/Penstock launcher to route through Penstock |
 | `ponytailPluginPath` | no | — | Absolute path to the installed Ponytail `.mjs` plugin file |
 | `ponytailDefaultMode` | no | — | `off`, `lite`, `full`, or `ultra`; explicit `PONYTAIL_DEFAULT_MODE` takes precedence |
-| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt. It must be in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`) in the company's `docs/` or `skills/`, or in a `<company>/agents/<name>` bundle set on the agent itself, which the pod can write |
+| `instructionsFilePath` | no | — | Absolute path to a markdown file prepended to every run prompt. It must be in the agent's own directory (e.g. `/paperclip/instances/default/companies/COMPANY/agents/AGENT/instructions/AGENTS.md`) in the company's `docs/` or `skills/`, in one of its projects, or in a `<company>/agents/<name>` bundle set on the agent itself, which the pod can write |
 | `dangerouslySkipPermissions` | no | `true` | Inject runtime config granting `permission.external_directory=allow` |
 | `agentDbMode` | no | `ephemeral` | `ephemeral` (emptyDir, lost on exit) or `dedicated_pvc` (per-agent RWX PVC at `/opencode-db`) |
 | `agentDbStorageClass` | no | Cluster default | StorageClass for dedicated agent DB PVC |
@@ -259,6 +259,11 @@ upgrade from a version that mounted the root:
   project's checkout, and start the issue in a new execution workspace.
 - **Claim and mount path:** `workspaceVolumeClaim` and `workspaceMountPath` are
   read only from the Kubernetes environment, not from the agent's config.
+- **Instructions:** a file outside the data volume, for example one in the server
+  image, stops the run. Move it to one of the places that `instructionsFilePath`
+  names above.
+- **Docker:** `enableDocker` needs `PAPERCLIP_OPENCODE_K8S_ALLOW_DOCKER=true` on
+  the server.
 - **Tools:** `/paperclip/bin` and other tools at the volume root are not in the
   pod. Use an image that has them.
 

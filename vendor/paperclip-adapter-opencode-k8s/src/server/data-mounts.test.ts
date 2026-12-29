@@ -382,6 +382,14 @@ describe("opencode_k8s data volume mounts", () => {
     expect(() => assertVisiblePath("p", `/paperclip/${dir}/AGENTS.md`, result.dataMounts, "/paperclip")).not.toThrow();
   });
 
+  it("mounts another project of the company read-only when the instructions are in it", () => {
+    const tree = `${INSTANCE}/projects/${COMPANY}/project-2`;
+    const config = { instructionsFilePath: `/paperclip/${tree}/repo/AGENTS.md` };
+    const added = dataMounts(build({ config })).filter((line) => !dataMounts(scenarios.shared!()).includes(line));
+    expect(added).toEqual([`ro /paperclip/${tree} <- ${tree}`]);
+    expect(() => build({ config: { instructionsFilePath: `/paperclip/${INSTANCE}/projects/${OTHER_COMPANY}/p/AGENTS.md` } })).toThrow(/refusing instructionsRootPath/);
+  });
+
   it("says what to change when a worktree is not in its project's checkout", () => {
     expect(() => build({ cwd: `/paperclip/${INSTANCE}/worktrees/b` })).toThrow(/refusing workspace path .*Remove workspaceStrategy.worktreeParentDir/);
     expect(() => build({ cwd: `/paperclip/${INSTANCE}/projects/${OTHER_COMPANY}/p/repo` })).toThrow(/refusing workspace path .*not in this agent's own workspace/);

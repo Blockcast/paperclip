@@ -3834,7 +3834,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       const errorMessage =
         "claude_k8s: refusing to start a run without an isolation descriptor, because its Job would mount the whole data volume";
       await onLog("stderr", `[paperclip] ${errorMessage}\n`);
-      return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_isolation_required" };
+      return { exitCode: null, signal: null, timedOut: false, errorMessage, errorCode: "k8s_isolation_key_invalid" };
     }
     let built = buildJobManifest({ ctx: effectiveCtx, selfPod, promptBundle, promptBundleProjection, promptBundleSkillLinks });
     if (stageRuntimePrompt) {

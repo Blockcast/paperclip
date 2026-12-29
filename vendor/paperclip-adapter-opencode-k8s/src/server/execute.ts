@@ -1496,7 +1496,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // mounts is environment-driven, not agent-driven.
   const environmentConfig = isK8sRemote ? parseObject(execTarget?.config) : {};
   const workspaceVolumeClaim = asString(environmentConfig.workspaceVolumeClaim, "") || undefined;
-  const workspaceMountPath = asString(environmentConfig.workspaceMountPath, "") || undefined;
+  const workspaceMountPath = asString(environmentConfig.workspaceMountPath, "").replace(/(?<=.)\/+$/, "") || undefined;
   const agentConfig = parseObject(ctx.agent.adapterConfig);
   const ignoredKeys = ["workspaceVolumeClaim", "workspaceMountPath"].filter(
     (key) => asString(agentConfig[key], "") && !asString(environmentConfig[key], ""),

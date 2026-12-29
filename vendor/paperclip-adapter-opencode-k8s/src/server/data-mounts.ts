@@ -56,6 +56,8 @@ export interface DataMountInput {
   /** The run works in its own clone, so its source checkout is only read. */
   cwdReadOnly?: boolean;
   bundle?: ExternalBundle | null;
+  /** The directory of the instructions. A project of the company can hold them. */
+  instructionsRoot?: string;
   /** The adapter installs a pinned OpenCode on the volume. */
   managedRuntime?: boolean;
 }
@@ -145,7 +147,7 @@ function inCompanyFiles(rel: string, input: { companyId: string; instanceId: str
   );
 }
 
-function bundleRoot(config: Record<string, unknown>): string {
+export function bundleRoot(config: Record<string, unknown>): string {
   const read = (key: string) => (typeof config[key] === "string" ? (config[key] as string).trim() : "");
   const root = read("instructionsRootPath") || (read("instructionsFilePath") && path.posix.dirname(read("instructionsFilePath")));
   return root.replace(/(?<=.)\/+$/, "");
@@ -256,6 +258,11 @@ export function resolveDataMounts(input: DataMountInput): DataMountPlan {
       add(tree, input.cwdReadOnly);
       cwdMountPath = input.cwd.replace(/\/+$/, "").slice(0, -rel.length) + tree;
     }
+  }
+  if (input.instructionsRoot && path.posix.isAbsolute(input.instructionsRoot)) {
+    const rel = volumePath("instructionsRootPath", input.instructionsRoot, mountRoot);
+    const tree = rel && ownTree(rel, input);
+    if (tree) add(tree, true);
   }
   for (const field of ["workspaceRoot", "homeRoot", "sessionRoot", "cacheRoot", "tmpRoot"] as const) {
     const root = isolation[field];

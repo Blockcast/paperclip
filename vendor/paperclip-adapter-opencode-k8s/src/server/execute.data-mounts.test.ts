@@ -98,7 +98,7 @@ describe("execute and the data volume", () => {
   it("reads instructions named by their path in the pod", async () => {
     await run(
       { instructionsFilePath: INSTRUCTIONS.replace("/paperclip/", "/workspace/") },
-      { executionTarget: { kind: "remote", transport: "k8s", config: { workspaceMountPath: "/workspace" } } },
+      { executionTarget: { kind: "remote", transport: "k8s", config: { workspaceMountPath: "/workspace/" } } },
     );
     expect(vi.mocked(readVisibleFile).mock.calls[0]![0]).toBe(INSTRUCTIONS);
     expect(createNamespacedJob).toHaveBeenCalledOnce();

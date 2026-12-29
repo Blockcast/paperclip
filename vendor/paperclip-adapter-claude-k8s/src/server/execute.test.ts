@@ -674,7 +674,7 @@ describe("execute: isolation descriptor is required for the data volume", () => 
     const result = await execute(
       makeCtx({ runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null } }),
     );
-    expect(result.errorCode).toBe("k8s_isolation_required");
+    expect(result.errorCode).toBe("k8s_isolation_key_invalid");
     expect(result.errorMessage).toContain("whole data volume");
     expect(mockBatchCreateJob).not.toHaveBeenCalled();
   });
