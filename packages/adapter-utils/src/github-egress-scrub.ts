@@ -1291,6 +1291,18 @@ function k8sGeneratedLayoutBudgetOk(parts: K8sNameParts, positional: number): bo
   );
 }
 
+/** BLO-69050: Tomcat `server.xml` attributes whose value is a fully qualified Java class name
+ *  (`sslImplementationName`, `className`, `protocol`: measured in Traffic Router's connectors).
+ *  Name AND shape: lowercase package runs (letters and `_`, at most 16 each), at least two of
+ *  (2 to 6) then an UpperCamel letters-only class of at most 40 characters; no digits, at most
+ *  100 characters. Bounded so the exemption cannot carry an opaque letters-only payload. Residual:
+ *  a random token has no `.`, so it never matches; only a value built with 2+ dots, a capital
+ *  and a tail of 3-40 letters passes. Carried content is bounded by the 100-character cap, i.e.
+ *  up to ~100 digit-free letters (e.g. five 16-letter runs plus `.Xyz`), not just the 40-letter tail. */
+const JAVA_CLASS_NAME_VALUE_NAMES = new Set(["sslImplementationName", "className", "protocol"]);
+const JAVA_CLASS_NAME_RE = /^(?:[a-z][a-z_]{0,15}\.){2,6}[A-Z][A-Za-z]{2,39}$/;
+const JAVA_CLASS_NAME_MAX_LENGTH = 100;
+
 /** PEN-6187: names whose values take the gbrain source-id shape. ONE name, on
  *  ONE measured false positive, in the manner the `networkID` note above asks
  *  for: `source_id`, `paperclip_dedupe_domain` and every other adjacent name
@@ -1551,6 +1563,7 @@ function isContentDigestAssignment(name: string, value: string): boolean {
   if (INTERNET_DRAFT_NAME_VALUE_NAMES.has(name) && INTERNET_DRAFT_NAME_RE.test(value) && isKubernetesObjectName(value)) return true;
   if (name === "pod" && isGeneratedPodName(value)) return true;
   if (GBRAIN_SOURCE_ID_VALUE_NAMES.has(name) && isGbrainSourceId(value)) return true;
+  if (JAVA_CLASS_NAME_VALUE_NAMES.has(name) && value.length <= JAVA_CLASS_NAME_MAX_LENGTH && JAVA_CLASS_NAME_RE.test(value)) return true;
   if (GIT_OBJECT_NAME_VALUE_NAMES.has(name) && GIT_COMMIT_SHA_RE.test(value)) return true;
   if (UUID_VALUE_NAMES.has(name) && CANONICAL_UUID_RE.test(value)) return true;
   if (isWebflowAssetPath(name, value)) return true;
