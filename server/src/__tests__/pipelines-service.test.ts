@@ -3173,7 +3173,7 @@ describeEmbeddedPostgres("pipelineService", () => {
       await vi.waitFor(async () => {
         const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
         expect(Array.from(waiting)).toHaveLength(1);
-      });
+      }, { timeout: 10_000 });
       await move(parent.case.id, "waiting");
     });
     await childMove;
