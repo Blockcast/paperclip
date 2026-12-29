@@ -152,6 +152,10 @@ export function accessService(db: Db) {
     if (!member) return null;
 
     await db.transaction(async (tx) => {
+      // Serializes concurrent replacements of one principal's grants; otherwise both delete nothing and the second insert hits the unique index.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`paperclip:principal-grants:${companyId}:${principalType}:${principalId}`}, 0))`,
+      );
       await tx
         .delete(principalPermissionGrants)
         .where(
@@ -470,14 +474,22 @@ export function accessService(db: Db) {
       .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
       .then((rows) => rows[0] ?? null);
     if (existing) return existing;
-    return db
+    // A concurrent promote may win the unique index; DoNothing then returns no row, so read the winner's.
+    const inserted = await db
       .insert(instanceUserRoles)
       .values({
         userId,
         role: "instance_admin",
       })
+      .onConflictDoNothing()
       .returning()
       .then((rows) => rows[0]);
+    if (inserted) return inserted;
+    return db
+      .select()
+      .from(instanceUserRoles)
+      .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
+      .then((rows) => rows[0]!);
   }
 
   async function demoteInstanceAdmin(userId: string) {
@@ -684,6 +696,10 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     await db.transaction(async (tx) => {
+      // Serializes concurrent replacements of one principal's grants; otherwise both delete nothing and the second insert hits the unique index.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`paperclip:principal-grants:${companyId}:${principalType}:${principalId}`}, 0))`,
+      );
       await tx
         .delete(principalPermissionGrants)
         .where(
