@@ -130,14 +130,22 @@ function entriesMatch(left: SnapshotEntry | null | undefined, right: SnapshotEnt
   return false;
 }
 
+// A holder between mkdir(lockDir) and writeFile(owner.json) has no owner record yet.
+const OWNER_WRITE_GRACE_MS = 5_000;
+
+async function isLockDirYoung(lockDir: string): Promise<boolean> {
+  const stat = await fs.stat(lockDir).catch(() => null);
+  return stat !== null && Date.now() - stat.mtimeMs < OWNER_WRITE_GRACE_MS;
+}
+
 async function isHolderAlive(lockDir: string): Promise<boolean> {
   try {
     const raw = await fs.readFile(path.join(lockDir, "owner.json"), "utf8");
     const owner = JSON.parse(raw) as { pid?: unknown };
     const pid = typeof owner.pid === "number" && Number.isFinite(owner.pid) && owner.pid > 0 ? owner.pid : null;
     if (pid === null) {
-      // Owner record is unparseable / missing pid — treat as stale.
-      return false;
+      // Owner record is unparseable / missing pid — stale unless still being written.
+      return isLockDirYoung(lockDir);
     }
     try {
       process.kill(pid, 0);
@@ -146,8 +154,8 @@ async function isHolderAlive(lockDir: string): Promise<boolean> {
       return false;
     }
   } catch {
-    // owner.json missing or unreadable — treat as stale.
-    return false;
+    // owner.json missing or unreadable — stale unless the lock was just created.
+    return isLockDirYoung(lockDir);
   }
 }
 
