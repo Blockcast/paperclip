@@ -4079,7 +4079,15 @@ export function accessRoutes(
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(
             existingJoinRequestForInvite?.agentDefaultsPayload ?? null,
-            req.body.agentDefaultsPayload ?? null
+            // Fold inbound credential headers in first so a header-only token replaces the saved one.
+            requestType === "agent"
+              ? buildJoinDefaultsPayloadForAccept({
+                  adapterType,
+                  defaultsPayload: req.body.agentDefaultsPayload ?? null,
+                  inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
+                  inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
+                })
+              : req.body.agentDefaultsPayload ?? null
           )
         : req.body.agentDefaultsPayload ?? null;
 

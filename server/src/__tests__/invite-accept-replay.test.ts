@@ -137,6 +137,22 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
 
     expect(normalized.headers).toMatchObject({ "x-openclaw-token": "saved-token-1234567890", ...proxy });
   });
+
+  it("replaces the saved token when the new one arrives only as an inbound header", () => {
+    const sent = buildJoinDefaultsPayloadForAccept({
+      adapterType: "openclaw_gateway",
+      defaultsPayload: null,
+      inboundOpenClawTokenHeader: "new-token-1234567890",
+    });
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      { headers: { "x-openclaw-token": "old-token-1234567890", "x-custom": "keep-me" } },
+      sent,
+    );
+    expect((merged as { headers: Record<string, string> }).headers).toEqual({
+      "x-openclaw-token": "new-token-1234567890",
+      "x-custom": "keep-me",
+    });
+  });
 });
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
