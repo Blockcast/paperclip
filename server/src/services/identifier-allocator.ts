@@ -77,10 +77,33 @@ export interface AllocateIdentifierInput {
    */
   linearIssueIdempotencyKey?: string;
   /**
-   * Handle for resolving the Linear token. Pass the root handle when `db` is a transaction:
-   * resolving a secret updates its row, and that lock would otherwise be held across the Linear request.
+   * Result of prepareLinearConfig(), called before the caller's transaction opens. Resolving a
+   * secret updates its row and needs a connection: doing it inside the transaction would hold that
+   * lock across the Linear request, or take a second pool connection while one is already held.
    */
-  secretsDb?: Db;
+  linearConfig?: LinearConfig | Error;
+}
+
+/**
+ * Resolve the Linear token outside a transaction. Returns undefined when the company is not on the
+ * linear provider. A failure is returned, not thrown, so a create that never reaches the allocator
+ * (deduplicated into an existing issue) is not failed by a Linear misconfiguration.
+ */
+export async function prepareLinearConfig(
+  db: Db,
+  companyId: string,
+): Promise<LinearConfig | Error | undefined> {
+  const company = await db
+    .select({ provider: companies.identifierProvider })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .then((rows) => rows[0]);
+  if (company?.provider !== "linear") return undefined;
+  try {
+    return await getLinearConfigForCompany(db, companyId);
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 export interface AllocateIdentifierResult {
@@ -177,7 +200,8 @@ async function allocateFromLinear(
     return allocationFromLinearIssue(linkedLinearIssue, false);
   }
 
-  const cfg = await getLinearConfigForCompany(db, companyId, input.secretsDb);
+  if (input.linearConfig instanceof Error) throw input.linearConfig;
+  const cfg = input.linearConfig ?? (await getLinearConfigForCompany(db, companyId));
 
   if (linearIssueIdempotencyKey) {
     let existing: CreatedLinearIssue | null = null;
@@ -266,7 +290,7 @@ function allocationFromLinearIssue(
   };
 }
 
-interface LinearConfig {
+export interface LinearConfig {
   apiKey: string;
   teamId: string;
   // Set when the owner's picked team overrides a different configured teamId: the team may
@@ -286,7 +310,6 @@ const LINEAR_STATE_KEY_COMPANY_ID = "company-id";
 async function getLinearConfigForCompany(
   db: IdentifierAllocatorDb,
   companyId: string,
-  secretsDb?: Db,
 ): Promise<LinearConfig> {
   const [plugin] = await db
     .select({ id: plugins.id })
@@ -362,7 +385,7 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(tokenRef)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} setting linearTokenRef is not a secret ID`);
     }
-    const svc = secretService((secretsDb ?? db) as Db);
+    const svc = secretService(db as Db);
     // A disconnect removes the secret but leaves the ref behind; fall through to OAuth then.
     const secret = await svc.getById(tokenRef);
     if (secret && secret.status !== "deleted") {
@@ -406,7 +429,7 @@ async function getLinearConfigForCompany(
     if (!PG_UUID_RE.test(tokenRefValue)) {
       throw new Error(`${LINEAR_PLUGIN_KEY} state secret-token-ref is not a secret ID`);
     }
-    const apiKey = await secretService((secretsDb ?? db) as Db).resolveSecretValue(
+    const apiKey = await secretService(db as Db).resolveSecretValue(
       companyId,
       tokenRefValue,
       "latest",

@@ -33,6 +33,7 @@ import { assertAssignableAgent } from "./agent-assignability.js";
 import { budgetService } from "./budgets.js";
 import {
   allocateIdentifier,
+  prepareLinearConfig,
   deleteLinearIssueForCompany,
   LinearIssueCreateUnconfirmedError,
 } from "./identifier-allocator.js";
@@ -2905,6 +2906,8 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     let createdLinearIssueId: string | null = null;
     let preserveReservation = false;
     try {
+      // Before the transaction opens, so no second pool connection is needed inside it.
+      const linearConfig = await prepareLinearConfig(db, input.review.companyId);
       return await db.transaction(async (tx) => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${`productivity-review-finalize:${input.review.id}`}, 0))`,
@@ -2926,7 +2929,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
 
         const allocation = await allocateIdentifier({
           db: tx,
-          secretsDb: db,
+          linearConfig,
           companyId: input.review.companyId,
           title: input.title,
           description: input.description,

@@ -158,7 +158,7 @@ import { getRunLogStore } from "./run-log-store.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { getDefaultCompanyGoal } from "./goals.js";
 import { assertAssignableAgent } from "./agent-assignability.js";
-import { allocateIdentifier, deleteLinearIssueForCompany } from "./identifier-allocator.js";
+import { allocateIdentifier, deleteLinearIssueForCompany, prepareLinearConfig } from "./identifier-allocator.js";
 import {
   summarizeIssueWatchdog,
   upsertIssueWatchdogForIssue,
@@ -11842,6 +11842,8 @@ export function issueService(db: Db) {
       let deduplicatedIntoExistingIssue = false;
       let createdIssue;
       try {
+        // Before the transaction opens, so no second pool connection is needed inside it.
+        const linearConfig = linkedLinearIssue ? undefined : await prepareLinearConfig(db, companyId);
         createdIssue = await db.transaction(async (tx) => {
         // First statement in the transaction, deliberately. A caller that has
         // already lost its fence must not reach the aggregate advisory lock or
@@ -12318,7 +12320,7 @@ export function issueService(db: Db) {
         // so behaviour is unchanged from before this refactor.
         const allocation = await allocateIdentifier({
           db: tx,
-          secretsDb: db,
+          linearConfig,
           companyId,
           title: issueData.title,
           description: issueData.description,

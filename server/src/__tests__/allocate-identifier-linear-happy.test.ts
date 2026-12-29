@@ -46,6 +46,7 @@ import {
 import {
   allocateIdentifier,
   LinearIssueCreateUnconfirmedError,
+  prepareLinearConfig,
 } from "../services/identifier-allocator.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -434,5 +435,27 @@ describeEmbeddedPostgres("allocateFromLinear (happy path, mocked fetch + secrets
     await expect(
       allocateIdentifier({ db, companyId: company.id, title: "softfail" }),
     ).rejects.toThrow(/did not return an issue/);
+  });
+
+  it("uses a config prepared before the transaction, and rethrows a prepared failure", async () => {
+    const { company } = await seedLinearConfigured({ teamId: "team-prepared" });
+    const prepared = await prepareLinearConfig(db, company.id);
+    expect(prepared).toEqual(expect.objectContaining({ apiKey: "fake-linear-pat-from-test", teamId: "team-prepared" }));
+
+    fetchSpy!.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { issueCreate: { success: true, issue: { id: "lid", identifier: "BLO-1", url: "https://linear.app/x" } } },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const ok = await allocateIdentifier({ db, companyId: company.id, title: "t", linearConfig: prepared });
+    expect(ok.identifier).toBe("BLO-1");
+
+    const failure = new Error("prepared failure");
+    await expect(
+      allocateIdentifier({ db, companyId: company.id, title: "t", linearConfig: failure }),
+    ).rejects.toBe(failure);
   });
 });
