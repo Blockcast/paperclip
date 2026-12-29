@@ -178,6 +178,19 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await services.issues.update({ companyId, issueId: issue.id, patch: { companyId, title: "renamed" } } as any);
   });
 
+  it("stores a plugin's ISO hiddenAt string as a Date and clears it on null", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.workspace", createEventBusStub());
+    const issue = await services.issues.create({ companyId, title: "i" } as any);
+    const at = "2026-12-29T00:00:00.000Z";
+    await services.issues.update({ companyId, issueId: issue.id, patch: { hiddenAt: at } } as any);
+    const [hidden] = await db.select({ hiddenAt: issues.hiddenAt }).from(issues).where(eq(issues.id, issue.id));
+    expect(hidden?.hiddenAt?.toISOString()).toBe(at);
+    await services.issues.update({ companyId, issueId: issue.id, patch: { hiddenAt: null } } as any);
+    const [shown] = await db.select({ hiddenAt: issues.hiddenAt }).from(issues).where(eq(issues.id, issue.id));
+    expect(shown?.hiddenAt).toBeNull();
+  });
+
   it("returns plugin-safe execution workspace metadata scoped to the company", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const otherCompanyId = randomUUID();

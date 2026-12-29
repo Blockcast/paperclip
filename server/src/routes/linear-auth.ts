@@ -1579,6 +1579,13 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
           }
 
+          // Unhide only on the restore transition (Linear sends the old value in updatedFrom), never a hand-hidden issue.
+          const updatedFrom = payload.updatedFrom as Record<string, unknown> | undefined;
+          if (updatedFrom && ("trashed" in updatedFrom || "archivedAt" in updatedFrom) && !data.trashed && !data.archivedAt) {
+            patch.hiddenAt = null;
+            changedFields.push("restored");
+          }
+
           if (typeof patch.status === "string") {
             const current = (await tx
               .select({

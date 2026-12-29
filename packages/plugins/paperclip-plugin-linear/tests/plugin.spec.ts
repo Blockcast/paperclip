@@ -3676,6 +3676,7 @@ describe("paperclip-plugin-linear", () => {
           type: "Issue",
           action: "update",
           createdAt: newer,
+          updatedFrom: { description: "old" },
           data: { id: "lin-iss-1", title: "t", description: "trunc" },
         },
         requestId: "desc",
@@ -3685,6 +3686,51 @@ describe("paperclip-plugin-linear", () => {
         expect.objectContaining({ description: "full text" }),
         "comp-1",
       );
+    });
+
+    it("leaves the description alone when the event did not change it", async () => {
+      const linearModule = await import("../src/linear.js");
+      vi.mocked(linearModule.getIssue).mockClear();
+      await deliverSigned({
+        endpointKey: "linear-events",
+        headers: {},
+        rawBody: "",
+        parsedBody: {
+          type: "Issue",
+          action: "update",
+          createdAt: newer,
+          updatedFrom: { title: "old" },
+          data: { id: "lin-iss-1", title: "t", description: "stale" },
+        },
+        requestId: "desc-untouched",
+      });
+      expect(linearModule.getIssue).not.toHaveBeenCalled();
+      for (const call of vi.mocked(harness.ctx.issues.update).mock.calls) {
+        expect(call[1]).not.toHaveProperty("description");
+      }
+    });
+
+    it("unhides only on the restore transition", async () => {
+      const send = (updatedFrom: Record<string, unknown>, extra: Record<string, unknown>, id: string, at: string) =>
+        deliverSigned({
+          endpointKey: "linear-events",
+          headers: {},
+          rawBody: "",
+          parsedBody: {
+            type: "Issue",
+            action: "update",
+            createdAt: at,
+            updatedFrom,
+            data: { id: "lin-iss-1", title: "t", ...extra },
+          },
+          requestId: id,
+        });
+      await send({ title: "old" }, {}, "no-transition", newer);
+      for (const call of vi.mocked(harness.ctx.issues.update).mock.calls) {
+        expect(call[1]).not.toHaveProperty("hiddenAt");
+      }
+      await send({ archivedAt: "2026-01-01T00:00:00.000Z" }, { archivedAt: null }, "restored", new Date(Date.parse(newer) + 1000).toISOString());
+      expect(harness.ctx.issues.update).toHaveBeenCalledWith("iss-1", expect.objectContaining({ hiddenAt: null }), "comp-1");
     });
 
     it("still applies an update when the event time cannot be recorded", async () => {

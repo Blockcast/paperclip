@@ -676,6 +676,7 @@ async function eventMatchesLinkCompany(
 async function refreshLinearWebhookRegistration(
   ctx: PluginContext,
   configOverride?: Record<string, unknown>,
+  keepForeign = false,
 ): Promise<{ registered: boolean; reason?: string; webhookId?: string }> {
   const config = configOverride ?? await ctx.config.get();
   const baseUrl = normalizePaperclipBaseUrl(
@@ -704,6 +705,7 @@ async function refreshLinearWebhookRegistration(
     teamId,
     url: `${baseUrl}/api/plugins/${PLUGIN_ID}/webhooks/${WEBHOOK_KEYS.linear}`,
     secret,
+    keepForeign,
     logger: ctx.logger,
   });
   return { registered: true, webhookId: webhook.id };
@@ -3393,7 +3395,7 @@ const plugin = definePlugin({
       }
       // The server tunnel no longer repoints this hook, so one an older tunnel moved is repaired here.
       if (config?.teamId) {
-        const hook = await refreshLinearWebhookRegistration(ctx, config).catch((err) => ({
+        const hook = await refreshLinearWebhookRegistration(ctx, config, true).catch((err) => ({
           registered: false,
           reason: String(err),
         }));
@@ -3497,7 +3499,7 @@ const plugin = definePlugin({
 
     try {
       // body.createdAt is Linear's time of the change; NaN when a payload has none.
-      await handleWebhookEvent(ctx, type, action, data, Date.parse(String(body.createdAt)));
+      await handleWebhookEvent(ctx, type, action, data, Date.parse(String(body.createdAt)), body.updatedFrom as Record<string, unknown> | undefined);
     } catch (err) {
       ctx.logger.error("Webhook handler error", { error: String(err) });
     }
@@ -3580,6 +3582,7 @@ async function handleWebhookEvent(
   action: string,
   data: Record<string, unknown>,
   eventAt: number,
+  updatedFrom?: Record<string, unknown>,
 ): Promise<void> {
   const linearIssueId = data.id as string;
 
@@ -3623,8 +3626,9 @@ async function handleWebhookEvent(
       const extraPatch: Record<string, unknown> = {};
       if (data.estimate !== undefined) extraPatch.estimate = data.estimate;
       if (data.dueDate !== undefined) extraPatch.dueDate = data.dueDate;
+      // Only when Linear says the description changed (updatedFrom), so an unrelated title or label event cannot overwrite a Paperclip edit.
       // The webhook payload truncates long descriptions, so the full text comes from Linear.
-      if (data.description !== undefined && link.syncDirection !== "paperclip-to-linear") {
+      if (updatedFrom && "description" in updatedFrom && link.syncDirection !== "paperclip-to-linear") {
         try {
           const full = await linear.getIssue(ctx.http.fetch.bind(ctx.http), await resolveToken(ctx), linearIssueId);
           extraPatch.description = full.description
@@ -3633,6 +3637,10 @@ async function handleWebhookEvent(
         } catch (err) {
           ctx.logger.warn(`Webhook update: could not fetch the full description for ${link.linearIdentifier}: ${err}`);
         }
+      }
+      // Restored in Linear: unhide on the transition only, so a hand-hidden issue stays hidden.
+      if (updatedFrom && ("trashed" in updatedFrom || "archivedAt" in updatedFrom) && !data.trashed && !data.archivedAt) {
+        extraPatch.hiddenAt = null;
       }
       if (link.syncDirection !== "paperclip-to-linear" && Object.keys(extraPatch).length > 0) {
         await ctx.issues.update(link.paperclipIssueId, extraPatch as any, link.paperclipCompanyId);

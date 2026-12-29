@@ -97,6 +97,31 @@ describe("registerWebhook", () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("gone was not found; no stale webhooks"));
   });
 
+  it("keepForeign leaves a labelled hook at another URL alone and creates its own", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("other", "https://staging.example/api/plugins/paperclip-plugin-linear/webhooks/linear", "team-a")] } } },
+      team(),
+      { data: { webhookCreate: { webhook: { id: "mine", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "team-a", keepForeign: true })).resolves.toMatchObject({ id: "mine" });
+
+    expect(bodies(fetch).some((b) => b.variables?.id === "other")).toBe(false);
+  });
+
+  it("still refreshes other copies at this URL when the matched hook's update fails on an unresolved team", async () => {
+    const fetch = mockFetch([
+      { data: { webhooks: { pageInfo: onePage, nodes: [hook("first", url, "team-old"), hook("second", url, "team-older")] } } },
+      { errors: [{ message: "Entity not found: Team" }] },
+      { errors: [{ message: "boom" }] },
+      { data: { webhookUpdate: { webhook: { id: "second", enabled: true } } } },
+    ]);
+
+    await expect(registerWebhook(fetch, "tok", { url, teamId: "gone", secret: "s2" })).rejects.toThrow(/first at .*boom/);
+
+    expect(bodies(fetch).slice(3).map((b) => b.variables.id)).toEqual(["second"]);
+  });
+
   it("refreshes every labelled hook at this URL, on any team, when the team ID no longer resolves", async () => {
     const fetch = mockFetch([
       { data: { webhooks: { pageInfo: onePage, nodes: [hook("first", url, "team-old"), hook("second", url, "team-older")] } } },

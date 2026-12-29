@@ -138,6 +138,8 @@ export async function registerWebhook(
     label?: string;
     secret?: string;
     resourceTypes?: string[];
+    /** Periodic repair: never repoint a hook that is not already at this URL (it may be another instance's). */
+    keepForeign?: boolean;
     logger?: { info: (message: string) => void; warn: (message: string) => void };
   },
 ): Promise<{ id: string; enabled: boolean }> {
@@ -185,7 +187,7 @@ export async function registerWebhook(
     covering.find((w) => w.url === params.url) ??
     // With an unresolved team, another team's hook on this URL still needs the current secret.
     (team ? undefined : hooks.find((w) => w.url === params.url && w.label === label)) ??
-    covering.find((w) => w.label === label && !w.url?.endsWith("/api/auth/linear/webhook"));
+    (params.keepForeign ? undefined : covering.find((w) => w.label === label && !w.url?.endsWith("/api/auth/linear/webhook")));
   const input: Record<string, unknown> = {
     url: params.url,
     label,
@@ -207,8 +209,14 @@ export async function registerWebhook(
   };
   let webhook: { id: string; enabled: boolean };
 
+  const failed = new Map<string, string>();
   if (match) {
-    webhook = await update(match.id);
+    // A failed update is recorded so the loop below still refreshes other copies at this URL.
+    webhook = await update(match.id).catch((err) => {
+      if (team) throw err;
+      failed.set(match.id, `${match.id} at ${match.url}: ${err}`);
+      return { id: match.id, enabled: match.enabled };
+    });
   } else {
     const created = await gql<{
       webhookCreate: { webhook: { id: string; enabled: boolean } };
@@ -244,7 +252,6 @@ export async function registerWebhook(
       params.logger?.warn(`All-public Linear webhook ${w.id} points at ${w.url}; if that is this instance's old address, change it in Linear`);
     }
   }
-  const failed = new Map<string, string>();
   let kept: (typeof copies)[number] | undefined;
   // A failed update moves on to the next copy, so one of them gets the current secret.
   for (const w of copies) {
@@ -279,7 +286,7 @@ export async function registerWebhook(
     );
   }
   if (failed.size) {
-    throw new Error(`Linear webhook ${webhook.id} is registered, but these were not updated: ${[...failed.values()].join("; ")}`);
+    throw new Error(`Linear webhook ${webhook.id} was not fully updated; these failed: ${[...failed.values()].join("; ")}`);
   }
   return webhook;
 }

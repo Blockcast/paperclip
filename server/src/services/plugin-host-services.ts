@@ -2235,6 +2235,8 @@ export function buildHostServices(
         if (patch.originKind !== undefined) {
           patch.originKind = normalizePluginOriginKind(patch.originKind);
         }
+        // RPC carries dates as strings; the column wants a Date.
+        if (typeof patch.hiddenAt === "string") patch.hiddenAt = new Date(patch.hiddenAt);
         const updated = (await issues.update(params.issueId, {
           ...(patch as any),
           fencingPrecondition: await resolveCallerFencingPrecondition(params.fencing),
