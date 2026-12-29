@@ -46,6 +46,31 @@ describeEmbeddedPostgres("concurrent writers of the same row", () => {
     expect(grants.map((g) => g.permissionKey)).toEqual(["tasks:assign"]);
   });
 
+  it("setMemberPermissions and updateMemberAndPermissions race without a unique-index failure", async () => {
+    const [company] = await db.insert(companies).values({ name: "race-member", issuePrefix: "RMEM" }).returning();
+    await db
+      .insert(companyMemberships)
+      .values({ companyId: company!.id, principalType: "user", principalId: "race-owner", status: "active", membershipRole: "owner" });
+    const [member] = await db
+      .insert(companyMemberships)
+      .values({ companyId: company!.id, principalType: "user", principalId: "race-member", status: "active", membershipRole: "member" })
+      .returning();
+    const svc = accessService(db);
+    const grants = [{ permissionKey: "tasks:assign" as const }];
+    await Promise.all(
+      Array.from({ length: RACERS }, (_, i) =>
+        i % 2
+          ? svc.setMemberPermissions(company!.id, member!.id, grants, null)
+          : svc.updateMemberAndPermissions(company!.id, member!.id, { grants }, null),
+      ),
+    );
+    const rows = await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, "race-member"));
+    expect(rows.map((g) => g.permissionKey)).toEqual(["tasks:assign"]);
+  });
+
   it("operator sign-in race creates one membership and no sign-in fails", async () => {
     const [company] = await db.insert(companies).values({ name: "race-dex", issuePrefix: "RDEX" }).returning();
     const config = {
