@@ -263,9 +263,8 @@ async function getLinearConfigForCompany(
     );
   }
 
-  // Two configuration paths the linear plugin supports — match its
-  // `resolveToken()` precedence in worker.ts so the server-side and worker-side
-  // resolution agree:
+  // Configuration paths — PAT/team resolution matches worker.ts `resolveToken()`;
+  // the company-secret step matches routes/linear-auth.ts only:
   //   1. Per-company `linearTokenRef` (PAT) in plugin_config
   //   2. Instance-scoped OAuth state in plugin_state
   //
@@ -304,8 +303,8 @@ async function getLinearConfigForCompany(
     settingsTeamId ?? (await readInstanceState(db, plugin.id, LINEAR_STATE_KEY_OAUTH_TEAM_ID));
   if (typeof oauthTeamIdRaw !== "string" || oauthTeamIdRaw === "") {
     throw new Error(
-      `${LINEAR_PLUGIN_KEY} has no teamId for company ${companyId} (no plugin_company_settings ` +
-        `row, no plugin_state oauth-team-id). Connect via the plugin's settings page first.`,
+      `${LINEAR_PLUGIN_KEY} has no teamId for company ${companyId} (no teamId in plugin_config, ` +
+        `no plugin_state oauth-team-id). Connect via the plugin's settings page first.`,
     );
   }
   const oauthTeamId = oauthTeamIdRaw;
@@ -347,7 +346,7 @@ async function getLinearConfigForCompany(
 
   throw new Error(
     `${LINEAR_PLUGIN_KEY} is not authenticated for company ${companyId} ` +
-      `(no PAT in plugin_company_settings, no OAuth token in plugin_state). ` +
+      `(no linearTokenRef in plugin_config, no linear-oauth-token company secret, no OAuth token in plugin_state). ` +
       `Connect via the plugin's settings page first.`,
   );
 }
