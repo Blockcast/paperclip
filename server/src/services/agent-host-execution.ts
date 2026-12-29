@@ -115,13 +115,28 @@ const settled = (value: unknown) => (isDeepStrictEqual(value, {}) ? null : value
 const looksLikeAnOption = (value: unknown) =>
   typeof value === "string" && /^\s*--?[a-z]/i.test(value.replace(/\{\{[^}]*\}\}/g, ""));
 
-function changedKeys(stored: unknown, next: unknown, prefix: string, onServer: boolean): string[] {
+/** Env names a caller may change on a type that never runs on the server, when it passes this option. */
+type HostExecutionOptions = { envNameAllowed?: (name: string) => boolean };
+
+function changedKeys(
+  stored: unknown,
+  next: unknown,
+  prefix: string,
+  onServer: boolean,
+  options: HostExecutionOptions = {},
+): string[] {
   const before = record(stored);
   const after = record(next);
   return [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((key) => !isDeepStrictEqual(settled(before[key]), settled(after[key])))
     .flatMap((key) => {
       if (key === "workspaceStrategy") return refusedStrategyKeys(after[key], before[key]).map((name) => `${key}.${name}`);
+      if (key === "env" && !onServer && options.envNameAllowed) {
+        const [was, now] = [record(before.env), record(after.env)];
+        const names = new Set([...Object.keys(was), ...Object.keys(now)]);
+        const changed = [...names].filter((name) => !isDeepStrictEqual(settled(was[name]), settled(now[name])));
+        return changed.every(options.envNameAllowed) ? [] : [key];
+      }
       // On other types, dropping a program key only restores the adapter's default.
       const refused = onServer
         ? !SETTINGS_WITHOUT_A_PROGRAM.has(key) || looksLikeAnOption(after[key])
@@ -137,7 +152,11 @@ function changedKeys(stored: unknown, next: unknown, prefix: string, onServer: b
  * agent. Values that stay as they are never count, so an agent whose config already holds one of these
  * keys can still edit the others.
  */
-function collectHostExecutionChanges(stored: AgentExecutionConfig | null, next: AgentExecutionConfig): string[] {
+function collectHostExecutionChanges(
+  stored: AgentExecutionConfig | null,
+  next: AgentExecutionConfig,
+  options: HostExecutionOptions = {},
+): string[] {
   const onServer = mayRunOnServer(next.adapterType);
   if (onServer && stored?.adapterType !== next.adapterType) return ["adapterType"];
 
@@ -148,13 +167,13 @@ function collectHostExecutionChanges(stored: AgentExecutionConfig | null, next: 
     ...(onServer && (stored?.defaultEnvironmentId ?? null) !== (next.defaultEnvironmentId ?? null)
       ? ["defaultEnvironmentId"]
       : []),
-    ...changedKeys(stored?.adapterConfig, next.adapterConfig, "adapterConfig", onServer),
+    ...changedKeys(stored?.adapterConfig, next.adapterConfig, "adapterConfig", onServer, options),
     ...[...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((key) => {
       const path = `runtimeConfig.modelProfiles.${key}.adapterConfig`;
       const from = record(record(before[key]).adapterConfig);
       const to = record(record(after[key]).adapterConfig);
       return [
-        ...changedKeys(from, to, path, onServer),
+        ...changedKeys(from, to, path, onServer, options),
         // A profile overlays the agent's config. The callers check these keys in the config itself.
         ...AGENT_INSTRUCTIONS_CONFIG_KEYS
           .filter((name) => !onServer && to[name] != null && !isDeepStrictEqual(from[name], to[name]))
@@ -186,8 +205,9 @@ export function refuseHostExecutionChange(
   who: string,
   stored: AgentExecutionConfig | null,
   next: AgentExecutionConfig,
+  options: HostExecutionOptions = {},
 ): string | null {
-  const changes = collectHostExecutionChanges(stored, next);
+  const changes = collectHostExecutionChanges(stored, next, options);
   return changes.length > 0 ? hostExecutionRefusal(who, changes, next.adapterType) : null;
 }
 
@@ -195,5 +215,5 @@ function hostExecutionRefusal(who: string, changes: readonly string[], adapterTy
   return changes[0] === "adapterType"
     ? `${who} cannot choose adapter type "${adapterType}", because it can run programs on the Paperclip server. `
       + `Use one of ${[...TYPES_THAT_NEVER_RUN_ON_THE_SERVER].join(", ")}, or ask a board user.`
-    : `${who} cannot change which program an agent runs, or where (${changes.join(", ")}). Ask a board user.`;
+    : `${who} cannot change which program an agent runs, or where, or the settings a board user's later type change would carry over (${changes.join(", ")}). Ask a board user.`;
 }

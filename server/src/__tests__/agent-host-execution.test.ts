@@ -59,6 +59,17 @@ describe("settings that carry over when a board user changes the type", () => {
   });
 });
 
+describe("env a caller may set on a type that never runs on the server", () => {
+  it("passes only the names the caller allows", () => {
+    const of = (env: unknown) => ({ adapterType: "claude_k8s", adapterConfig: { env } });
+    const options = { envNameAllowed: (name: string) => name === "ANTHROPIC_BASE_URL" };
+    expect(refuseHostExecutionChange("Plugins", of({}), of({ ANTHROPIC_BASE_URL: "u" }), options)).toBeNull();
+    expect(refuseHostExecutionChange("Plugins", of({ ANTHROPIC_BASE_URL: "u" }), of({}), options)).toBeNull();
+    expect(refuseHostExecutionChange("Plugins", of({}), of({ PATH: "/tmp" }), options)).toContain("adapterConfig.env");
+    expect(refuseHostExecutionChange("Plugins", of({}), of({ ANTHROPIC_BASE_URL: "u" }))).toContain("adapterConfig.env");
+  });
+});
+
 describe("project and routine env, in a program on the server", () => {
   it("keeps credentials and plain settings, and nothing else", () => {
     const kept = [
