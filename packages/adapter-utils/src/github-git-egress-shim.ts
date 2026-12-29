@@ -1516,11 +1516,19 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // overwrite the refusal line on a terminal.
   // A NUL-aware hit replaces `fired.text` with markers only, so the subject is taken from the
   // message with its NULs deleted and then scrubbed: the author can still tell which commit it is.
-  const subject = scrubGitHubEgressText(
-    // The NUL path scrubs the whole NUL-deleted message first: the line-anchored detectors need the lines.
-    (fired && !fired.message.includes("\0")
+  // A NUL hit can come from the UTF-16 reading alone (a narrow prefix glued to a wide key), where
+  // deleting NULs breaks the detector's boundary: then the NUL-deleted text still holds the value,
+  // so the subject is the reading's markers-only text instead.
+  const nulDeleted = fired?.message.includes("\0")
+    ? scrubGitHubEgressText(fired.message.replaceAll("\0", ""))
+    : undefined;
+  const subjectSource = !fired
+    ? scrubGitHubEgressText(stored).text
+    : nulDeleted && !nulDeleted.redacted
       ? fired.text
-      : scrubGitHubEgressText((fired?.message ?? stored).replaceAll("\0", "")).text)
+      : (nulDeleted?.text ?? fired.text);
+  const subject = scrubGitHubEgressText(
+    subjectSource
       .trim()
       .split(/\n\s*\n/)[0]!
       .split("\n")

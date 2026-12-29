@@ -1306,6 +1306,27 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     });
     expect(code).toBe(1);
     expect(errors.join("\n")).toContain("--reset-author");
+    expect(errors.join("\n")).not.toContain("git commit --amend` if it is the tip commit");
+  });
+
+  it("does not print a key that only the UTF-16 reading detects", async () => {
+    const fixture = repo();
+    const parent = fixture.commit("a", "a\n");
+    const key = vendorKey();
+    const wide = [...key].map((c) => `${c}\0`).join("");
+    const head = fixture.git(
+      ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"],
+      `tree ${fixture.git(["rev-parse", "HEAD^{tree}"])}\nparent ${parent}\n` +
+        `author T <t@example.invalid> 1 +0000\ncommitter T <t@example.invalid> 1 +0000\n\nFixx${wide}\n`,
+    );
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", fixture.dir),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
   });
 
   it("scans a path a .gitattributes entry marks -diff", async () => {
