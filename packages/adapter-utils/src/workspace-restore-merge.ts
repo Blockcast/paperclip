@@ -321,7 +321,9 @@ export async function mergeDirectoryWithBaseline(input: {
   // `skipped` holds host paths not replaced because they could not be copied aside first.
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], kept: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
+  let locked = false;
   await withDirectoryMergeLock(input.targetDir, async () => {
+    locked = true;
     let backupDir: string | void;
     try {
       backupDir = await input.beforeApply?.();
@@ -415,6 +417,12 @@ export async function mergeDirectoryWithBaseline(input: {
     result.kept = result.kept.filter((relative) => !saved.some((dir) => relative.startsWith(`${dir}/`)));
 
     await input.afterApply?.();
+  }).catch(async (error: unknown) => {
+    if (locked) throw error;
+    // Lock never acquired (e.g. timeout): nothing was applied, and the caller deletes its copy.
+    const runCopyDir = await keepRunCopy(input.sourceDir);
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\nThe run's files were not restored. ${runCopyLine(runCopyDir)}`, { cause: error });
   }).finally(async () => {
     if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
     await input.report?.(result);
