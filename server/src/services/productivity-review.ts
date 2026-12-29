@@ -7089,6 +7089,8 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     issueCreatedAtGte?: Date | null;
     loopBudgetMs?: number;
     nowMs?: () => number;
+    // Shutdown: stop between candidates so a draining process leaves the rest to its successor.
+    shouldStop?: () => boolean;
   }) {
     const now = opts?.now ?? new Date();
     const thresholds = buildThresholds(opts?.thresholds);
@@ -7293,6 +7295,7 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     const nowMs = opts?.nowMs ?? Date.now;
     const loopStartedAt = nowMs();
     for (const candidate of candidates) {
+      if (opts?.shouldStop?.()) break;
       if (nowMs() - loopStartedAt > loopBudgetMs) {
         result.budgetExhausted = true;
         break;

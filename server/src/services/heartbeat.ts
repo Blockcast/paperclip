@@ -34439,7 +34439,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     return recovery.scanSilentActiveRuns({ ...opts, issueCreatedAtGte: await getWorktreeExecutionCutoff() });
   }
 
-  async function reconcileProductivityReviews(opts?: { now?: Date; companyId?: string }) {
+  async function reconcileProductivityReviews(opts?: {
+    now?: Date;
+    companyId?: string;
+    loopBudgetMs?: number;
+    shouldStop?: () => boolean;
+  }) {
     return productivityReviews.reconcileProductivityReviews({
       ...opts,
       thresholds: options.productivityReviewMonitorSchedulerIntervalMs
