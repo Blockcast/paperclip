@@ -15,6 +15,7 @@ import {
   joinRequests,
   principalPermissionGrants,
 } from "@paperclipai/db";
+import type { DbTransaction } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -172,7 +173,9 @@ describeEmbeddedPostgres("access service", () => {
     let markLocked!: () => void;
     const locked = new Promise<void>((resolve) => (markLocked = resolve));
     // Takes the locks in company access's order: the membership row, then the grants.
+    let holderPid = 0;
     const writing = db.transaction(async (tx) => {
+      holderPid = await backendPid(tx);
       await tx.select().from(companyMemberships).where(eq(companyMemberships.id, member.id)).for("update");
       markLocked();
       await held;
@@ -181,17 +184,203 @@ describeEmbeddedPostgres("access service", () => {
     await locked;
 
     const archiving = accessService(db).archiveMember(company.id, member.id);
-    await expect
-      .poll(async () => {
-        const rows = await db.execute(
-          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
-        );
-        return Array.from(rows).length;
-      })
-      .toBe(1);
+    await expect.poll(() => waitersOn(holderPid)).toBe(1);
     writeGrants();
 
     await expect(Promise.all([writing, archiving])).resolves.toBeDefined();
+  });
+
+  // Counts lock waits blocked by `holderPid`, so a lock wait from anywhere else cannot satisfy a poll.
+  async function waitersOn(holderPid: number) {
+    const rows = await db.execute(
+      sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and ${holderPid} = any(pg_blocking_pids(pid))`,
+    );
+    return Array.from(rows).length;
+  }
+
+  const backendPid = async (tx: Pick<typeof db, "execute">) =>
+    Number((Array.from(await tx.execute(sql`select pg_backend_pid() as pid`))[0] as { pid: number }).pid);
+
+  // Starts `call` while `write` is uncommitted, and commits once the call is waiting on a lock or has finished.
+  async function duringUncommitted<T>(
+    write: (tx: DbTransaction) => Promise<unknown>,
+    call: () => Promise<T>,
+  ) {
+    let pending!: Promise<T>;
+    let finished = false;
+    let waited = false;
+    await db.transaction(async (tx) => {
+      const holderPid = await backendPid(tx);
+      await write(tx);
+      pending = call();
+      pending.then(() => (finished = true), () => (finished = true));
+      await expect
+        .poll(async () => finished || (await waitersOn(holderPid)) > 0, { timeout: 10_000 })
+        .toBe(true);
+      waited = !finished;
+    });
+    return { pending, waited };
+  }
+
+  async function createMember(companyId: string) {
+    return db
+      .insert(companyMemberships)
+      .values({ companyId, principalType: "user", principalId: `member-${randomUUID()}`, status: "active", membershipRole: "operator" })
+      .returning()
+      .then((rows) => rows[0]!);
+  }
+
+  const archiveWrite = (memberId: string) => (tx: Pick<typeof db, "update">) =>
+    tx.update(companyMemberships).set({ status: "archived" }).where(eq(companyMemberships.id, memberId));
+
+  const lockMemberships = (tx: Pick<typeof db, "select">, userId: string) =>
+    tx.select().from(companyMemberships).where(eq(companyMemberships.principalId, userId)).for("update");
+
+  const readState = async (member: { id: string; principalId: string }) => ({
+    status: (await db.select().from(companyMemberships).where(eq(companyMemberships.id, member.id)))[0]!.status,
+    grants: await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, member.principalId)),
+  });
+
+  it("company access keeps a membership that another writer inserted first", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `inserted-${randomUUID()}`;
+
+    const { pending } = await duringUncommitted(
+      (tx) =>
+        tx
+          .insert(companyMemberships)
+          .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "viewer" }),
+      () => accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId }),
+    );
+
+    expect(await pending).toMatchObject([{ companyId: company.id, status: "active", membershipRole: "viewer" }]);
+  });
+
+  it("company access does not add role defaults on top of a membership another writer inserted", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const userId = `inserted-operator-${randomUUID()}`;
+
+    const { pending } = await duringUncommitted(
+      (tx) =>
+        tx
+          .insert(companyMemberships)
+          .values({ companyId: company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "operator" }),
+      () => accessService(db).setUserCompanyAccess(userId, [company.id], { actorUserId: owner.principalId }),
+    );
+
+    await pending;
+    // The other writer gave this operator no grants; the conflict path must not seed the defaults.
+    expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId))).toEqual([]);
+  });
+
+  it("company access sees an instance-admin role committed while it waits for the membership rows", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending } = await duringUncommitted(
+      async (tx) => {
+        await lockMemberships(tx, member.principalId);
+        await tx.insert(instanceUserRoles).values({ userId: member.principalId, role: "instance_admin" });
+      },
+      () => accessService(db).setUserCompanyAccess(member.principalId, [], { actorUserId: owner.principalId }),
+    );
+
+    await expect(pending).rejects.toThrow("Instance admins cannot be removed");
+    expect((await readState(member)).status).toBe("active");
+  });
+
+  it("instance-admin promotion waits for a writer holding the user's membership rows", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending, waited } = await duringUncommitted(
+      (tx) => lockMemberships(tx, member.principalId),
+      () => accessService(db).promoteInstanceAdmin(member.principalId),
+    );
+
+    expect(waited).toBe(true);
+    expect(await pending).toMatchObject({ userId: member.principalId, role: "instance_admin" });
+  });
+
+  it.each([
+    ["setUserCompanyAccess", (userId: string, actor: string) => accessService(db).setUserCompanyAccess(userId, [], { actorUserId: actor })],
+    ["promoteInstanceAdmin", (userId: string) => accessService(db).promoteInstanceAdmin(userId)],
+  ])("%s locks the user's memberships in id order, so a writer holding the first row cannot deadlock it", async (_name, call) => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const { company: other } = await createCompanyWithOwner(db);
+    const userId = `ordered-${randomUUID()}`;
+    const [low, high] = [randomUUID(), randomUUID()].sort();
+    // Insert the larger id first, so an unordered scan would lock it before the smaller one.
+    for (const [id, companyId] of [[high!, company.id], [low!, other.id]] as const) {
+      await db.insert(companyMemberships).values({ id, companyId, principalType: "user", principalId: userId, status: "active", membershipRole: "viewer" });
+    }
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let holderPid = 0;
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (markLocked = resolve));
+    const holder = db.transaction(async (tx) => {
+      holderPid = await backendPid(tx);
+      await tx.select().from(companyMemberships).where(eq(companyMemberships.id, low!)).for("update");
+      markLocked();
+      await held;
+      await tx.select().from(companyMemberships).where(eq(companyMemberships.id, high!)).for("update");
+    });
+    await locked;
+    const calling = call(userId, owner.principalId);
+    await expect.poll(() => waitersOn(holderPid), { timeout: 10_000 }).toBe(1);
+    release();
+    await expect(Promise.all([holder, calling])).resolves.toBeDefined();
+  });
+
+  it.each([
+    // The member listing omits archived members, so an accepted write still answers 404.
+    { grants: [], expected: 404 },
+    { grants: [{ permissionKey: "tasks:assign" }], expected: 409 },
+  ])("role-and-grants leaves a concurrent archive in place ($expected)", async ({ grants, expected }) => {
+    const { company } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "local_trusted",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+
+    const { pending } = await duringUncommitted(archiveWrite(member.id), () =>
+      request(app)
+        .patch(`/api/companies/${company.id}/members/${member.id}/role-and-grants`)
+        .send({ membershipRole: "admin", grants })
+        .then((res) => res.status),
+    );
+
+    expect(await pending).toBe(expected);
+    expect(await readState(member)).toEqual({ status: "archived", grants: [] });
+  });
+
+  it("a permissions update writes no grants for a member archived meanwhile", async () => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending } = await duringUncommitted(archiveWrite(member.id), () =>
+      accessService(db).setMemberPermissions(company.id, member.id, [{ permissionKey: "tasks:assign" }], owner.principalId),
+    );
+
+    await expect(pending).rejects.toThrow("Archived members cannot be granted permissions");
+    expect(await readState(member)).toEqual({ status: "archived", grants: [] });
   });
 
   it("company access removes a member using a single pool connection", async () => {
