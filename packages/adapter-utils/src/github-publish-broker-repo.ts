@@ -60,13 +60,21 @@ const capped = (rp: Realpath): Realpath => (p) => {
   return rp(p);
 };
 
+// The ref and object walks list up to MAX_REF_ENTRIES names, each resolved, so they get a larger allowance
+// than the few paths the setup resolves; it still bounds what each link may cost the broker.
+const WALK_LOOKUP_BUDGET = 16 * 32 * 5 * PATH_MAX;
+
 /**
- * `realpath` for a path a checkout's git file names, walked through one budget of lookups per push (as the
- * request's own paths are). The ref and object walks have their own entry caps, which a budget would pre-empt.
+ * `realpath` for a path a checkout's git file names, walked through a budget of lookups per push (as the
+ * request's own paths are). The ref and object walks have their own entry caps, which the setup's budget would pre-empt.
  */
-const boundedCheckoutRealpath = (): Realpath =>
+const boundedCheckoutRealpath = (max?: number): Realpath =>
   capped(
-    boundedRealpath(realpathSync.native, createPathBudget((p) => readlinkSync(p, { encoding: "buffer" })).readlink),
+    boundedRealpath(
+      realpathSync.native,
+      createPathBudget((p) => readlinkSync(p, { encoding: "buffer" }), max).readlink,
+      { noun: "a git directory a checkout file names", token: "(path not shown)" },
+    ),
   );
 
 /** A checkout file's text, or null if there is none. Refuses one that is not a file under `roots`. */
@@ -293,8 +301,11 @@ export function createBrokerGitDir(options: {
   privateDir: string;
   /** The subcommand and its arguments, `push` first. */
   pushArgs: readonly string[];
+  /** Lookups the ref and object walks may cost; for tests. */
+  walkLookupBudget?: number;
 }): BrokerGitDir {
   const rp = boundedCheckoutRealpath();
+  const walkRp = boundedCheckoutRealpath(options.walkLookupBudget ?? WALK_LOOKUP_BUDGET);
   const roots = [options.workspaceRoot, ...(options.scratchRoot ? [options.scratchRoot] : [])].map((dir) =>
     realpathSync(dir),
   );
@@ -330,7 +341,7 @@ export function createBrokerGitDir(options: {
       ]),
     );
 
-    const refs = readRefs(capped(realpathSync.native), source.commonDir, roots);
+    const refs = readRefs(walkRp, source.commonDir, roots);
     // Replace refs would let the pre-push scan read something other than what is sent.
     for (const name of refs.keys()) if (name.startsWith("refs/replace/")) refs.delete(name);
     mkdirSync(path.join(gitDir, "refs"));
@@ -364,7 +375,7 @@ export function createBrokerGitDir(options: {
       }
       if (linked.has(dir)) continue;
       const target = path.join(gitDir, linked.size === 0 ? "objects" : `alternate-${linked.size}`);
-      linkObjects(capped(realpathSync.native), dir, target, roots);
+      linkObjects(walkRp, dir, target, roots);
       if (linked.size > 0) alternates.push(target);
       linked.add(dir);
       // git limits how deeply alternates nest, not how many there are.
