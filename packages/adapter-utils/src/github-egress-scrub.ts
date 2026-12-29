@@ -2376,6 +2376,25 @@ function isTestIdSelectorBinding(name: string, quote: string, value: string, who
   );
 }
 
+/** BLO-68931: the JVM flags `--add-opens=<module>/<package>=ALL-UNNAMED` and
+ *  `--add-exports=...`, which ASSIGNMENT_RE captures as bare `opens`/`exports`.
+ *  Anchored on the literal flag AND the whole value shape: lowercase dotted
+ *  words, one slash, the literal `ALL-UNNAMED` target. Each word is short and
+ *  letters only, and the whole value is length-capped (word count is otherwise
+ *  unbounded, so several short chunks could carry an opaque token).
+ *  shortcut: only the `ALL-UNNAMED` target, not a named module list, widen if measured. */
+const JAVA_MODULE_FLAG_MAX_LENGTH = 96;
+const JAVA_MODULE_FLAG_VALUE_RE = /^([a-z]+(?:\.[a-z]+)*)\/([a-z]+(?:\.[a-z]+)*)=ALL-UNNAMED$/;
+
+function isJavaModuleFlagBinding(name: string, value: string, whole: string, offset: number): boolean {
+  if (name !== "opens" && name !== "exports") return false;
+  if (whole.slice(Math.max(0, offset - 6), offset) !== "--add-") return false;
+  if (/[A-Za-z0-9_-]/.test(whole.charAt(offset - 7))) return false;
+  if (value.length > JAVA_MODULE_FLAG_MAX_LENGTH) return false;
+  const m = JAVA_MODULE_FLAG_VALUE_RE.exec(value);
+  return !!m && [...m[1].split("."), ...m[2].split(".")].every((w) => w.length <= LEXICAL_SEGMENT_MAX_LENGTH);
+}
+
 /** Character classes a value must draw from at least two of, before the entropy
  *  test is allowed to run. `----------------------------` and `aaaa...` are
  *  not secrets, and counting classes is the cheap guard that says so.
@@ -2719,6 +2738,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
       if (isForceWithLeaseBinding(name, whole, offset) && isGitRefName(value)) return match;
       if (isTerraformTargetBinding(name, value, whole, offset)) return match;
       if (isTestIdSelectorBinding(name, quote, value, whole, offset)) return match;
+      if (isJavaModuleFlagBinding(name, value, whole, offset)) return match;
       if (isAndroidPermissionBinding(name, value, whole, offset)) return match;
       if (isAngularPathBinding(name, quote, value, whole, offset)) return match;
       if (isContentDigestAssignment(name, value)) return match;

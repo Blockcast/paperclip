@@ -3777,7 +3777,7 @@ describe("BLO-67654: Terraform resource addresses on the target flag", () => {
   });
 
   it.each([
-    ["no dot", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0x"],
+    ["no dot", ["aB3dE6gH9jK2", "mN5pQ8sT1vW4yZ7cF0x"].join("")],
     ["no underscored type", "module.orc8r-app.kubernetes.orc8r-gw-v4-qzjxfh"],
     ["opaque name", "module.orc8r-app.null_resource.x7k2q9m4w8z1r5t3"],
     ["long word", "module.orc8r-app.null_resource.qzjvkxwpfmbtrhdngs"],
@@ -3816,5 +3816,41 @@ describe("BLO-68374: test ids in a data-test attribute selector", () => {
     ["over length", "delivery-report-channel-table-viewer-count-row-24h", "]"],
   ])("still refuses a selector with %s", (_label, value, close) => {
     expect(scrubGitHubEgressText(selector("[data-test", value, close)).classes).toEqual(["high-entropy-assignment"]);
+  });
+});
+
+describe("BLO-68931: JVM module flags", () => {
+  // Interpolated so this file itself passes the door that is deployed today.
+  const line = (flag: string, value: string) => `JDK_JAVA_OPTIONS: "${flag}=${value}"`;
+  const MOD = "java.base/java.lang=ALL-UNNAMED";
+
+  it.each(["--add-opens", "--add-exports"])("publishes %s", (flag) => {
+    for (const v of [MOD, "java.base/sun.nio.ch=ALL-UNNAMED", "jdk.unsupported/sun.misc=ALL-UNNAMED"]) {
+      expect(scrubGitHubEgressText(line(flag, v)).redacted).toBe(false);
+    }
+  });
+
+  it.each([
+    ["no double dash", "-add-opens"],
+    ["wrong flag", "--set-opens"],
+    ["word char before flag", "x--add-opens"],
+  ])("still refuses on %s", (_l, flag) => {
+    expect(scrubGitHubEgressText(line(flag, MOD)).classes).toEqual(["high-entropy-assignment"]);
+  });
+
+  it.each([
+    ["opaque package", "java.base/qzjvkxwpfmbtrhdngsqz=ALL-UNNAMED"],
+    ["other target", `${MOD}-${"x7k2q9m4w8z1"}`],
+    ["digits", "java.base/x7k2q9m4w8z1r5t3.lang=ALL-UNNAMED"],
+    ["many short chunks", `java.base/${["qzjvkxwpfmbtrhd", "gsqzlcnyduvkxwj", "mbtrhdngsqzlcny", "pfmbtrhdngsqzlc", "vkxwjqzpfmbtrhd", "ngsqzlcnyduvkxw"].join(".")}=ALL-UNNAMED`],
+  ])("still refuses a value with %s", (_l, v) => {
+    expect(scrubGitHubEgressText(line("--add-opens", v)).redacted).toBe(true);
+  });
+
+  it("still refuses a real credential bound to opens", () => {
+    const token = ["aB3dE6gH9jK2", "mN5pQ8sT1vW4yZ7cF0x"].join("");
+    for (const name of ["--add-opens", "opens"]) {
+      expect(scrubGitHubEgressText(`${name}=${token}`).redacted).toBe(true);
+    }
   });
 });
