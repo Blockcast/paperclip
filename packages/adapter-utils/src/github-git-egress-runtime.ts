@@ -747,6 +747,8 @@ export function makeGitReader(gitPath: string, cwd?: string): GitReader {
     // Push sends the original objects, so never read their replacements.
     const result = spawnSync(gitPath, ["--no-replace-objects", ...READ_CONFIG, ...args], {
       cwd,
+      // Grafts rewrite parents the way replace refs do, and push sends the originals.
+      env: { ...process.env, GIT_GRAFT_FILE: "/dev/null" },
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });

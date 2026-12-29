@@ -24,6 +24,7 @@ import {
   ENVIRONMENT_RUN_LINE_RE,
   type GitHubEgressScrubClass,
   hasSplitPrivateKey,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 import { IDENTIFIER_CLASS_DECISION_URL } from "./security-decision-records.js";
@@ -1222,7 +1223,7 @@ export interface GitPushFinding {
    * itself. It is a separate case because the remedy differs: a tag is retagged,
    * not amended.
    */
-  where: "message" | "content" | "tag-message";
+  where: "message" | "header" | "content" | "tag-message";
   /** Which scrub classes fired. */
   classes: GitHubEgressScrubClass[];
   /**
@@ -1539,19 +1540,28 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   const shortCommit = commit.slice(0, 12);
   // The stored bytes, which no setting can re-decode, and the text `git log` on a
   // clone shows, decoded by the commit's `encoding` header. Either one can hide material.
-  const stored = parseTagObject(readGit(runGit, ["cat-file", "commit", commit], commit)).message;
+  const object = readGit(runGit, ["cat-file", "commit", commit], commit);
+  const stored = parseTagObject(object).message;
   const decoded = readGit(runGit, ["log", "-1", "--encoding=UTF-8", "--format=%B", commit], commit);
+  // NUL-aware like the `gh` and MCP doors: UTF-16 text decoded as UTF-8 hides from the detectors.
   const fired = [stored, decoded]
-    .map((message) => ({ message, ...scrubGitHubEgressText(message) }))
+    .map((message) => ({ message, ...scrubGitHubEgressNulText(message) }))
     .find((reading) => reading.redacted);
   // Scrubbed HERE rather than at the point it is printed, so the invariant
   // belongs to the finding and not to one renderer. The subject of a one-line
   // commit is the material that fired the detector; carrying it raw in the
   // object would leak through any sink that later reads a finding, not just
   // through `formatRefusal`.
-  // Each line is trimmed: a stored `\r` would overwrite the refusal line on a terminal.
+  // Taken from the message AS SCRUBBED, line by line: scrubbing the joined line
+  // instead loses the line-anchored detectors, so the subject could print what
+  // the full-message scan flagged. Each line is trimmed: a stored `\r` would
+  // overwrite the refusal line on a terminal.
+  // A NUL-aware hit prints only the NUL-aware scrub's own output (markers): deleting NULs breaks the
+  // detectors' boundaries, and index-mapping a scrubbed text to original lines shifts when a scrub
+  // collapses a multi-line span (PEM block, env dump).
+  const subjectText = fired ? fired.text : scrubGitHubEgressText(stored).text;
   const subject = scrubGitHubEgressText(
-    (fired?.message ?? stored)
+    subjectText
       .trim()
       .split(/\n\s*\n/)[0]!
       .split("\n")
@@ -1561,6 +1571,20 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
 
   if (fired) {
     findings.push({ commit, shortCommit, subject, where: "message", classes: fired.classes });
+  }
+
+  // The headers are published with the object: author, committer, and the
+  // message of an embedded `mergetag`. `tree`/`parent` are hashes, not text.
+  // A continuation line's leading space is stripped so line-anchored detectors apply.
+  const header = object
+    .slice(0, object.indexOf("\n\n") === -1 ? object.length : object.indexOf("\n\n"))
+    .split("\n")
+    .filter((line) => !/^(tree|parent) [0-9a-f]+$/.test(line))
+    .map((line) => line.replace(/^ /, ""))
+    .join("\n");
+  const headerScrub = scrubGitHubEgressNulText(header);
+  if (headerScrub.redacted) {
+    findings.push({ commit, shortCommit, subject, where: "header", classes: headerScrub.classes });
   }
 
   // `--format=` suppresses the commit header so the message is not scanned
@@ -1630,11 +1654,11 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   }
   if (patch) {
     const added = addedLinesFromPatch(patch);
-    const { classes } = scrubGitHubEgressText(added);
+    const classes = [...scrubGitHubEgressNulText(added).classes];
     // The header may sit above the hunk. Reread wider only when added text looks like key body, and
     // take only the key class from it, so how other material is split into runs does not change.
     if (!classes.includes("private-key-block") && added.split("\n").some((l) => KEY_BODY_LINE_RE.test(l))) {
-      const wide = scrubGitHubEgressText(addedLinesFromPatch(show(mode, KEY_HEADER_CONTEXT, "-G[A-Za-z0-9+/]{32}"))).classes;
+      const wide = scrubGitHubEgressNulText(addedLinesFromPatch(show(mode, KEY_HEADER_CONTEXT, "-G[A-Za-z0-9+/]{32}"))).classes;
       if (wide.includes("private-key-block")) classes.push("private-key-block");
     }
     if (classes.length > 0) {
@@ -1700,7 +1724,7 @@ export function scanAnnotatedTags(
     const { name, message } = parseTagObject(raw);
 
     if (message) {
-      const scrubbed = scrubGitHubEgressText(message);
+      const scrubbed = scrubGitHubEgressNulText(message);
       if (scrubbed.redacted) {
         findings.push({
           commit: sha,
@@ -1792,6 +1816,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
 
   const WHERE_LABEL = {
     message: "commit message",
+    header: "commit header",
     content: "file content",
     "tag-message": "annotated tag message",
   } as const;
@@ -1816,12 +1841,21 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   const tagFindings = findings.filter((finding) => finding.where === "tag-message");
   const oldest = commitFindings.length > 0 ? commitFindings[commitFindings.length - 1]! : null;
   lines.push("");
-  if (oldest && commitFindings.length === 1) {
-    lines.push("To fix: remove the material, then `git commit --amend` if it is the tip commit,");
-    lines.push(`or \`git rebase -i ${oldest.shortCommit}~1\` to reach it if it is not.`);
+  if (oldest && new Set(commitFindings.map((finding) => finding.commit)).size === 1) {
+    if (commitFindings.every((finding) => finding.where === "header")) {
+      lines.push("To fix: see the `header` note below; the message is not the problem.");
+    } else {
+      lines.push("To fix: remove the material, then `git commit --amend` if it is the tip commit,");
+      lines.push(`or \`git rebase -i ${oldest.shortCommit}~1\` to reach it if it is not.`);
+    }
   } else if (oldest) {
     lines.push(
       `To fix: remove the material from each commit above. The oldest is ${oldest.shortCommit}, so \`git rebase -i ${oldest.shortCommit}~1\` reaches all of them.`,
+    );
+  }
+  if (commitFindings.some((finding) => finding.where === "header")) {
+    lines.push(
+      "A `header` finding is in the commit's author, committer or merge-tag lines, which `git commit --amend` keeps: use `git commit --amend --reset-author` after fixing `user.name`/`user.email` (or `git rebase -i <oldest>~1 --exec 'git commit --amend --reset-author --no-edit'` for older commits), and redo a merge whose merge-tag message carries the material.",
     );
   }
   if (commitFindings.some((finding) => finding.merge)) {
