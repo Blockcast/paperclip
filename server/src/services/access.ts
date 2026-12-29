@@ -634,12 +634,7 @@ export function accessService(db: Db) {
           if (inserted.length === 0) {
             // Another writer added it after the locked read: treat it as an existing row, not a new one.
             existingMembership = await tx
-              .select({
-                id: companyMemberships.id,
-                companyId: companyMemberships.companyId,
-                status: companyMemberships.status,
-                membershipRole: companyMemberships.membershipRole,
-              })
+              .select(membershipColumns)
               .from(companyMemberships)
               .where(and(
                 eq(companyMemberships.companyId, companyId),
