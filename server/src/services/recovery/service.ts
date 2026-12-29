@@ -1872,6 +1872,8 @@ const INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS = 3;
 // Backstop for cancellations, which do not spend the failure budget above. At most the streak query's row limit.
 const INTERACTION_CONTINUATION_CHAIN_MAX_RUNS = 10;
 const isControlPlaneStop = (status: string | null | undefined) => status === "cancelled" || status === "interrupted";
+// How many unblocks by a non-human reset the recovery windows before a human has to.
+const AUTOMATED_UNBLOCK_RESET_MAX = 3;
 
 // BLO-16182: `process_lost` has two automatic retry engines — the continuation
 // sweep (which dispatches runs with retryReason `issue_continuation_needed`) and
@@ -2909,7 +2911,7 @@ export function recoveryService(
   // blocked instead of waking the agent again.
   //
   // 2026-05-25 BLO-7521: scope the lookback to runs created AFTER the
-  // most recent `previousStatus=blocked` transition on this issue. A manual
+  // most recent move out of `blocked` on this issue. A manual
   // operator unblock should give the agent a fresh window to make progress
   // before the no-op-loop detector re-blocks based on pre-unblock history.
   // Without the scope, the streak survives across reopens and re-blocks
@@ -2918,12 +2920,10 @@ export function recoveryService(
   async function getLatestUnblockedAt(
     companyId: string,
     issueId: string,
-    { includeRouteWrites = false } = {},
   ): Promise<Date | null> {
     const details = activityLog.details;
-    const byPreviousStatus = sql`${details} ->> 'previousStatus' = 'blocked'`;
-    const [row] = await timePassPhase("candidate.getLatestUnblockedAt", () => db
-      .select({ createdAt: activityLog.createdAt })
+    const rows = await timePassPhase("candidate.getLatestUnblockedAt", () => db
+      .select({ createdAt: activityLog.createdAt, actorType: activityLog.actorType, actorId: activityLog.actorId })
       .from(activityLog)
       .where(
         and(
@@ -2933,16 +2933,21 @@ export function recoveryService(
           eq(activityLog.action, "issue.updated"),
           // Routes log `_previous.status` or, for a comment reopen, `reopenedFrom`; the new status
           // must differ, because some writes on a blocked issue log it and leave it blocked.
-          // shortcut: only the interaction cap reads these; widen the other gates in BLO-69028.
-          includeRouteWrites
-            ? or(byPreviousStatus, sql`coalesce(${details} -> '_previous' ->> 'status', ${details} ->> 'reopenedFrom') = 'blocked'
-                and coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`)
-            : byPreviousStatus,
+          sql`coalesce(${details} -> '_previous' ->> 'status', ${details} ->> 'reopenedFrom') = 'blocked'`,
+          sql`coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`,
         ),
       )
-      .orderBy(desc(activityLog.createdAt))
-      .limit(1));
-    return row?.createdAt ?? null;
+      .orderBy(asc(activityLog.createdAt)));
+    // Otherwise a writer that unblocks after every re-block gets a fresh window forever.
+    let latest: Date | null = null;
+    let automated = 0;
+    for (const row of rows) {
+      // The Linear webhook logs as a user, but it is a sync.
+      if (row.actorType === "user" && row.actorId !== "linear-webhook") automated = 0;
+      else if (++automated > AUTOMATED_UNBLOCK_RESET_MAX) continue;
+      latest = row.createdAt;
+    }
+    return latest;
   }
 
   // BLO-8050: shared gate for "operator just unblocked this issue, give the
@@ -2981,8 +2986,7 @@ export function recoveryService(
   // unexplained ungated callsite is a defect by default now, not "unreviewed".
   // The `in_progress` exhausted-handoff arm was one of six found defective; the
   // earlier claim that it was "not reachable by an unblock" was wrong, because
-  // `getLatestUnblockedAt` above keys only on `previousStatus = 'blocked'` and
-  // does not filter on the resulting status. External callers of
+  // `blocked` -> `in_progress` records an unblock. External callers of
   // `.escalateStrandedAssignedIssue(` in `services/heartbeat.ts` are
   // event-driven (not sweep evidence) and out of this gate's scope.
   async function hasInPlaceRecoveryEscalationForRun(
@@ -10531,7 +10535,7 @@ export function recoveryService(
             // The gate only covers "nothing has run since the unblock", so the caps must also be
             // reached counting from the unblock alone; otherwise requeue on that smaller count.
             // A run already in flight at the unblock is pre-unblock, as in the gate above.
-            const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id, { includeRouteWrites: true });
+            const unblockedAt = await getLatestUnblockedAt(issue.companyId, issue.id);
             if (unblockedAt && unblockedAt > acceptedInteractionResolvedAt) {
               summary = await summarizeRecentContinuationRetries(
                 issue.companyId,
@@ -11202,10 +11206,9 @@ export function recoveryService(
 
         // BLO-32819 audit: GATED (was defective). `in_progress` twin of the BLO-31913 `todo`
         // arm: same evidence, same counter. The #1692 review claim that this arm is "not
-        // reachable by an unblock" is RETRACTED: `getLatestUnblockedAt` keys only on
-        // `previousStatus = 'blocked'`, so `blocked` -> `in_progress` records an unblock, and the
-        // handoff markers never expire -- an operator moving the row back to `in_progress` was
-        // re-flipped to `blocked` on the same pre-unblock run.
+        // reachable by an unblock" is RETRACTED: `blocked` -> `in_progress` records an unblock,
+        // and the handoff markers never expire -- an operator moving the row back to
+        // `in_progress` was re-flipped to `blocked` on the same pre-unblock run.
         if (await latestRunPredatesLatestUnblock(issue.companyId, issue.id, latestRun)) {
           // BLO-8050: operator just unblocked; skip re-escalation on stale evidence.
           await requeueAfterStaleUnblock(latestRun);

@@ -1553,6 +1553,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
             changedFields.push(`dueDate → ${data.dueDate ?? "none"}`);
           }
 
+          let previousStatus: string | undefined;
           if (typeof patch.status === "string") {
             const current = (await tx
               .select({
@@ -1562,6 +1563,7 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
                 cancelledAt: issuesTable.cancelledAt,
               })
               .from(issuesTable).where(eq(issuesTable.id, paperclipIssueId)).limit(1))[0];
+            previousStatus = current?.status;
             Object.assign(patch, closeTimes(patch.status, current));
             // Every delivery repeats the state, so only a first start or a reopen sets the time.
             if (
@@ -1583,6 +1585,10 @@ export function linearAuthRoutes(db: Db, config: LinearAuthConfig) {
               };
               // Include flat keys so the UI toast can describe the change
               if (patch.status) activityDetails.status = patch.status;
+              // The recovery unblock gates read this to see a move out of `blocked`.
+              if (previousStatus && previousStatus !== patch.status) {
+                activityDetails._previous = { status: previousStatus };
+              }
               if (patch.priority) activityDetails.priority = patch.priority;
               if (patch.title) activityDetails.title = patch.title;
               if (patch.description !== undefined) activityDetails.description = "updated";

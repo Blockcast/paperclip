@@ -4,6 +4,7 @@ import express from "express";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import {
+  activityLog,
   agents,
   agentWakeupRequests,
   companies,
@@ -92,6 +93,20 @@ describeDb("POST /api/auth/linear/webhook close times", () => {
     expect(issue!.completedAt).toBeNull();
     if (keeps) expect(issue!.cancelledAt).toEqual(cancelledBefore);
     else expect(issue!.cancelledAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
+  });
+
+  it.each([
+    { before: "blocked", previous: { status: "blocked" } },
+    { before: "in_progress", previous: undefined },
+  ])("logs the previous status only when an update changes it (from $before)", async ({ before, previous }) => {
+    const { id, linearId } = await seedLinked({ status: before });
+
+    await deliver("update", { id: linearId, state: { type: "started" } });
+
+    const [row] = await db.select().from(activityLog).where(eq(activityLog.entityId, id));
+    expect(row!.action).toBe("issue.updated");
+    expect(row!.details).toMatchObject({ status: "in_progress" });
+    expect(row!.details!._previous).toEqual(previous);
   });
 
   it.each([
