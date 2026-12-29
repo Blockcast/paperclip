@@ -17702,6 +17702,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     ) {
       return { routineId: null, env: null, responsibleUserId: null };
     }
+    // origin ids are free text (plugin-written for plugin_operation); uuid columns would throw on non-uuid input.
+    if (!isUuidLike(issueContext.originId) || (issueContext.originRunId && !isUuidLike(issueContext.originRunId))) {
+      return { routineId: null, env: null, responsibleUserId: null };
+    }
+    const requireLinkedRun = issueContext.originKind !== "routine_execution";
 
     const routineRun = issueContext.originRunId
       ? await queryDb
@@ -17715,10 +17720,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               eq(routineRuns.id, issueContext.originRunId),
               eq(routineRuns.companyId, companyId),
               eq(routineRuns.routineId, issueContext.originId),
+              ...(requireLinkedRun ? [eq(routineRuns.linkedIssueId, issueContext.id)] : []),
             ),
           )
           .then((rows) => rows[0] ?? null)
       : null;
+    // Plugin-written originId must not grant another routine's env: only a run linked to this issue counts.
+    if (requireLinkedRun && !routineRun) {
+      return { routineId: null, env: null, responsibleUserId: null };
+    }
 
     if (routineRun?.routineRevisionId) {
       const revision = await queryDb
