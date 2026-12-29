@@ -5768,6 +5768,57 @@ describeEmbeddedPostgres("productivity review service", () => {
     expect(scannedAt.get(unreachedId)).toBeNull();
   }, 120_000);
 
+  it("finishes the pass when one row's watermark write rejects (BLO-65713)", async () => {
+    const now = new Date("2026-04-28T12:00:00.000Z");
+    const seeded = await seedAssignedIssue({ status: "in_progress", startedAt: new Date(now.getTime() - 60 * 1000) });
+    const otherId = randomUUID();
+    await db.insert(issues).values({
+      id: otherId,
+      companyId: seeded.companyId,
+      title: "Second",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: seeded.coderId,
+      originKind: "manual",
+      issueNumber: 20_001,
+      identifier: `${seeded.issuePrefix}-20001`,
+      createdAt: new Date("2026-04-22T00:00:00.000Z"),
+    });
+
+    // Reject the first watermark write only: a lock timeout on one row must not end the pass.
+    let stampFailed = false;
+    const flakyDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (prop !== "update") return typeof value === "function" ? value.bind(target) : value;
+        return (...args: unknown[]) => {
+          const builder = (value as (...a: unknown[]) => any).apply(target, args);
+          return {
+            set: (values: Record<string, unknown>) => {
+              const chain = builder.set(values);
+              if (stampFailed || !("productivityScannedAt" in values)) return chain;
+              stampFailed = true;
+              return { where: () => Promise.reject(new Error("lock timeout")) };
+            },
+          };
+        };
+      },
+    }) as typeof db;
+
+    const result = await productivityReviewService(flakyDb).reconcileProductivityReviews({
+      now,
+      companyId: seeded.companyId,
+    });
+
+    expect(stampFailed).toBe(true);
+    expect(result.reached).toBe(2);
+    const rows = await db
+      .select({ productivityScannedAt: issues.productivityScannedAt })
+      .from(issues)
+      .where(inArray(issues.id, [seeded.issueId, otherId]));
+    expect(rows.filter((row) => row.productivityScannedAt !== null)).toHaveLength(1);
+  }, 120_000);
+
   it("re-reaches an already-scanned issue under a sustained influx of never-scanned rows (BLO-30303)", async () => {
     const now = new Date("2026-04-28T12:00:00.000Z");
     const episodeStart = new Date(now.getTime() - 7 * 60 * 60 * 1000);
