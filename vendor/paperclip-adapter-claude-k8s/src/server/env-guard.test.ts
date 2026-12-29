@@ -902,6 +902,14 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     "gh -R O/R pr merge 1 --squash",
     "gh --repo=O/R pr create --fill",
     "gh api repos/O/R/contents/x -X PUT -f content=eA==",
+    // BLO-68804: quoted option values holding a space, inside interpreter programs.
+    `python3 -c "import os; os.system('git -C \\"my dir\\" push')"`,
+    `python3 -c "import os; os.system('git -c user.name=\\"A B\\" push')"`,
+    `python3 -c 'import os; os.system("git --git-dir=\\"my dir\\" push")'`,
+    "python3 <<'EOF'\nimport os\nos.system(\"git -c user.name='A B' push\")\nEOF",
+    `node -e 'require("child_process").execSync("git -C \\"my dir\\" push")'`,
+    // An unpaired quote inside a value still reads as one token.
+    "python3 <<'EOF'\n# git -c x=it's push\nEOF",
   ]) {
     it(`blocks ${JSON.stringify(cmd)} when another run holds the lock`, async () => {
       await withApi(foreign, async (vars) => {
@@ -1214,6 +1222,12 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     });
   });
 
+  it("scans a long run of quoted option values without backtracking", { timeout: 10_000 }, async () => {
+    await withApi(foreign, async (vars) => {
+      expect((await run(`python3 -c "git${" -c 'a b'".repeat(60)} x"`, vars)).status).toBe(0);
+    });
+  });
+
   it("allows the push when nobody holds the lock", async () => {
     await withApi({ status: 200, body: { executionRunId: null } }, async (vars) => {
       expect((await run("git push", vars)).status).toBe(0);
@@ -1240,6 +1254,13 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
         "gh api repos/O/R/pulls -X GET",
         "gh api repos/O/R/contents/README.md",
         'python3 -c "print(1)"',
+        // BLO-68804: git stops at these and runs help or version, so nothing is pushed.
+        "git --help push",
+        "git -h push",
+        "git --version push",
+        "git -v push",
+        "git --no-pager --help push",
+        `python3 -c "import os; os.system('git --help push')"`,
       ]) {
         expect((await run(cmd, vars)).status).toBe(0);
       }
