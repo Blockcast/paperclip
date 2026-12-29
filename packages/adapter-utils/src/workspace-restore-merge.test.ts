@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
+import { captureDirectorySnapshot, mergeDirectoryWithBaseline, type DirectoryMergeResult } from "./workspace-restore-merge.js";
 
 describe("workspace restore merge", () => {
   const cleanupDirs: string[] = [];
@@ -366,6 +366,44 @@ describe("workspace restore merge", () => {
     // What the caller does with its temp directory.
     await rm(fixture.sourceDir, { recursive: true, force: true });
     await expect(readFile(path.join(kept!, "x"), "utf8")).resolves.toBe("from run\n");
+  });
+
+  it("reports the kept copy once when a path was skipped and a later step throws", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-merge-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const sourceDir = path.join(rootDir, "source");
+    const notADir = path.join(rootDir, "not-a-dir");
+    await mkdir(targetDir);
+    await mkdir(sourceDir);
+    await writeFile(notADir, "", "utf8");
+    const baseline = await captureDirectorySnapshot(targetDir, { exclude: [] });
+    await mkdir(path.join(targetDir, "x"));
+    await writeFile(path.join(targetDir, "x", "host.txt"), "from host\n", "utf8");
+    await writeFile(path.join(sourceDir, "x"), "from run\n", "utf8");
+    await writeFile(path.join(sourceDir, "z"), "from run\n", "utf8");
+    let reported: DirectoryMergeResult | undefined;
+
+    const error = await thrownBy(mergeDirectoryWithBaseline({
+      baseline,
+      sourceDir,
+      targetDir,
+      // Taken after the snapshot, so `z` is missing when it is copied, after `x` was skipped.
+      beforeApply: async () => {
+        await rm(path.join(sourceDir, "z"));
+      },
+      // Backing `x` up under a file fails, which skips it.
+      replacedBackupDir: async () => notADir,
+      report: async (result) => {
+        reported = result;
+      },
+    }));
+
+    const kept = keptIn.exec(error?.message ?? "")?.[1];
+    expect(kept).toBeDefined();
+    cleanupDirs.push(path.dirname(kept!));
+    expect(reported?.skipped).toEqual(["x"]);
+    expect(reported?.runCopyDir).toBe(kept);
   });
 
   it("says so when the run's copy cannot be kept", async () => {

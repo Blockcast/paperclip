@@ -315,8 +315,18 @@ export async function mergeDirectoryWithBaseline(input: {
   report?: (result: DirectoryMergeResult) => Promise<void>;
 }): Promise<DirectoryMergeResult> {
   // The caller deletes sourceDir, so a merge that stops partway, or cannot read it, has to keep the run's files first.
+  // keepRunCopy moves sourceDir, so a second call cannot find it: keep once and reuse the answer.
+  let keepAttempted = false;
+  let keptDir: string | undefined;
+  const keepOnce = async (): Promise<string | undefined> => {
+    if (!keepAttempted) {
+      keepAttempted = true;
+      keptDir = await keepRunCopy(input.sourceDir);
+    }
+    return keptDir;
+  };
   const keepAndRethrow = async (error: unknown): Promise<never> => {
-    const runCopyDir = await keepRunCopy(input.sourceDir);
+    const runCopyDir = await keepOnce();
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${message}\nThe run's files were not fully restored. ${runCopyLine(runCopyDir)}`, { cause: error });
   };
@@ -333,7 +343,7 @@ export async function mergeDirectoryWithBaseline(input: {
       backupDir = await input.beforeApply?.();
     } catch (error) {
       // Nothing has been applied, and the caller deletes its copy of the run's files.
-      const runCopyDir = await keepRunCopy(input.sourceDir);
+      const runCopyDir = await keepOnce();
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`${message}\nThe run's files were not restored. ${runCopyLine(runCopyDir)}`, { cause: error });
     }
@@ -430,7 +440,7 @@ export async function mergeDirectoryWithBaseline(input: {
       await keepAndRethrow(error);
     }
   }).finally(async () => {
-    if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
+    if (skipped.length > 0 || keepAttempted) result.runCopyDir = await keepOnce();
     await input.report?.(result);
   });
   return result;
