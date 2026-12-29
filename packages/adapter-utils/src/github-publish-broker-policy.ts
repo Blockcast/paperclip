@@ -518,7 +518,7 @@ export function isUnderRoot(candidate: string, roots: string | readonly string[]
     .some((root) => candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`));
 }
 
-const PATH_MAX = 4096;
+export const PATH_MAX = 4096;
 // Caps one argument, and the request as a whole. Fits four forms (`field=@value`) with PATH_MAX `#`
 // prefixes each; a `-<letters>` token has a form per letter, so with many `#` it can exceed this and is refused.
 const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
@@ -529,12 +529,16 @@ const MAX_PATH_CANDIDATES = 5 * PATH_MAX;
 const MAX_PATH_LOOKUP_COST = 32 * MAX_PATH_CANDIDATES;
 
 /** An allowance of path work: `readlink` charges each lookup to it, and `charge` anything else. */
-export function createPathBudget(readlink: FilePathConfinement["readlink"]) {
+export function createPathBudget(
+  readlink: FilePathConfinement["readlink"],
+  max = MAX_PATH_LOOKUP_COST,
+  refusal = "refusing a request whose paths take too many filesystem lookups to check",
+) {
   let cost = 0;
   const charge = (units: number) => {
     cost += units;
-    if (cost > MAX_PATH_LOOKUP_COST) {
-      throw new PublishBrokerRefusal("refusing a request whose paths take too many filesystem lookups to check");
+    if (cost > max) {
+      throw new PublishBrokerRefusal(refusal);
     }
   };
   return {
@@ -552,14 +556,17 @@ export function createPathBudget(readlink: FilePathConfinement["readlink"]) {
  *
  * shortcut: libc walks `p` again after the budgeted walk, and a writer of the workspace can change a link
  * between the two, so the budget bounds the first walk and not strictly the second. Which paths are admitted
- * is unaffected (libc's result is what is checked against the roots); upgrade if that writer must be bounded.
+ * is unaffected (libc's result is what is checked against the roots), but a path through a link that is not
+ * UTF-8 or cannot be read is refused where plain `realpath` would admit it; upgrade if that writer must be bounded.
  */
 export function boundedRealpath(
   realpath: (p: string) => string,
   readlink: FilePathConfinement["readlink"],
+  // Where a refusal must not quote the path, name it here instead.
+  describe?: { noun: string; token: string },
 ): (p: string) => string {
   return (p) => {
-    followPath(p, readlink, p, "a working directory");
+    followPath(p, readlink, describe?.token ?? p, describe?.noun ?? "a working directory");
     return realpath(p);
   };
 }
