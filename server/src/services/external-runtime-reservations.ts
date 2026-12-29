@@ -532,8 +532,10 @@ export async function bindExternalRuntimeReservationIsolation(
           return existing;
         }
         if (input.adoptPersistedBinding) {
-          // The expected successor is workspace-tree:<key> -> workspace:<id>; log any other drift so it is visible.
-          logger.warn({
+          // Expected successor is workspace-tree:<key> -> workspace:<id>; warn only on any other drift.
+          const expectedSuccessor = existing.isolationKey?.startsWith("workspace-tree:") === true
+            && input.isolationKey.startsWith("workspace:");
+          logger[expectedSuccessor ? "debug" : "warn"]({
             runId: input.runId,
             persisted: `${existing.isolationMode}/${existing.isolationKey}`,
             received: `${input.isolationMode}/${input.isolationKey}`,
