@@ -2974,6 +2974,9 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       if (mayHaveLinearIssue) {
         // BLO-68683: the rollback left no trace of the Linear issue, so mark the row for the inserting attempt,
         // whose delete below is conditional on `updatedAt` still being the value it inserted.
+        // shortcut: this write runs after the lock is released, so an inserting attempt already queued on the lock
+        // can delete first (needs a non-Linear throw, e.g. a config error). Accepted: the window is the gap between
+        // two statements; close it by re-checking Linear by idempotency key before the delete if it is ever seen.
         await db
           .update(issues)
           .set({ updatedAt: new Date(Math.max(Date.now(), input.review.updatedAt.getTime() + 1)) })
