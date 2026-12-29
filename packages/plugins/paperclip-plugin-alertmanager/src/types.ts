@@ -294,12 +294,12 @@ export interface AlertStateRecord {
    */
   operatorSuppressedAt?: string | null;
   /**
-   * PEN-7554: the row's `rowClearedAt` value, carried only while a firing
-   * delivery could not apply its decision. The delivery clears the member's
-   * `resolved_at` regardless, so without this the retry would read a close
-   * made after the alert cleared as a mute.
+   * PEN-7554: carried only while a firing delivery could not apply its decision.
+   * That delivery clears the member's `resolved_at` regardless, so `clearedAt`
+   * keeps the `rowClearedAt` value for the retry. It answers only for a close
+   * made by `firedAt`: a later close was made while the alert was firing.
    */
-  unappliedClearedAt?: string | null;
+  unappliedClear?: { clearedAt: string; firedAt: string } | null;
   nextEscalationAt?: string | null;
   escalationAttempt?: number;
   escalationComplete?: boolean;
