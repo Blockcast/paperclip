@@ -641,10 +641,11 @@ async function unlinkIssueByRef(ctx: PluginContext, issueRef: string, companyId:
   const issue = await ctx.issues.get(issueRef, companyId);
   // Host first, so a failure keeps plugin state for a retry. Another company's issue resolves to null.
   const hostLinearId = issue ? await ctx.issues.unlinkLinearIssue({ issueId: issue.id, companyId }) : null;
+  // A host-only link has no plugin entry, so this id is the only record once the row is gone: tombstone it
+  // first, retrying once, or a retried unlink finds nothing and the webhook identifier fallback restores the link.
+  if (hostLinearId) await sync.markUnlinked(ctx, hostLinearId).catch(() => sync.markUnlinked(ctx, hostLinearId));
   const links = await findIssueLinks(ctx, issueRef, issue);
-  // A host-only link has no plugin entry, but the webhook identifier fallback would still restore it.
-  const tombstones = new Set([...links.map((link) => link.linearIssueId), ...(hostLinearId ? [hostLinearId] : [])]);
-  for (const id of tombstones) await sync.markUnlinked(ctx, id);
+  for (const id of new Set(links.map((link) => link.linearIssueId))) await sync.markUnlinked(ctx, id);
   return (await removeLinkByIssueRef(ctx, issueRef, companyId)) || Boolean(hostLinearId);
 }
 

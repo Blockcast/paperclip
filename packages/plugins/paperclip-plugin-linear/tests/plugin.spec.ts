@@ -3327,6 +3327,14 @@ describe("paperclip-plugin-linear", () => {
       // The host-only link is tombstoned too, so a webhook cannot restore it by identifier.
       expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` })).toBe(true);
 
+      // A transient state failure on the host-only tombstone is retried, not lost with the deleted host row.
+      await link(a.id);
+      await actual.removeLink(harness.ctx, a.id);
+      await harness.ctx.state.delete({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` });
+      vi.spyOn(harness.ctx.state, "set").mockRejectedValueOnce(new Error("transient"));
+      expect(await unlink(a.id)).toEqual({ unlinked: true });
+      expect(await harness.ctx.state.get({ scopeKind: "instance", stateKey: `${STATE_KEYS.unlinkedPrefix}lin-iss-1` })).toBe(true);
+
       // Another company's stored link is still cleared, without a host write.
       const unlinkHost = vi.spyOn(harness.ctx.issues, "unlinkLinearIssue");
       await harness.ctx.state.set({ scopeKind: "instance", stateKey: `${STATE_KEYS.linkPrefix}theirs` }, {
