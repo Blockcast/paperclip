@@ -1652,6 +1652,10 @@ describe("gh argv spellings (BLO-64621)", () => {
       ["api", "-X", "PATCH", "repos/o/variables/actions/variables/IMAGE_SHA256", "-f", `value=${digest}`],
     ],
     [
+      "a digest under a digest name, in an owner named actions and a repository named variables",
+      ["api", "-X", "PATCH", "repos/actions/variables/actions/variables/IMAGE_SHA256", "-f", `value=${digest}`],
+    ],
+    [
       "a digest under a digest name, in an environment named variables",
       ["api", "-X", "PATCH", "repos/o/r/environments/variables/variables/IMAGE_SHA256", "-f", `value=${digest}`],
     ],
