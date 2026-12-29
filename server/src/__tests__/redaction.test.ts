@@ -1611,6 +1611,19 @@ describe("redactSensitiveText on a key block assigned in an env dump (BLO-65901)
       "an end marker sharing its dashes with a second header on the header line",
       `APP_PRIVATE_KEY=${marker("BEGIN")}END PRIVATE KEY${marker("BEGIN")} ${marker("END").replace("PRIVATE KEY", "RSA PRIVATE KEY")}\n${body.join("\n")}\n${marker("END")}`,
     ],
+    // An end marker that does not close this key (BLO-69253).
+    [
+      "followed by an end marker of another key type",
+      `APP_PRIVATE_KEY=${marker("BEGIN")}${body[0]}${marker("END").replace("PRIVATE KEY", "EC PRIVATE KEY")}\n${body.join("\n")}\n${marker("END")}`,
+    ],
+    [
+      "followed by a cut-off end marker of a non-key kind",
+      `APP_PRIVATE_KEY=${marker("BEGIN")}${body[0]}-----END CERT\n${body.join("\n")}\n${marker("END")}`,
+    ],
+    [
+      "followed by a complete non-key end marker with other characters in its label",
+      `APP_PRIVATE_KEY=${marker("BEGIN")}${body[0]}-----END CERT-X-----\n${body.join("\n")}\n${marker("END")}`,
+    ],
   ])("masks the whole block when it is %s", (_label, input) => {
     const output = redactSensitiveText(input);
 
