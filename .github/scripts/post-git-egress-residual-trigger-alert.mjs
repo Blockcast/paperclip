@@ -13,6 +13,8 @@
  * condition nobody has observed.
  */
 
+import { pathToFileURL } from 'node:url';
+
 const DEFAULT_ALERTMANAGER_URL = 'http://alertmanager.monitoring.svc.cluster.local:9093';
 export const ALERT_TTL_MS = 2 * 60 * 60 * 1000;
 
@@ -135,6 +137,6 @@ async function main() {
   console.log(`Pushed ${alert.labels.alertname} to ${url}; firing until ${alert.endsAt}.`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }
