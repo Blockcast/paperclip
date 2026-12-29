@@ -637,5 +637,8 @@ describe("httpLogger invite tokens", () => {
     const out = maskInviteTokens(line);
     for (const secret of [token, code, cli]) expect(out).not.toContain(secret);
     expect(out).toContain("/board-claim/[REDACTED]");
+    const prefixed = ["pcp_board_", "pcp_claim_", "pcp_"].map((p) => p + token);
+    const out2 = maskInviteTokens(JSON.stringify({ msg: prefixed.join(" ") }));
+    expect(out2).not.toContain(token);
   });
 });

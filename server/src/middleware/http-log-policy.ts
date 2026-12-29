@@ -58,11 +58,11 @@ export function originAndPathForLog(value: string | null): string | null {
 // by token shape. Keep the prefixes in step with the token creators.
 export function maskInviteTokens(line: string): string {
   return line
-    .replace(/pcp_(invite|bootstrap|cli_auth)_[\w-]+/g, "pcp_$1_[REDACTED]")
+    .replace(/pcp_(invite|bootstrap|cli_auth|board|claim)_[\w-]+/g, "pcp_$1_[REDACTED]")
     // Board-claim token (48 hex) and code (24 hex) are unprefixed: mask by path, by query/body key, and by token length.
     .replace(/(\/board-claim\/)[^/?\s"\\]+/g, "$1[REDACTED]")
     .replace(/(\bcode(?:=|\\?"\s*:\s*\\?"))[0-9a-f]{24}\b/g, "$1[REDACTED]")
-    .replace(/\b[0-9a-f]{48}\b/g, "[REDACTED]");
+    .replace(/(?<![0-9a-f])[0-9a-f]{48}(?![0-9a-f])/g, "[REDACTED]");
 }
 
 const SILENCED_SUCCESS_METHODS = new Set(["GET", "HEAD"]);
