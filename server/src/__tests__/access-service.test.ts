@@ -15,6 +15,7 @@ import {
   joinRequests,
   principalPermissionGrants,
 } from "@paperclipai/db";
+import type { DbTransaction } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -196,7 +197,7 @@ describeEmbeddedPostgres("access service", () => {
 
   // Starts `call` while `write` is uncommitted, and commits once the call is waiting on a lock or has finished.
   async function duringUncommitted<T>(
-    write: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<unknown>,
+    write: (tx: DbTransaction) => Promise<unknown>,
     call: () => Promise<T>,
   ) {
     let pending!: Promise<T>;
