@@ -624,6 +624,8 @@ export function buildJoinDefaultsPayloadForAccept(input: {
   paperclipApiUrl?: unknown;
   inboundOpenClawAuthHeader?: string | null;
   inboundOpenClawTokenHeader?: string | null;
+  // A replay pre-merge must not turn a separate proxy Bearer into the gateway token.
+  skipAuthorizationToken?: boolean;
 }): unknown {
   if (input.adapterType !== "openclaw_gateway") {
     return input.defaultsPayload;
@@ -664,7 +666,9 @@ export function buildJoinDefaultsPayloadForAccept(input: {
     delete merged.headers;
   }
 
-  const discoveredToken = gatewayTokenFromHeaders(mergedHeaders);
+  const discoveredToken = input.skipAuthorizationToken
+    ? null
+    : gatewayTokenFromHeaders(mergedHeaders);
   if (
     discoveredToken &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-token")
@@ -4082,6 +4086,7 @@ export function accessRoutes(
               ? buildJoinDefaultsPayloadForAccept({
                   adapterType,
                   defaultsPayload: req.body.agentDefaultsPayload ?? null,
+                  skipAuthorizationToken: true,
                   inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
                   inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
                 })
