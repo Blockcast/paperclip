@@ -3909,3 +3909,23 @@ describe("BLO-69050: Java class names on Tomcat connector attributes", () => {
     expect(scrubGitHubEgressText(line).redacted).toBe(true);
   });
 });
+
+describe("a sentence-ending period after a lease ref or digest pin (BLO-69144)", () => {
+  // paperclip:allow-git-push: fixture text only — recipe strings fed to the scrubber, never executed.
+  const lease = (ref: string) => `Run git push ${["--force-with-lease", ref].join("=")}`;
+  const BRANCH = ["chore", "/", "PEN-5215-lock-holder-notes-and-render-guards"].join("");
+
+  it.each([lease(`${BRANCH}.`), `${lease(BRANCH)}. Then check.`, `sha256=${SYNTHETIC_SHA256}.`, `The sha256=${SYNTHETIC_SHA256}. Done.`])(
+    "publishes %s",
+    (text) => {
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    },
+  );
+
+  it.each([lease(SYNTHETIC_OPAQUE_VALUE), lease(`${SYNTHETIC_OPAQUE_VALUE}.`), `sha256=${SYNTHETIC_OPAQUE_VALUE}`, `sha256=${SYNTHETIC_OPAQUE_VALUE}.`])(
+    "still refuses %s",
+    (text) => {
+      expect(scrubGitHubEgressText(text).classes).toContain("high-entropy-assignment");
+    },
+  );
+});
