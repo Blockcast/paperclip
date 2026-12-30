@@ -2132,6 +2132,9 @@ Duplicate headings receive stable suffixes.
       `-${header}\n-Comment: C:\\keys\\new\n-\n-${material}`,
       `> ${header}\n> Comment: C:\\releases \n> \n> ${material}`,
       `{"out":"${header}\\nComment: C:\\\\keys\\\\new\\n\\n${material}`,
+      // An indented diff line keeps its mark before the key material (BLO-69929).
+      `${header}\n-    ${material}`,
+      `${header}\n+\t${material}`,
     ];
     // A long space run after a header once took minutes to test: quadratic backtracking.
     const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;

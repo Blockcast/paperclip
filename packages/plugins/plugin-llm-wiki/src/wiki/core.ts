@@ -590,11 +590,14 @@ const DISTILLATION_PRIVATE_KEY_CUT_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN(?:[A-Z ]+)?PRIVATE KEY(?: BLOCK)?-----((?:\n(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):[^\r\n]*)*[\s>]*(?:(?<=[\s>])[A-Za-z0-9+/]*|(?<=PRIVATE KEY(?: BLOCK)?-----)[A-Za-z0-9+/]{16})?)/gi;
 const DISTILLATION_KEY_MATERIAL_RE = /(?:^|[\s>])[A-Za-z0-9+/]{16}/i;
 
-// A removed diff line keeps its `-`, which would hide the material behind it. Only a mark that touches a
-// material character or ends its line counts: a bullet's mark is followed by a space (BLO-69929).
-const DISTILLATION_DIFF_REMOVAL_MARK_RE = /(\n)-(?![^A-Za-z0-9+/\n])/g;
+// A removed diff line keeps its `-`, which would hide the material behind it. The mark counts when it touches a
+// material character, ends its line, or is indented before a key-like run (a digit, `+`, `/` or mixed case, so a
+// bullet such as `- internationalization support` stays prose) (BLO-69929).
+const DISTILLATION_DIFF_MARK_TAIL =
+  "(?:(?![^A-Za-z0-9+/\\n])|(?=[ \\t]+(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]|[A-Z][a-z]))[A-Za-z0-9+/]{16}))";
+const DISTILLATION_DIFF_REMOVAL_MARK_RE = new RegExp(`(\\n)-${DISTILLATION_DIFF_MARK_TAIL}`, "g");
 // An added diff line keeps its `+` the same way. Tried apart, since key material may itself start with `+`.
-const DISTILLATION_DIFF_ADDITION_MARK_RE = /(\n)\+(?![^A-Za-z0-9+/\n])/g;
+const DISTILLATION_DIFF_ADDITION_MARK_RE = new RegExp(`(\\n)\\+${DISTILLATION_DIFF_MARK_TAIL}`, "g");
 // A header value can spell a literal backslash-n (a Windows path), which reads as an escaped newline.
 const DISTILLATION_ARMOR_HEADER_VALUE_RE =
   /(\n[ \t>+-]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)[^\r\n]*/gi;
