@@ -1719,6 +1719,22 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(sources).toContain("plugin:adapter-override:clear");
     });
 
+    it("refuses an env override when stored env holds a plain secret under a neutral name, and records nothing", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db.update(agents).set({
+        adapterConfig: { command: "true", env: { REGION_TAG: { type: "plain", value: "plaintext-secret-123" } } },
+      }).where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await expect(
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides: { env: { X: "y" } } }),
+      ).rejects.toThrow(/cannot be recorded/);
+
+      const revisions = await revisionsFor(agentId);
+      expect(JSON.stringify(revisions)).not.toContain("plaintext-secret-123");
+      expect(revisions).toHaveLength(0);
+    });
+
     it("refuses to change what runs on the server, when it applies an override and when it clears one", async () => {
       const { companyId, agentId } = await seedCompanyAndAgent(); // a `process` agent
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());

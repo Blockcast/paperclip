@@ -3217,7 +3217,15 @@ export function buildHostServices(
         }
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
-        const before = sanitizeRecord(baseConfig);
+        // Structural masking: a plain binding is credential material whatever its key is called.
+        const before = sanitizeRecord(baseConfig, { agentConfig: true });
+        // A clear could not put a masked value back, so refuse before writing anything.
+        const unrecordable = Object.keys(allowed).filter((key) => containsRedactedMarker(before[key]));
+        if (unrecordable.length > 0) {
+          throw new Error(
+            `Adapter override refused; nothing was changed. The current value of ${unrecordable.join(", ")} holds a secret that cannot be recorded. Ask a board user to change it.`,
+          );
+        }
         // Dropping an edited key must be recorded even when this apply leaves the config as it was.
         const dropsEditedKey = Object.entries(prior).some(
           ([key, entry]) => entry.applied !== adapterValueFingerprint(baseConfig[key]),
