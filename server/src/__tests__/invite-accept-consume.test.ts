@@ -6,7 +6,7 @@ import express from "express";
 import request from "supertest";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, companySecrets, createDb, invites, joinRequests, type DbTransaction } from "@paperclipai/db";
+import { activityLog, companies, companyMemberships, companySecrets, createDb, invites, joinRequests, type DbTransaction } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { accessRoutes } from "../routes/access.js";
 import { errorHandler } from "../middleware/index.js";
@@ -154,6 +154,54 @@ describeEmbeddedPostgres("invite accept consumes the invite exactly once", () =>
 
     expect(responses.map((res) => res.status).sort()).toEqual([202, 409]);
     expect(await memberships(companyId)).toHaveLength(1);
+  });
+
+  it.each([
+    ["grant access", "principal_permission_grants", "false"],
+    ["log the approval", "activity_log", "action <> 'join.approved'"],
+  ])("leaves the invite usable when a reused join fails to %s", async (_step, table, check) => {
+    const companyId = await createCompany();
+    const userId = `user-${randomUUID()}`;
+    const old = await createInvite(companyId, new Date());
+    await db.insert(joinRequests).values({
+      inviteId: old.id,
+      companyId,
+      requestType: "human",
+      status: "pending_approval",
+      requestIp: "127.0.0.1",
+      requestingUserId: userId,
+    });
+    // An archived member rejoining: a replay would refuse them, so only a rollback helps.
+    await db.insert(companyMemberships).values({
+      companyId,
+      principalType: "user",
+      principalId: userId,
+      status: "archived",
+      membershipRole: "operator",
+    });
+    const invite = await createInvite(companyId);
+
+    await db.execute(sql.raw(`alter table ${table} add constraint fail_write check (${check}) not valid`));
+    let failed;
+    try {
+      failed = await accept(userId, invite.token);
+    } finally {
+      await db.execute(sql.raw(`alter table ${table} drop constraint fail_write`));
+    }
+
+    expect(failed.status).toBe(500);
+    expect((await memberships(companyId))[0]!.status).toBe("archived");
+    const [unused] = await db.select().from(invites).where(eq(invites.id, invite.id));
+    expect(unused!.acceptedAt).toBeNull();
+
+    const retried = await accept(userId, invite.token);
+
+    expect(retried.status).toBe(202);
+    expect((await memberships(companyId))[0]!.status).toBe("active");
+    const logged = await db.select().from(activityLog).where(eq(activityLog.companyId, companyId));
+    // The failed attempt leaves no rows behind; the retry writes one of each.
+    expect(logged.map((row) => row.action).filter((a) => a.startsWith("join.")).sort())
+      .toEqual(["join.approved", "join.requested"]);
   });
 
   it("admits nobody when the invite is revoked mid-accept", async () => {

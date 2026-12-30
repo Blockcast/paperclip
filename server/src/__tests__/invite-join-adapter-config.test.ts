@@ -19,7 +19,7 @@ vi.mock("../services/index.js", () => ({
   }),
   boardAuthService: () => ({}),
   deduplicateAgentName: (name: string) => name,
-  logActivity: vi.fn(),
+  logActivity: vi.fn(async () => () => {}),
   notifyHireApproved: async () => {},
 }));
 

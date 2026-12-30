@@ -21,7 +21,7 @@ const accessServiceMock = vi.hoisted(() => ({
   ensureMembership: vi.fn(),
   setPrincipalGrants: vi.fn(),
 }));
-const logActivityMock = vi.hoisted(() => vi.fn());
+const logActivityMock = vi.hoisted(() => vi.fn(async () => async () => {}));
 
 vi.mock("../services/index.js", () => ({
   accessService: () => accessServiceMock,
@@ -444,6 +444,7 @@ describe("POST /invites/:token/accept", () => {
         entityId: "join-1",
         details: expect.objectContaining({ source: "human_invite_accept" }),
       }),
+      { deferPublish: true },
     );
   });
 
@@ -521,6 +522,7 @@ describe("POST /invites/:token/accept", () => {
         entityId: "join-1",
         details: expect.objectContaining({ inviteReplay: true }),
       }),
+      undefined,
     );
     expect(logActivityMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -529,6 +531,7 @@ describe("POST /invites/:token/accept", () => {
         entityId: "join-1",
         details: expect.objectContaining({ source: "human_invite_accept" }),
       }),
+      undefined,
     );
   });
 
