@@ -3222,8 +3222,8 @@ export function buildHostServices(
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         const before = sanitizeRecord(baseConfig);
-        // A masked env could never be restored on clear, so refuse the apply instead of stranding the override.
-        if ("env" in allowed && containsRedactedMarker(before.env)) {
+        // A masked env could never be restored on clear, so refuse a changing apply instead of stranding the override.
+        if ("env" in allowed && adapterValueFingerprint(allowed.env) !== adapterValueFingerprint(baseConfig.env) && containsRedactedMarker(before.env)) {
           throw new Error(
             "Adapter override not applied; nothing was changed. The stored env holds plain secret values that cannot be restored on clear. Ask a board user to convert them to secret bindings.",
           );
