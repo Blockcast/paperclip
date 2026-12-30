@@ -870,6 +870,16 @@ describe("scrubGitHubCliInvocation", () => {
       },
     );
 
+    it("refuses a credential sent to a branch placeholder after an unlisted flag's value", () => {
+      const result = scrubGitHubCliInvocation(
+        ["api", "--unlisted", "v", "repos/o/r/{branch}", "-f", `name=${redactable}`],
+        makeIo(),
+      );
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
+    });
+
     // A branch named `%2e%2e/labels/x` would lead out of `contents/`, so such a path is no contents write.
     it("refuses a contents write with the placeholder in the path", () => {
       const result = scrubGitHubCliInvocation(
@@ -909,6 +919,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["an endpoint with a fragment", ["api", "repos/o/r/labels#x", "-f", `name=${redactable}`], makeIo()],
       ["a percent-escaped segment", ["api", "repos/o/r/%6Cabels/bug", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
       ["a label name with encoded slashes and dots", ["api", "repos/o/r/labels/a%2F..%2F..%2Fb", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
+      ["an upper-case segment", ["api", "repos/o/r/Labels", "-f", `name=${redactable}`], makeIo()],
+      ["an endpoint after an unlisted flag's value", ["api", "--unlisted", "v", "repos/o/r/labels", "-f", `name=${redactable}`], makeIo()],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
 
@@ -953,6 +965,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["a comment before the arguments", [...graphql, "-F", "query=@/tmp/q", "-f", `n=${redactable}`], makeIo({ "/tmp/q": create.replace("createLabel(", "createLabel # ( \n# two\r\n (") })],
       ["a commented mutation in a request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replace("createLabel(", "createLabel#x\n("), variables: { n: redactable } })],
       ["a mutation in the endpoint", ["api", `graphql?query=${create}`, "-f", `n=${redactable}`], makeIo()],
+      ["a mutation in the endpoint after an unlisted flag's value", ["api", "--unlisted", "v", `graphql?query=${encodeURIComponent(create)}`, "-f", `n=${redactable}`], makeIo()],
+      ["a bare mixed-case graphql endpoint after an unlisted flag's value", ["api", "--unlisted", "v", "GraphQL", "-f", `query=${create}`, "-f", `n=${redactable}`], makeIo()],
       ["an encoded mutation in the endpoint", ["api", `graphql?query=${encodeURIComponent(create).replace("createLabel", "createLabel%28")}`, "-f", `n=${redactable}`], makeIo()],
       ["a mutation in a request body that is not JSON", [...graphql, "--input", "/tmp/b.json"], makeIo({ "/tmp/b.json": `${create} ${redactable}` })],
       ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],
