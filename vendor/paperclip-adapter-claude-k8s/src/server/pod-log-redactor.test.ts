@@ -208,7 +208,25 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     expect(pod.redactText(`{"out":"${block}"}`)).toBe(`{"out":"***REDACTED***"}`);
   });
 
+  it.each(["...", "\u2026", "[truncated]", "\n(truncated)", ".host.internal"])("redacts a cut key block's short tail before %s", (marker) => {
+    const block = [`-----BEGIN ${"PRIVATE"} KEY-----`, "A1".repeat(32), "c2hvcnQ="].join("\n") + marker;
+
+    expect(pod.redactText(block)).not.toContain("c2hvcnQ=");
+    expect(pod.redactText(block)).toBe(redactCommandText(block));
+  });
+
   it.each([
+    ["a token glued to a partial END marker", `\n${"A1".repeat(32)}\n${["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJwcm9iZSJ9", "c2lnbmF0dXJlc2ln-----END"].join(".")} RSA PRIV`],
+    ["a literal escape in a header value", `\nComment: C:\\keys\\new\n\n${"A1".repeat(32)}\n`],
+  ])("redacts a cut key block with %s", (_name, rest) => {
+    const block = `-----BEGIN ${"PRIVATE"} KEY-----${rest}`;
+
+    expect(pod.redactText(block)).not.toMatch(/eyJzdWIi|A1A1/);
+    expect(pod.redactText(block)).toBe(redactCommandText(block));
+  });
+
+  it.each([
+    ["a dotted remainder", `\n${"A1".repeat(32)}.${"x".repeat(16_000_000)}`],
     ["a header value", `\nComment: ${"x".repeat(16_000_000)}\n\n`],
     ["a whitespace run", " ".repeat(16_000_000)],
   ])("redacts a cut key block with a very long %s", (_name, middle) => {
