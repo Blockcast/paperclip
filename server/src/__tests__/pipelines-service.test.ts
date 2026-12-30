@@ -1087,7 +1087,9 @@ describeEmbeddedPostgres("pipelineService", () => {
         { key: "cancelled", name: "Cancelled", kind: "cancelled" },
       ],
     });
-    const parent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-parent", title: "P", actor: userActor });
+    const grandparent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-grandparent", title: "G", actor: userActor });
+    // Nested parent: it sits at a deeper level than the child, so the review always locks it first, whatever the random ids.
+    const parent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-parent", title: "P", parentCaseId: grandparent.case.id, actor: userActor });
     const child = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-child", title: "C", actor: userActor });
     const [ready] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));
 
