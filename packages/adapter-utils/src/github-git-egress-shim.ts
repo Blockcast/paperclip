@@ -1867,8 +1867,11 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     const names = tagFindings
       .map((finding) => displaySubject(finding).replace(/^tag /, ""))
       .filter((name) => name && name !== "annotated tag");
+    // The remedy is copy-pasted into a shell: a tag name may hold `;`, `$(...)` or `|`,
+    // so only a name made of shell-inert characters, and not starting with `-` (git would read it as an option), is printed verbatim.
+    const tagRemedyName = names[0] !== undefined && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(names[0]) ? names[0] : "<tag>";
     lines.push(
-      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${names[0] ?? "<tag>"} -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
+      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
     );
   }
   lines.push("");
