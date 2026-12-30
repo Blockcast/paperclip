@@ -3215,6 +3215,10 @@ export function buildHostServices(
         if (rejected.length > 0) {
           throw new Error(`Adapter override contains disallowed keys: ${rejected.join(", ")}`);
         }
+        // An env override merges into stored env, so names it does not send are not counted as changed.
+        const [storedEnv, sentEnv] = [baseConfig.env, allowed.env];
+        const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+        if (isMap(storedEnv) && isMap(sentEnv)) allowed.env = { ...storedEnv, ...sentEnv };
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         const before = sanitizeRecord(baseConfig);
