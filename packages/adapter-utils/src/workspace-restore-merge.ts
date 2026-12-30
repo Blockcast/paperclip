@@ -314,10 +314,26 @@ export async function mergeDirectoryWithBaseline(input: {
   // Called even when the merge throws, so host files already moved aside are still reported.
   report?: (result: DirectoryMergeResult) => Promise<void>;
 }): Promise<DirectoryMergeResult> {
+  // The caller deletes sourceDir, so a merge that stops partway, or cannot read it, has to keep the run's files first.
+  // keepRunCopy moves sourceDir, so a second call cannot find it: keep once and reuse the answer.
+  let keepAttempted = false;
+  let keptDir: string | undefined;
+  const keepOnce = async (): Promise<string | undefined> => {
+    if (!keepAttempted) {
+      keepAttempted = true;
+      keptDir = await keepRunCopy(input.sourceDir);
+    }
+    return keptDir;
+  };
+  const keepAndRethrow = async (error: unknown): Promise<never> => {
+    const runCopyDir = await keepOnce();
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\nThe run's files were not fully restored. ${runCopyLine(runCopyDir)}`, { cause: error });
+  };
   const source = await captureDirectorySnapshot(input.sourceDir, {
     exclude: input.baseline.exclude,
     stagedCopy: true,
-  });
+  }).catch(keepAndRethrow);
   // `skipped` holds host paths not replaced because they could not be copied aside first.
   const result: DirectoryMergeResult = { saved: [], skipped: [], recreated: [], kept: [], backupDir: "" };
   const { saved, skipped, recreated } = result;
@@ -327,96 +343,104 @@ export async function mergeDirectoryWithBaseline(input: {
       backupDir = await input.beforeApply?.();
     } catch (error) {
       // Nothing has been applied, and the caller deletes its copy of the run's files.
-      const runCopyDir = await keepRunCopy(input.sourceDir);
+      const runCopyDir = await keepOnce();
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`${message}\nThe run's files were not restored. ${runCopyLine(runCopyDir)}`, { cause: error });
     }
-    const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
-    const deletedLeafEntries = [...input.baseline.entries.entries()]
-      .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))
-      .sort(([left], [right]) => right.length - left.length);
+    let applied = false;
+    try {
+      const current = await captureDirectorySnapshot(input.targetDir, { exclude: input.baseline.exclude });
+      const deletedLeafEntries = [...input.baseline.entries.entries()]
+        .filter(([relative, entry]) => entry.kind !== "dir" && !source.entries.has(relative))
+        .sort(([left], [right]) => right.length - left.length);
 
-    for (const [relative, baselineEntry] of deletedLeafEntries) {
-      if (!entriesMatch(current.entries.get(relative), baselineEntry)) continue;
-      if (input.keepMissing) {
-        result.kept.push(relative);
-        continue;
+      for (const [relative, baselineEntry] of deletedLeafEntries) {
+        if (!entriesMatch(current.entries.get(relative), baselineEntry)) continue;
+        if (input.keepMissing) {
+          result.kept.push(relative);
+          continue;
+        }
+        await fs.rm(path.join(input.targetDir, relative), { recursive: true, force: true }).catch(() => undefined);
       }
-      await fs.rm(path.join(input.targetDir, relative), { recursive: true, force: true }).catch(() => undefined);
-    }
 
-    const deletedDirs = input.keepMissing ? [] : [...input.baseline.entries.entries()]
-      .filter(([relative, entry]) => entry.kind === "dir" && !source.entries.has(relative))
-      .sort(([left], [right]) => right.length - left.length);
+      const deletedDirs = input.keepMissing ? [] : [...input.baseline.entries.entries()]
+        .filter(([relative, entry]) => entry.kind === "dir" && !source.entries.has(relative))
+        .sort(([left], [right]) => right.length - left.length);
 
-    for (const [relative] of deletedDirs) {
-      // The snapshot does not follow links, so this never removes through a host symlink.
-      if (current.entries.get(relative)?.kind !== "dir") continue;
-      await fs.rmdir(path.join(input.targetDir, relative)).catch(() => undefined);
-    }
+      for (const [relative] of deletedDirs) {
+        // The snapshot does not follow links, so this never removes through a host symlink.
+        if (current.entries.get(relative)?.kind !== "dir") continue;
+        await fs.rmdir(path.join(input.targetDir, relative)).catch(() => undefined);
+      }
 
-    const changed = new Set(
-      [...source.entries]
-        .filter(([relative, entry]) => !entriesMatch(input.baseline.entries.get(relative), entry))
-        .map(([relative]) => relative),
-    );
-    // Where the host has a file or symlink where the run created or changed a directory, restore
-    // the run's whole directory. Copying just the changed paths would write through the link.
-    const replacedDirs = [...source.entries]
-      .filter(([dir, entry]) => {
-        const host = current.entries.get(dir);
-        return entry.kind === "dir" && host && host.kind !== "dir" &&
-          [...changed].some((relative) => relative === dir || relative.startsWith(`${dir}/`));
-      })
-      .map(([dir]) => dir);
-    result.backupDir = backupDir || "";
-    const changedSourceEntries = [...source.entries.entries()]
-      .filter(([relative]) =>
-        changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
-      .sort(([left], [right]) => left.localeCompare(right));
+      const changed = new Set(
+        [...source.entries]
+          .filter(([relative, entry]) => !entriesMatch(input.baseline.entries.get(relative), entry))
+          .map(([relative]) => relative),
+      );
+      // Where the host has a file or symlink where the run created or changed a directory, restore
+      // the run's whole directory. Copying just the changed paths would write through the link.
+      const replacedDirs = [...source.entries]
+        .filter(([dir, entry]) => {
+          const host = current.entries.get(dir);
+          return entry.kind === "dir" && host && host.kind !== "dir" &&
+            [...changed].some((relative) => relative === dir || relative.startsWith(`${dir}/`));
+        })
+        .map(([dir]) => dir);
+      result.backupDir = backupDir || "";
+      const changedSourceEntries = [...source.entries.entries()]
+        .filter(([relative]) =>
+          changed.has(relative) || replacedDirs.some((dir) => relative === dir || relative.startsWith(`${dir}/`)))
+        .sort(([left], [right]) => left.localeCompare(right));
 
-    for (const [relative, entry] of changedSourceEntries) {
-      if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
-      const host = current.entries.get(relative);
-      // A run file or link over a host directory removes everything in it.
-      const mayRemoveHostContent = backupDir || host?.kind === "dir" || replacedDirs.includes(relative);
-      if (mayRemoveHostContent && host && !entriesMatch(host, entry)) {
-        const hostPath = path.join(input.targetDir, relative);
-        // Unchanged files were already deleted above, so whatever a directory still holds is the host's.
-        const holdsHostContent = host.kind === "dir"
-          ? await holdsFiles(hostPath)
-          : !entriesMatch(host, input.baseline.entries.get(relative)) && await fs.lstat(hostPath).catch(() => null);
-        // Asked for only once something needs saving. Each call makes a new directory, so keep the first.
-        if (holdsHostContent) result.backupDir ||= (await input.replacedBackupDir?.()) ?? "";
-        if (holdsHostContent && result.backupDir) {
-          const backupPath = path.join(result.backupDir, relative);
-          try {
-            await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true, filter: isCopyable });
-          } catch {
-            // Drop the partial copy, so a full disk does not also fail the remaining paths.
-            await fs.rm(backupPath, { recursive: true, force: true }).catch(() => undefined);
-            skipped.push(relative);
-            continue;
+      for (const [relative, entry] of changedSourceEntries) {
+        if (skipped.some((parent) => relative.startsWith(`${parent}/`))) continue;
+        const host = current.entries.get(relative);
+        // A run file or link over a host directory removes everything in it.
+        const mayRemoveHostContent = backupDir || host?.kind === "dir" || replacedDirs.includes(relative);
+        if (mayRemoveHostContent && host && !entriesMatch(host, entry)) {
+          const hostPath = path.join(input.targetDir, relative);
+          // Unchanged files were already deleted above, so whatever a directory still holds is the host's.
+          const holdsHostContent = host.kind === "dir"
+            ? await holdsFiles(hostPath)
+            : !entriesMatch(host, input.baseline.entries.get(relative)) && await fs.lstat(hostPath).catch(() => null);
+          // Asked for only once something needs saving. Each call makes a new directory, so keep the first.
+          if (holdsHostContent) result.backupDir ||= (await input.replacedBackupDir?.()) ?? "";
+          if (holdsHostContent && result.backupDir) {
+            const backupPath = path.join(result.backupDir, relative);
+            try {
+              await fs.cp(hostPath, backupPath, { recursive: true, verbatimSymlinks: true, filter: isCopyable });
+            } catch {
+              // Drop the partial copy, so a full disk does not also fail the remaining paths.
+              await fs.rm(backupPath, { recursive: true, force: true }).catch(() => undefined);
+              skipped.push(relative);
+              continue;
+            }
+            saved.push(relative);
           }
-          saved.push(relative);
+        }
+        await copySnapshotEntry(input.sourceDir, input.targetDir, relative, entry);
+        // Under a replaced directory the host entry is missing because of the replacement, which `saved` names.
+        if (
+          backupDir && !host && input.baseline.entries.has(relative) &&
+          !replacedDirs.some((dir) => relative.startsWith(`${dir}/`))
+        ) {
+          recreated.push(relative);
         }
       }
-      await copySnapshotEntry(input.sourceDir, input.targetDir, relative, entry);
-      // Under a replaced directory the host entry is missing because of the replacement, which `saved` names.
-      if (
-        backupDir && !host && input.baseline.entries.has(relative) &&
-        !replacedDirs.some((dir) => relative.startsWith(`${dir}/`))
-      ) {
-        recreated.push(relative);
-      }
+
+      // A run file over a kept directory still replaced it, which `saved` names.
+      result.kept = result.kept.filter((relative) => !saved.some((dir) => relative.startsWith(`${dir}/`)));
+
+      applied = true;
+      await input.afterApply?.();
+    } catch (error) {
+      // Once every change is on the host, the copy holds nothing the host lacks.
+      if (applied) throw error;
+      await keepAndRethrow(error);
     }
-
-    // A run file over a kept directory still replaced it, which `saved` names.
-    result.kept = result.kept.filter((relative) => !saved.some((dir) => relative.startsWith(`${dir}/`)));
-
-    await input.afterApply?.();
   }).finally(async () => {
-    if (skipped.length > 0) result.runCopyDir = await keepRunCopy(input.sourceDir);
+    if (skipped.length > 0 || keepAttempted) result.runCopyDir = await keepOnce();
     await input.report?.(result);
   });
   return result;
