@@ -22,6 +22,7 @@ import {
 const tempRoots = new Set<string>();
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of tempRoots) {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -757,7 +758,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
         issue: null,
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       }),
-    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/fork/b/pushed");
+    ).rejects.toThrow(/refs\/remotes\/a\/pushed, refs\/remotes\/fork\/b\/pushed[\s\S]*git said:[\s\S]*fatal: /);
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
@@ -799,6 +800,46 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
+  }, 60_000);
+
+  it("rethrows git's add error when the remote probe itself fails", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "probe-fails");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["remote", "add", "a", repo], repo);
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    git(["remote", "add", "b", repo], repo);
+    git(["update-ref", "refs/remotes/b/pushed", pushed], repo);
+    // A stand-in git that fails only `git remote`.
+    const shimDir = path.join(path.dirname(repo), "git-shim");
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.mkdirSync(shimDir);
+    fs.writeFileSync(
+      path.join(shimDir, "git"),
+      `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = remote ] && { echo "fatal: probe failed" >&2; exit 128; }; done\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PAPERCLIP_SERVER_GIT", path.join(shimDir, "git"));
+
+    const attempt = ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "pushed",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+    await expect(attempt).rejects.toThrow(/invalid reference|matched multiple/);
+    await expect(attempt).rejects.not.toThrow("probe failed");
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
   }, 60_000);
 });
 
