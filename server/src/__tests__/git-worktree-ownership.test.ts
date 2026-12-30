@@ -810,13 +810,14 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
     git(["remote", "add", "b", repo], repo);
     git(["update-ref", "refs/remotes/b/pushed", pushed], repo);
-    // A stand-in git that fails only `git remote`.
+    // A stand-in git that fails only a bare `git remote` (the probe) and records that it did.
     const shimDir = path.join(path.dirname(repo), "git-shim");
+    const probed = path.join(shimDir, "probed");
     const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
     fs.mkdirSync(shimDir);
     fs.writeFileSync(
       path.join(shimDir, "git"),
-      `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = remote ] && { echo "fatal: probe failed" >&2; exit 128; }; done\nexec "${realGit}" "$@"\n`,
+      `#!/bin/sh\nfor last in "$@"; do :; done\n[ "$last" = remote ] && { : > "${probed}"; echo "fatal: probe failed" >&2; exit 128; }\nexec "${realGit}" "$@"\n`,
       { mode: 0o755 },
     );
     vi.stubEnv("PAPERCLIP_SERVER_GIT", path.join(shimDir, "git"));
@@ -837,8 +838,10 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
       issue: null,
       agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
     });
-    await expect(attempt).rejects.toThrow(/invalid reference|matched multiple/);
+    // git's wording for this add failure differs between versions.
+    await expect(attempt).rejects.toThrow(/fatal: /);
     await expect(attempt).rejects.not.toThrow("probe failed");
+    expect(fs.existsSync(probed)).toBe(true);
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
   }, 60_000);
 });
