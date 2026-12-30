@@ -6102,8 +6102,17 @@ export function pipelineService(
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
+        // Same deepest-first order as a plain reparent, before anything else is held.
+        const newParentId = input.edits?.parentCaseId;
+        if (newParentId) await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, newParentId]);
         // Lock before reading: suggestions are set and cleared without a version bump, so only the lock keeps `suggestionId` current.
-        const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId, sql`for no key update`);
+        // The transition re-locks "for update": take that mode up front (nothing held while upgrading), unless the chain lock above already holds "no key update".
+        const detail = await getCaseWithStageForUpdateOrThrow(
+          tx,
+          input.companyId,
+          input.caseId,
+          newParentId ? sql`for no key update` : undefined,
+        );
         if (detail.stage.kind !== "review") {
           throw unprocessable("Pipeline case is not in a review stage", { code: "validation" });
         }

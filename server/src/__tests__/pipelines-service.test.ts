@@ -1074,6 +1074,45 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect((decided!.payload as { suggestionId: string | null }).suggestionId).toBe(suggestion.id);
   });
 
+  it("waits on the new parent's lock before taking the case when a review decision reparents", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-reparent",
+      name: "Review reparent",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "done", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const parent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-parent", title: "P", actor: userActor });
+    const child = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-child", title: "C", actor: userActor });
+    const [ready] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));
+
+    let review!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${parent.case.id} for update`);
+      review = svc.reviewCase({
+        companyId: company.id,
+        caseId: child.case.id,
+        decision: "approve",
+        edits: { parentCaseId: parent.case.id },
+        expectedVersion: ready!.version,
+        actor: userActor,
+      });
+      review.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+    });
+    await review;
+    const [fresh] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));
+    expect(fresh!.parentCaseId).toBe(parent.case.id);
+  });
+
   it("rejects parent and blocker cycles and enforces parent depth", async () => {
     const { company, pipeline } = await seedPipeline();
     const a = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "a", title: "A", actor: userActor });
