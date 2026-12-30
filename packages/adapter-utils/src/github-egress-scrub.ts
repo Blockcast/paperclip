@@ -2387,12 +2387,16 @@ function isTestIdSelectorBinding(name: string, quote: string, value: string, who
  *  after a literal `--add-opens=`; a lowercase-only secret placed there by hand passes. Tighten if measured.
  *  A flag nested in another assignment (`JAVA_TOOL_OPTIONS=--add-opens=...`) is read by the same value rule. */
 const JAVA_MODULE_FLAG_MAX_LENGTH = 96;
+const JAVA_OPTION_VARIABLE_RE = /^(?:JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|JAVA_OPTS|MAVEN_OPTS|GRADLE_OPTS|_JAVA_OPTIONS)$/;
 const JAVA_MODULE_FLAG_VALUE_RE = /^([a-z]+(?:\.[a-z]+)*)\/([a-z]+(?:\.[a-z]+)*)=ALL-UNNAMED$/;
 
 function isJavaModuleFlagBinding(name: string, value: string, whole: string, offset: number): boolean {
   // The outer assignment captured the flag as its value (`JAVA_TOOL_OPTIONS=--add-opens=...`).
+  // Only JVM option variables: under any other outer name (`DB_PASSWORD=--add-opens=...`) the value stays judged as opaque.
   const nested = /^--add-(?:opens|exports)=/.exec(value);
-  if (nested) return isJavaModuleFlagBinding("opens", value.slice(nested[0].length), nested[0], 6);
+  if (nested) {
+    return JAVA_OPTION_VARIABLE_RE.test(name) && isJavaModuleFlagBinding("opens", value.slice(nested[0].length), nested[0], 6);
+  }
   if (name !== "opens" && name !== "exports") return false;
   if (whole.slice(Math.max(0, offset - 6), offset) !== "--add-") return false;
   if (/[A-Za-z0-9_-]/.test(whole.charAt(offset - 7))) return false;

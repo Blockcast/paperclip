@@ -3855,6 +3855,13 @@ describe("BLO-68931: JVM module flags", () => {
     }
   });
 
+  it("does not exempt a module-flag-shaped value under a sensitive outer name", () => {
+    const blob = `java.base/${["qzjvkxwpfmbtrhd", "gsqzlcnyduvkxwj", "mbtrhdngsqzlcny", "pfmbtrhdngsqzlc", "vkxwjqzpfmbtrhd"].join(".")}=ALL-UNNAMED`;
+    for (const outer of [["DB", "PASSWORD"].join("_"), ["api", "key"].join("_"), "token"]) {
+      expect(scrubGitHubEgressText(`${outer}=--add-opens=${blob}`).redacted).toBe(true);
+    }
+  });
+
   it("still refuses a real credential bound to opens", () => {
     const token = ["aB3dE6gH9jK2", "mN5pQ8sT1vW4yZ7cF0x"].join("");
     for (const name of ["--add-opens", "opens"]) {
