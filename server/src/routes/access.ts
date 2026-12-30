@@ -4184,21 +4184,26 @@ export function accessRoutes(
       }
 
       // What this re-accept sent, with its token derived before the saved values are merged in.
-      // Only inbound gateway-token headers, never the proxy Bearer.
-      const derivedSent =
+      // Never the proxy Bearer. Inbound gateway-token headers feed only the saved-join merge
+      // (derivedSent); the live write (liveSent) takes just the body, so a stray header
+      // cannot replace a live token.
+      const deriveSent = (withInbound: boolean) =>
         inviteAlreadyAccepted && requestType === "agent"
           ? ((buildJoinDefaultsPayloadForAccept({
               adapterType,
               defaultsPayload: req.body.agentDefaultsPayload,
               paperclipApiUrl: req.body.paperclipApiUrl ?? null,
               skipAuthorizationToken: true,
-              inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
-              inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
+              inboundOpenClawAuthHeader: withInbound ? req.header("x-openclaw-auth") ?? null : null,
+              inboundOpenClawTokenHeader: withInbound ? req.header("x-openclaw-token") ?? null : null
             }) ?? {}) as Record<string, unknown>)
           : {};
+      const derivedSent = deriveSent(true);
+      const liveSent = deriveSent(false);
+      const bodyHeaders = normalizeHeaderMap(req.body.agentDefaultsPayload?.headers) ?? {};
       // Inbound gateway-token headers are explicit input too, so a proxy never discards them.
       const requestHeaders = {
-        ...(normalizeHeaderMap(req.body.agentDefaultsPayload?.headers) ?? {}),
+        ...bodyHeaders,
         ...(req.header("x-openclaw-token") ? { "x-openclaw-token": "1" } : {}),
         ...(req.header("x-openclaw-auth") ? { "x-openclaw-auth": "1" } : {})
       };
@@ -4223,6 +4228,7 @@ export function accessRoutes(
         ) ||
         (liveStays && hasProxyBearer(normalizeHeaderMap(liveConfig.headers) ?? {}));
       const replaySent = withoutProxyToken(derivedSent, requestHeaders, proxied);
+      const liveReplaySent = withoutProxyToken(liveSent, bodyHeaders, proxied);
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(savedDefaults, replaySent, proxied)
         : req.body.agentDefaultsPayload ?? null;
@@ -4479,10 +4485,10 @@ export function accessRoutes(
           existingAgent.adapterType === adapterType
             ? applyJoinReplayToAgentConfig({
                 current: existingAdapterConfig,
-                sent: replaySent,
-                normalizedSent: normalizeDefaults(replaySent).normalized ?? {},
+                sent: liveReplaySent,
+                normalizedSent: normalizeDefaults(liveReplaySent).normalized ?? {},
                 normalizedJoin: joinDefaults.normalized ?? {},
-                requestHeaders,
+                requestHeaders: bodyHeaders,
                 proxied
               })
             : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
