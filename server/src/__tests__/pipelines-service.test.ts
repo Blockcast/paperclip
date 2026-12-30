@@ -1107,6 +1107,10 @@ describeEmbeddedPostgres("pipelineService", () => {
         const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
         expect(Array.from(waiting)).toHaveLength(1);
       }, { timeout: 10_000 });
+      // The review is blocked on the parent; the case row must still be free for another writer.
+      await db.transaction(async (other) => {
+        await other.execute(sql`select id from pipeline_cases where id = ${child.case.id} for update nowait`);
+      });
     });
     await review;
     const [fresh] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));

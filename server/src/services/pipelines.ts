@@ -4103,6 +4103,8 @@ export function pipelineService(
       skipChildrenTerminalGate?: boolean;
       runningRunIdsToCancel?: Set<string>;
       holdCaseId?: string;
+      // Lock mode when the caller already holds the case lock; avoids upgrading "no key update" -> "for update".
+      caseLock?: ReturnType<typeof sql>;
     },
   ) {
     if (input.transitionClass === "auto" && input.actor.type !== "system") {
@@ -4114,7 +4116,7 @@ export function pipelineService(
       tx,
       input.companyId,
       input.caseId,
-      input.transitionClass === "auto" ? sql`for no key update` : undefined,
+      input.caseLock ?? (input.transitionClass === "auto" ? sql`for no key update` : undefined),
     );
     if (pipeline.archivedAt) throw unprocessable("Pipeline is archived", { code: "pipeline_archived" });
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
@@ -6155,6 +6157,7 @@ export function pipelineService(
           actor: input.actor,
           automationLedgers,
           runningRunIdsToCancel,
+          caseLock: newParentId ? sql`for no key update` : undefined,
         });
         const reviewEvent = await writeCaseEvent(tx, {
           companyId: input.companyId,
