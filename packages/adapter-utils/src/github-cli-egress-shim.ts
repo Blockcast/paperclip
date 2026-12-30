@@ -319,11 +319,11 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
 // A repository file can sit under such a directory name. A path with dot segments, or `{branch}` (or `:branch`) as
 // the owner or repo, host or a whole path segment (gh expands it to a branch name), stays a variable write.
-// gh expands `{branch}` and the legacy `:branch` (word-bounded) alike.
-const BRANCH = String.raw`(?:\{branch\}|:branch\b)`;
+// gh expands `{branch}` and the legacy `:branch` alike.
+const BRANCH = String.raw`(?:\{branch\}|:branch)`;
 const CONTENTS_ENDPOINT = new RegExp(
   String.raw`^(?:https?:\/\/(?![^/]*${BRANCH})[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)(?![^/]*${BRANCH})[^/]+\/` +
-    String.raw`(?!(?:\.|%2e){1,2}\/)(?![^/]*${BRANCH})[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))(?!(?:[^/?#]+\/)*${BRANCH}\/)`,
+    String.raw`(?!(?:\.|%2e){1,2}\/)(?![^/]*${BRANCH})[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))(?!(?:[^/?#]+\/)*[^/?#]*${BRANCH}[^/?#]*\/)`,
   "i",
 );
 
