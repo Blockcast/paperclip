@@ -236,6 +236,20 @@ export type JsonRpcErrorCode =
   (typeof JSONRPC_ERROR_CODES)[keyof typeof JSONRPC_ERROR_CODES];
 
 /**
+ * The fields an `issues.update` patch may name. The host and the test harness refuse the whole
+ * patch otherwise. `id` and `companyId` are accepted only unchanged.
+ */
+export const PLUGIN_ISSUE_PATCH_KEYS: readonly string[] = [
+  "id", "companyId",
+  "title", "description", "status", "priority", "assigneeAgentId", "assigneeUserId", "billingCode",
+  "originKind", "originId", "originRunId", "requestDepth", "blockedByIssueIds", "labelIds",
+  "executionWorkspaceId", "executionWorkspacePreference", "executionWorkspaceSettings",
+  "projectId", "projectWorkspaceId", "milestoneId", "estimate",
+  // Sent by the Linear plugin's webhook sync. Not a column, so nothing is written for it.
+  "dueDate",
+];
+
+/**
  * Paperclip plugin-specific error codes.
  *
  * These live in the JSON-RPC "server error" reserved range (-32000 to -32099)

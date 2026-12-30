@@ -675,6 +675,8 @@ Plugins that need filesystem, git, terminal, or process operations handle those 
 
 Trusted orchestration plugins can create and update Paperclip issues through `ctx.issues` instead of importing server internals. The public issue contract includes parent/project/goal links, board or agent assignees, blocker IDs, labels, billing code, request depth, execution workspace inheritance, and plugin origin metadata.
 
+`issues.update` accepts only the fields in `PLUGIN_ISSUE_PATCH_KEYS` and refuses the whole patch otherwise. Parent and goal links can be set on create. An update cannot set them, but the goal can still follow a project move: changing `projectId` may give the issue the new project's default goal, or none.
+
 Plugins that perform durable work should declare managed Paperclip resources rather than using private plugin state:
 
 - `agents` + `ctx.agents.managed.*` for named, invokable operators (`agents.managed` required)
