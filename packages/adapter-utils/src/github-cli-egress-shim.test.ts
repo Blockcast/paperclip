@@ -867,6 +867,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["a request body behind a BOM", input, makeIo({ "/tmp/b.json": `\uFEFF${JSON.stringify({ name: redactable })}` })],
       ["an endpoint with a fragment", ["api", "repos/o/r/labels#x", "-f", `name=${redactable}`], makeIo()],
       ["a percent-escaped segment", ["api", "repos/o/r/%6Cabels/bug", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
+      ["an upper-case segment", ["api", "repos/o/r/Labels", "-f", `name=${redactable}`], makeIo()],
+      ["an endpoint after an unlisted flag's value", ["api", "--unlisted", "v", "repos/o/r/labels", "-f", `name=${redactable}`], makeIo()],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
 
@@ -911,6 +913,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["a comment before the arguments", [...graphql, "-F", "query=@/tmp/q", "-f", `n=${redactable}`], makeIo({ "/tmp/q": create.replace("createLabel(", "createLabel # ( \n# two\r\n (") })],
       ["a commented mutation in a request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replace("createLabel(", "createLabel#x\n("), variables: { n: redactable } })],
       ["a mutation in the endpoint", ["api", `graphql?query=${create}`, "-f", `n=${redactable}`], makeIo()],
+      ["a mutation in the endpoint after an unlisted flag's value", ["api", "--unlisted", "v", `graphql?query=${encodeURIComponent(create)}`, "-f", `n=${redactable}`], makeIo()],
       ["an encoded mutation in the endpoint", ["api", `graphql?query=${encodeURIComponent(create).replace("createLabel", "createLabel%28")}`, "-f", `n=${redactable}`], makeIo()],
       ["a mutation in a request body that is not JSON", [...graphql, "--input", "/tmp/b.json"], makeIo({ "/tmp/b.json": `${create} ${redactable}` })],
       ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],

@@ -866,16 +866,19 @@ export function scrubGitHubCliInvocation(
 
   const parsed = parseGitHubCliArgv(argv);
   const { command, flags, positionals } = parsed;
-  const target = positionals[0] ?? "";
-  io.noteQuery(target); // a `graphql?query=` endpoint
-  // The same query may be percent-encoded, so test it decoded too.
-  for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const commandName = command.join(" ");
+  // The value of a flag we do not list parses as a positional and may precede the endpoint, so
+  // `gh api` reads every positional, as the variable path below does.
+  const targets = commandName === "api" ? positionals : positionals.slice(0, 1);
+  for (const target of targets) {
+    io.noteQuery(target); // a `graphql?query=` endpoint
+    // The same query may be percent-encoded, so test it decoded too.
+    for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
+  }
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
-  const endpoint = commandName === "api" ? canonicalApiPath(positionals[0] ?? "") : "";
-  const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint);
+  const labelEndpoint = commandName === "api" && positionals.some((path) => /(^|\/)labels(\/|$)/i.test(canonicalApiPath(path)));
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const variablePath =
@@ -1081,7 +1084,7 @@ export function scrubGitHubCliInvocation(
   }
 
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
-  if (labelMutation && /(^|\/)graphql$/.test(endpoint)) refusals.push(...rewrites.splice(0));
+  if (labelMutation && commandName === "api" && positionals.some((path) => /(^|\/)graphql$/.test(canonicalApiPath(path)))) refusals.push(...rewrites.splice(0));
 
   return {
     argv: out,
