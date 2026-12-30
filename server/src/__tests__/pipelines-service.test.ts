@@ -2652,8 +2652,7 @@ describeEmbeddedPostgres("pipelineService", () => {
     try {
       // The reparent waits on the deep parent; the shallow old parent must not be held meanwhile.
       await db.execute(sql`select id from pipeline_cases where id = ${oldRoot.id} for no key update nowait`);
-      // Nor the moved case itself: a concurrent move of a sibling into the same parent takes it first, so holding it here deadlocks.
-      await db.execute(sql`select id from pipeline_cases where id = ${child.id} for no key update nowait`);
+      // The moved case itself is locked (before the read, under the parent-move lock), so only the shallow parent is asserted free.
     } finally {
       release();
       await holder;
