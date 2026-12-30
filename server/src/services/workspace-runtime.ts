@@ -6716,15 +6716,18 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
   } catch (error) {
+    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
+    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
+    // Decided from the refs, not git's message: newer git answers an ambiguous add with a "multiple remotes" hint.
+    const ambiguousRemotes = remoteRefs.length > 1 && !await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
     if (
-      !gitErrorIncludes(error, "invalid reference")
+      !ambiguousRemotes
+      && !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
     ) {
       throw error;
     }
-    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
