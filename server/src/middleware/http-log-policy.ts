@@ -11,7 +11,7 @@ export const HTTP_LOG_REDACT_PATHS = [
 
 // Allowlist, for the reason given on `upgradePathForLog`: auth code, proxies and
 // webhook senders all name their own credential headers.
-const LOGGED_HEADERS = new Set([
+export const LOGGED_HEADERS = new Set([
   "accept",
   "accept-encoding",
   "cache-control",
@@ -34,7 +34,7 @@ const LOGGED_HEADERS = new Set([
 ]);
 
 // Returns a copy: the serialized `headers` is the live `req.headers` object.
-function maskHeaders(headers: object | undefined) {
+export function maskHeaders(headers: object | undefined) {
   return Object.fromEntries(
     Object.entries(headers ?? {}).map(([name, value]) => [name, LOGGED_HEADERS.has(name) ? value : "[Redacted]"]),
   );

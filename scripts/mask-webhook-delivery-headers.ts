@@ -1,0 +1,49 @@
+/**
+ * Mask credential headers in old plugin_webhook_deliveries rows, in small batches.
+ * Same allowlist as the live write path (LOGGED_HEADERS). Prints counts only, never values.
+ *
+ *   DATABASE_URL=... npx tsx scripts/mask-webhook-delivery-headers.ts [--batch 2000] [--delete-older-than-days N]
+ *
+ * Re-runnable: it only touches rows that still hold an unmasked non-allowlisted value.
+ * Payload is not rewritten: the Slack reply addresses it can hold expire after 30 minutes.
+ */
+import postgres from "postgres";
+import { LOGGED_HEADERS } from "../server/src/middleware/http-log-policy.js";
+
+const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i < 0 ? null : Number(process.argv[i + 1]); };
+const batch = arg("batch") ?? 2000;
+const deleteDays = arg("delete-older-than-days");
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is required");
+const sql = postgres(url, { max: 1 });
+const allow = [...LOGGED_HEADERS];
+
+const unmasked = (alias: string) => sql`exists (
+  select 1 from jsonb_each(${sql.unsafe(alias)}.headers) e(k, v)
+  where not (e.k = any(${allow}::text[])) and e.v <> '"[Redacted]"'::jsonb)`;
+
+if (deleteDays) {
+  let total = 0;
+  for (;;) {
+    const r = await sql`delete from plugin_webhook_deliveries where id in (
+      select id from plugin_webhook_deliveries
+      where created_at < now() - make_interval(days => ${deleteDays}) limit ${batch})`;
+    total += r.count;
+    if (r.count === 0) break;
+  }
+  console.log(`deleted ${total} rows`);
+}
+
+let total = 0;
+for (;;) {
+  const r = await sql`update plugin_webhook_deliveries d set headers = (
+      select coalesce(jsonb_object_agg(e.k, case when e.k = any(${allow}::text[]) then e.v else '"[Redacted]"'::jsonb end), '{}'::jsonb)
+      from jsonb_each(d.headers) e(k, v))
+    where d.id in (select id from plugin_webhook_deliveries d2 where ${unmasked("d2")} limit ${batch})`;
+  total += r.count;
+  console.log(`masked ${total}`);
+  if (r.count === 0) break;
+}
+const [{ n }] = await sql`select count(*)::int as n from plugin_webhook_deliveries d where ${unmasked("d")}`;
+console.log(`rows still holding an unmasked non-allowlisted header value: ${n}`);
+await sql.end();

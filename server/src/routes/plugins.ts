@@ -57,6 +57,7 @@ import {
 } from "../services/plugin-loader.js";
 import { logActivity } from "../services/activity-log.js";
 import { logger } from "../middleware/logger.js";
+import { maskHeaders } from "../middleware/http-log-policy.js";
 import { recordPluginWebhookDeliveryRejected } from "../services/metrics.js";
 import { sseRegistry, writeSseFrame } from "../services/sse-registry.js";
 import { publishGlobalLiveEvent } from "../services/live-events.js";
@@ -243,6 +244,19 @@ const DEFAULT_RAG_HEALTH_WINDOW_DAYS = 7;
  * senders, short enough that a normal restart re-delivers promptly.
  */
 const WEBHOOK_NOT_READY_RETRY_AFTER_SECONDS = 30;
+
+// Slack slash commands and interactions carry a short-lived reply address and trigger id,
+// either as fields or inside a JSON string field. The worker still gets the real body.
+const SENDER_REPLY_FIELD = /"(response_url|trigger_id)"\s*:\s*"[^"]*"/g;
+export function maskDeliveryPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(payload), (key, value) =>
+    key === "response_url" || key === "trigger_id"
+      ? "[Redacted]"
+      : typeof value === "string"
+        ? value.replace(SENDER_REPLY_FIELD, '"$1":"[Redacted]"')
+        : value,
+  );
+}
 /**
  * Narrow an untrusted `handleWebhook` RPC result into the disposition fields the
  * 200 response body carries (BLO-38643).
@@ -3639,8 +3653,8 @@ export function pluginRoutes(
         companyId,
         webhookKey: endpointKey,
         status: "pending",
-        payload,
-        headers: rawHeaders,
+        payload: maskDeliveryPayload(payload),
+        headers: maskHeaders(rawHeaders),
         startedAt,
       })
       .returning({ id: pluginWebhookDeliveries.id });
