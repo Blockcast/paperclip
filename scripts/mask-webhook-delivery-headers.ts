@@ -15,6 +15,7 @@ const batch = arg("batch") ?? 2000;
 const deleteDays = arg("delete-older-than-days");
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is required");
+if (deleteDays !== null && !(Number.isInteger(deleteDays) && deleteDays > 0)) throw new Error("--delete-older-than-days must be a positive integer");
 const sql = postgres(url, { max: 1 });
 const allow = [...LOGGED_HEADERS];
 

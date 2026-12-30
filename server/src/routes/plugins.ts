@@ -246,11 +246,11 @@ const DEFAULT_RAG_HEALTH_WINDOW_DAYS = 7;
 const WEBHOOK_NOT_READY_RETRY_AFTER_SECONDS = 30;
 
 // Slack slash commands and interactions carry a short-lived reply address and trigger id,
-// either as fields or inside a JSON string field. The worker still gets the real body.
-const SENDER_REPLY_FIELD = /"(response_url|trigger_id)"\s*:\s*"[^"]*"/g;
+// (and the legacy verification `token`), either as fields or inside a JSON string field. The worker still gets the real body.
+const SENDER_REPLY_FIELD = /"(response_url|trigger_id|token)"\s*:\s*"[^"]*"/g;
 export function maskDeliveryPayload(payload: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(payload), (key, value) =>
-    key === "response_url" || key === "trigger_id"
+    key === "response_url" || key === "trigger_id" || key === "token"
       ? "[Redacted]"
       : typeof value === "string"
         ? value.replace(SENDER_REPLY_FIELD, '"$1":"[Redacted]"')

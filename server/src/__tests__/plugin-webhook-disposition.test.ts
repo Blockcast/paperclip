@@ -162,7 +162,7 @@ describe("webhook ingestion: delivery disposition in the response body", () => {
     const { app, workerManager, inserted } = await createApp();
     const interaction = JSON.stringify({ response_url: "https://hooks.slack.test/r/abc", type: "x" });
 
-    const res = await post(app, { command: "/x", response_url: "https://hooks.slack.test/c/def", payload: interaction })
+    const res = await post(app, { command: "/x", token: "legacy-verify-tok", response_url: "https://hooks.slack.test/c/def", payload: interaction })
       .set("authorization", "Bearer real-secret")
       .set("cookie", "sid=real-cookie")
       .set("x-slack-signature", "v0=realsig");
@@ -175,7 +175,7 @@ describe("webhook ingestion: delivery disposition in the response body", () => {
       "x-slack-signature": "[Redacted]",
       "content-type": "application/json",
     });
-    expect(JSON.stringify(row)).not.toMatch(/real-secret|real-cookie|realsig|hooks\.slack\.test/);
+    expect(JSON.stringify(row)).not.toMatch(/real-secret|real-cookie|realsig|legacy-verify-tok|hooks\.slack\.test/);
     expect(row.payload.command).toBe("/x");
     const input = workerManager.call.mock.calls[0]![2];
     expect(input.headers).toMatchObject({
