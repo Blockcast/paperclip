@@ -1443,6 +1443,8 @@ describe("gh argv spellings (BLO-64621)", () => {
     "repos/o/r/contents/.github/actions/variables/action.yml",
     "https://api.github.com/repos/o/r/contents/agents/variables",
     "repos/o/.github/contents/actions/variables",
+    "repos/o/r/contents/actions/variables/{branch}.yml",
+    "repos/o/r/contents/actions/variables?ref={branch}",
   ])("rewrites, not refuses, a repository file under a variables directory: %s", (path) => {
     const result = run(() => ["api", "-X", "PUT", path, "-f", `message=${syntheticCredential}`]);
 
@@ -1459,6 +1461,8 @@ describe("gh argv spellings (BLO-64621)", () => {
     "repos/./r/contents/actions/variables",
     "repos/.%2e/r/contents/actions/variables",
     "repos/o/r/actions/variables?x=repos/o/r/contents/",
+    "repos/{branch}/r/contents/actions/variables",
+    "repos/o/{branch}/contents/actions/variables",
   ])("still treats it as a variable write: %s", (path) => {
     const result = run(() => ["api", path, "-f", `value=${syntheticCredential}`]);
 
