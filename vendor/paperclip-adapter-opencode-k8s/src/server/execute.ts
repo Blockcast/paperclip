@@ -2070,8 +2070,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       exitCode: null,
       signal: null,
       timedOut: false,
-      // Our own timeout text matches none of the server's retry patterns, so it can be shown as it is.
-      errorMessage: `Failed to create Kubernetes Job: ${gone || timedOut ? msg : mayHaveJobErrorMessage(msg)}`,
+      // Our own timeout text matches none of the server's retry patterns, so it can be shown too.
+      errorMessage: `Failed to create Kubernetes Job: ${gone ? msg : mayHaveJobErrorMessage(msg)}${timedOut ? `: ${msg}` : ""}`,
       errorCode: "k8s_job_create_failed",
     };
   }

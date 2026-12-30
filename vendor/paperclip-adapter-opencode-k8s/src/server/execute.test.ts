@@ -1558,6 +1558,8 @@ describe("execute — per-run Secret lifecycle", () => {
       const result = await executeWithHungCall(batchApi.createNamespacedJob);
       expect(result.errorCode).toBe("k8s_job_create_failed");
       expect(result.errorMessage).toContain("timed out after 75s");
+      // The server queues a new run, which would delete a late Job, unless the message says this.
+      expect(result.errorMessage).toContain("this run may already have a Job");
       expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
