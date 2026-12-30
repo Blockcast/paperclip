@@ -874,7 +874,7 @@ export function scrubGitHubCliInvocation(
   const commandName = command.join(" ");
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
-  const endpoint = commandName === "api" ? (positionals[0]?.split(/[?#]/)[0] ?? "") : "";
+  const endpoint = commandName === "api" ? canonicalApiPath(positionals[0] ?? "") : "";
   const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint);
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
