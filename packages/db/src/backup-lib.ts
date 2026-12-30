@@ -75,6 +75,8 @@ const BACKUP_CLI_IDLE_TICKS = 5;
 // shortcut: a wrapper whose pg_dump is still writing 60 ticks after it exits fails the dump; raise if one must.
 const BACKUP_CLI_DRAIN_MAX_TICKS = 60;
 const BACKUP_CLI_STOP_WAIT_MS = 100;
+// For all threads of a wrapper's tree together, because the wait blocks the event loop.
+const BACKUP_CLI_STOP_TOTAL_MS = 500;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
@@ -333,8 +335,7 @@ function killDescendants(pid: number): void {
 function stopTree(pid: number, found: number[], deadline?: number): void {
   // Stop first, so a shell cannot run its next command when its child dies.
   const stopSent = signalIfPossible(pid, "SIGSTOP");
-  // One deadline for the whole walk, however many threads it has: the wait blocks the event loop.
-  deadline ??= Date.now() + BACKUP_CLI_STOP_WAIT_MS;
+  deadline ??= Date.now() + BACKUP_CLI_STOP_TOTAL_MS;
   let tids: string[];
   try {
     tids = readdirSync(`/proc/${pid}/task`);
@@ -352,10 +353,11 @@ function stopTree(pid: number, found: number[], deadline?: number): void {
 // SIGSTOP is asynchronous and a fork under way can still finish, so read `children` once the thread has stopped.
 function readStoppedChildren(task: string, stopSent: boolean, deadline: number): number[] {
   try {
-    // The deadline covers a thread that cannot stop (uninterruptible sleep). A refused stop is not waited for.
+    // For a thread that cannot stop (uninterruptible sleep). A refused stop is not waited for.
+    const until = Math.min(deadline, Date.now() + BACKUP_CLI_STOP_WAIT_MS);
     let stat: string;
     do stat = readFileSync(`${task}/stat`, "utf8");
-    while (stopSent && !"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);
+    while (stopSent && !"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < until);
     return readFileSync(`${task}/children`, "utf8").split(" ").filter(Boolean).map(Number);
   } catch {
     return []; // Already gone.

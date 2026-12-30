@@ -825,7 +825,9 @@ echo $$ > "$0.pid"
     "stops every pg_dump a waiting wrapper started when the backup file cannot be written (SIGSTOP %s)",
     async (stop) => {
       const connectionString = await createTempDatabase();
-      const script = 'sleep 30 &\na=$!\nsleep 30 &\necho "$a $!" >"$0.pids"\nwait';
+      // "ignored" has nine processes that cannot stop: waiting for each would be 900 ms, the limit is 500.
+      const children = stop === "ignored" ? 8 : 2;
+      const script = `pids=\nfor i in $(seq ${children}); do sleep 30 & pids="$pids $!"; done\necho $pids >"$0.pids"\nwait`;
       await withFakeBinary("PAPERCLIP_PG_DUMP_PATH", script, async (backupDir) => {
         const pidFile = path.join(backupDir, "fake.pids");
         const realKill = process.kill.bind(process);
@@ -863,10 +865,13 @@ echo $$ > "$0.pid"
             }),
           ).rejects.toThrow("ENAMETOOLONG");
           // The wrapper and both children are stopped before either child is killed.
-          expect(signals).toEqual(["SIGSTOP", "SIGSTOP", "SIGSTOP", "SIGKILL", "SIGKILL"]);
-          // A stop that was sent is waited for, 100 ms for the whole tree (three waits would be 300 ms); a refused one is not.
-          if (stop === "ignored") expect(stopToKillMs).toBeGreaterThanOrEqual(100);
-          if (stop !== "delivered") expect(stopToKillMs).toBeLessThan(250);
+          expect(signals).toEqual([...Array(children + 1).fill("SIGSTOP"), ...Array(children).fill("SIGKILL")]);
+          // A stop that was sent is waited for; a refused one is not (three waits would be 300 ms).
+          if (stop === "ignored") {
+            expect(stopToKillMs).toBeGreaterThanOrEqual(500);
+            expect(stopToKillMs).toBeLessThan(800);
+          }
+          if (stop === "refused") expect(stopToKillMs).toBeLessThan(250);
           const other = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number).find((pid) => pid !== spared);
           await vi.waitFor(
             () => {
