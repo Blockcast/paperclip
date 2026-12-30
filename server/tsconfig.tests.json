@@ -64,6 +64,7 @@
     "src/__tests__/hook-output-decoding.test.ts",
     "src/__tests__/http-metrics-transient-db-sqlstate.test.ts",
     "src/__tests__/http-request-duration-histogram.test.ts",
+    "src/__tests__/insert-race-conflicts.test.ts",
     "src/__tests__/invite-accept-consume.test.ts",
     "src/__tests__/invite-join-adapter-config.test.ts",
     "src/__tests__/invite-revoke-consumed.test.ts",

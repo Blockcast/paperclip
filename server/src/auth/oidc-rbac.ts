@@ -118,17 +118,23 @@ export async function reconcileGroupClaimUser(
       .limit(1);
 
     if (existing.length === 0) {
-      await db.transaction(async (tx) => {
-        await tx.insert(companyMemberships).values({
-          companyId: config.blockcastCompanyId,
-          principalType: "user",
-          principalId: userId,
-          status: "active",
-          membershipRole: "operator",
-        });
+      addedMembership = await db.transaction(async (tx) => {
+        // A concurrent sign-in may have created the row; it seeds its own grants, so we do nothing.
+        const inserted = await tx
+          .insert(companyMemberships)
+          .values({
+            companyId: config.blockcastCompanyId,
+            principalType: "user",
+            principalId: userId,
+            status: "active",
+            membershipRole: "operator",
+          })
+          .onConflictDoNothing()
+          .returning({ id: companyMemberships.id });
+        if (inserted.length === 0) return false;
         await seedGrants(tx, "operator");
+        return true;
       });
-      addedMembership = true;
     } else if (existing[0]!.status === "archived") {
       // Operator was archived earlier and is now back in the group; re-
       // activate. Membership role left as-is to preserve any manual

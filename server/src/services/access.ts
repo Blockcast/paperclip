@@ -152,6 +152,18 @@ export function accessService(db: Db) {
     }
   }
 
+  // Serializes concurrent replacements of one principal's grants; otherwise both delete nothing and the second insert hits the unique index.
+  async function lockPrincipalGrants(
+    tx: Pick<typeof db, "execute">,
+    companyId: string,
+    principalType: string,
+    principalId: string,
+  ) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`paperclip:principal-grants:${companyId}:${principalType}:${principalId}`}, 0))`,
+    );
+  }
+
   async function setMemberPermissions(
     companyId: string,
     memberId: string,
@@ -168,6 +180,7 @@ export function accessService(db: Db) {
       if (!member) return null;
       assertCanHoldGrants(member.status, grants);
 
+      await lockPrincipalGrants(tx, companyId, member.principalType, member.principalId);
       await tx
         .delete(principalPermissionGrants)
         .where(
@@ -265,6 +278,7 @@ export function accessService(db: Db) {
         .returning(membershipColumns)
         .then((rows) => rows[0] ?? existing);
 
+      await lockPrincipalGrants(tx, companyId, existing.principalType, existing.principalId);
       await tx
         .delete(principalPermissionGrants)
         .where(
@@ -496,14 +510,22 @@ export function accessService(db: Db) {
         .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
         .then((rows) => rows[0] ?? null);
       if (existing) return existing;
-      return tx
+      // A concurrent promote may win the unique index; DoNothing then returns no row, so read the winner's.
+      const inserted = await tx
         .insert(instanceUserRoles)
         .values({
           userId,
           role: "instance_admin",
         })
+        .onConflictDoNothing()
         .returning()
         .then((rows) => rows[0]);
+      if (inserted) return inserted;
+      return tx
+        .select()
+        .from(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
+        .then((rows) => rows[0]!);
     });
   }
 
@@ -724,6 +746,7 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     await db.transaction(async (tx) => {
+      await lockPrincipalGrants(tx, companyId, principalType, principalId);
       await tx
         .delete(principalPermissionGrants)
         .where(
