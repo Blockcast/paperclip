@@ -6716,20 +6716,22 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
   } catch (error) {
+    // Decided from the refs, not git's message: newer git answers an ambiguous remote with a hint instead.
+    const noLocalCopy = !await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
+    const remoteRefs = noLocalCopy ? await listRemoteBranchRefs(repoRoot, branchName) : [];
+    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
+    if (remoteRefs.length > 0) {
+      throw conflict(
+        `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
+          `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
+      );
+    }
     if (
       !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
     ) {
       throw error;
-    }
-    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
-    if (remoteRefs.length > 0) {
-      throw conflict(
-        `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
-          `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
-      );
     }
     const stored = input.workspace.baseRef;
     const recorded = stored && stored !== "HEAD" ? stored : null;
