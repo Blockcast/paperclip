@@ -3946,3 +3946,40 @@ describe("a sentence-ending period after a lease ref or digest pin (BLO-69144)",
     },
   );
 });
+
+describe("BLO-69509: an exempt assignment value does not shield a suffix after `$`, `:` or `@`", () => {
+  const uuid = "123e4567-e89b-42d3-a456-426614174000";
+  const opaque = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+
+  it.each(["$", ":", "@"])("redacts an opaque token after %s on an exempt UUID", (sep) => {
+    const result = scrubGitHubEgressText(`companyId=${uuid}${sep}${opaque}`);
+    expect(result.classes).toEqual(["high-entropy-assignment"]);
+    expect(result.text).not.toContain(opaque);
+  });
+
+  it.each([":", "@"])("does not let a suffix swallow the next assignment name (joined by %s)", (sep) => {
+    const second = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+    const result = scrubGitHubEgressText(`FOO=aaaaaaaaaaaaaaaa${sep}SECRET_TOKEN_VALUE_NAME=${second}`);
+    expect(result.text).not.toContain(second);
+  });
+
+  it.each(["$", ":", "@"])("redacts a base64 suffix with `=` padding after %s", (sep) => {
+    for (const pad of ["=", "=="]) {
+      const result = scrubGitHubEgressText(`companyId=${uuid}${sep}${opaque}${pad}`);
+      expect(result.classes).toEqual(["high-entropy-assignment"]);
+      expect(result.text).not.toContain(opaque);
+    }
+  });
+
+  it.each(["--add-opens=java.base/java.lang=ALL-UNNAMED", `sha256=${SYNTHETIC_SHA256}`])("redacts an opaque token after %s", (exempt) => {
+    expect(scrubGitHubEgressText(exempt).redacted).toBe(false);
+    const result = scrubGitHubEgressText(`${exempt}:${opaque}`);
+    expect(result.text).toContain(`${exempt}:`);
+    expect(result.text).not.toContain(opaque);
+  });
+
+  it("still passes the bare exempt UUID byte-exact", () => {
+    const line = `companyId=${uuid}`;
+    expect(scrubGitHubEgressText(line).text).toBe(line);
+  });
+});
