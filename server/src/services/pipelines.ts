@@ -3986,6 +3986,11 @@ export function pipelineService(
     },
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
+    // Take the case and the new parent's ancestor chain in one deterministic order first: two reparents that
+    // each read the other's old parent would otherwise both pass the cycle check (and locking one at a time would deadlock).
+    if (input.parentCaseId) {
+      await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, input.parentCaseId]);
+    }
     // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a concurrent reparent.
     const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(
       tx,
@@ -6097,7 +6102,8 @@ export function pipelineService(
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
-        const detail = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
+        // Lock before reading: suggestions are set and cleared without a version bump, so only the lock keeps `suggestionId` current.
+        const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId, sql`for no key update`);
         if (detail.stage.kind !== "review") {
           throw unprocessable("Pipeline case is not in a review stage", { code: "validation" });
         }
