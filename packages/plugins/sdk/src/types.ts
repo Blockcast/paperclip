@@ -2102,8 +2102,8 @@ export interface PluginAgentsClient {
    * other keys are left alone. A clear does nothing if already cleared, and throws if one of those
    * keys was edited since.
    * `env` is merged by name into the stored `env`: a name you leave out stays, also one from an
-   * earlier override, so clear first to drop it. An `env` change throws if the stored `env` holds
-   * plain secret values, because a clear could not restore them.
+   * earlier override, so clear first to drop it. A change of `env` or `headers` throws if the stored one
+   * holds a plain value, because a clear could not restore it. Standard headers such as `accept` do not count.
    * Both throw, and change nothing, if that would change what runs on the Paperclip server: on an
    * adapter that can run there, only `model` can be set or cleared. A board user has to do the rest.
    * Throws if the agent is not found or not owned by the company. Requires `agents.adapter.write`.

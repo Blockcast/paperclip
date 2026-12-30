@@ -1982,6 +1982,26 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(await config()).toEqual({ command: "true" });
     });
 
+    it("refuses a headers override that a clear could not undo, and records nothing", async () => {
+      const base = { command: "true", headers: { "x-route": "blue" } };
+      const { agentId, config, override } = await overrideHarness(base);
+
+      await expect(override({ headers: { "x-route": "green" } })).rejects.toThrow(/nothing was changed\. The stored adapterConfig\.headers holds/);
+      expect(await config()).toEqual(base);
+      expect(await revisionsFor(agentId)).toHaveLength(0);
+    });
+
+    it("records no env change when an override sends what an older-form env already holds", async () => {
+      const env = { ANTHROPIC_BASE_URL: "https://a.example" };
+      const { config, override } = await overrideHarness({ command: "true", env });
+      await override({ env, model: "m" });
+      await override(null);
+      expect(await config()).toEqual({
+        command: "true",
+        env: { ANTHROPIC_BASE_URL: { type: "plain", value: "https://a.example" } },
+      });
+    });
+
     it("keeps a later board value after a clear that found nothing to put back", async () => {
       const { setConfig, config, override } = await overrideHarness({ command: "true", url: "https://old.example" });
       await override({ url: "https://a.example" });

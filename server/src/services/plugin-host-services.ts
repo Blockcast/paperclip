@@ -3241,17 +3241,18 @@ export function buildHostServices(
           ...sanitizeRecord(baseConfig, { agentConfig: true }),
           ...(typeof baseConfig.model === "string" && { model: baseConfig.model }),
         };
-        // A masked env could never be restored on clear, so refuse a changing apply instead of stranding the override.
-        // An env override still in place keeps its own `previous`, so `before.env` is not recorded and may be masked.
-        const storedEnvFingerprint = adapterValueFingerprint(baseConfig.env);
-        if (
-          "env" in allowed
-          && adapterValueFingerprint(allowed.env) !== storedEnvFingerprint
-          && prior.env?.applied !== storedEnvFingerprint
-          && containsRedactedMarker(before.env)
-        ) {
+        // A masked env or headers map could never be restored on clear, so refuse a changing apply instead of stranding the override.
+        // An override still in place keeps its own `previous`, so its `before` is not recorded and may be masked.
+        const unrecordable = ["env", "headers"].find((key) => {
+          const storedFingerprint = adapterValueFingerprint(baseConfig[key]);
+          return key in allowed
+            && adapterValueFingerprint(allowed[key]) !== storedFingerprint
+            && prior[key]?.applied !== storedFingerprint
+            && containsRedactedMarker(before[key]);
+        });
+        if (unrecordable) {
           throw new Error(
-            "Adapter override not applied; nothing was changed. The stored env holds plain secret values that cannot be restored on clear. Ask a board user to convert them to secret bindings.",
+            `Adapter override not applied; nothing was changed. The stored adapterConfig.${unrecordable} holds plain secret values that cannot be restored on clear. Ask a board user to ${unrecordable === "env" ? "convert them to secret bindings" : "change it"}.`,
           );
         }
         // Dropping an edited key must be recorded even when this apply leaves the config as it was.
@@ -3264,8 +3265,8 @@ export function buildHostServices(
             [...new Set([...Object.keys(prior), ...Object.keys(allowed)])].flatMap((key) => {
               const kept = prior[key]?.applied === adapterValueFingerprint(baseConfig[key]) ? prior[key] : null;
               if (!(key in allowed)) return kept ? [[key, kept]] : [];
-              // Setting a key to what it already holds leaves nothing to undo.
-              if (!kept && adapterValueFingerprint(stored[key]) === adapterValueFingerprint(baseConfig[key])) return [];
+              // Setting a key to what it already holds leaves nothing to undo, also when an older env is stored in a new form.
+              if (!kept && [stored[key], allowed[key]].some((value) => adapterValueFingerprint(value) === adapterValueFingerprint(baseConfig[key]))) return [];
               const from = kept ?? (key in before ? { previous: before[key] } : {});
               return [[key, { ...from, applied: adapterValueFingerprint(stored[key]) }]];
             }),
