@@ -4228,7 +4228,6 @@ export function accessRoutes(
         ) ||
         (liveStays && hasProxyBearer(normalizeHeaderMap(liveConfig.headers) ?? {}));
       const replaySent = withoutProxyToken(derivedSent, requestHeaders, proxied);
-      const liveReplaySent = withoutProxyToken(liveSent, bodyHeaders, proxied);
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(savedDefaults, replaySent, proxied)
         : req.body.agentDefaultsPayload ?? null;
@@ -4479,17 +4478,29 @@ export function accessRoutes(
         const existingAdapterConfig = isPlainObject(existingAgent.adapterConfig)
           ? (existingAgent.adapterConfig as Record<string, unknown>)
           : {};
+        // The proxy decision depends on the live headers, so redo it on this fresh read.
+        // The saved-defaults merge keeps the earlier one.
+        const freshStays =
+          existingAgent.adapterType === adapterType &&
+          (derivedSent.url === undefined ||
+            urlOrigin(derivedSent.url) === urlOrigin(existingAdapterConfig.url));
+        const liveProxied =
+          hasProxyBearer(
+            (isPlainObject(savedDefaults) ? normalizeHeaderMap(savedDefaults.headers) : null) ?? {}
+          ) ||
+          (freshStays && hasProxyBearer(normalizeHeaderMap(existingAdapterConfig.headers) ?? {}));
+        const freshReplaySent = withoutProxyToken(liveSent, bodyHeaders, liveProxied);
         // Saved join defaults would undo later agent edits, so only this request's
         // fields go on. An agent moved to another adapter has none to keep.
         const nextAdapterConfig =
           existingAgent.adapterType === adapterType
             ? applyJoinReplayToAgentConfig({
                 current: existingAdapterConfig,
-                sent: liveReplaySent,
-                normalizedSent: normalizeDefaults(liveReplaySent).normalized ?? {},
+                sent: freshReplaySent,
+                normalizedSent: normalizeDefaults(freshReplaySent).normalized ?? {},
                 normalizedJoin: joinDefaults.normalized ?? {},
                 requestHeaders: bodyHeaders,
-                proxied
+                proxied: liveProxied
               })
             : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
         const updatedAgent = await agents.update(created.createdAgentId, {

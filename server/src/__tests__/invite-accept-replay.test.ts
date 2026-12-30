@@ -543,6 +543,17 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     expect(await replayedConfig({})).toMatchObject({ timeoutSec: 1200 });
   });
 
+  it("keeps a proxy Bearer added while the re-accept runs", async () => {
+    mockLiveAgent({ ...live, headers: proxied });
+    agentServiceMock.getById.mockResolvedValueOnce({
+      id: "agent-1",
+      adapterType: "openclaw_gateway",
+      adapterConfig: { ...live, headers: plain },
+    });
+    const config = await replayedConfig({ agentDefaultsPayload: { headers: nextToken } });
+    expect(config.headers).toEqual({ ...proxied, ...nextToken });
+  });
+
   it("restores the saved gateway defaults to an agent moved to another adapter", async () => {
     mockLiveAgent({}, "process");
     expect(await replayedConfig({})).toMatchObject({
