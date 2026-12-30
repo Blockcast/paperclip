@@ -213,6 +213,7 @@ describe("PEN-1198 audit dependency remediation", () => {
       advisories: expect.arrayContaining([
         "GHSA-5p4m-2wfm-xmqj",
         "GHSA-2883-xcg3-v3hh",
+        "GHSA-2xrw-5p2q-h55j",
       ]),
     });
   });
