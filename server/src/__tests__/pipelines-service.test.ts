@@ -1139,6 +1139,28 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(events.filter((event) => event.type === "children_terminal")).toHaveLength(1);
   });
 
+  it("keeps child counts right when two moves of one case run at the same time", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const p1 = await ingest("move-p1");
+    const p2 = await ingest("move-p2");
+    const p3 = await ingest("move-p3");
+    const moved = await ingest("move-child", p1.id);
+    const moveTo = (parentCaseId: string) =>
+      svc.patchCaseContent({ companyId: company.id, caseId: moved.id, parentCaseId, actor: userActor });
+
+    await withSlowCommits(() => Promise.all([moveTo(p2.id), moveTo(p3.id)]));
+
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.companyId, company.id));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const finalParent = byId.get(moved.id)!.parentCaseId;
+    expect([p2.id, p3.id]).toContain(finalParent);
+    for (const parent of [p1, p2, p3]) {
+      expect(byId.get(parent.id)!.childCount).toBe(parent.id === finalParent ? 1 : 0);
+    }
+  });
+
   it("applies the gate of the stage an item enters while its last grandchild finishes", async () => {
     const company = await seedCompany();
     const pipeline = await svc.createPipeline({
