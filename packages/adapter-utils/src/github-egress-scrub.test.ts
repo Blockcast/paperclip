@@ -3856,7 +3856,9 @@ describe("BLO-68931: JVM module flags", () => {
   });
 
   it("does not exempt a module-flag-shaped value under a sensitive outer name", () => {
-    const blob = `java.base/${["qzjvkxwpfmbtrhd", "gsqzlcnyduvkxwj", "mbtrhdngsqzlcny", "pfmbtrhdngsqzlc", "vkxwjqzpfmbtrhd"].join(".")}=ALL-UNNAMED`;
+    // 85 chars: under JAVA_MODULE_FLAG_MAX_LENGTH, so only the outer name decides.
+    const blob = `java.base/${["qzjvkxwpfmbtrhd", "gsqzlcnyduvkxwj", "mbtrhdngsqzlcny", "pfmbtrhdngsqzlc"].join(".")}=ALL-UNNAMED`;
+    expect(scrubGitHubEgressText(`${["JAVA_TOOL", "OPTIONS"].join("_")}=--add-opens=${blob}`).redacted).toBe(false);
     for (const outer of [["DB", "PASSWORD"].join("_"), ["api", "key"].join("_"), "token"]) {
       expect(scrubGitHubEgressText(`${outer}=--add-opens=${blob}`).redacted).toBe(true);
     }
