@@ -183,15 +183,25 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Allowlisted verbs that run a caller's command. Git puts its exec-path ahead of
- * PATH for it, so a `git` inside skips this wrapper. The guard's `-c
+ * Allowlisted verbs that run a caller's command, or the diff or merge program git
+ * config names (`diff.external`, `mergetool.<name>.cmd`). Git puts its exec-path
+ * ahead of PATH for it, so a `git` inside skips this wrapper. The guard's `-c
  * core.hooksPath` is inherited by child git processes, so injecting it keeps the
- * pre-push hook on. Matched by verb, not by `-x`/`run` flags, so todo `exec`
- * lines and `rebase --continue` are covered without copying git's option parser.
+ * pre-push hook on. Matched by verb, not by `-x`/`run`/`--ext-diff` flags, so todo
+ * `exec` lines and `rebase --continue` are covered without copying git's option parser.
+ *
+ * shortcut: not covered are programs only config, attributes or the environment
+ * name for other verbs (editors, filters, textconv, ssh commands), nor a child that
+ * passes its own core.hooksPath or --no-verify. Whoever writes those can also run
+ * /usr/bin/git. BLO-69925 is to send every child through the guard instead.
  */
 const COMMAND_RUNNING_GIT_VERBS: ReadonlySet<string> = new Set([
-  "bisect", "difftool", "filter-branch", "grep", "rebase",
+  "bisect", "diff", "diff-files", "diff-index", "diff-tree", "difftool", "filter-branch",
+  "format-patch", "grep", "log", "mergetool", "range-diff", "rebase", "reflog", "show",
 ]);
+
+/** Of these, the scripts: `--exec-path` can make git expand an alias of the same name. */
+const COMMAND_RUNNING_GIT_SCRIPTS: ReadonlySet<string> = new Set(["filter-branch", "mergetool"]);
 
 /** A `-c`/`--config-env` token that pulls in a file, which could set `core.hooksPath` unseen. */
 const CONFIG_INCLUDE_PATTERN = /(^|=)include(if\..*)?\.path=/i;
@@ -987,9 +997,9 @@ export function classifyGitInvocation(
     // Git never expands an alias named after a builtin command-running verb, or
     // `worktree` (its prune is refused), so the walk ends there even without an
     // answer from gitCommandKind (case-sensitive: git does expand `Rebase`).
-    // `filter-branch` is a script, so `--exec-path` can make git expand its alias.
     const lookup = (name: string): string | null => {
-      if (name === "worktree" || (name !== "filter-branch" && COMMAND_RUNNING_GIT_VERBS.has(name))) return null;
+      if (name === "worktree") return null;
+      if (COMMAND_RUNNING_GIT_VERBS.has(name) && !COMMAND_RUNNING_GIT_SCRIPTS.has(name)) return null;
       const kind = gitCommandKind?.(name);
       // Git runs the alias when it cannot execute a `git-<name>` program (broken shebang, an
       // `--exec-path` without it), so an admitted program's alias is judged too.

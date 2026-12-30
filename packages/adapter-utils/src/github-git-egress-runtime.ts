@@ -672,6 +672,12 @@ export function buildGitArgv(
         `paperclip-github-egress: warning — no executable pre-push hook at \`${path.join(options.hooksDir, "pre-push")}\`, so a publish from inside this command is not checked for credential-shaped material. This is a deployment fault; report it.`,
       );
     }
+    // The verbs that make commits: say that their hooks are not the repository's own here.
+    if (["bisect", "filter-branch", "rebase"].includes(verb ?? "")) {
+      console.error(
+        `paperclip-github-egress: note — the repository's own git hooks do not run under \`git ${verb}\` here, only the check of what is pushed. A commit made inside it gets no commit-msg or pre-commit hook.`,
+      );
+    }
     return withGuardHooks(argv, classification.subcommandIndex, options.hooksDir);
   }
 

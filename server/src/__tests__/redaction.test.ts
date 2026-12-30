@@ -283,8 +283,10 @@ describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
     const pw = "ab/s7Kq2Vt9Lm4Xb8Nd3";
     const text = `postgres:` + `//app_user:${pw}@db.internal/prod`;
     expect(redactSensitiveText(text)).not.toContain("s7Kq2Vt9Lm4Xb8Nd3");
-    const port = "http:" + "//host:8080/a@b";
-    expect(redactSensitiveText(port)).toBe(port);
+    for (const port of ["8080", "${PORT}"]) {
+      const url = `http:` + `//host:${port}/a@b`;
+      expect(redactSensitiveText(url)).toBe(url);
+    }
   });
 
   it.each(["#Kq2Vt9LmXb", "12#Kq2Vt9LmXb", "7?Kq2Vt9LmXb"])("redacts a connection-string password that starts like %s", (pw) => {
