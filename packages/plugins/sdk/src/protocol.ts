@@ -1983,6 +1983,7 @@ export interface WorkerToHostMethods {
       status?: string;
       parentId?: string;
       ownerAgentId?: string;
+      targetDate?: string | null;
     },
     result: Goal,
   ];

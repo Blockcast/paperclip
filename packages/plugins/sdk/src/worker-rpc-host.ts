@@ -1291,6 +1291,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             status: input.status,
             parentId: input.parentId,
             ownerAgentId: input.ownerAgentId,
+            targetDate: input.targetDate,
           });
         },
 
