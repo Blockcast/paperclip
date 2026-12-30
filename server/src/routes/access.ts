@@ -692,14 +692,19 @@ export function buildJoinDefaultsPayloadForAccept(input: {
   const inboundOpenClawTokenHeader = nonEmptyTrimmedString(
     input.inboundOpenClawTokenHeader
   );
+  // On a replay, a credential the body sends replaces an inbound header; it must not ride alongside.
+  const bodySentCredential =
+    input.skipAuthorizationToken && Object.entries(mergedHeaders).some(isGatewayCredentialHeader);
   if (
     inboundOpenClawTokenHeader &&
+    !bodySentCredential &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-token")
   ) {
     mergedHeaders["x-openclaw-token"] = inboundOpenClawTokenHeader;
   }
   if (
     inboundOpenClawAuthHeader &&
+    !bodySentCredential &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-auth")
   ) {
     mergedHeaders["x-openclaw-auth"] = inboundOpenClawAuthHeader;
@@ -4237,8 +4242,9 @@ export function accessRoutes(
           adapterType,
           defaultsPayload,
           paperclipApiUrl: req.body.paperclipApiUrl ?? null,
-          inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
-          inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
+          // A replay already folded the inbound headers into replayMergedDefaults.
+          inboundOpenClawAuthHeader: inviteAlreadyAccepted ? null : req.header("x-openclaw-auth") ?? null,
+          inboundOpenClawTokenHeader: inviteAlreadyAccepted ? null : req.header("x-openclaw-token") ?? null
         });
       const normalizeDefaults = (defaultsPayload: unknown) =>
         normalizeAgentDefaultsForJoin({
