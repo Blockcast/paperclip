@@ -119,7 +119,7 @@ const COMMAND_PEM_PRIVATE_KEY_RE =
 const COMMAND_PEM_CUT_KEY_RE =
   /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:(?<=\n[ \t]*[A-Za-z-]+:)[^\r\n]*(?![^\r\n])|[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*))*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*(?:["'\x60}\])<>\[(…]|\.{3}))|(?=\.[A-Za-z0-9_-])))?(?:(?![A-Za-z0-9_-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*?(?=-----|[^A-Za-z0-9_.-]|$))?/g;
 const COMMAND_JWT_RE =
-  /(?<![A-Za-z0-9_-])(-*)\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
+  /(?:(?<![A-Za-z0-9_-]|\\(?=[nrtbf]))(-*)\b|(?<=\\[nrtbf]))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 const COMMAND_EMPTY_KEY_JWE_RE =
   /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
 

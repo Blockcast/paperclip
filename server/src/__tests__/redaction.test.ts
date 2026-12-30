@@ -114,7 +114,7 @@ describe("redaction", () => {
   });
 
   it("redacts common secret shapes from unstructured text", () => {
-    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const jwt = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
     const githubToken = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
     const input = [
       "Authorization: Bearer live-bearer-token-value",
@@ -1747,4 +1747,34 @@ describe("redactEventPayload cost on a long key (BLO-68274)", () => {
       expect(performance.now() - started).toBeLessThan(5_000);
     }
   }, 600_000);
+});
+
+describe("feedback redaction right after a serialized escape (BLO-69438)", () => {
+  it.each(["\\n", "\\r", "\\t"])("masks a phone number and a JWT after %s and keeps the JSON parseable", (esc) => {
+    const jwt = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
+    const input = `{"a":"x${esc}4155550123 y${esc}${jwt}"}`;
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain("4155550123");
+    expect(out).not.toContain("c2lnbmF0dXJl");
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
+  it.each(["\\n", "\\t", "\\u001b"])("masks a phone number after %s in text that is not JSON as a whole", (esc) => {
+    const out = sanitizeFeedbackText(`got {"a":"x${esc}4155550123"}`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toBe(`got {"a":"x${esc}[REDACTED_PHONE]"}`);
+  });
+});
+
+describe("external object error messages (BLO-69438)", () => {
+  it("masks header and colon forms, not only `key=value`", async () => {
+    const { sanitizeErrorMessage } = await import("../services/external-objects.js");
+    const out = sanitizeErrorMessage("failed: Authorization: Bearer abcdef1234567890abcdef token: s3cretvalue99 ok");
+    expect(out).not.toContain("abcdef1234567890abcdef");
+    expect(out).not.toContain("s3cretvalue99");
+  });
+
+  it("does not let the colon separator swallow the next line", async () => {
+    const { sanitizeErrorMessage } = await import("../services/external-objects.js");
+    expect(sanitizeErrorMessage("Missing key:\nrepo not found")).toBe("Missing key:\nrepo not found");
+  });
 });

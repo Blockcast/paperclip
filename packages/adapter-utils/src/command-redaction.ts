@@ -158,7 +158,7 @@ const COMMAND_PEM_CUT_KEY_RE =
 // It starts once per run of name characters (hyphens before the first letter are kept), and has no
 // closing `\b`: backtracking for one made a dotted run of hyphen-ended segments quadratic (BLO-66856).
 const COMMAND_JWT_RE =
-  /(?<![A-Za-z0-9_-])(-*)\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
+  /(?:(?<![A-Za-z0-9_-]|\\(?=[nrtbf]))(-*)\b|(?<=\\[nrtbf]))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =

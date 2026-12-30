@@ -14,6 +14,7 @@ import {
 import { extractExternalObjectCanonicalUrls } from "@paperclipai/shared/external-objects-server";
 import type { PluginExternalObjectRecordSnapshot, PluginExternalObjectResolveResult } from "@paperclipai/plugin-sdk";
 import { notFound } from "../errors.js";
+import { redactSensitiveText } from "../redaction.js";
 import { logger } from "../middleware/logger.js";
 import { logActivity, type LogActivityInput } from "./activity-log.js";
 import { createGitHubExternalObjectProvider, type GitHubExternalObjectProviderOptions } from "./github-external-object-provider.js";
@@ -138,11 +139,13 @@ function objectChanged(before: ExternalObjectRecord, after: ExternalObjectRecord
   );
 }
 
-function sanitizeErrorMessage(message: string | null | undefined) {
+export function sanitizeErrorMessage(message: string | null | undefined) {
   if (!message) return null;
-  return message
+  return redactSensitiveText(message)
     .replace(/https?:\/\/[^\s<>()]+/gi, "[redacted-url]")
-    .replace(/\b(token|key|secret|authorization|bearer)=\S+/gi, "$1=[redacted]");
+    .replace(/\b(token|key|secret|authorization|bearer)(=|:[ \t]*)\S+/gi, (_m, name: string, sep: string) =>
+      `${name}${sep.startsWith(":") ? ": " : "="}[redacted]`,
+    );
 }
 
 function genericUrlDetector(): ExternalObjectDetector {
