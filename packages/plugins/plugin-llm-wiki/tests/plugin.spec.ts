@@ -2126,6 +2126,8 @@ Duplicate headings receive stable suffixes.
       `+${header}\n+Proc-Type: 4,ENCRYPTED\n+DEK-Info: AES-256-CBC,00FF\n+\n+${material}`,
       `{"diff":"+${header}\\n+Comment: C:\\\\keys\\\\new\\n+\\n+${material}`,
       `${header}\nComment: C:\\keys\\new\n\n${material}`,
+      `+${header}\n+Comment: C:\\keys\\new\n+\n+${material}`,
+      `-${header}\n-Comment: C:\\keys\\new\n-\n-${material}`,
       `> ${header}\n> Comment: C:\\releases \n> \n> ${material}`,
       `{"out":"${header}\\nComment: C:\\\\keys\\\\new\\n\\n${material}`,
     ];

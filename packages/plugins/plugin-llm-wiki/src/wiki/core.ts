@@ -596,7 +596,7 @@ const DISTILLATION_DIFF_REMOVAL_MARK_RE = /(\n)-(?!-)/g;
 const DISTILLATION_DIFF_ADDITION_MARK_RE = /(\n)\+/g;
 // A header value can spell a literal backslash-n (a Windows path), which reads as an escaped newline.
 const DISTILLATION_ARMOR_HEADER_VALUE_RE =
-  /(\n[ \t>]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)[^\r\n]*/gi;
+  /(\n[ \t>+-]*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)[^\r\n]*/gi;
 
 function matchesCutDistillationKey(text: string): boolean {
   return Array.from(text.matchAll(DISTILLATION_PRIVATE_KEY_CUT_RE)).some(([, under]) =>
