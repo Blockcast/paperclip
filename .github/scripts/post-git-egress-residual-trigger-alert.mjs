@@ -4,8 +4,9 @@
  *
  * A red scheduled run is NOT the alerting path — it only notifies the last
  * committer. This is the path that reaches a human, and it matters more here than
- * for most guards: the condition it reports ENDS a security acceptance early, and
- * until this row nothing watched for it at all.
+ * for most guards: the condition it reports re-opens a security bypass (the §7.1
+ * acceptance of the residual ended 2026-10-29), and until this row nothing watched
+ * for it at all.
  *
  * Exit 1 (fired) and exit 2 (could not run) get DIFFERENT alertnames. "Bypass 3
  * has re-opened" and "nothing is currently watching for bypass 3 re-opening" have
@@ -35,7 +36,7 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '',
         `Gate leg(s) that fell through: ${reasons ?? '(see the run log)'}`,
         '',
-        'THIS ENDS THE RESIDUAL ACCEPTANCE EARLY, regardless of the 2027-01-31 date. Do not',
+        'NOTHING ACCEPTS THIS BYPASS: the §7.1 residual acceptance ended on 2026-10-29. Do not',
         'treat it as hygiene and do not fold it silently into the PEN-4933 broker rollout.',
         '',
         'What to do:',
@@ -64,7 +65,7 @@ export function buildAlert({ exitCode, detail, runUrl, repo, now }) {
         '  3. WINDOW_MINUTES was set to something non-numeric. Refused deliberately: a NaN range',
         '     returns an empty result, which is a confident FALSE CLEAR.',
         '',
-        'Until it runs again the residual acceptance is unwatched. That is the condition this',
+        'Until it runs again nothing is watching for that bypass. That is the condition this',
         'alert exists to make visible, not an incidental CI failure.',
       ].join('\n');
 

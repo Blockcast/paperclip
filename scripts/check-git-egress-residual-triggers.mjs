@@ -14,8 +14,9 @@
 // §2.1 of the decision doc calls that annotation "the regression detector for
 // this bypass" and says it "is a cheap alerting target and should be one". This
 // is that alerting target. Until PEN-4988 nothing watched ANY §7.2 trigger, and
-// the residual acceptance runs to 2027-01-31 unless one fires — so a trigger
-// that fired unnoticed was indistinguishable from one that never fired.
+// a trigger that fired unnoticed was indistinguishable from one that never fired.
+// The §7.1 acceptance of the residual has since ended (2026-10-29, trigger 4);
+// trigger 2 is still watched.
 //
 // WHY THE SERVER LOG AND NOT THE JOB ANNOTATION
 // ---------------------------------------------
