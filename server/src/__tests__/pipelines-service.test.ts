@@ -985,6 +985,37 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(rows).toHaveLength(0);
   });
 
+  it("keeps parent counts consistent when another reparent commits between a reparent's read and its update", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = (caseKey: string, parentCaseId?: string) =>
+      svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor });
+    const p = await ingest("p");
+    const q = await ingest("q");
+    const r = await ingest("r");
+    const x = await ingest("x", p.case.id);
+
+    // A holds x's row lock; B (reparent to q) starts meanwhile; A then moves x p -> r and commits.
+    let reparentB!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${x.case.id} for update`);
+      reparentB = svc.patchCaseContent({ companyId: company.id, caseId: x.case.id, parentCaseId: q.case.id, actor: userActor });
+      reparentB.catch(() => undefined);
+      // Wait until B is blocked on the lock, so the race is really exercised.
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await tx.update(pipelineCases).set({ parentCaseId: r.case.id }).where(eq(pipelineCases.id, x.case.id));
+      await tx.update(pipelineCases).set({ childCount: sql`${pipelineCases.childCount} - 1` }).where(eq(pipelineCases.id, p.case.id));
+      await tx.update(pipelineCases).set({ childCount: sql`${pipelineCases.childCount} + 1` }).where(eq(pipelineCases.id, r.case.id));
+    });
+    await reparentB;
+
+    const counts = await Promise.all([p, q, r].map(async (c) =>
+      (await db.select().from(pipelineCases).where(eq(pipelineCases.id, c.case.id)))[0]!.childCount));
+    expect(counts).toEqual([0, 1, 0]);
+  });
+
   it("rejects parent and blocker cycles and enforces parent depth", async () => {
     const { company, pipeline } = await seedPipeline();
     const a = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "a", title: "A", actor: userActor });

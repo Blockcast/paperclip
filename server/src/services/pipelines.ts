@@ -3990,7 +3990,17 @@ export function pipelineService(
     },
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
-    const { case: existing, stage } = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
+    // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a concurrent reparent.
+    // A reparent takes the case and both parents (the old one is above the case) deepest first, like a completion does.
+    if (input.parentCaseId !== undefined) {
+      await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, input.parentCaseId].filter((id): id is string => Boolean(id)));
+    }
+    const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(
+      tx,
+      input.companyId,
+      input.caseId,
+      sql`for no key update`, // "for update" would deadlock with a child ingest's foreign-key lock
+    );
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
     if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
       throw conflict("Pipeline case version conflict", conflictDetailsForCase(current, stage));
@@ -4023,10 +4033,6 @@ export function pipelineService(
     if (parentCaseChanged) patch.parentCaseId = input.parentCaseId;
     if (workspaceRefChanged) patch.workspaceRef = input.workspaceRef;
 
-    // Take the case and both parents (with their ancestors) deepest first, before the child update holds its own row, like a completion does.
-    if (parentCaseChanged) {
-      await lockCasesDeepestFirst(tx, input.companyId, [current.id, current.parentCaseId, input.parentCaseId].filter((id): id is string => Boolean(id)));
-    }
     const [updated] = await tx
       .update(pipelineCases)
       .set(patch)
