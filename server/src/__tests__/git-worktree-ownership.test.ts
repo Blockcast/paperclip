@@ -763,6 +763,37 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     expect(fs.existsSync(worktreePath)).toBe(false);
   }, 60_000);
 
+  it("keeps git's own error when one remote has the branch and the add fails for another reason", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "one-remote");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["remote", "add", "a", repo], repo);
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    // A non-empty target makes `worktree add` fail for a reason unrelated to the ref.
+    fs.mkdirSync(worktreePath, { recursive: true });
+    fs.writeFileSync(path.join(worktreePath, "stray"), "x");
+
+    const failure = await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "pushed",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    }).then(() => null, (error: unknown) => error as Error);
+
+    expect(failure).not.toBeNull();
+    expect(failure?.message).not.toContain("has no local copy");
+  }, 60_000);
+
   it("names both refs when nested refs would overrun one listing", async () => {
     const repo = createRepo();
     const worktreePath = path.join(repo, ".paperclip", "worktrees", "nested-refs");

@@ -6718,10 +6718,16 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   } catch (error) {
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
     // Decided from the refs, not git's error text: newer git words the ambiguous case differently.
-    const hasLocalBranch = await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
-    const remoteRefs = hasLocalBranch ? [] : await listRemoteBranchRefs(repoRoot, branchName);
+    // A probe failure must not replace the real worktree-add error.
+    let remoteRefs: string[] = [];
+    try {
+      const hasLocalBranch = await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
+      remoteRefs = hasLocalBranch ? [] : await listRemoteBranchRefs(repoRoot, branchName);
+    } catch {
+      throw error;
+    }
     if (
-      remoteRefs.length === 0
+      remoteRefs.length <= 1
       && !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
