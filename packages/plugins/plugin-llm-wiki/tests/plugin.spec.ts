@@ -2116,6 +2116,8 @@ Duplicate headings receive stable suffixes.
     const header = `-----BEGIN ${["PRIVATE", "KEY-----"].join(" ")}`;
     const material = "c3ludGhldGljLWN1dC1ib2R5".repeat(2);
     const prose = `The parser rejects input without ${header}\nafter the preamble.`;
+    // A bullet under a header is prose, not a marked diff line (BLO-69929).
+    const bullets = [`Needs ${header}\n- internationalization support`, `Needs ${header}\n+ internationalization support`];
     const cuts = [
       `${header}\n${material}`,
       `> ${header}\n> Proc-Type: 4,ENCRYPTED\n> DEK-Info: AES-256-CBC,00FF\n> \n> ${material}`,
@@ -2135,7 +2137,7 @@ Duplicate headings receive stable suffixes.
     const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;
     harness.seed({
       issues: [issue],
-      issueComments: [...cuts, prose, longRun].map((body, index) => ({
+      issueComments: [...cuts, prose, ...bullets, longRun].map((body, index) => ({
         id: `77777777-7777-4777-8777-77777777779${index}`,
         companyId: COMPANY_ID,
         issueId: issue.id,
@@ -2159,6 +2161,7 @@ Duplicate headings receive stable suffixes.
     expect(run.bundle.markdown).not.toContain(material);
     expect(run.bundle.warnings.filter((warning) => warning.includes("private_key_block"))).toHaveLength(cuts.length);
     expect(run.bundle.markdown).toContain(prose);
+    for (const bullet of bullets) expect(run.bundle.markdown).toContain(bullet);
   });
 
   it("suppresses secret-like issue titles and descriptions in bundles, snapshots, and pages", async () => {
