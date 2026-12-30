@@ -1331,12 +1331,13 @@ export function commitsForRefUpdate(
 // shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
 const KEY_QUOTE_OPEN = /(?:u8|[rRbBuU@]{0,2})(?:"""|'''|["'`])/.source;
 const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/\/|#|--).*|\/\*(?:(?!\*\/).)*(?:\*\/[ \t\r]*(?:(?:\/\/|#|--).*)?)?)?\r?/.source;
+const KEY_LEAD = String.raw`(?:[-+.&#][ \t]*)?`; // a list/comment/concat marker before the literal: `+ "MIIE…"`, `- MIIE…`
 const KEY_BODY_LINE_RE = new RegExp(
-  String.raw`^[ \t]*(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
+  String.raw`^[ \t]*${KEY_LEAD}(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
     String.raw`[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:${KEY_QUOTE_CLOSE}|\\?[ \t\r]*)$`,
 );
 const KEY_ARMOR_LINE_RE = new RegExp(
-  String.raw`^[ \t]*(?:(?:${KEY_QUOTE_OPEN})?(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*` +
+  String.raw`^[ \t]*${KEY_LEAD}(?:(?:${KEY_QUOTE_OPEN})?(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*` +
     String.raw`|${KEY_QUOTE_OPEN}(?:\\[rn])*${KEY_QUOTE_CLOSE})?\r?$`,
 );
 
