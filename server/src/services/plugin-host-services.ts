@@ -2260,8 +2260,6 @@ export function buildHostServices(
           actorAgentId,
           actorUserId,
         })) as Issue;
-        // The host write bypasses the issue routes, so close the routine run here.
-        await routineService(db).syncRunStatusForIssue(updated.id);
         await logPluginActivity({
           companyId,
           action: "issue.updated",
@@ -2278,6 +2276,8 @@ export function buildHostServices(
             },
           },
         });
+        // The host write bypasses the issue routes, so close the routine run here.
+        await routineService(db).syncRunStatusForIssue(updated.id);
         return updated;
       },
       async getRelations(params) {

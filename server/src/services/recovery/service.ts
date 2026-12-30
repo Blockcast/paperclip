@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, not, notInArray, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { Db, DbTransaction } from "@paperclipai/db";
 import {
@@ -2921,33 +2921,29 @@ export function recoveryService(
     companyId: string,
     issueId: string,
   ): Promise<Date | null> {
-    const details = activityLog.details;
-    const rows = await timePassPhase("candidate.getLatestUnblockedAt", () => db
-      .select({ createdAt: activityLog.createdAt, actorType: activityLog.actorType, actorId: activityLog.actorId })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.companyId, companyId),
-          eq(activityLog.entityType, "issue"),
-          eq(activityLog.entityId, issueId),
-          eq(activityLog.action, "issue.updated"),
-          // Routes log `_previous.status` or, for a comment reopen, `reopenedFrom`; the new status
-          // must differ, because some writes on a blocked issue log it and leave it blocked.
-          sql`coalesce(${details} -> '_previous' ->> 'status', ${details} ->> 'reopenedFrom') = 'blocked'`,
-          sql`coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`,
-        ),
-      )
-      .orderBy(asc(activityLog.createdAt)));
-    // Otherwise a writer that unblocks after every re-block gets a fresh window forever.
-    let latest: Date | null = null;
-    let automated = 0;
-    for (const row of rows) {
-      // The Linear webhook logs as a user, but it is a sync.
-      if (row.actorType === "user" && row.actorId !== "linear-webhook") automated = 0;
-      else if (++automated > AUTOMATED_UNBLOCK_RESET_MAX) continue;
-      latest = row.createdAt;
-    }
-    return latest;
+    const { details, createdAt } = activityLog;
+    const unblocks = and(
+      eq(activityLog.companyId, companyId),
+      eq(activityLog.entityType, "issue"),
+      eq(activityLog.entityId, issueId),
+      eq(activityLog.action, "issue.updated"),
+      // Routes log `_previous.status` or, for a comment reopen, `reopenedFrom`; the new status
+      // must differ, because some writes on a blocked issue log it and leave it blocked.
+      sql`coalesce(${details} -> '_previous' ->> 'status', ${details} ->> 'reopenedFrom') = 'blocked'`,
+      sql`coalesce(${details} ->> 'status', ${details} -> 'patch' ->> 'status') <> 'blocked'`,
+    );
+    // The Linear webhook logs as a user, but it is a sync.
+    const byUser = and(eq(activityLog.actorType, "user"), ne(activityLog.actorId, "linear-webhook"))!;
+    return timePassPhase("candidate.getLatestUnblockedAt", async () => {
+      const [last] = await db.select({ createdAt }).from(activityLog)
+        .where(and(unblocks, byUser)).orderBy(desc(createdAt)).limit(1);
+      // Only the first few automated ones count, or a writer that unblocks after every re-block
+      // gets a fresh window forever.
+      const automated = await db.select({ createdAt }).from(activityLog)
+        .where(and(unblocks, not(byUser), last && gt(createdAt, last.createdAt)))
+        .orderBy(asc(createdAt)).limit(AUTOMATED_UNBLOCK_RESET_MAX);
+      return (automated.at(-1) ?? last)?.createdAt ?? null;
+    });
   }
 
   // BLO-8050: shared gate for "operator just unblocked this issue, give the
@@ -10568,7 +10564,7 @@ export function recoveryService(
           const { consecutive, chainFailures, latestFinishedAt } = summary;
           // A passing fault must not spend the whole budget in back-to-back sweeps. Cancellations get a
           // flat delay: doubling over the longer chain ceiling would park the issue for days.
-          const backoffMs = !postResolutionClassification || waitingOnReview
+          const backoffMs = !postResolutionClassification
             ? 0
             : INTERACTION_CONTINUATION_FAILURE_BASE_BACKOFF_MS *
               (controlPlaneStopped ? 1 : 2 ** Math.max(0, Math.min(consecutive, chainFailures) - 1));

@@ -4340,6 +4340,8 @@ export function routineService(
       if (!issue?.originRunId) return null;
       if (issue.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issue.originKind)) return null;
       // A plugin can write originRunId (free text) on its own issues: finalize only a run that links back.
+      // Every issue a dispatch makes is linked: the transaction that creates it sets linkedIssueId, and a
+      // rolled-back dispatch leaves no issue behind.
       const originRunId = routineRunIdFrom(issue.originRunId);
       if (!originRunId) return null;
       const linked = await db
