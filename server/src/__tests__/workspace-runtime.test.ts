@@ -5797,7 +5797,7 @@ describe("realizeExecutionWorkspace", () => {
       const read = (file: string) => fs.readFile(path.join(repoRoot, file), "utf8");
 
       // End the first repair before its retry, as a timeout or server restart would.
-      const realGit = resolveServerGitInvocation([]).command;
+      const realGit = (await resolveServerGitInvocation([], repoRoot)).command;
       const shimPath = path.join(await makeTempDir("paperclip-submodule-leftover-shim-"), "git");
       await fs.writeFile(
         shimPath,
@@ -5861,7 +5861,7 @@ describe("realizeExecutionWorkspace", () => {
           `  *"submodule update"*)`,
           `    if [ ! -e "$0.limited" ]; then touch "$0.limited"; trap '' XFSZ; ulimit -f 32; fi ;;`,
           "esac",
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
@@ -6100,7 +6100,7 @@ describe("realizeExecutionWorkspace", () => {
           `  *"sparse-checkout reapply"*)`,
           `    if [ ! -e "$0.failed" ]; then touch "$0.failed"; echo "fatal: interrupted" >&2; exit 128; fi ;;`,
           "esac",
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
@@ -6126,7 +6126,7 @@ describe("realizeExecutionWorkspace", () => {
         [
           "#!/bin/sh",
           `case "$*" in *paperclip-submodule-repair*) echo "fatal: interrupted" >&2; exit 128 ;; esac`,
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
@@ -6206,7 +6206,7 @@ describe("realizeExecutionWorkspace", () => {
         [
           "#!/bin/sh",
           `case "$*" in "submodule status --recursive") exec sleep 30 ;; esac`,
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
@@ -6241,7 +6241,7 @@ describe("realizeExecutionWorkspace", () => {
           `  *"update-ref --no-deref HEAD"*)`,
           `    if [ ! -e "$0.failed" ]; then touch "$0.failed"; echo "fatal: interrupted" >&2; exit 128; fi ;;`,
           "esac",
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
