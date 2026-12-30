@@ -1219,6 +1219,35 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(byId.get(q.id)!.childCount).toBe(1);
   });
 
+  it("does not deadlock when one sibling is re-parented under another that detaches", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const p = await ingest("det-p");
+    const x = await ingest("det-x", p.id);
+    const d = await ingest("det-d", p.id);
+
+    await db.execute(sql`create function pause_count() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await db.execute(sql`create trigger pause_count before update on pipeline_cases
+      for each row when (old.child_count is distinct from new.child_count) execute function pause_count()`);
+    let results: PromiseSettledResult<unknown>[];
+    try {
+      results = await Promise.allSettled([
+        svc.patchCaseContent({ companyId: company.id, caseId: x.id, parentCaseId: d.id, actor: userActor }),
+        new Promise((resolve) => setTimeout(resolve, 200)).then(() =>
+          svc.patchCaseContent({ companyId: company.id, caseId: d.id, parentCaseId: null, actor: userActor })),
+      ]);
+    } finally {
+      await db.execute(sql`drop function pause_count cascade`);
+    }
+
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.companyId, company.id));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get(p.id)!.childCount).toBe(0);
+    expect(byId.get(d.id)!.childCount).toBe(1);
+  });
+
   it("decides a review from the stage the case is in once a concurrent move commits", async () => {
     const company = await seedCompany();
     const pipeline = await svc.createPipeline({

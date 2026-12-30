@@ -3997,7 +3997,7 @@ export function pipelineService(
     },
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
-    if (input.parentCaseId) await lockParentMoves(tx, input.companyId);
+    if (input.parentCaseId !== undefined) await lockParentMoves(tx, input.companyId);
     // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a second mover.
     const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
@@ -6108,7 +6108,7 @@ export function pipelineService(
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
-        if (input.edits?.parentCaseId) await lockParentMoves(tx, input.companyId);
+        if (input.edits?.parentCaseId !== undefined) await lockParentMoves(tx, input.companyId);
         // Lock before reading: the stage, lease and pending suggestion checked below must be the committed ones.
         const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
         if (detail.stage.kind !== "review") {
