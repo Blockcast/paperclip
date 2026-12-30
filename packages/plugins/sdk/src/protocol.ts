@@ -236,14 +236,6 @@ export type JsonRpcErrorCode =
   (typeof JSONRPC_ERROR_CODES)[keyof typeof JSONRPC_ERROR_CODES];
 
 /**
- * Paperclip plugin-specific error codes.
- *
- * These live in the JSON-RPC "server error" reserved range (-32000 to -32099)
- * as specified by JSON-RPC 2.0 for implementation-defined server errors.
- *
- * @see PLUGIN_SPEC.md §19.7 — Error Propagation Through The Bridge
- */
-/**
  * The fields an `issues.update` patch may name. The host and the test harness refuse the whole
  * patch otherwise. `id` and `companyId` are accepted only unchanged.
  */
@@ -257,6 +249,14 @@ export const PLUGIN_ISSUE_PATCH_KEYS: readonly string[] = [
   "dueDate",
 ];
 
+/**
+ * Paperclip plugin-specific error codes.
+ *
+ * These live in the JSON-RPC "server error" reserved range (-32000 to -32099)
+ * as specified by JSON-RPC 2.0 for implementation-defined server errors.
+ *
+ * @see PLUGIN_SPEC.md §19.7 — Error Propagation Through The Bridge
+ */
 export const PLUGIN_RPC_ERROR_CODES = {
   /** The worker process is not running or not reachable. */
   WORKER_UNAVAILABLE: -32000,
