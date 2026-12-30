@@ -2659,7 +2659,13 @@ async function listPaperclipBundleIssues(ctx: PluginContext, input: PaperclipSou
       includeDocuments: true,
       includeAssignees: true,
     });
-    return filterAndSort(subtree.issues);
+    const windowed = filterAndSort(subtree.issues);
+    // Pages always use the root's fields, so keep it in the hash/refs/warnings even when the window excludes it.
+    const root = subtree.issues.find((issue) => issue.id === input.rootIssueId);
+    if (root && !windowed.some((issue) => issue.id === root.id) && !isLlmWikiOperationIssue(root)) {
+      windowed.unshift(root);
+    }
+    return windowed;
   }
 
   const issues = await ctx.issues.list({
@@ -2819,7 +2825,9 @@ export async function assemblePaperclipSourceBundle(ctx: PluginContext, input: P
   }
 
   const markdown = lines.join("\n").slice(0, maxCharacters);
-  const sourceDates = sourceRefs.map(sourceRefUpdatedAt).filter((date): date is string => Boolean(date)).sort();
+  // A root re-added outside the window stays in refs/hash but must not widen the reported window.
+  const outOfWindowIds = new Set(issues.filter((issue) => !issueInBackfillWindow(issue, input)).map((issue) => issue.id));
+  const sourceDates = sourceRefs.filter((ref) => !outOfWindowIds.has(ref.issueId)).map(sourceRefUpdatedAt).filter((date): date is string => Boolean(date)).sort();
   return {
     markdown,
     sourceRefs,
@@ -3472,7 +3480,6 @@ export async function distillPaperclipProjectPage(ctx: PluginContext, input: Pap
     };
   }
 
-  // A backfill window can leave the root issue out of the bundle, but pages still use its fields.
   const warnings = [...new Set([...bundle.warnings, ...(protectedRoot?.warnings ?? []), ...(protectedProject?.warnings ?? [])])];
   const confidence: "high" | "medium" | "low" = bundle.clipped ? "medium" : "high";
   const reviewRequired = bundle.clipped || warnings.length > 0;

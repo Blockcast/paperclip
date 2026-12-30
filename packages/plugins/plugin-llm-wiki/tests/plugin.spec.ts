@@ -2209,6 +2209,12 @@ Duplicate headings receive stable suffixes.
     }>("distill-paperclip-project-page", { ...scope, backfillStartAt: "2026-05-04T10:30:00Z" });
 
     expect(windowed.warnings.filter((warning) => warning.includes("Suppressed description content"))).toHaveLength(1);
+    const windowedRun = await harness.performAction<{
+      bundle: { sourceRefs: Array<Record<string, unknown>>; warnings: string[]; sourceWindowStart: string | null };
+    }>("create-paperclip-distillation-run", { ...scope, backfillStartAt: "2026-05-04T10:30:00Z" });
+    expect(windowedRun.bundle.sourceWindowStart! >= "2026-05-04T10:30:00").toBe(true);
+    expect(windowedRun.bundle.sourceRefs).toEqual(expect.arrayContaining([expect.objectContaining({ issueIdentifier: "PAP-4005" })]));
+    expect(windowedRun.bundle.warnings).toEqual(expect.arrayContaining([expect.stringContaining("Suppressed description content")]));
     expect(windowed.patches.find((patch) => patch.operationType === "project_page_distill")?.humanReviewRequired).toBe(true);
   });
 
