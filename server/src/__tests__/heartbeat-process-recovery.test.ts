@@ -14340,6 +14340,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     { name: "keeps requeueing below the interruption ceiling", runs: Array(9).fill("server_shutdown_interrupted"), status: "interrupted", escalated: 0, requeued: 1 },
     { name: "escalates at the interruption ceiling", runs: Array(10).fill("server_shutdown_interrupted"), status: "interrupted", escalated: 1, requeued: 0 },
     { name: "spaces repeated cancellations", runs: ["cancelled"], status: "cancelled", secondsAgo: 0, escalated: 0, requeued: 0 },
+    { name: "spaces waits for a review", runs: ["issue_continuation_waiting_on_review"], status: "failed", secondsAgo: 0, escalated: 0, requeued: 0 },
   ])("$name of accepted interaction continuations", async ({ runs, status, secondsAgo = 3_600, escalated, requeued }) => {
     const { companyId, agentId, issueId, runId } = await seedStrandedIssueFixture({ status: "in_progress", runStatus: "failed" });
     const interactionId = randomUUID();
