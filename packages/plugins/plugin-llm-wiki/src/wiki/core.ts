@@ -2821,7 +2821,9 @@ export async function assemblePaperclipSourceBundle(ctx: PluginContext, input: P
   }
 
   const markdown = lines.join("\n").slice(0, maxCharacters);
-  const sourceDates = sourceRefs.map(sourceRefUpdatedAt).filter((date): date is string => Boolean(date)).sort();
+  // A root re-added outside the window stays in refs/hash but must not widen the reported window.
+  const outOfWindowIds = new Set(issues.filter((issue) => !issueInBackfillWindow(issue, input)).map((issue) => issue.id));
+  const sourceDates = sourceRefs.filter((ref) => !outOfWindowIds.has(ref.issueId)).map(sourceRefUpdatedAt).filter((date): date is string => Boolean(date)).sort();
   return {
     markdown,
     sourceRefs,
