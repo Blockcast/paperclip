@@ -1640,6 +1640,12 @@ describe("gh argv spellings (BLO-64621)", () => {
       "a name followed by slashes, in an owner named actions and a repository named variables",
       () => ["api", "-X", "PATCH", "repos/actions/variables/actions/variables/API_TOKEN//", "-f", `value=${digest}`],
     ],
+    ...["API_TOKEN/agents/variables/IMAGE_SHA256/../../..", "IMAGE_SHA256/%2E%2e/API_TOKEN", "./API_TOKEN"].map(
+      (name): [string, () => string[]] => [
+        `a path with dot segments, ${name}`,
+        () => ["api", "-X", "PATCH", `${variables}/${name}`, "-f", `value=${digest}`],
+      ],
+    ),
   ])("refuses a variable value only its name gives away: %s", (_name, args, file) => {
     const result = run(args, { file });
 

@@ -135,7 +135,8 @@ const OWNER_WRITE_GRACE_MS = 5_000;
 
 async function isLockDirYoung(lockDir: string): Promise<boolean> {
   const stat = await fs.stat(lockDir).catch(() => null);
-  return stat !== null && Date.now() - stat.mtimeMs < OWNER_WRITE_GRACE_MS;
+  // A folder that is gone was released: retry, as a delete here could hit the next holder's lock.
+  return stat === null || Date.now() - stat.mtimeMs < OWNER_WRITE_GRACE_MS;
 }
 
 async function isHolderAlive(lockDir: string): Promise<boolean> {
@@ -154,7 +155,7 @@ async function isHolderAlive(lockDir: string): Promise<boolean> {
       return false;
     }
   } catch {
-    // owner.json missing or unreadable — stale unless the lock was just created.
+    // owner.json missing or unreadable — stale unless the lock was just created or is already gone.
     return isLockDirYoung(lockDir);
   }
 }

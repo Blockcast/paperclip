@@ -291,7 +291,7 @@ function prePushHookPresent(hooksDir: string): boolean {
  * would shadow every OTHER hook a repository defines — pre-commit, commit-msg —
  * because a hooks directory holding only `pre-push` makes the rest silently stop
  * running. Scoping the injection keeps that blast radius off unrelated
- * workflows; `rebase`, `bisect`, `difftool` and `filter-branch` pay it, so the
+ * workflows; the command-running verbs pay it, so the
  * repository's own hooks do not run under them. Every git process they start
  * inherits it too, including ones in unrelated repositories, so tests that
  * install or configure hooks in scratch repositories can fail there falsely.
