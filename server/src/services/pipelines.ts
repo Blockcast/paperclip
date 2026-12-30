@@ -1621,6 +1621,12 @@ async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds:
   `);
 }
 
+// Call before the case is read or locked. The case and its new parent, with everything above both (so the old parent too),
+// are taken in the one order above: two moves that each read the other's old parent would otherwise both pass the cycle check.
+async function lockForParentMove(db: PipelineDb, companyId: string, caseId: string, newParentId: string | null) {
+  await lockCasesDeepestFirst(db, companyId, newParentId ? [caseId, newParentId] : [caseId]);
+}
+
 function stageChangedConflict() {
   return conflict("Pipeline stage cases changed while deleting; retry the request", { code: "stage_cases_changed" });
 }
@@ -3991,10 +3997,7 @@ export function pipelineService(
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
     // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a concurrent reparent.
-    // A reparent takes the case and both parents (the old one is above the case) deepest first, like a completion does.
-    if (input.parentCaseId !== undefined) {
-      await lockCasesDeepestFirst(tx, input.companyId, [input.caseId, input.parentCaseId].filter((id): id is string => Boolean(id)));
-    }
+    if (input.parentCaseId !== undefined) await lockForParentMove(tx, input.companyId, input.caseId, input.parentCaseId);
     const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(
       tx,
       input.companyId,
@@ -4106,6 +4109,8 @@ export function pipelineService(
       skipChildrenTerminalGate?: boolean;
       runningRunIdsToCancel?: Set<string>;
       holdCaseId?: string;
+      // Lock mode when the caller already holds the case lock; avoids upgrading "no key update" -> "for update".
+      caseLock?: ReturnType<typeof sql>;
     },
   ) {
     if (input.transitionClass === "auto" && input.actor.type !== "system") {
@@ -4117,7 +4122,7 @@ export function pipelineService(
       tx,
       input.companyId,
       input.caseId,
-      input.transitionClass === "auto" ? sql`for no key update` : undefined,
+      input.caseLock ?? (input.transitionClass === "auto" ? sql`for no key update` : undefined),
     );
     if (pipeline.archivedAt) throw unprocessable("Pipeline is archived", { code: "pipeline_archived" });
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
@@ -6105,7 +6110,12 @@ export function pipelineService(
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
-        const detail = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
+        // Lock before reading: suggestions are set and cleared without a version bump, so only the lock keeps `suggestionId` current.
+        // The transition re-locks "for update": take that mode up front (nothing held while upgrading), unless a parent move already holds "no key update".
+        const newParentId = input.edits?.parentCaseId;
+        const caseLock = newParentId !== undefined ? sql`for no key update` : undefined;
+        if (newParentId !== undefined) await lockForParentMove(tx, input.companyId, input.caseId, newParentId);
+        const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId, caseLock);
         if (detail.stage.kind !== "review") {
           throw unprocessable("Pipeline case is not in a review stage", { code: "validation" });
         }
@@ -6148,6 +6158,7 @@ export function pipelineService(
           actor: input.actor,
           automationLedgers,
           runningRunIdsToCancel,
+          caseLock,
         });
         const reviewEvent = await writeCaseEvent(tx, {
           companyId: input.companyId,
