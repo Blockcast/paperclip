@@ -45,6 +45,8 @@ export type GitWorktreeOwnerToken = {
   branchName: string;
   executionWorkspaceId: string | null;
   runId: string | null;
+  /** The record as saved, when `branchName` was resolved from it: an older lock carries this form. */
+  storedBranchName?: string | null;
 };
 
 export type GitWorktreeRegistration = {
@@ -195,6 +197,16 @@ export function classifyWorktreeOwnership(
   if (!owner) return { kind: "foreign_lock", lockReason: registration.lockReason };
   if (expectedWorkspaceId && owner.executionWorkspaceId === expectedWorkspaceId) return { kind: "owned" };
   if (expectedBranch && owner.branchName === expectedBranch) return { kind: "owned" };
+  const storedBranch = sanitizeTokenField(expected.storedBranchName ?? "");
+  if (storedBranch && owner.branchName === storedBranch) return { kind: "owned" };
+  // A lock stamped from a legacy `heads/x` record, on a tree checked out on `x`.
+  if (
+    expectedBranch
+    && owner.branchName === `heads/${expectedBranch}`
+    && registration.branch === `refs/heads/${expectedBranch}`
+  ) {
+    return { kind: "owned" };
+  }
   return { kind: "owned_by_other", owner };
 }
 

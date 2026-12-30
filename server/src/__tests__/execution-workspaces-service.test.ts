@@ -250,7 +250,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     await tempDb?.cleanup();
   });
 
-  it("reports the plain branch name when a tag shares it", async () => {
+  it.each([undefined, "heads/main"])("reports the plain branch name when a tag shares it (recorded: %s)", async (recorded) => {
     const repoRoot = await createTempRepo();
     tempDirs.add(repoRoot);
     await runGit(repoRoot, ["tag", "main"]);
@@ -274,6 +274,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       status: "active",
       providerType: "local_fs",
       cwd: repoRoot,
+      branchName: recorded,
     });
 
     const readiness = await svc.getCloseReadiness(executionWorkspaceId);
@@ -631,7 +632,11 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     ]);
   });
 
-  it.each(["feature/recorded", "heads/feature/recorded"])("reconciles a forward branch record stored as %s, comments on the source issue, and resolves matching workspace recovery", async (recorded) => {
+  it.each([
+    ["feature/recorded", false],
+    ["heads/feature/recorded", false],
+    ["feature/recorded", true],
+  ] as const)("reconciles a forward branch record stored as %s, comments on the source issue, and resolves matching workspace recovery (prefixed fingerprint: %s)", async (recorded, prefixed) => {
     const repoRoot = await createTempRepo();
     tempDirs.add(repoRoot);
     const worktreePath = path.join(path.dirname(repoRoot), `paperclip-reconcile-${randomUUID()}`);
@@ -703,7 +708,10 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       status: "active",
       ownerType: "board",
       cause: "workspace_validation_failed",
-      fingerprint,
+      // The stranded-recovery path stores the prefixed form (BLO-67305).
+      fingerprint: prefixed
+        ? `source_scoped_recovery:${companyId}:${issueId}:workspace_validation_failed:${fingerprint}`
+        : fingerprint,
       evidence: {
         workspaceValidation: {
           fingerprint,
@@ -735,7 +743,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
       kind: "workspace_validation",
       status: "resolved",
       outcome: "restored",
-      fingerprint,
+      evidence: expect.objectContaining({ workspaceValidation: { fingerprint } }),
     });
 
     const [comment] = await db
