@@ -158,6 +158,34 @@ describe("webhook ingestion: delivery disposition in the response body", () => {
     expect(input.parsedBody).toBeUndefined();
   });
 
+  it("stores masked headers and reply addresses but gives the worker the real ones", async () => {
+    const { app, workerManager, inserted } = await createApp();
+    const interaction = JSON.stringify({ response_url: "https://hooks.slack.test/r/abc", type: "x" });
+
+    const res = await post(app, { command: "/x", token: "legacy-verify-tok", response_url: "https://hooks.slack.test/c/def", payload: interaction })
+      .set("authorization", "Bearer real-secret")
+      .set("cookie", "sid=real-cookie")
+      .set("x-slack-signature", "v0=realsig");
+
+    expect(res.status).toBe(200);
+    const row = inserted[0] as { headers: Record<string, string>; payload: Record<string, string> };
+    expect(row.headers).toMatchObject({
+      authorization: "[Redacted]",
+      cookie: "[Redacted]",
+      "x-slack-signature": "[Redacted]",
+      "content-type": "application/json",
+    });
+    expect(JSON.stringify(row)).not.toMatch(/real-secret|real-cookie|realsig|legacy-verify-tok|hooks\.slack\.test/);
+    expect(row.payload.command).toBe("/x");
+    const input = workerManager.call.mock.calls[0]![2];
+    expect(input.headers).toMatchObject({
+      authorization: "Bearer real-secret",
+      cookie: "sid=real-cookie",
+      "x-slack-signature": "v0=realsig",
+    });
+    expect(input.parsedBody.response_url).toBe("https://hooks.slack.test/c/def");
+  });
+
   it("echoes the ingested count so a sender can confirm its page landed", async () => {
     const { app, workerManager } = await createApp();
     workerManager.call.mockResolvedValue({ accepted: 1 });
@@ -273,5 +301,17 @@ describe("webhookDisposition — narrowing an untrusted worker result", () => {
   ])("reports nothing for %s", async (_label, input) => {
     const { webhookDisposition } = await import("../routes/plugins.js");
     expect(webhookDisposition(input)).toEqual({});
+  });
+});
+
+describe("maskDeliveryPayload edges", () => {
+  it("keeps non-string `token` values and redacts values with escaped quotes", async () => {
+    const { maskDeliveryPayload } = await import("../routes/plugins.js");
+    const out = maskDeliveryPayload({
+      page: { token: { next: 1 } },
+      embedded: '{"token":"a\\"b","x":1}',
+    });
+    expect(out.page).toEqual({ token: { next: 1 } });
+    expect(out.embedded).toBe('{"token":"[Redacted]","x":1}');
   });
 });
