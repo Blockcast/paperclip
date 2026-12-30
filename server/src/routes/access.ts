@@ -599,6 +599,51 @@ function gatewayTokenFromHeaders(headers: Record<string, string>): string | null
   return headerMapGetIgnoreCase(headers, "x-openclaw-token") ?? tokenFromAuthHeaders(headers) ?? null;
 }
 
+function gatewayTokenHeader(headers: Record<string, string>): string | null {
+  // x-openclaw-token is a raw value (as gatewayTokenFromHeaders reads it), so whitespace in it is still a token.
+  return (
+    headerMapGetIgnoreCase(headers, "x-openclaw-token") ??
+    tokenFromAuthorizationHeader(headerMapGetIgnoreCase(headers, "x-openclaw-auth"))
+  );
+}
+
+// A Bearer that differs from the gateway token belongs to a proxy.
+function hasProxyBearer(headers: Record<string, string>): boolean {
+  const bearer = tokenFromAuthorizationHeader(headerMapGetIgnoreCase(headers, "authorization"));
+  const token = gatewayTokenHeader(headers);
+  return bearer !== null && token !== null && bearer !== token;
+}
+
+// The headers a new credential replaces together. A proxy's Bearer is replaced alone,
+// unless this `authorization` only copies the gateway token in `ownHeaders`.
+function gatewayCredentialFilter(proxied: boolean, ownHeaders: Record<string, string> = {}) {
+  const ownToken = gatewayTokenHeader(ownHeaders);
+  return (entry: [string, string]) => {
+    if (!isGatewayCredentialHeader(entry)) return false;
+    if (!proxied || entry[0].toLowerCase() !== "authorization") return true;
+    return ownToken !== null && tokenFromAuthorizationHeader(entry[1]) === ownToken;
+  };
+}
+
+// Behind a proxy, a token derived from a sent `authorization` is the proxy's, not the gateway's.
+function withoutProxyToken(
+  payload: Record<string, unknown>,
+  requestHeaders: Record<string, string>,
+  proxied: boolean
+): Record<string, unknown> {
+  const headers = normalizeHeaderMap(payload.headers);
+  if (
+    !headers ||
+    !proxied ||
+    headerMapHasKeyIgnoreCase(requestHeaders, "x-openclaw-token") ||
+    headerMapHasKeyIgnoreCase(requestHeaders, "x-openclaw-auth")
+  ) {
+    return payload;
+  }
+  delete headers["x-openclaw-token"];
+  return { ...payload, headers };
+}
+
 function parseBooleanLike(value: unknown): boolean | null {
   if (typeof value === "boolean") return value;
   if (typeof value !== "string") return null;
@@ -623,6 +668,8 @@ export function buildJoinDefaultsPayloadForAccept(input: {
   inboundOpenClawTokenHeader?: string | null;
   // A replay pre-merge must not turn a separate proxy Bearer into the gateway token.
   skipAuthorizationToken?: boolean;
+  // Replay only: the proxy decision, so a proxy Bearer in the body is not a gateway credential.
+  proxied?: boolean;
 }): unknown {
   if (input.adapterType !== "openclaw_gateway") {
     return input.defaultsPayload;
@@ -644,14 +691,20 @@ export function buildJoinDefaultsPayloadForAccept(input: {
   const inboundOpenClawTokenHeader = nonEmptyTrimmedString(
     input.inboundOpenClawTokenHeader
   );
+  // On a replay, a credential the body sends replaces an inbound header; it must not ride alongside.
+  const bodySentCredential =
+    input.skipAuthorizationToken &&
+    Object.entries(mergedHeaders).some(gatewayCredentialFilter(input.proxied ?? hasProxyBearer(mergedHeaders), mergedHeaders));
   if (
     inboundOpenClawTokenHeader &&
+    !bodySentCredential &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-token")
   ) {
     mergedHeaders["x-openclaw-token"] = inboundOpenClawTokenHeader;
   }
   if (
     inboundOpenClawAuthHeader &&
+    !bodySentCredential &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-auth")
   ) {
     mergedHeaders["x-openclaw-auth"] = inboundOpenClawAuthHeader;
@@ -678,7 +731,9 @@ export function buildJoinDefaultsPayloadForAccept(input: {
 
 export function mergeJoinDefaultsPayloadForReplay(
   existingDefaultsPayload: unknown,
-  nextDefaultsPayload: unknown
+  nextDefaultsPayload: unknown,
+  // Set when the live agent is behind a proxy, which the saved headers may not show.
+  proxied?: boolean
 ): unknown {
   if (
     !isPlainObject(existingDefaultsPayload) &&
@@ -708,19 +763,12 @@ export function mergeJoinDefaultsPayloadForReplay(
     const sent = nextHeaders ?? {};
     const sentNames = new Set(Object.keys(sent).map((name) => name.toLowerCase()));
     const saved = existingHeaders ?? {};
-    // A saved Bearer that differs from the gateway token belongs to a proxy, so each is replaced alone.
-    const savedBearer = tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "authorization"));
-    // x-openclaw-token is a raw value (as gatewayTokenFromHeaders reads it), so whitespace in it is still a token.
-    const savedToken =
-      headerMapGetIgnoreCase(saved, "x-openclaw-token") ??
-      tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "x-openclaw-auth"));
-    const separate = savedBearer !== null && savedToken !== null && savedBearer !== savedToken;
-    const isCredential = (entry: [string, string]) =>
-      isGatewayCredentialHeader(entry) && !(separate && entry[0].toLowerCase() === "authorization");
+    const behindProxy = proxied ?? hasProxyBearer(saved);
     // A new credential in any form replaces every saved one, or a saved one would outrank it.
-    const rotates = Object.entries(sent).some(isCredential);
+    const rotates = Object.entries(sent).some(gatewayCredentialFilter(behindProxy));
+    const isReplaced = gatewayCredentialFilter(behindProxy, saved);
     const kept = Object.entries(saved).filter(
-      (entry) => !sentNames.has(entry[0].toLowerCase()) && !(rotates && isCredential(entry))
+      (entry) => !sentNames.has(entry[0].toLowerCase()) && !(rotates && isReplaced(entry))
     );
     merged.headers = { ...Object.fromEntries(kept), ...sent };
   } else if (Object.prototype.hasOwnProperty.call(merged, "headers")) {
@@ -728,6 +776,73 @@ export function mergeJoinDefaultsPayloadForReplay(
   }
 
   return merged;
+}
+
+function urlOrigin(value: unknown): string | null {
+  try {
+    return new URL(String(value)).origin;
+  } catch {
+    return null;
+  }
+}
+
+function applyJoinReplayToAgentConfig(input: {
+  current: Record<string, unknown>;
+  // What this request sent, before and after normalization.
+  sent: Record<string, unknown>;
+  normalizedSent: Record<string, unknown>;
+  normalizedJoin: Record<string, unknown>;
+  // The request's own headers, before any token was derived from them.
+  requestHeaders: Record<string, string>;
+  proxied: boolean;
+}): Record<string, unknown> {
+  const { current, sent, normalizedSent, normalizedJoin, requestHeaders, proxied } = input;
+  // The normalizer also generates a device key; keep only what was sent.
+  const patch = Object.fromEntries(
+    Object.entries(normalizedSent).filter(([key]) => key in sent)
+  );
+  if (!nonEmptyTrimmedString(sent.devicePrivateKeyPem)) {
+    delete patch.devicePrivateKeyPem;
+  }
+  const next = { ...current };
+  // Live credentials belong to the live gateway and must not follow a new origin.
+  const moved =
+    patch.url !== undefined && urlOrigin(patch.url) !== urlOrigin(current.url);
+  if (moved) {
+    for (const key of ["authToken", "token", "password", "deviceToken"]) {
+      delete next[key];
+    }
+  }
+  if (moved || patch.headers) {
+    const rawBase = moved ? normalizedJoin.headers : current.headers;
+    const base = (isPlainObject(rawBase) ? rawBase : {}) as Record<string, string>;
+    // The normalizer derives the token again, so drop a proxy's again.
+    const sentHeaders = (withoutProxyToken(patch, requestHeaders, proxied).headers ?? {}) as Record<
+      string,
+      string
+    >;
+    const sentNames = new Set(
+      Object.keys(sentHeaders).map((name) => name.toLowerCase())
+    );
+    // As in the replay merge: the adapter would keep using an older credential under another name.
+    const rotates = Object.entries(sentHeaders).some(gatewayCredentialFilter(proxied));
+    const isReplaced = gatewayCredentialFilter(proxied, base);
+    const kept = Object.entries(base).filter(
+      ([name, value]) =>
+        !sentNames.has(name.toLowerCase()) && !(rotates && isReplaced([name, String(value)]))
+    );
+    patch.headers = { ...Object.fromEntries(kept), ...sentHeaders };
+  }
+  Object.assign(next, patch);
+  // Device auth without a persisted key pairs anew on every run.
+  if (
+    parseBooleanLike(next.disableDeviceAuth) !== true &&
+    !next.devicePrivateKeyPem
+  ) {
+    next.devicePrivateKeyPem =
+      normalizedJoin.devicePrivateKeyPem ?? generateEd25519PrivateKeyPem();
+  }
+  return next;
 }
 
 export function canReplayOpenClawGatewayInviteAccept(input: {
@@ -4078,43 +4193,82 @@ export function accessRoutes(
         }
       }
 
+      // What this re-accept sent, with its token derived before the saved values are merged in.
+      // Never the proxy Bearer. Inbound gateway-token headers feed only the saved-join merge
+      // (derivedSent); the live write (liveSent) takes just the body, so a stray header
+      // cannot replace a live token.
+      const deriveSent = (withInbound: boolean, proxied?: boolean) =>
+        inviteAlreadyAccepted && requestType === "agent"
+          ? ((buildJoinDefaultsPayloadForAccept({
+              adapterType,
+              defaultsPayload: req.body.agentDefaultsPayload,
+              paperclipApiUrl: req.body.paperclipApiUrl ?? null,
+              skipAuthorizationToken: true,
+              proxied,
+              inboundOpenClawAuthHeader: withInbound ? req.header("x-openclaw-auth") ?? null : null,
+              inboundOpenClawTokenHeader: withInbound ? req.header("x-openclaw-token") ?? null : null
+            }) ?? {}) as Record<string, unknown>)
+          : {};
+      const liveSent = deriveSent(false);
+      const bodyHeaders = normalizeHeaderMap(req.body.agentDefaultsPayload?.headers) ?? {};
+      // Inbound gateway-token headers are explicit input too, so a proxy never discards them.
+      const requestHeaders = {
+        ...bodyHeaders,
+        ...(req.header("x-openclaw-token") ? { "x-openclaw-token": "1" } : {}),
+        ...(req.header("x-openclaw-auth") ? { "x-openclaw-auth": "1" } : {})
+      };
+      const savedDefaults = existingJoinRequestForInvite?.agentDefaultsPayload ?? null;
+      const replayAgent =
+        inviteAlreadyAccepted &&
+        requestType === "agent" &&
+        existingJoinRequestForInvite?.status === "approved" &&
+        existingJoinRequestForInvite.createdAgentId
+          ? await agents.getById(existingJoinRequestForInvite.createdAgentId)
+          : null;
+      // One proxy decision for both writes. Live headers count only if they stay in use:
+      // same adapter and same origin.
+      const liveConfig = (replayAgent?.adapterConfig ?? {}) as Record<string, unknown>;
+      const liveStays =
+        replayAgent?.adapterType === adapterType &&
+        (liveSent.url === undefined ||
+          urlOrigin(liveSent.url) === urlOrigin(liveConfig.url));
+      const proxied =
+        hasProxyBearer(
+          (isPlainObject(savedDefaults) ? normalizeHeaderMap(savedDefaults.headers) : null) ?? {}
+        ) ||
+        (liveStays && hasProxyBearer(normalizeHeaderMap(liveConfig.headers) ?? {}));
+      // Built after the proxy decision so a body proxy Bearer is not read as a gateway credential.
+      const derivedSent = deriveSent(true, proxied);
+      const replaySent = withoutProxyToken(derivedSent, requestHeaders, proxied);
       const replayMergedDefaults = inviteAlreadyAccepted
-        ? mergeJoinDefaultsPayloadForReplay(
-            existingJoinRequestForInvite?.agentDefaultsPayload ?? null,
-            // Fold inbound credential headers in first so a header-only token replaces the saved one.
-            requestType === "agent"
-              ? buildJoinDefaultsPayloadForAccept({
-                  adapterType,
-                  defaultsPayload: req.body.agentDefaultsPayload ?? null,
-                  skipAuthorizationToken: true,
-                  inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
-                  inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
-                })
-              : req.body.agentDefaultsPayload ?? null
-          )
+        ? mergeJoinDefaultsPayloadForReplay(savedDefaults, replaySent, proxied)
         : req.body.agentDefaultsPayload ?? null;
 
+      const buildGatewayDefaults = (defaultsPayload: unknown) =>
+        buildJoinDefaultsPayloadForAccept({
+          adapterType,
+          defaultsPayload,
+          paperclipApiUrl: req.body.paperclipApiUrl ?? null,
+          // A replay already folded the inbound headers into replayMergedDefaults.
+          inboundOpenClawAuthHeader: inviteAlreadyAccepted ? null : req.header("x-openclaw-auth") ?? null,
+          inboundOpenClawTokenHeader: inviteAlreadyAccepted ? null : req.header("x-openclaw-token") ?? null
+        });
+      const normalizeDefaults = (defaultsPayload: unknown) =>
+        normalizeAgentDefaultsForJoin({
+          adapterType,
+          defaultsPayload,
+          deploymentMode: opts.deploymentMode,
+          deploymentExposure: opts.deploymentExposure,
+          bindHost: opts.bindHost,
+          allowedHostnames: opts.allowedHostnames
+        });
+
       const gatewayDefaultsPayload =
-        requestType === "agent"
-          ? buildJoinDefaultsPayloadForAccept({
-              adapterType,
-              defaultsPayload: replayMergedDefaults,
-              paperclipApiUrl: req.body.paperclipApiUrl ?? null,
-              inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
-              inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
-            })
-          : null;
+        requestType === "agent" ? buildGatewayDefaults(replayMergedDefaults) : null;
 
       const joinDefaults =
         requestType === "agent"
-          ? normalizeAgentDefaultsForJoin({
-              adapterType,
-              defaultsPayload: gatewayDefaultsPayload,
-              deploymentMode: opts.deploymentMode,
-              deploymentExposure: opts.deploymentExposure,
-              bindHost: opts.bindHost,
-              allowedHostnames: opts.allowedHostnames
-            })
+          ? normalizeDefaults(gatewayDefaultsPayload)
           : {
               normalized: null as Record<string, unknown> | null,
               diagnostics: [] as JoinDiagnostic[],
@@ -4145,6 +4299,17 @@ export function accessRoutes(
           { adapterType: joinType, adapterConfig: checked },
         );
         if (refusal) throw badRequest(refusal);
+      }
+
+      // Validation above ran on the saved+sent merge, where a saved token can hide this one.
+      const sentToken = headerMapGetIgnoreCase(
+        normalizeHeaderMap(replaySent.headers) ?? {},
+        "x-openclaw-token"
+      );
+      if (sentToken !== null && sentToken.length < 16) {
+        throw badRequest(
+          "agentDefaultsPayload.headers.x-openclaw-token is too short; expected a full gateway token"
+        );
       }
 
       // This can write secret rows, so a first accept runs it inside its transaction.
@@ -4217,6 +4382,15 @@ export function accessRoutes(
           throw forbidden("Your membership in this company is suspended");
         }
       }
+      const activityActor = {
+        actorType:
+          req.actor.type === "agent" ? ("agent" as const) : ("user" as const),
+        actorId:
+          req.actor.type === "agent"
+            ? req.actor.agentId ?? "invite-agent"
+            : req.actor.userId ??
+              (requestType === "agent" ? "invite-anon" : "board")
+      };
       const logJoinRequest = (
         executor: Db,
         joinRequest: typeof joinRequests.$inferSelect,
@@ -4224,12 +4398,7 @@ export function accessRoutes(
       ) =>
         logActivity(executor, {
           companyId,
-          actorType: req.actor.type === "agent" ? "agent" : "user",
-          actorId:
-            req.actor.type === "agent"
-              ? req.actor.agentId ?? "invite-agent"
-              : req.actor.userId ??
-                (requestType === "agent" ? "invite-anon" : "board"),
+          ...activityActor,
           action: inviteAlreadyAccepted
             ? "join.request_replayed"
             : "join.requested",
@@ -4342,6 +4511,7 @@ export function accessRoutes(
         created.status === "approved" &&
         created.createdAgentId
       ) {
+        // Read again: an edit committed since the proxy read must not be written back.
         const existingAgent = await agents.getById(created.createdAgentId);
         if (!existingAgent) {
           throw conflict("Approved join request agent not found");
@@ -4349,10 +4519,31 @@ export function accessRoutes(
         const existingAdapterConfig = isPlainObject(existingAgent.adapterConfig)
           ? (existingAgent.adapterConfig as Record<string, unknown>)
           : {};
-        const nextAdapterConfig = {
-          ...existingAdapterConfig,
-          ...(joinDefaults.normalized ?? {})
-        };
+        // The proxy decision depends on the live headers, so redo it on this fresh read.
+        // The saved-defaults merge keeps the earlier one.
+        const freshStays =
+          existingAgent.adapterType === adapterType &&
+          (derivedSent.url === undefined ||
+            urlOrigin(derivedSent.url) === urlOrigin(existingAdapterConfig.url));
+        const liveProxied =
+          hasProxyBearer(
+            (isPlainObject(savedDefaults) ? normalizeHeaderMap(savedDefaults.headers) : null) ?? {}
+          ) ||
+          (freshStays && hasProxyBearer(normalizeHeaderMap(existingAdapterConfig.headers) ?? {}));
+        const freshReplaySent = withoutProxyToken(liveSent, bodyHeaders, liveProxied);
+        // Saved join defaults would undo later agent edits, so only this request's
+        // fields go on. An agent moved to another adapter has none to keep.
+        const nextAdapterConfig =
+          existingAgent.adapterType === adapterType
+            ? applyJoinReplayToAgentConfig({
+                current: existingAdapterConfig,
+                sent: freshReplaySent,
+                normalizedSent: normalizeDefaults(freshReplaySent).normalized ?? {},
+                normalizedJoin: joinDefaults.normalized ?? {},
+                requestHeaders: bodyHeaders,
+                proxied: liveProxied
+              })
+            : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
         const updatedAgent = await agents.update(created.createdAgentId, {
           adapterType,
           adapterConfig: nextAdapterConfig
@@ -4362,11 +4553,7 @@ export function accessRoutes(
         }
         await logActivity(db, {
           companyId,
-          actorType: req.actor.type === "agent" ? "agent" : "user",
-          actorId:
-            req.actor.type === "agent"
-              ? req.actor.agentId ?? "invite-agent"
-              : req.actor.userId ?? "board",
+          ...activityActor,
           action: "agent.updated_from_join_replay",
           entityType: "agent",
           entityId: updatedAgent.id,
