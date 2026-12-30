@@ -2121,6 +2121,16 @@ Duplicate headings receive stable suffixes.
       `${header}\n${material}`,
       `> ${header}\n> Proc-Type: 4,ENCRYPTED\n> DEK-Info: AES-256-CBC,00FF\n> \n> ${material}`,
       `{"out":"${header}\\\\n${material}`,
+      `${header}${material}`,
+      `-${header}\n-Proc-Type: 4,ENCRYPTED\n-\n-${material}`,
+      `{"diff":"-${header}\\n -${material}`,
+      `+${header}\n+Proc-Type: 4,ENCRYPTED\n+DEK-Info: AES-256-CBC,00FF\n+\n+${material}`,
+      `{"diff":"+${header}\\n+Comment: C:\\\\keys\\\\new\\n+\\n+${material}`,
+      `${header}\nComment: C:\\keys\\new\n\n${material}`,
+      `+${header}\n+Comment: C:\\keys\\new\n+\n+${material}`,
+      `-${header}\n-Comment: C:\\keys\\new\n-\n-${material}`,
+      `> ${header}\n> Comment: C:\\releases \n> \n> ${material}`,
+      `{"out":"${header}\\nComment: C:\\\\keys\\\\new\\n\\n${material}`,
     ];
     // A long space run after a header once took minutes to test: quadratic backtracking.
     const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;
@@ -2136,8 +2146,8 @@ Duplicate headings receive stable suffixes.
         body,
         presentation: null,
         metadata: null,
-        createdAt: new Date(`2026-05-04T11:0${index}:00Z`),
-        updatedAt: new Date(`2026-05-04T11:0${index}:00Z`),
+        createdAt: new Date(`2026-05-04T11:${String(index).padStart(2, "0")}:00Z`),
+        updatedAt: new Date(`2026-05-04T11:${String(index).padStart(2, "0")}:00Z`),
       })),
     });
     await plugin.definition.setup(harness.ctx);

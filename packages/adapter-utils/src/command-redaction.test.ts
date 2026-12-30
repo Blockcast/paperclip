@@ -52,6 +52,36 @@ describe("redactCommandText private keys", () => {
     expect(redactCommandText(open + block + close)).toBe(open + REDACTED_COMMAND_TEXT_VALUE + close);
   });
 
+  it.each([
+    ["three dots", "..."],
+    ["three dots after a space", " ..."],
+    ["a Unicode ellipsis", "\u2026"],
+    ["a bracketed marker", "[truncated]"],
+    ["a bracketed marker on its own line", "\n[truncated 5 chars]"],
+    ["a parenthesised marker", "\n(truncated)"],
+    ["a dotted suffix", ".host.internal"],
+  ])("redacts a cut block's short tail before %s", (_name, marker) => {
+    const redacted = redactCommandText([begin, first, "c2hvcnQ="].join("\n") + marker);
+
+    expect(redacted).not.toContain("c2hvcnQ=");
+  });
+
+  it.each([
+    ["real newlines", "\n"],
+    ["escaped newlines", "\\n"],
+  ])("redacts a whole token glued to a partial END marker, %s", (_name, newline) => {
+    const token = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJwcm9iZSJ9", "c2lnbmF0dXJlc2ln"].join(".");
+    const redacted = redactCommandText([begin, first, token].join(newline) + "-----END RSA PRIV");
+
+    expect(redacted).toBe(`${REDACTED_COMMAND_TEXT_VALUE}-----END RSA PRIV`);
+  });
+
+  it.each(["new", "releases"])("redacts a cut block whose header value spells a literal escape (%s)", (word) => {
+    const redacted = redactCommandText(`${begin}\nComment: C:\\keys\\${word}\n\n${first}\n`);
+
+    expect(redacted).not.toContain(first);
+  });
+
   it("leaves prose with quotes after a cut block", () => {
     const prose = '\nand then the server said "ok"';
 
