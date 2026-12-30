@@ -1749,7 +1749,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       // Undoing an `env` override on an agent that now runs on the server is the board's to do.
       const setType = (adapterType: string) => db.update(agents).set({ adapterType }).where(eq(agents.id, agentId));
       await setType("claude_k8s");
-      const overridden = (await override({ env: { A: "2" } })).adapterConfig;
+      const overridden = (await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } })).adapterConfig;
       await setType("process");
       await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapterConfig\.env/);
       expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
