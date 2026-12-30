@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { COMMAND_EMPTY_KEY_JWE_RE } from "@paperclipai/adapter-utils";
 import { redactCurrentUserText } from "../log-redaction.js";
 import { sanitizeRecord } from "../redaction.js";
 import { assignRecordKey } from "../record-keys.js";
@@ -66,6 +67,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-(?:ant-)?[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+)*\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
+  { kind: "jwt", regex: COMMAND_EMPTY_KEY_JWE_RE, replacement: "[REDACTED_JWT]" },
   {
     kind: "jwt",
     // When no token starts a run, the second branch takes the whole run, so it is not retried from

@@ -255,7 +255,7 @@ describe("redactCommandText serialized input (BLO-67473)", () => {
 });
 
 describe("redactCommandText cost on long runs of name characters (BLO-66856)", () => {
-  it.each(["a-", "-", "x--", "token", "TOKEN_", "a-------.", "aaaaaaaa."])("is linear over 1 MiB of %j", (unit) => {
+  it.each(["a-", "-", "x--", "token", "TOKEN_", "a-------.", "aaaaaaaa.", "TOKEN=a ", '--token TOKEN="," '])("is linear over 1 MiB of %j", (unit) => {
     const started = performance.now();
     redactCommandText(`token ${unit.repeat(Math.ceil(2 ** 20 / unit.length))}`);
     expect(performance.now() - started).toBeLessThan(5_000);
@@ -284,5 +284,134 @@ describe("redactCommandText: a token right after a serialized escape (BLO-69438)
     const out = redactCommandText(JSON.stringify({ a: `x${JSON.parse(`"\\${c}"`)}${jwt} tail` }));
     expect(out).toBe(`{"a":"x\\${c}${REDACTED_COMMAND_TEXT_VALUE} tail"}`);
     expect(() => JSON.parse(out)).not.toThrow();
+  });
+});
+
+describe("redactCommandText on serialized JSON (BLO-67097)", () => {
+  it.each(["\n", "\t", "\r", "\b", "\f", "\u001b"])("keeps a three-part match parseable after %j", (gap) => {
+    const part = (value: string) => Buffer.from(value).toString("base64url");
+    const token = [part('{"alg":"HS256"}'), part("synthetic-claims"), part("synthetic-signature")].join(".");
+    const line = JSON.stringify({ text: `got${gap}${token} end` });
+    expect(JSON.parse(redactCommandText(line))).toEqual({ text: `got${gap}${REDACTED_COMMAND_TEXT_VALUE} end` });
+  });
+});
+
+describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
+  const value = ["synthetic", "value", "123456"].join("-");
+  const masked = REDACTED_COMMAND_TEXT_VALUE;
+
+  it.each([
+    [`TOKEN="${value}"`, `TOKEN="${masked}"`],
+    [`TOKEN="two ${value}"`, `TOKEN="${masked}"`],
+    [`TOKEN="${value}`, `TOKEN="${masked}`],
+    [`say "TOKEN=${value}"`, `say "TOKEN=${masked}"`],
+    [`run --token "${value}"`, `run --token "${masked}"`],
+    [`run --token="${value}"`, `run --token="${masked}"`],
+    [`say "run --token ${value}"`, `say "run --token ${masked}"`],
+    [`Authorization: Bearer "${value}"`, `Authorization: Bearer "${masked}"`],
+    [`say "Authorization: Bearer ${value}"`, `say "Authorization: Bearer ${masked}"`],
+    [`run --password ""`, `run --password ""`],
+  ])("handles quoted input, case %#", (input, expected) => {
+    const once = JSON.stringify({ text: input });
+    expect(JSON.parse(redactCommandText(once))).toEqual({ text: expected });
+    const twice = JSON.stringify({ outer: once });
+    expect(JSON.parse(JSON.parse(redactCommandText(twice)).outer)).toEqual({ text: expected });
+  });
+
+  const two = "\\".repeat(2);
+  it.each([
+    ["run --token ", two, `${two}"`],
+    ["Authorization: Bearer ", two, ""],
+    ["TOKEN=", two, ""],
+    ["TOKEN=", "\\".repeat(64), ""],
+    ["run --token ", "\\".repeat(65), ""],
+  ])("masks after %j with a longer opener, case %#", (name, slashes, closer) => {
+    expect(redactCommandText(`${name}${slashes}"${value}${closer}`)).toBe(`${name}${slashes}"${masked}${closer}`);
+  });
+
+  it.each([",", "]", "}", ":", " "])("keeps a run before a quote followed by %j", (next) => {
+    for (const slashes of [two, "\\".repeat(64)]) {
+      const input = `TOKEN=${slashes}"${next}"tail"`;
+      expect(redactCommandText(input)).toBe(input);
+    }
+  });
+
+  it.each(["TOKEN=", "run --token ", "run --token=", "Authorization: Bearer "])(
+    "leaves a string that ends in a backslash after %j parseable",
+    (name) => {
+      const line = JSON.stringify([`${name}\\`, "next"]);
+      expect(redactCommandText(line)).toBe(line);
+    },
+  );
+
+  const one = "\\";
+  it.each(
+    [one, two].flatMap((slashes) => [
+      [`run --token ${slashes}"--password `, ""],
+      [`run --token ${slashes}"PASSWORD="`, `"`],
+      [`Authorization: Bearer ${slashes}"--password `, ""],
+      [`TOKEN=${slashes}"--password=`, ""],
+    ]),
+  )("handles an escaped quote before another name, case %#", (before, after) => {
+    expect(redactCommandText(`${before}${value}${after}`)).not.toContain(value);
+    const line = JSON.stringify([`${before}${value}${after}`]);
+    expect(redactCommandText(line)).not.toContain(value);
+    expect(() => JSON.parse(redactCommandText(line))).not.toThrow();
+  });
+
+  const long = "x".repeat(70);
+  it.each([
+    ...[":", "=", ",", "]", "}"].flatMap((first) => [
+      `run --token ${one}"--password ":${first}${value}"`,
+      `run --token ${two}"--password "${first}${value}"`,
+    ]),
+    `run --token ${one}"--password=" ${value}"`,
+    `run --token ${one}"--password-${long} ${value}`,
+    `run --token ${one}"--${long}-password ${value}`,
+    `run --token ${one}"abcToken=}${value}${one}"`,
+    `Authorization: Bearer ${one}"abcToken=${value}${one}"`,
+    `TOKEN=${one}"abcToken=}${value}`,
+    `run --token ${one}"--password ${one}"${value}${one}"`,
+    `run --token ${one}"PASSWORD=${two}${one}"${value}`,
+  ])("masks a value that follows or contains another name, case %#", (input) => {
+    expect(redactCommandText(input)).not.toContain(value);
+  });
+
+  it.each([`run --token --password="${value}${one}`, `TOKEN=${one}"${value}${two}`])(
+    "keeps a serialized line with a trailing backslash parseable, case %#",
+    (input) => {
+      const output = redactCommandText(JSON.stringify([input]));
+      expect(output).not.toContain(value);
+      expect(() => JSON.parse(output)).not.toThrow();
+    },
+  );
+
+  it.each([
+    `Authorization: Bearer --token --password ${value}`,
+    `run --token TOKEN= password ="${value}"`,
+    `run --token ${one}"--password ${one}"${one}${value}${one}"`,
+  ])("masks a value after a name that is itself another rule's value, case %#", (input) => {
+    expect(redactCommandText(input)).not.toContain(value);
+  });
+
+  it.each([`run --token TOKEN=`, `Authorization: Bearer --token `])(
+    "keeps a line parseable when a name sits inside an earlier value, case %#",
+    (name) => {
+      const line = JSON.stringify([name, "x"]);
+      expect(JSON.parse(redactCommandText(line))).toHaveLength(2);
+    },
+  );
+
+  it("still masks a quoted secret that only looks like an assignment", () => {
+    expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
+  });
+
+  it("stays linear on long backslash runs", () => {
+    for (const opener of [63, 100_000]) {
+      const input = `TOKEN=${"\\".repeat(opener)}"${"\\".repeat(400_000)}`;
+      const started = performance.now();
+      redactCommandText(input);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
   });
 });

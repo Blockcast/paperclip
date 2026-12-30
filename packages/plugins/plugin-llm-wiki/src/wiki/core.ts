@@ -578,6 +578,9 @@ const DISTILLATION_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pous
 // When no token starts a run, the capture takes the whole run, so it is not retried from every hyphen in it.
 const DISTILLATION_JWT_RE =
   /\b(?:[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*())/g;
+// Copy of adapter-utils' COMMAND_EMPTY_KEY_JWE_RE; this plugin only depends on the SDK.
+const DISTILLATION_EMPTY_KEY_JWE_RE =
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
 const DISTILLATION_CONNECTION_STRING_RE =
   /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s"'`]+/gi;
 // With no end line the capture takes the rest once, so later headers are not each scanned to the end.
@@ -645,6 +648,7 @@ export function redactDistillationSensitiveText(input: string): string {
     .replace(DISTILLATION_CONNECTION_STRING_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_OPENAI_KEY_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_GITHUB_TOKEN_RE, DISTILLATION_REDACTED_VALUE)
+    .replace(DISTILLATION_EMPTY_KEY_JWE_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_JWT_RE, (match, kept?: string) =>
       kept === undefined ? DISTILLATION_REDACTED_VALUE : match,
     );
