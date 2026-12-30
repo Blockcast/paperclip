@@ -891,4 +891,34 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(git(["worktree", "list"], repo).split("\n")).toHaveLength(1);
   }, 60_000);
+
+  it("rethrows git's own error when one remote carries the branch and the add fails for another reason", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "one-remote");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["remote", "add", "a", repo], repo);
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    // A non-empty target makes `worktree add` fail for a reason unrelated to the branch.
+    fs.mkdirSync(worktreePath, { recursive: true });
+    fs.writeFileSync(path.join(worktreePath, "keep"), "x");
+
+    const attempt = ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "pushed",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+    await expect(attempt).rejects.toThrow();
+    await expect(attempt).rejects.not.toThrow("has no local copy");
+  }, 60_000);
 });
