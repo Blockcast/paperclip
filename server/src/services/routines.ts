@@ -4340,6 +4340,8 @@ export function routineService(
       if (!issue?.originRunId) return null;
       if (issue.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issue.originKind)) return null;
       // A plugin can write originRunId (free text) on its own issues: finalize only a run that links back.
+      const originRunId = routineRunIdFrom(issue.originRunId);
+      if (!originRunId) return null;
       const linked = await db
         .select({ id: routineRuns.id })
         .from(routineRuns)
@@ -4347,8 +4349,7 @@ export function routineService(
           and(
             eq(routineRuns.companyId, issue.companyId),
             eq(routineRuns.linkedIssueId, issue.id),
-            // text cast: originRunId may not be a UUID
-            sql`${routineRuns.id}::text = ${issue.originRunId}`,
+            eq(routineRuns.id, originRunId),
           ),
         )
         .limit(1);
