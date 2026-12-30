@@ -2260,6 +2260,11 @@ export function buildHostServices(
           actorAgentId,
           actorUserId,
         })) as Issue;
+        // The host write bypasses the issue routes, so close the routine run here. The issue is already
+        // written: a failed sync must not cost the activity row, nor the other way round.
+        await routineService(db)
+          .syncRunStatusForIssue(updated.id)
+          .catch((err) => logger.warn({ err, issueId: updated.id }, "plugin issue update: routine run sync failed"));
         await logPluginActivity({
           companyId,
           action: "issue.updated",
@@ -2276,8 +2281,6 @@ export function buildHostServices(
             },
           },
         });
-        // The host write bypasses the issue routes, so close the routine run here.
-        await routineService(db).syncRunStatusForIssue(updated.id);
         return updated;
       },
       async getRelations(params) {

@@ -285,6 +285,8 @@ describeEmbeddedPostgres("plugin-managed routines", () => {
 
   it("ignores a plugin issue whose originRunId names a run that does not link back", async () => {
     const { companyId, services, routinesSvc, run, readRun } = await dispatchOperationRun();
+    // Without any link it does not count either: the plugin wrote originRunId itself.
+    await db.update(routineRuns).set({ linkedIssueId: null }).where(eq(routineRuns.id, run.id));
 
     for (const originRunId of [run.id, "not-a-uuid"]) {
       const issue = await services.issues.create({
