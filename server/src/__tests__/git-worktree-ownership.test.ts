@@ -769,9 +769,10 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
     const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
     git(["remote", "add", "a", repo], repo);
     git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
-    // A non-empty target makes `worktree add` fail for a reason unrelated to the ref.
-    fs.mkdirSync(worktreePath, { recursive: true });
-    fs.writeFileSync(path.join(worktreePath, "stray"), "x");
+    // A dangling symlink at the target makes `worktree add` fail ("already exists") for a reason unrelated to the
+    // ref, while `directoryExists` (fs.stat) is false so the restore still reaches `worktree add`.
+    fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+    fs.symlinkSync(path.join(repo, "does-not-exist"), worktreePath);
 
     const failure = await ensurePersistedExecutionWorkspaceAvailable({
       base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
@@ -792,6 +793,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
 
     expect(failure).not.toBeNull();
     expect(failure?.message).not.toContain("has no local copy");
+    expect(failure?.message).toContain("already exists");
   }, 60_000);
 
   it("names both refs when nested refs would overrun one listing", async () => {
