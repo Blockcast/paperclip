@@ -1393,9 +1393,10 @@ function ghApiWrites(args) {
 // cannot see into, so a command line that invokes one falls back to the
 // pre-BLO-46113 text match. False positives cost one lock lookup, never a block.
 const INTERPRETER_BASENAMES = ["python", "python3", "node", "ruby", "php", "perl"];
-// A value never starts with "-", and a quoted value may hold spaces. A bare token cannot start
-// with a quote, so each value matches one way and cannot backtrack exponentially.
-const GIT_OPT_VALUE = "(?!-)(?:\\\\?\"[^\"]*\"|\\\\?'[^']*'|[^\\s\"']\\S*)";
+// A value never starts with "-". It is a run of segments (bare char, lone backslash, or a quoted
+// span that may hold spaces, optionally backslash-escaped) whose first characters are disjoint, so
+// each position matches one way and the regex cannot backtrack exponentially.
+const GIT_OPT_VALUE = "(?!-)(?:[^\\s\"'\\\\]|\\\\(?![\"'])|\\\\?\"[^\"]*\"|\\\\?'[^']*')+";
 const OUTWARD_TEXT_RE = new RegExp("(?:^|[^\\w-])git(?:\\s+(?:" + GIT_VALUE_OPTS.join("|") + ")\\s+" + GIT_OPT_VALUE + "|\\s+-[\\w-]+(?:=\\S+)?)*\\s+push\\b|(?:^|[^\\w-])gh\\s+pr\\s+(?:create|merge)\\b");
 function outwardWords(words, depth) {
   const wrapped = words.some((w) => COMMAND_POSITION_WRAPPERS.indexOf(basename(w)) !== -1);

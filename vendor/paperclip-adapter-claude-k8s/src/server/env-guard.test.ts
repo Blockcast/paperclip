@@ -886,6 +886,8 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     `python3 -c "import os; os.system(\\"git -C 'my dir' push\\")"`,
     `perl -e 'system("git -c \\"a b\\" push")'`,
     `python3 -c "import os; os.system('git --git-dir d push')"`,
+    `python3 -c 'import os; os.system("git -c user.name=\\"A B\\" push")'`,
+    `perl -e 'system("git -c core.sshCommand=\\"ssh -i k\\" push")'`,
     "gh pr create --title t --body b",
     // BLO-46113: outward writes the text regex never matched.
     "gh pr merge 12 --squash",
@@ -916,6 +918,15 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
       });
     });
   }
+
+  it("does not backtrack exponentially on a long interpreter text with no push (BLO-68804)", async () => {
+    await withApi(foreign, async (vars) => {
+      const t0 = Date.now();
+      const { status } = await run(`python3 -c 'x = "git${' -c \\"a\"'.repeat(40)}"'`, vars);
+      expect(status).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(5000);
+    });
+  });
 
   it("allows the push when THIS run holds the lock", async () => {
     await withApi({ status: 200, body: { executionRunId: ME } }, async (vars, hits, inboxHits) => {
