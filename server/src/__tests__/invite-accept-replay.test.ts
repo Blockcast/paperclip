@@ -489,6 +489,18 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     });
   });
 
+  it("takes an inbound gateway token when the body sends only a proxy Bearer", async () => {
+    mockLiveAgent({ ...live, headers: proxied });
+    const { app } = createReplayApp(ANONYMOUS, "approved", { url: "wss://other.example/", headers: proxied });
+    const body = { claimSecret: CLAIM_SECRET, agentDefaultsPayload: { headers: { authorization: proxied.authorization } } };
+    const res = await replay(app, body, { "x-openclaw-token": "next-token-1234567890" });
+    expect(res.status).toBe(202);
+    expect(agentServiceMock.update.mock.calls[0]![1].adapterConfig.headers).toEqual({
+      ...proxied,
+      "x-openclaw-token": "next-token-1234567890",
+    });
+  });
+
   it("ignores inbound gateway HTTP headers", async () => {
     mockLiveAgent(live);
     const config = await replayedConfig({}, { "x-openclaw-token": "stale-token-1234567890" });
