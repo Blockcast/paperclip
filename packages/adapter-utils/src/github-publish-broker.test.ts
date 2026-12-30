@@ -265,7 +265,8 @@ describe("the broker performs the publish and never emits the credential", () =>
     expect(git([...Array<string[]>(16).fill(["-C", "../l0"]).flat(), "push"], `${deep}/l0`)).toThrow(
       /too many filesystem lookups/,
     );
-  });
+    // Real filesystem walks: 13-27s when green, past the package's 30s on a loaded runner.
+  }, 120_000);
 
   it.each(["git", "gh"] as const)("gives each %s run its own empty HOME and removes it", (tool) => {
     const privateDir = path.join(workdir, "private");
