@@ -8,6 +8,7 @@ import {
   cleanupExecutionWorkspaceArtifacts,
   ensurePersistedExecutionWorkspaceAvailable,
   realizeExecutionWorkspace,
+  resolveRecordedBranchName,
 } from "../services/workspace-runtime.ts";
 import {
   authorizeOwnedGitWorktreeCleanup,
@@ -627,6 +628,188 @@ describe("concurrent runs sharing one worktree registry (BLO-19607)", () => {
     });
 
     expect(authorization).toEqual({ authorized: true, warnings: [], removeForce: "single" });
+  });
+});
+
+describe("records saved as heads/<name> (BLO-67305)", () => {
+  const agent = { id: "agent-1", name: "Codex Coder", companyId: "company-1" };
+
+  it("restores <name>, not a new heads/<name> branch, after <name> was deleted", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "restored");
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/gone",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/gone");
+  }, 60_000);
+
+  it("restores a heads/<name> branch that survives only on a remote, with its pushed commits", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "pushed");
+    git(["remote", "add", "origin", repo], repo);
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["update-ref", "refs/remotes/origin/heads/pushed", pushed], repo);
+    // With a local `pushed`, git reads `heads/pushed` as that branch, so the record is stripped.
+    git(["branch", "pushed", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/pushed")).resolves.toBe("pushed");
+    git(["branch", "-q", "-D", "pushed"], repo);
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/pushed",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/heads/pushed");
+    expect(git(["rev-parse", "HEAD"], worktreePath)).toBe(pushed);
+  }, 60_000);
+
+  it("reads a remote-only heads/<name> as <name> only when a remote <name> contains it", async () => {
+    const repo = createRepo();
+    // A `refs/remotes/*/` pattern misses a remote whose name contains "/".
+    for (const remote of ["fork", "up/stream"]) git(["remote", "add", remote, repo], repo);
+    const commit = (parent: string) => git(["commit-tree", "main^{tree}", "-p", parent, "-m", "c"], repo);
+    const older = commit("main");
+    const newer = commit(older);
+    git(["update-ref", "refs/remotes/up/stream/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/up/stream/both", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
+    git(["update-ref", "refs/remotes/up/stream/both", newer], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("both");
+    // Every remote `heads/both` must be contained, not only the first.
+    git(["update-ref", "refs/remotes/fork/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/up/stream/heads/both", commit(newer)], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
+    // With two remotes holding `both`, a restore could not check it out.
+    git(["update-ref", "refs/remotes/up/stream/heads/both", older], repo);
+    git(["update-ref", "refs/remotes/fork/both", "main"], repo);
+    await expect(resolveRecordedBranchName(repo, "heads/both")).resolves.toBe("heads/both");
+  });
+
+  it("finds a remote heads/<name> where the remote's fetch refspec puts it", async () => {
+    const repo = createRepo();
+    git(["remote", "add", "origin", repo], repo);
+    git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*"], repo);
+    git(["update-ref", "refs/remotes/mirror/heads/pushed", "main"], repo);
+
+    await expect(resolveRecordedBranchName(repo, "heads/pushed")).resolves.toBe("heads/pushed");
+  });
+
+  it("does not pick between two remote copies of a tagged branch, one under a remote named with a slash", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "tagged");
+    for (const remote of ["a", "fork/b"]) {
+      git(["remote", "add", remote, repo], repo);
+      git(["update-ref", `refs/remotes/${remote}/tagged`, "main"], repo);
+    }
+    git(["tag", "tagged", "main"], repo);
+
+    await expect(ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "tagged",
+      },
+      issue: null,
+      agent,
+    })).rejects.toThrow("refs/remotes/a/tagged, refs/remotes/fork/b/tagged");
+  }, 60_000);
+
+  it("restores a missing detached worktree locked under the legacy name", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "legacy");
+    git(["worktree", "add", "-q", "-b", "legacy", worktreePath, "main"], repo);
+    git(["checkout", "-q", "--detach"], worktreePath);
+    git(["worktree", "lock", "--reason", "paperclip-owned branch=heads/legacy workspace=- run=-", worktreePath], repo);
+    fs.rmSync(worktreePath, { recursive: true, force: true });
+
+    await ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "heads/legacy",
+      },
+      issue: null,
+      agent,
+    });
+
+    expect(git(["symbolic-ref", "HEAD"], worktreePath)).toBe("refs/heads/legacy");
+  }, 60_000);
+
+  it.each(["attached", "detached"])("removes the %s worktree locked under the legacy name and deletes branch <name>", async (head) => {
+    const repo = createRepo();
+    const worktreePath = path.join(path.dirname(repo), "legacy");
+    git(["worktree", "add", "-q", "-b", "legacy", worktreePath, "main"], repo);
+    if (head === "detached") git(["checkout", "-q", "--detach"], worktreePath);
+    git(["worktree", "lock", "--reason", "paperclip-owned branch=heads/legacy workspace=- run=-", worktreePath], repo);
+
+    await cleanupExecutionWorkspaceArtifacts({
+      workspace: {
+        id: "workspace-legacy",
+        cwd: worktreePath,
+        providerType: "git_worktree",
+        providerRef: worktreePath,
+        branchName: "heads/legacy",
+        repoUrl: null,
+        baseRef: "main",
+        projectId: "p",
+        projectWorkspaceId: "w",
+        sourceIssueId: null,
+        metadata: { createdByRuntime: true },
+      },
+      projectWorkspace: { cwd: repo, cleanupCommand: null },
+    });
+
+    expect(registeredWorktreePaths(repo)).not.toContain(normalizePathSync(worktreePath));
+    expect(git(["branch", "--list", "legacy"], repo)).toBe("");
+  }, 60_000);
+
+  it("does not let <name> claim a lock held by a real heads/<name> branch", () => {
+    const lock = { locked: true, lockReason: "paperclip-owned branch=heads/x workspace=- run=-" };
+    const expected = { branchName: "x", executionWorkspaceId: "ws-a", runId: null };
+
+    expect(classifyWorktreeOwnership({ ...lock, branch: "refs/heads/x" }, expected).kind).toBe("owned");
+    expect(classifyWorktreeOwnership({ ...lock, branch: "refs/heads/heads/x" }, expected).kind).toBe("owned_by_other");
   });
 });
 

@@ -1669,7 +1669,12 @@ export function issueRecoveryActionService(db: DbOrTransaction) {
       predicates.push(eq(issueRecoveryActions.cause, input.cause));
     }
     if (input.fingerprint) {
-      predicates.push(eq(issueRecoveryActions.fingerprint, input.fingerprint));
+      // Workspace-validation actions are stored under a `source_scoped_recovery:...` fingerprint and
+      // keep the run's own `workspace_incoherence:...` one in evidence.
+      predicates.push(or(
+        eq(issueRecoveryActions.fingerprint, input.fingerprint),
+        sql`${issueRecoveryActions.evidence} #>> '{workspaceValidation,fingerprint}' = ${input.fingerprint}`,
+      )!);
     }
 
     // Read inside the caller's transaction where there is one, so the snapshot

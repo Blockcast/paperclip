@@ -1512,15 +1512,62 @@ async function readHeadBranch(cwd: string, onError: (error: unknown) => null = (
   return ref?.replace(/^refs\/heads\//, "") ?? null;
 }
 
+// Where a fetch refspec such as `+refs/heads/*:refs/remotes/mirror/*` puts `ref`.
+function applyFetchRefspec(spec: string, ref: string): string[] {
+  const [source, destination] = spec.replace(/^\+/, "").split(":");
+  if (!destination) return [];
+  const [prefix, suffix] = source.split("*");
+  if (suffix === undefined) return source === ref ? [destination] : [];
+  if (!ref.startsWith(prefix) || !ref.slice(prefix.length).endsWith(suffix)) return [];
+  return [destination.replace("*", () => ref.slice(prefix.length, ref.length - suffix.length))];
+}
+
+// At most one ref per remote. Exact names, as a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
+async function listRemoteBranchRefs(repoRoot: string, branchName: string, timeoutMs?: number): Promise<string[]> {
+  const [remotes, config] = await Promise.all([
+    runGit(["remote"], repoRoot, { timeoutMs }),
+    // `core.` is always set, so this does not exit 1 in a repository with no remote.
+    runGit(["config", "-z", "--get-regexp", "^(core|remote)\\."], repoRoot, { timeoutMs }),
+  ]);
+  const entries = config.split("\0");
+  const found = await Promise.all(remotes.split("\n").filter(Boolean).map(async (remote) => {
+    const key = `remote.${remote}.fetch\n`;
+    const mapped = entries
+      .filter((entry) => entry.startsWith(key))
+      .flatMap((entry) => applyFetchRefspec(entry.slice(key.length), `refs/heads/${branchName}`));
+    // The name-based ref covers a single-branch clone, whose refspec maps only one branch.
+    for (const ref of [...mapped, `refs/remotes/${remote}/${branchName}`]) {
+      // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
+      if (await runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot, { timeoutMs }) === ref) return ref;
+    }
+    return null;
+  }));
+  return [...new Set(found.filter((ref): ref is string => ref !== null))];
+}
+
 // Records saved before BLO-67259 can hold the `heads/<name>` that `--short` printed; a real `heads/x` branch is kept.
-export async function resolveRecordedBranchName(repoRoot: string, recorded: string): Promise<string> {
+export async function resolveRecordedBranchName(repoRoot: string, recorded: string, timeoutMs?: number): Promise<string> {
   if (!recorded.startsWith("heads/")) return recorded;
+  const stripped = recorded.slice("heads/".length);
   const recordedRef = `refs/heads/${recorded}`;
-  const strippedRef = `refs/heads/${recorded.slice("heads/".length)}`;
-  // A failed lookup throws: read as "no refs" it would rename a legacy record into a new `heads/x` branch.
-  const listed = await runGit(["for-each-ref", "--format=%(refname)", recordedRef, strippedRef], repoRoot);
-  const refs = listed.split("\n");
-  return !refs.includes(recordedRef) && refs.includes(strippedRef) ? recorded.slice("heads/".length) : recorded;
+  const strippedRef = `refs/heads/${stripped}`;
+  // A failed lookup throws: read as "no refs" it would rename a real `heads/x` branch.
+  const refs = (await runGit(
+    ["for-each-ref", "--format=%(refname)", recordedRef, strippedRef],
+    repoRoot,
+    { timeoutMs },
+  )).split("\n");
+  if (refs.includes(recordedRef)) return recorded;
+  // Local `x` wins: git would read `heads/x` as `x` and attach the worktree detached.
+  if (refs.includes(strippedRef)) return stripped;
+  // A real `heads/x` may survive only on a remote; keeping the name lets a restore check out its pushed history.
+  const copies = await listRemoteBranchRefs(repoRoot, recorded, timeoutMs);
+  if (copies.length === 0) return stripped;
+  // A remote `x` wins only if a restore checks it out (one remote has it) and it already contains every `heads/x`.
+  const [holder, ...others] = await listRemoteBranchRefs(repoRoot, stripped, timeoutMs);
+  if (!holder || others.length > 0) return recorded;
+  const missing = await runGit(["rev-list", "--count", ...copies, `^${holder}`], repoRoot, { timeoutMs });
+  return missing === "0" ? stripped : recorded;
 }
 
 function formatShortSha(value: string | null | undefined) {
@@ -1625,16 +1672,6 @@ function nullIfGitAnswered(error: unknown): null {
 
 async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<string | null> {
   return await runGit(["rev-parse", "--verify", `${baseRef}^{commit}`], repoRoot).catch(nullIfGitAnswered);
-}
-
-async function listRemoteBranchRefs(repoRoot: string, branchName: string): Promise<string[]> {
-  // Exact names per remote: a remote name can contain "/", which a `refs/remotes/*/` pattern misses.
-  const wanted = (await runGit(["remote"], repoRoot)).split("\n").map((remote) => `refs/remotes/${remote}/${branchName}`);
-  // A pattern also matches refs nested under it. The exact ref sorts first, so `--count=1` leaves nothing to truncate.
-  const firstMatches = await Promise.all(
-    wanted.map((ref) => runGit(["for-each-ref", "--count=1", "--format=%(refname)", ref], repoRoot)),
-  );
-  return wanted.filter((ref, i) => firstMatches[i] === ref);
 }
 
 const recoveredFromKey = (branchName: string) => `branch.${branchName}.paperclipRecoveredFrom`;
@@ -6828,6 +6865,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     worktreePath,
     token: {
       branchName,
+      storedBranchName: input.workspace.branchName,
       executionWorkspaceId: input.workspace.id ?? null,
       runId: input.heartbeatRunId ?? null,
     },
@@ -6840,11 +6878,24 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   let recreatedBaseRefSha: string | null = null;
   // Set when the base is chosen here: the ref the row holds from now on.
   let redetectedBaseRef: string | null = null;
+  // With no local branch, `worktree add` would check a same-named tag out detached, so name the ref meant.
+  const sameName = (await runGit(
+    ["for-each-ref", "--format=%(refname)", `refs/heads/${branchName}`, `refs/tags/${branchName}`],
+    repoRoot,
+  )).split("\n");
+  let reattachArgs = ["worktree", "add", createdPath, branchName];
+  if (!sameName.includes(`refs/heads/${branchName}`) && sameName.includes(`refs/tags/${branchName}`)) {
+    const [holder, ...others] = await listRemoteBranchRefs(repoRoot, branchName);
+    // Without a sole remote branch, the missing full ref fails as "invalid reference" and is recreated below.
+    reattachArgs = holder && others.length === 0
+      ? ["worktree", "add", "-b", branchName, createdPath, holder]
+      : ["worktree", "add", createdPath, `refs/heads/${branchName}`];
+  }
   try {
     await assertWorktreePathUnchanged(ownerRepoRoot, createdPath);
     await recordGitOperation(input.recorder, {
       phase: "worktree_prepare",
-      args: ["worktree", "add", createdPath, branchName],
+      args: reattachArgs,
       cwd: repoRoot,
       metadata: {
         repoRoot,
@@ -7032,7 +7083,7 @@ export type WorktreeReclaimSafety = {
   detail: string | null;
 };
 
-const WORKTREE_RECLAIM_GIT_TIMEOUT_MS = 30_000;
+export const WORKTREE_RECLAIM_GIT_TIMEOUT_MS = 30_000;
 
 /**
  * BLO-49622: `git worktree remove` is a DESTRUCTIVE walk, so it must not share
@@ -7338,6 +7389,13 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
       input.projectWorkspace?.cwd ?? null,
     )
     : null;
+  // A failed lookup keeps the record as stored; `branch -d` on a name that does not exist only warns.
+  const storedBranchName = input.workspace.branchName;
+  if (repoRoot && storedBranchName) {
+    const branchName = await resolveRecordedBranchName(repoRoot, storedBranchName, WORKTREE_RECLAIM_GIT_TIMEOUT_MS)
+      .catch(() => storedBranchName);
+    input = { ...input, workspace: { ...input.workspace, branchName } };
+  }
   const cleanupEnv = buildExecutionWorkspaceCleanupEnv({
     workspace: input.workspace,
     projectWorkspaceCwd: input.projectWorkspace?.cwd ?? null,
@@ -7410,6 +7468,7 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
           worktreePath: workspacePath,
           token: {
             branchName: asString(input.workspace.branchName, "").trim(),
+            storedBranchName,
             executionWorkspaceId: input.workspace.id,
             runId: null,
           },
