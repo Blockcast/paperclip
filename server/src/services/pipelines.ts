@@ -1623,7 +1623,10 @@ async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds:
 
 // Call before the case is read or locked. The case and its new parent, with everything above both (so the old parent too),
 // are taken in the one order above: two moves that each read the other's old parent would otherwise both pass the cycle check.
+// Moves of one company also take turns: a move that waits for a row would otherwise go on with the chain it read before
+// another move changed it. That turn comes before any case row, so its holder never waits for a row of a queued move.
 async function lockForParentMove(db: PipelineDb, companyId: string, caseId: string, newParentId: string | null) {
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`pipeline-parent-move:${companyId}`}, 0))`);
   await lockCasesDeepestFirst(db, companyId, newParentId ? [caseId, newParentId] : [caseId]);
 }
 

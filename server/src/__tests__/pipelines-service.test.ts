@@ -1297,6 +1297,156 @@ describeEmbeddedPostgres("pipelineService", () => {
     }
   });
 
+  it("refuses two moves that would put each of two cases under the other", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, actor: userActor })).case;
+    const a = await ingest("cycle-a");
+    const b = await ingest("cycle-b");
+    const moveUnder = (caseId: string, parentCaseId: string) =>
+      svc.patchCaseContent({ companyId: company.id, caseId, parentCaseId, actor: userActor });
+
+    // Each mover holds its own row and pauses mid-move, so both ancestor walks pass before either commits.
+    await db.execute(sql`create function pause_move() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await db.execute(sql`create trigger pause_move before update on pipeline_cases
+      for each row when (old.parent_case_id is distinct from new.parent_case_id) execute function pause_move()`);
+    let results: PromiseSettledResult<unknown>[];
+    try {
+      results = await Promise.allSettled([moveUnder(a.id, b.id), moveUnder(b.id, a.id)]);
+    } finally {
+      await db.execute(sql`drop function pause_move cascade`);
+    }
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    // The loser must be refused as a cycle, not by luck as a database deadlock.
+    const loser = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+    expect(loser.reason?.message).toMatch(/parent cycle/);
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.companyId, company.id));
+    const parentOf = new Map(rows.map((row) => [row.id, row.parentCaseId]));
+    expect(parentOf.get(a.id) === b.id && parentOf.get(b.id) === a.id).toBe(false);
+  });
+
+  it("does not deadlock when two children swap parents at the same time", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const p = await ingest("swap-p");
+    const q = await ingest("swap-q");
+    const c1 = await ingest("swap-c1", p.id);
+    const c2 = await ingest("swap-c2", q.id);
+    const moveTo = (caseId: string, parentCaseId: string) =>
+      svc.patchCaseContent({ companyId: company.id, caseId, parentCaseId, actor: userActor });
+
+    // Holds each parent row after its count changes, so both movers have one parent locked before asking for the other.
+    await db.execute(sql`create function pause_count() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await db.execute(sql`create trigger pause_count before update on pipeline_cases
+      for each row when (old.child_count is distinct from new.child_count) execute function pause_count()`);
+    let results: PromiseSettledResult<unknown>[];
+    try {
+      results = await Promise.allSettled([moveTo(c1.id, q.id), moveTo(c2.id, p.id)]);
+    } finally {
+      await db.execute(sql`drop function pause_count cascade`);
+    }
+
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.companyId, company.id));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get(p.id)!.childCount).toBe(1);
+    expect(byId.get(q.id)!.childCount).toBe(1);
+  });
+
+  it("does not deadlock when one sibling is re-parented under another that detaches", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string, parentCaseId?: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor })).case;
+    const p = await ingest("det-p");
+    const x = await ingest("det-x", p.id);
+    const d = await ingest("det-d", p.id);
+
+    await db.execute(sql`create function pause_count() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await db.execute(sql`create trigger pause_count before update on pipeline_cases
+      for each row when (old.child_count is distinct from new.child_count) execute function pause_count()`);
+    let results: PromiseSettledResult<unknown>[];
+    try {
+      results = await Promise.allSettled([
+        svc.patchCaseContent({ companyId: company.id, caseId: x.id, parentCaseId: d.id, actor: userActor }),
+        new Promise((resolve) => setTimeout(resolve, 200)).then(() =>
+          svc.patchCaseContent({ companyId: company.id, caseId: d.id, parentCaseId: null, actor: userActor })),
+      ]);
+    } finally {
+      await db.execute(sql`drop function pause_count cascade`);
+    }
+
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    const rows = await db.select().from(pipelineCases).where(eq(pipelineCases.companyId, company.id));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get(p.id)!.childCount).toBe(0);
+    expect(byId.get(d.id)!.childCount).toBe(1);
+  });
+
+  it("decides a review from the stage the case is in once a concurrent move commits", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-race",
+      name: "Review race",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "draft", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "draft", name: "Draft", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rr", title: "RR", actor: userActor });
+    const version = created.case.version;
+
+    // The first writer holds the case while it moves out of review; the reviewer starts in that window.
+    let reviewError: unknown = null;
+    await raceAtEvent(
+      `new.case_id = '${created.case.id}' and new.type = 'transitioned'`,
+      () => svc.transitionCase({ companyId: company.id, caseId: created.case.id, toStageKey: "draft", expectedVersion: version, actor: userActor }),
+      () => svc.reviewCase({ companyId: company.id, caseId: created.case.id, decision: "approve", expectedVersion: version, actor: userActor })
+        .catch((error) => { reviewError = error; }),
+    );
+
+    expect((reviewError as Error | null)?.message).toMatch(/not in a review stage/);
+  });
+
+  it("closes no cycle through a chain that changes while two moves wait for their locks", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = async (caseKey: string) =>
+      (await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, actor: userActor })).case;
+    const [a, b, c, d] = [await ingest("chain-a"), await ingest("chain-b"), await ingest("chain-c"), await ingest("chain-d")];
+    const moveUnder = (caseId: string, parentCaseId: string) =>
+      svc.patchCaseContent({ companyId: company.id, caseId, parentCaseId, actor: userActor });
+
+    await db.execute(sql`create function pause_move() returns trigger language plpgsql as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    let moves!: Promise<PromiseSettledResult<unknown>[]>;
+    try {
+      // Both moves read a flat tree and wait; a -> b and c -> d land meanwhile, so b -> c and d -> a would close a circle
+      // although neither move has locked a row of the other.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`select id from pipeline_cases where id in (${a.id}, ${c.id}) for no key update`);
+        moves = Promise.allSettled([moveUnder(b.id, c.id), moveUnder(d.id, a.id)]);
+        await vi.waitFor(async () => {
+          const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+          expect(Array.from(waiting)).toHaveLength(2);
+        }, { timeout: 10_000 });
+        await tx.update(pipelineCases).set({ parentCaseId: b.id }).where(eq(pipelineCases.id, a.id));
+        await tx.update(pipelineCases).set({ parentCaseId: d.id }).where(eq(pipelineCases.id, c.id));
+        await tx.execute(sql`create trigger pause_move before update on pipeline_cases
+          for each row when (old.parent_case_id is distinct from new.parent_case_id) execute function pause_move()`);
+      });
+      const results = await moves;
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      const loser = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+      expect(loser.reason?.message).toMatch(/parent cycle/);
+    } finally {
+      await db.execute(sql`drop function pause_move cascade`);
+    }
+  });
+
   it("applies the gate of the stage an item enters while its last grandchild finishes", async () => {
     const company = await seedCompany();
     const pipeline = await svc.createPipeline({
