@@ -18,7 +18,7 @@ function assertPatched(versions, where) {
   assert.ok(versions.length > 0, `${where}: no js-yaml resolution found`);
   for (const [major, minor, patch] of versions) {
     assert.ok(
-      major > 4 || (major === 4 && (minor > 3 || (minor === 3 && patch >= 2))),
+      major > 4 || (major === 4 && (minor > 3 || (minor === 3 && patch >= 3))),
       `${where} resolved vulnerable js-yaml ${major}.${minor}.${patch}`,
     );
   }
