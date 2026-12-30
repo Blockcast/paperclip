@@ -624,4 +624,21 @@ describe("httpLogger invite tokens", () => {
       }
     });
   }
+
+  it("masks board-claim token/code and cli-auth secrets in every field", () => {
+    const token = "ab".repeat(24);
+    const code = "cd".repeat(12);
+    const cli = "pcp_cli_auth_" + "ef".repeat(24);
+    const line = JSON.stringify({
+      msg: `GET /board-claim/${token}?code=${code} 404`,
+      req: { url: `/cli-auth/x?token=${cli}`, params: { token }, query: { code } },
+      reqBody: { code },
+    });
+    const out = maskInviteTokens(line);
+    for (const secret of [token, code, cli]) expect(out).not.toContain(secret);
+    expect(out).toContain("/board-claim/[REDACTED]");
+    const prefixed = ["pcp_board_", "pcp_claim_", "pcp_"].map((p) => p + token);
+    const out2 = maskInviteTokens(JSON.stringify({ msg: prefixed.join(" ") }));
+    expect(out2).not.toContain(token);
+  });
 });

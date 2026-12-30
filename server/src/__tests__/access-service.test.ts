@@ -437,6 +437,104 @@ describeEmbeddedPostgres("access service", () => {
       .toMatchObject({ status: "cleared", clearReason: "invalid_assignee" });
   });
 
+  it.each(["suspended", "pending"])("company access leaves a %s member it was not given", async (status) => {
+    const { company, owner } = await createCompanyWithOwner(db);
+    const { company: otherCompany } = await createCompanyWithOwner(db);
+    const userId = `held-${randomUUID()}`;
+    const membership = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status, membershipRole: "operator" })
+      .returning()
+      .then((rows) => rows[0]!);
+    await db.insert(principalPermissionGrants).values({
+      companyId: company.id,
+      principalType: "user",
+      principalId: userId,
+      permissionKey: "tasks:assign",
+    });
+
+    await accessService(db).setUserCompanyAccess(userId, [otherCompany.id], { actorUserId: owner.principalId });
+
+    const after = await db.select().from(companyMemberships).where(eq(companyMemberships.id, membership.id));
+    expect(after[0]!.status).toBe(status);
+    const grants = await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(and(eq(principalPermissionGrants.principalId, userId), eq(principalPermissionGrants.companyId, company.id)));
+    expect(grants).toHaveLength(1);
+  });
+
+  it.each([
+    { from: "archived", role: "admin", patch: { status: "active" as const }, expected: "admin" as const },
+    { from: "archived", role: "operator", patch: { status: "suspended" as const }, expected: "operator" as const },
+    { from: "suspended", role: "viewer", patch: { membershipRole: "admin" }, expected: "admin" as const },
+    { from: "pending", role: "viewer", patch: { membershipRole: "operator" }, expected: "operator" as const },
+  ])("member update on a $from member seeds $expected default grants", async ({ from, role, patch, expected }) => {
+    const { company } = await createCompanyWithOwner(db);
+    const userId = `updated-${randomUUID()}`;
+    const membership = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status: from, membershipRole: role })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    await accessService(db).updateMember(company.id, membership.id, patch);
+
+    const grants = await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, userId));
+    expect(grants.map((grant) => grant.permissionKey).sort()).toEqual(
+      grantsForHumanRole(expected).map((grant) => grant.permissionKey).sort(),
+    );
+  });
+
+  it.each([
+    { role: "viewer", patch: { membershipRole: null } },
+    { role: "member", patch: { membershipRole: "operator", status: "active" as const } },
+  ])("member update from $role to $patch.membershipRole adds no grants", async ({ role, patch }) => {
+    const { company } = await createCompanyWithOwner(db);
+    const userId = `unchanged-${randomUUID()}`;
+    const membership = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: userId, status: "suspended", membershipRole: role })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    await accessService(db).updateMember(company.id, membership.id, patch);
+
+    expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.principalId, userId))).toEqual([]);
+  });
+
+  it("member update waits for a concurrent archive instead of reviving the member", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const membership = await db
+      .insert(companyMemberships)
+      .values({
+        companyId: company.id,
+        principalType: "user",
+        principalId: `racing-${randomUUID()}`,
+        status: "active",
+        membershipRole: "viewer",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    let update: Promise<unknown> | undefined;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(companyMemberships)
+        .set({ status: "archived" })
+        .where(eq(companyMemberships.id, membership.id));
+      update = accessService(db).updateMember(company.id, membership.id, { membershipRole: "operator" });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    await update;
+
+    const after = await db.select().from(companyMemberships).where(eq(companyMemberships.id, membership.id));
+    expect(after[0]!.status).toBe("archived");
+  });
+
   it("rejects instance-level company access removal for self and protected users", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const access = accessService(db);
@@ -525,6 +623,64 @@ describeEmbeddedPostgres("access service", () => {
     await expect(access.canUser(company.id, operator.principalId, "environments:manage")).resolves.toBe(false);
     await expect(access.canUser(company.id, viewer.principalId, "environments:manage")).resolves.toBe(false);
   });
+
+  it.each(["service", "route"] as const)(
+    "removes the old role's default grants on demotion through the %s",
+    async (path) => {
+      const { company } = await createCompanyWithOwner(db);
+      const access = accessService(db);
+      const userId = `admin-${randomUUID()}`;
+      const member = await access.ensureMembership(company.id, "user", userId, "admin", "active");
+      await access.setPrincipalGrants(
+        company.id,
+        "user",
+        userId,
+        [
+          ...grantsForHumanRole("admin").filter(
+            (grant) => !["environments:manage", "agents:create"].includes(grant.permissionKey),
+          ),
+          { permissionKey: "environments:manage", scope: { environmentId: "env-1" } },
+          // Authorization reads `{}` as unscoped, so demotion must remove it like NULL.
+          { permissionKey: "agents:create", scope: {} },
+          { permissionKey: "users:manage_permissions", scope: null },
+        ],
+        null,
+      );
+
+      if (path === "service") {
+        await access.updateMember(company.id, member!.id, { membershipRole: "operator" });
+      } else {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+          (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+          next();
+        });
+        app.use(
+          "/api",
+          accessRoutes(db, {
+            deploymentMode: "local_trusted",
+            deploymentExposure: "private",
+            bindHost: "127.0.0.1",
+            allowedHostnames: [],
+          }),
+        );
+        app.use(errorHandler);
+        const res = await request(app)
+          .patch(`/api/companies/${company.id}/members/${member!.id}`)
+          .send({ membershipRole: "operator" });
+        expect(res.status).toBe(200);
+      }
+
+      // Kept: operator default, the scoped grant, and a grant no admin default covers.
+      const grants = await access.listPrincipalGrants(company.id, "user", userId);
+      expect(grants.map((grant) => grant.permissionKey).sort()).toEqual([
+        "environments:manage",
+        "tasks:assign",
+        "users:manage_permissions",
+      ]);
+    },
+  );
 
   it("backfills pre-upgrade human memberships with missing role grants without replacing custom grants", async () => {
     const { company, owner } = await createCompanyWithOwner(db);

@@ -63,6 +63,7 @@ const VALUE_TAKING_GLOBAL_OPTIONS: ReadonlySet<string> = new Set([
   "--super-prefix",
   "--config-env",
   "--attr-source",
+  "--shallow-file",
 ]);
 
 /** The flag that skips the pre-push hook. */
@@ -209,6 +210,12 @@ const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
 const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redundant", "whatchanged"]);
 
 /**
+ * Git stops reading global options at these and runs `help` or `version`, so
+ * each stands where the verb would and publishes nothing.
+ */
+const HELP_AND_VERSION_FLAGS: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
+
+/**
  * True when `verb` is one git will run without any chance of publishing.
  *
  * Case-sensitive, matching git: `git STATUS` is not `git status` (measured
@@ -216,7 +223,7 @@ const ALIASABLE_DEPRECATED_GIT_VERBS: ReadonlySet<string> = new Set(["pack-redun
  * would admit spellings git itself rejects, which is a widening with no caller.
  */
 export function isNonPublishingGitVerb(verb: string): boolean {
-  return NON_PUBLISHING_GIT_VERBS.has(verb);
+  return NON_PUBLISHING_GIT_VERBS.has(verb) || HELP_AND_VERSION_FLAGS.has(verb);
 }
 
 /** True when `verb` is a verb this guard knows publishes to a remote. */
@@ -366,7 +373,7 @@ function scanGlobalOptions(
   };
   while (index < tokens.length) {
     const token = tokens[index]!;
-    if (!token.startsWith("-")) break;
+    if (!token.startsWith("-") || HELP_AND_VERSION_FLAGS.has(token)) break;
     // `--opt=value` carries its own value; `--opt value` and `-c x=y` do not.
     if (VALUE_TAKING_GLOBAL_OPTIONS.has(token)) {
       const value = tokens[index + 1];
@@ -1317,9 +1324,21 @@ export function commitsForRefUpdate(
     .filter((line) => line.length > 0);
 }
 
-// A key body line (PEM wraps at 64, OpenSSH at 70), and the armor lines that may precede the body.
-const KEY_BODY_LINE_RE = /^[ \t]*[A-Za-z0-9+/]{32,}={0,2}[ \t\r]*$/;
-const KEY_ARMOR_LINE_RE = /^[ \t]*(?:(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*)?\r?$/;
+// A key body line (PEM wraps at 64, OpenSSH at 70), bare or as a quoted string literal, and the armor
+// lines that may precede the body, quoted the same way. A quoted body line needs mixed case and a digit,
+// so hex digests and most paths are not body. The lookaheads keep a long run of `+` from backtracking.
+// A comment tail may not be followed by code once it closes (`/* x */ loadKey(),` is code, not armor).
+// shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
+const KEY_QUOTE_OPEN = /(?:u8|[rRbBuU@]{0,2})(?:"""|'''|["'`])/.source;
+const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/\/|#|--).*|\/\*(?:(?!\*\/).)*(?:\*\/[ \t\r]*(?:(?:\/\/|#|--).*)?)?)?\r?/.source;
+const KEY_BODY_LINE_RE = new RegExp(
+  String.raw`^[ \t]*(?:${KEY_QUOTE_OPEN}(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d))?` +
+    String.raw`[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*(?:${KEY_QUOTE_CLOSE}|\\?[ \t\r]*)$`,
+);
+const KEY_ARMOR_LINE_RE = new RegExp(
+  String.raw`^[ \t]*(?:(?:${KEY_QUOTE_OPEN})?(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):.*` +
+    String.raw`|${KEY_QUOTE_OPEN}(?:\\[rn])*${KEY_QUOTE_CLOSE})?\r?$`,
+);
 
 /**
  * Reduce a unified diff to just the content it ADDS, with the `+` markers
@@ -1339,8 +1358,9 @@ const KEY_ARMOR_LINE_RE = /^[ \t]*(?:(?:Version|Comment|MessageID|Hash|Charset|P
  *
  * One thing is inferred from unchanged lines: added key body directly under an
  * unchanged private-key BEGIN line gets a stand-in header, so it is recognised.
- * shortcut: only armor and body lines may sit between, within the hunk context;
- * reading the new blob would close that.
+ * shortcut: only armor and body lines may sit between, within KEY_HEADER_CONTEXT lines. A kept
+ * comment or other line closes the header, as a header constant followed by code must not refuse.
+ * A lone added final line under 32 characters is not body: the lines before it are already published.
  *
  * The parse is a hunk-state machine rather than a prefix test, and that is the
  * fix for a measured blind spot. Skipping every line starting with `+++` — the
@@ -1447,6 +1467,11 @@ export function addedLinesFromPatch(patch: string): string {
   return added.join("\n");
 }
 
+// Context for the key-header reread: an RSA-8192 body is about 100 lines. The reread is limited to
+// files whose changed lines hold a base64 run (`git show -G`), so unrelated files cannot overflow it.
+// shortcut: a header further above than this is missed; reading the new blob would close that.
+const KEY_HEADER_CONTEXT = 200;
+
 /**
  * Scan one commit's message and its introduced content.
  *
@@ -1545,27 +1570,33 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // Pinned, so `diff.interHunkContext` config cannot change which lines join.
   // Four context lines, so a key header stays in the hunk past its armor lines. `addedLinesFromPatch`
   // splits environment runs at unchanged stretches over ENVIRONMENT_DUMP_MAX_INERT_GAP, however wide the hunk.
-  const hunkArgs = ["--unified=4", "--inter-hunk-context=0"];
-  let patch = readGit(
-    runGit,
-    ["show", "--format=", "--no-color", "--cc", ...hunkArgs, "--text", "--no-textconv", commit],
-    commit,
-  );
+  const show = (mode: "--cc" | "--diff-merges=separate", context = 4, ...filter: string[]) =>
+    readGit(
+      runGit,
+      ["show", "--format=", "--no-color", mode, `--unified=${context}`, "--inter-hunk-context=0", "--text", "--no-textconv", ...filter, commit],
+      commit,
+    );
+  let mode: "--cc" | "--diff-merges=separate" = "--cc";
+  let patch = show(mode);
   // A merge's combined diff labels every file `diff --cc`; a non-merge's says
   // `diff --git`. Read before any fallback, and present even when the only file
   // is binary and there is no `@@@` hunk.
   const merge = /^diff --cc /m.test(patch);
   if (/^Binary files /m.test(patch)) {
-    patch = readGit(
-      runGit,
-      ["show", "--format=", "--no-color", "--diff-merges=separate", ...hunkArgs, "--text", "--no-textconv", commit],
-      commit,
-    );
+    mode = "--diff-merges=separate";
+    patch = show(mode);
   }
   if (patch) {
-    const scrubbed = scrubGitHubEgressText(addedLinesFromPatch(patch));
-    if (scrubbed.redacted) {
-      findings.push({ commit, shortCommit, subject, where: "content", classes: scrubbed.classes, ...(merge ? { merge } : {}) });
+    const added = addedLinesFromPatch(patch);
+    const { classes } = scrubGitHubEgressText(added);
+    // The header may sit above the hunk. Reread wider only when added text looks like key body, and
+    // take only the key class from it, so how other material is split into runs does not change.
+    if (!classes.includes("private-key-block") && added.split("\n").some((l) => KEY_BODY_LINE_RE.test(l))) {
+      const wide = scrubGitHubEgressText(addedLinesFromPatch(show(mode, KEY_HEADER_CONTEXT, "-G[A-Za-z0-9+/]{32}"))).classes;
+      if (wide.includes("private-key-block")) classes.push("private-key-block");
+    }
+    if (classes.length > 0) {
+      findings.push({ commit, shortCommit, subject, where: "content", classes, ...(merge ? { merge } : {}) });
     }
   }
 

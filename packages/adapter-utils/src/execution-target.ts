@@ -1297,6 +1297,9 @@ async function readBridgeForwardResponseBody(response: Response, maxBodyBytes: n
 const PROCESS_SESSION_PROXY_SCRIPT = "paperclip-process-session-proxy.mjs";
 const PROCESS_SESSION_REMOTE_SCRIPT = "paperclip-process-session-remote.mjs";
 const PROCESS_SESSION_AUTH_TIMEOUT_MS = 5_000;
+const PROCESS_SESSION_WRAPPER_CHECK_MS = 5_000;
+// The poll awaits this check, so a hung exec must not hold output back for the run timeout.
+const PROCESS_SESSION_WRAPPER_CHECK_TIMEOUT_MS = 15_000;
 
 function jsonLine(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -1410,6 +1413,23 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
   let stdinWriteChain = Promise.resolve();
   let stdinWriteFailureHandled = false;
   let pollTimer: NodeJS.Timeout | null = null;
+  const readPid = `pid=$(cat ${shellQuote(pidPath)} 2>/dev/null); case "$pid" in ''|*[!0-9]*) exit 1;; esac; `;
+  // A zombie still answers kill -0 where the sandbox's PID 1 does not reap. kill -0
+  // comes last: a reap between the two checks would otherwise read as alive.
+  const alive = `! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status" && kill -0 "$pid" 2>/dev/null`;
+  // True only when confirmed: no pid, a timeout or a failed exec all read as still running.
+  const confirmWrapperGone = (script: string, execTimeoutMs: number | undefined) =>
+    runner.execute({
+      command: shellCommand,
+      args: shellCommandArgs(`${script}if ${alive}; then exit 1; fi`),
+      cwd: target.remoteCwd,
+      env: {
+        PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
+      },
+      timeoutMs: execTimeoutMs,
+    }).then((result) => !result.timedOut && (result.exitCode ?? 1) === 0, () => false);
+  let nextWrapperCheck = Date.now() + PROCESS_SESSION_WRAPPER_CHECK_MS;
+  let wrapperGone = false;
   const pendingRemoteEvents: Array<{
     type?: string;
     stream?: "stdout" | "stderr";
@@ -1544,6 +1564,17 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
         deliverRemoteEvent(parsed);
         if (parsed.type === "exit" || parsed.type === "error") return;
       }
+      // Thrown only after one more listing, so an exit written just before the wrapper ended still wins.
+      if (wrapperGone) {
+        throw new Error(
+          "Process session wrapper can no longer report the agent's exit (wrapper ended or its events directory is gone).",
+        );
+      }
+      if (Date.now() >= nextWrapperCheck) {
+        // Nothing recreates a lost events directory, so no event can arrive through it again.
+        wrapperGone = await confirmWrapperGone(`[ -d ${shellQuote(eventsDir)} ] || exit 0; ${readPid}`, PROCESS_SESSION_WRAPPER_CHECK_TIMEOUT_MS);
+        nextWrapperCheck = Date.now() + PROCESS_SESSION_WRAPPER_CHECK_MS;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       // A failing run log must not swallow the error event or reject `void poll()`.
@@ -1582,10 +1613,7 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     // recreates it, and one that never reads stdinEnd polls forever. The agent
     // gets 5s after EOF to save its state before it is signalled.
     // Read from the launch script's file: the launch exec can fail after the
-    // wrapper has started. A zombie still answers kill -0 where the sandbox's
-    // PID 1 does not reap. kill -0 comes last: a reap between the two checks
-    // would otherwise read as alive.
-    const alive = `! grep -qs '^State:[[:space:]]*Z' "/proc/$pid/status" && kill -0 "$pid" 2>/dev/null`;
+    // wrapper has started.
     const waitFor = (ticks: number) =>
       `i=0; while ${alive} && [ "$i" -lt ${ticks} ]; do i=$((i + 1)); sleep 0.05; done`;
     const unconfirmed = await runner.execute({
@@ -1671,6 +1699,13 @@ function send(message) {
   socket.write(JSON.stringify({ token, ...message }) + "\\n");
 }
 
+function finish() {
+  exiting = true;
+  socket.end();
+  // An open stdin keeps the proxy alive, and more input would be a write after end.
+  process.stdin.destroy();
+}
+
 socket.on("connect", () => send({ type: "hello" }));
 process.stdin.on("data", (chunk) => send({ type: "stdin", data: Buffer.from(chunk).toString("base64") }));
 process.stdin.on("end", () => send({ type: "stdinEnd" }));
@@ -1689,13 +1724,11 @@ socket.on("data", (chunk) => {
       (message.stream === "stderr" ? process.stderr : process.stdout).write(out);
     } else if (message.type === "error") {
       process.stderr.write(String(message.message || "Process session bridge failed.") + "\\n");
-      exiting = true;
       process.exitCode = 1;
-      socket.end();
+      finish();
     } else if (message.type === "exit") {
-      exiting = true;
       process.exitCode = typeof message.code === "number" ? message.code : 1;
-      socket.end();
+      finish();
     }
   }
 });
@@ -1726,27 +1759,46 @@ await fs.mkdir(eventsDir, { recursive: true });
 let writeChain = Promise.resolve();
 let lostEvent = false;
 
-function writeEvent(event) {
+async function putEvent(event) {
+  // Numbered at write time, so the failure notice sorts ahead of events already waiting.
   seq += 1;
   const file = path.posix.join(eventsDir, String(seq).padStart(12, "0") + ".json");
-  const write = writeChain.then(async () => {
-    await fs.writeFile(file + ".tmp", JSON.stringify(event) + "\\n", "utf8");
-    await fs.rename(file + ".tmp", file);
+  await fs.writeFile(file + ".tmp", JSON.stringify(event) + "\\n", "utf8");
+  await fs.rename(file + ".tmp", file);
+}
+
+function stderrEvent(message) {
+  const data = Buffer.from("[paperclip] " + message + "\\n").toString("base64");
+  return { type: "data", stream: "stderr", data };
+}
+
+function writeEvent(event) {
+  writeChain = writeChain.then(async () => {
+    // A lost event leaves a hole: no later output may follow it, and the exit is not a success.
+    if (lostEvent) {
+      if (event.type === "data") return;
+      if (event.type === "exit") event = { ...event, code: event.code || 1 };
+    }
+    await putEvent(event).catch(async (error) => {
+      if (!lostEvent) {
+        lostEvent = true;
+        signalGroup("SIGKILL");
+        // A process outside the group can still hold the pipes open.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        // Written here, not queued, so it lands ahead of an exit that is already waiting.
+        // A failed exit write is retried below, and the agent has already ended.
+        const what = event.type === "exit" ? "Exit event write failed: " : "Event write failed, agent killed: ";
+        await putEvent(stderrEvent(what + error.message)).catch(() => undefined);
+      }
+      // A wrapper that cannot report how the agent ended stops, which is how the host learns of it.
+      if (event.type !== "data") await putEvent(event).catch(() => process.exit(1));
+    });
   });
-  // A lost event corrupts the stream: end the agent, and keep the wrapper to report its exit.
-  writeChain = write.catch((error) => {
-    signalGroup("SIGKILL");
-    if (lostEvent) return;
-    lostEvent = true;
-    // Queued, not returned: returning it would wait on itself.
-    void writeStderr("Event write failed, agent killed: " + error.message);
-  });
-  return writeChain;
 }
 
 function writeStderr(message) {
-  const data = Buffer.from("[paperclip] " + message + "\\n").toString("base64");
-  return writeEvent({ type: "data", stream: "stderr", data });
+  writeEvent(stderrEvent(message));
 }
 
 // Registered before spawn so a signal cannot land between the two.

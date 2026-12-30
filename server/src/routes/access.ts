@@ -624,6 +624,8 @@ export function buildJoinDefaultsPayloadForAccept(input: {
   paperclipApiUrl?: unknown;
   inboundOpenClawAuthHeader?: string | null;
   inboundOpenClawTokenHeader?: string | null;
+  // A replay pre-merge must not turn a separate proxy Bearer into the gateway token.
+  skipAuthorizationToken?: boolean;
 }): unknown {
   if (input.adapterType !== "openclaw_gateway") {
     return input.defaultsPayload;
@@ -664,7 +666,9 @@ export function buildJoinDefaultsPayloadForAccept(input: {
     delete merged.headers;
   }
 
-  const discoveredToken = gatewayTokenFromHeaders(mergedHeaders);
+  const discoveredToken = input.skipAuthorizationToken
+    ? null
+    : gatewayTokenFromHeaders(mergedHeaders);
   if (
     discoveredToken &&
     !headerMapHasKeyIgnoreCase(mergedHeaders, "x-openclaw-token")
@@ -709,10 +713,10 @@ export function mergeJoinDefaultsPayloadForReplay(
     const saved = existingHeaders ?? {};
     // A saved Bearer that differs from the gateway token belongs to a proxy, so each is replaced alone.
     const savedBearer = tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "authorization"));
-    const savedToken = tokenFromAuthorizationHeader(
+    // x-openclaw-token is a raw value (as gatewayTokenFromHeaders reads it), so whitespace in it is still a token.
+    const savedToken =
       headerMapGetIgnoreCase(saved, "x-openclaw-token") ??
-        headerMapGetIgnoreCase(saved, "x-openclaw-auth")
-    );
+      tokenFromAuthorizationHeader(headerMapGetIgnoreCase(saved, "x-openclaw-auth"));
     const separate = savedBearer !== null && savedToken !== null && savedBearer !== savedToken;
     const isCredential = (entry: [string, string]) =>
       isGatewayCredentialHeader(entry) && !(separate && entry[0].toLowerCase() === "authorization");
@@ -3386,72 +3390,68 @@ export function accessRoutes(
     if (input.joinRequest.requestType !== "human") {
       throw badRequest("Only human join requests can be approved through a human invite");
     }
-    if (!input.joinRequest.requestingUserId) {
-      throw conflict("Join request missing user identity");
+    // Grant to the person accepting, never to a user ID read off a reused row.
+    const userId = input.req.actor.userId ?? "local-board";
+    if (input.joinRequest.requestingUserId && input.joinRequest.requestingUserId !== userId) {
+      throw conflict("Join request belongs to another user");
     }
 
     const membershipRole = resolveHumanInviteRole(
       input.invite.defaultsPayload as Record<string, unknown> | null,
     );
-    await access.ensureMembership(
-      input.companyId,
-      "user",
-      input.joinRequest.requestingUserId,
-      membershipRole,
-      "active",
-    );
-    const grants = humanJoinGrantsFromDefaults(
-      input.invite.defaultsPayload as Record<string, unknown> | null,
-      membershipRole,
-    );
+    let result = input.joinRequest;
+    if (result.status !== "approved") {
+      const approvedAt = new Date();
+      const approvedByUserId =
+        input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
+      // Approve first, only while still pending: an admin rejection made since the read is not
+      // overwritten, and a failure after this leaves a replayable approved request, not a half-grant.
+      const approved = await db
+        .update(joinRequests)
+        .set({
+          status: "approved",
+          approvedByUserId,
+          approvedAt,
+          updatedAt: approvedAt,
+          requestingUserId: userId,
+        })
+        .where(
+          and(
+            eq(joinRequests.id, input.joinRequest.id),
+            eq(joinRequests.status, "pending_approval"),
+          ),
+        )
+        .returning()
+        .then((rows) => rows[0] ?? null);
+      if (!approved) throw conflict("Join request is no longer pending");
+      result = approved;
+      await logActivity(db, {
+        companyId: input.companyId,
+        actorType: "user",
+        actorId: approvedByUserId ?? "board",
+        action: "join.approved",
+        entityType: "join_request",
+        entityId: input.joinRequest.id,
+        details: {
+          requestType: "human",
+          inviteId: input.invite.id,
+          source: "human_invite_accept",
+        },
+      });
+    }
+
+    await access.ensureMembership(input.companyId, "user", userId, membershipRole, "active");
     await access.setPrincipalGrants(
       input.companyId,
       "user",
-      input.joinRequest.requestingUserId,
-      grants,
+      userId,
+      humanJoinGrantsFromDefaults(
+        input.invite.defaultsPayload as Record<string, unknown> | null,
+        membershipRole,
+      ),
       input.invite.invitedByUserId ?? null,
     );
-
-    if (input.joinRequest.status === "approved") {
-      return input.joinRequest;
-    }
-
-    const approvedAt = new Date();
-    const approvedByUserId =
-      input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
-    const approved = await db
-      .update(joinRequests)
-      .set({
-        status: "approved",
-        approvedByUserId,
-        approvedAt,
-        updatedAt: approvedAt,
-      })
-      .where(eq(joinRequests.id, input.joinRequest.id))
-      .returning()
-      .then((rows) => rows[0] ?? null);
-
-    await logActivity(db, {
-      companyId: input.companyId,
-      actorType: "user",
-      actorId: approvedByUserId ?? "board",
-      action: "join.approved",
-      entityType: "join_request",
-      entityId: input.joinRequest.id,
-      details: {
-        requestType: "human",
-        inviteId: input.invite.id,
-        source: "human_invite_accept",
-      },
-    });
-
-    return approved ?? {
-      ...input.joinRequest,
-      status: "approved",
-      approvedByUserId,
-      approvedAt,
-      updatedAt: approvedAt,
-    };
+    return result;
   }
 
   async function getInviteCompanyBranding(
@@ -4079,7 +4079,16 @@ export function accessRoutes(
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(
             existingJoinRequestForInvite?.agentDefaultsPayload ?? null,
-            req.body.agentDefaultsPayload ?? null
+            // Fold inbound credential headers in first so a header-only token replaces the saved one.
+            requestType === "agent"
+              ? buildJoinDefaultsPayloadForAccept({
+                  adapterType,
+                  defaultsPayload: req.body.agentDefaultsPayload ?? null,
+                  skipAuthorizationToken: true,
+                  inboundOpenClawAuthHeader: req.header("x-openclaw-auth") ?? null,
+                  inboundOpenClawTokenHeader: req.header("x-openclaw-token") ?? null
+                })
+              : req.body.agentDefaultsPayload ?? null
           )
         : req.body.agentDefaultsPayload ?? null;
 
@@ -4422,7 +4431,11 @@ export function accessRoutes(
 
       const response = toJoinRequestResponse(created);
       if (claimSecret) {
-        const companyBranding = await getInviteCompanyBranding(invite.companyId);
+        // The invite is already committed, so a failed branding read must not lose the one-time secret.
+        const companyBranding = await getInviteCompanyBranding(invite.companyId).catch((err) => {
+          logger.warn({ err, inviteId: invite.id }, "invite accept branding read failed");
+          return { name: null };
+        });
         const onboardingManifest = buildInviteOnboardingManifest(
           req,
           token,
@@ -4853,69 +4866,7 @@ export function accessRoutes(
       if (!memberToUpdate) throw notFound("Member not found");
       await assertCanManageCompanyMember(req, access, companyId, memberToUpdate);
 
-      const updated = await db.transaction(async (tx) => {
-        await tx.execute(sql`
-          select ${companyMemberships.id}
-          from ${companyMemberships}
-          where ${companyMemberships.companyId} = ${companyId}
-            and ${companyMemberships.principalType} = 'user'
-            and ${companyMemberships.status} = 'active'
-            and ${companyMemberships.membershipRole} = 'owner'
-          for update
-        `);
-
-        const existing = await tx
-          .select(membershipColumns)
-          .from(companyMemberships)
-          .where(
-            and(
-              eq(companyMemberships.companyId, companyId),
-              eq(companyMemberships.id, memberId),
-            ),
-          )
-          .then((rows) => rows[0] ?? null);
-        if (!existing) return null;
-
-        const nextMembershipRole =
-          req.body.membershipRole !== undefined
-            ? req.body.membershipRole
-            : existing.membershipRole;
-        const nextStatus = req.body.status ?? existing.status;
-
-        if (
-          existing.principalType === "user" &&
-          existing.status === "active" &&
-          existing.membershipRole === "owner" &&
-          (nextStatus !== "active" || nextMembershipRole !== "owner")
-        ) {
-          const activeOwnerCount = await tx
-            .select({ id: companyMemberships.id })
-            .from(companyMemberships)
-            .where(
-              and(
-                eq(companyMemberships.companyId, companyId),
-                eq(companyMemberships.principalType, "user"),
-                eq(companyMemberships.status, "active"),
-                eq(companyMemberships.membershipRole, "owner"),
-              ),
-            )
-            .then((rows) => rows.length);
-          if (activeOwnerCount <= 1) {
-            throw conflict("Cannot remove the last active owner");
-          }
-        }
-
-        return tx
-          .update(companyMemberships)
-          .set({
-            membershipRole: nextMembershipRole,
-            status: nextStatus,
-            updatedAt: new Date(),
-          })
-          .where(eq(companyMemberships.id, existing.id))
-          .returning(membershipColumns)
-          .then((rows) => rows[0] ?? existing);
-      });
+      const updated = await access.updateMember(companyId, memberId, req.body, req.actor.userId ?? null);
       if (!updated) throw notFound("Member not found");
 
       await logActivity(db, {

@@ -458,6 +458,44 @@ async function withK8sConcurrencyGuardTimeout<T>(
   }
 }
 
+/** A guard list waited on this long is logged, so a creeping apiserver shows before the deadline. */
+const K8S_CONCURRENCY_GUARD_SLOW_MS = 5_000;
+
+/**
+ * PEN-6095: the deadline alone cannot say why it fired. Read `waitedMs` first:
+ * far above the deadline means the event loop was blocked, and a late settle then
+ * says nothing about the apiserver (the timer can beat a response already in). A
+ * stall ending near the deadline looks like a slow list.
+ */
+async function timedConcurrencyGuardList<T>(
+  operation: Promise<T>,
+  fields: Record<string, string>,
+): Promise<T> {
+  const startedAt = Date.now();
+  let gaveUp = false;
+  const report = (event: string, extra: Record<string, unknown>) =>
+    console.warn(JSON.stringify({ level: "warn", event, ...fields, ...extra }));
+  const settledLate = (outcome: "ok" | "failed", extra: Record<string, unknown> = {}) => {
+    if (!gaveUp) return;
+    report("claude_k8s.concurrency_guard_list_settled_late", { outcome, elapsedMs: Date.now() - startedAt, ...extra });
+  };
+  let settled = false;
+  operation.then(
+    () => { settled = true; settledLate("ok"); },
+    // Name only: an ApiException message carries the response body and headers.
+    (err: unknown) => { settled = true; settledLate("failed", { errorName: err instanceof Error ? err.name : "unknown" }); },
+  );
+  try {
+    return await withK8sConcurrencyGuardTimeout(operation);
+  } finally {
+    gaveUp = !settled;
+    const waitedMs = Date.now() - startedAt;
+    if (waitedMs >= K8S_CONCURRENCY_GUARD_SLOW_MS) {
+      report("claude_k8s.concurrency_guard_list_slow", { waitedMs, timedOut: gaveUp });
+    }
+  }
+}
+
 type IsolationMode = JobIsolation["mode"];
 
 type GuardIdentity = {
@@ -3017,7 +3055,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // Chain: next caller for this agent waits on _mutexSlot, which resolves in finally.
   agentCreationMutex.set(creationMutexKey, _prevCreation.then(() => _mutexSlot, () => _mutexSlot));
   // Wait for any prior execute() call to finish its guard+create phase.
+  const mutexWaitStartedAt = Date.now();
   await _prevCreation.catch(() => {});
+  const mutexWaitMs = Date.now() - mutexWaitStartedAt;
 
   // Hoist declarations used in both the guard+create phase and the log-streaming
   // section so the mutex try/finally can be added without a large re-indent.
@@ -3098,11 +3138,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     timeoutMs: asNumber(config.orphanSecretSweepTimeoutMs, DEFAULT_SWEEP_TIMEOUT_MS),
   });
   try {
-    const existing = await withK8sConcurrencyGuardTimeout(
+    const existing = await timedConcurrencyGuardList(
       batchApi.listNamespacedJob({
         namespace: guardNamespace,
         labelSelector: `paperclip.io/agent-id=${sanitizedAgentId},paperclip.io/adapter-type=claude_k8s`,
       }),
+      { companyId: ctx.agent.companyId, agentId: ctx.agent.id, runId: ctx.runId, namespace: guardNamespace },
     );
     const running = existing.items.filter(
       (j) =>
@@ -3264,6 +3305,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         agentId: ctx.agent.id,
         runId: ctx.runId,
         namespace: guardNamespace,
+        mutexWaitMs,
         errorName: err instanceof Error ? err.name : "unknown",
         error: msg,
       }),

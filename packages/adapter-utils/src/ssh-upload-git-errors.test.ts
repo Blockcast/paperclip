@@ -111,7 +111,8 @@ describe.skipIf(process.platform === "win32")("ssh workspace upload when a git c
   it("fails on a `.git` file that points nowhere and uploads nothing", async () => {
     await writeFile(path.join(local, ".git"), `gitdir: ${path.join(root, "pruned")}\n`);
 
-    await expect(upload()).rejects.toThrow("not a git repository");
+    // git 2.56 says "gitfile does not point to a valid repository" (and the guard relays it); older git says "not a git repository".
+    await expect(upload()).rejects.toThrow(/not a git repository|gitfile does not point to a valid repository/);
 
     await expect(readdir(remote)).rejects.toThrow("ENOENT");
   });

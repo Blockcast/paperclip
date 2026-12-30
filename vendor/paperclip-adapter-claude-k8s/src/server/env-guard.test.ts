@@ -880,6 +880,9 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     "git push origin fix/x",
     "cd /w && git -C /w push -u origin HEAD",
     "git --no-pager push",
+    "git --attr-source HEAD push",
+    "git --shallow-file f push",
+    `python3 -c "import os; os.system('git --git-dir d push')"`,
     "gh pr create --title t --body b",
     // BLO-46113: outward writes the text regex never matched.
     "gh pr merge 12 --squash",
@@ -1202,6 +1205,12 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
           expect(stderr).not.toContain("YOUR OWN agent");
         },
       );
+    });
+  });
+
+  it("scans a long run of options in an interpreter command without backtracking", { timeout: 10_000 }, async () => {
+    await withApi(foreign, async (vars) => {
+      expect((await run(`python3 -c "git${" --git-dir".repeat(60)} x"`, vars)).status).toBe(0);
     });
   });
 

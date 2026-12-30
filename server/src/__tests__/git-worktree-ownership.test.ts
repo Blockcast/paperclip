@@ -22,6 +22,7 @@ import {
 const tempRoots = new Set<string>();
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of tempRoots) {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -757,7 +758,7 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
         issue: null,
         agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
       }),
-    ).rejects.toThrow("refs/remotes/a/pushed, refs/remotes/fork/b/pushed");
+    ).rejects.toThrow(/refs\/remotes\/a\/pushed, refs\/remotes\/fork\/b\/pushed[\s\S]*git said:[\s\S]*fatal: /);
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
@@ -799,6 +800,49 @@ describe("restoring a branch that exists only on two remotes (BLO-68106)", () =>
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(fs.existsSync(worktreePath)).toBe(false);
+  }, 60_000);
+
+  it("rethrows git's add error when the remote probe itself fails", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "probe-fails");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["remote", "add", "a", repo], repo);
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    git(["remote", "add", "b", repo], repo);
+    git(["update-ref", "refs/remotes/b/pushed", pushed], repo);
+    // A stand-in git that fails only a bare `git remote` (the probe) and records that it did.
+    const shimDir = path.join(path.dirname(repo), "git-shim");
+    const probed = path.join(shimDir, "probed");
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    fs.mkdirSync(shimDir);
+    fs.writeFileSync(
+      path.join(shimDir, "git"),
+      `#!/bin/sh\nfor last in "$@"; do :; done\n[ "$last" = remote ] && { : > "${probed}"; echo "fatal: probe failed" >&2; exit 128; }\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PAPERCLIP_SERVER_GIT", path.join(shimDir, "git"));
+
+    const attempt = ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "pushed",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+    // git's wording for this add failure differs between versions.
+    await expect(attempt).rejects.toThrow(/fatal: /);
+    await expect(attempt).rejects.not.toThrow("probe failed");
+    expect(fs.existsSync(probed)).toBe(true);
+    expect(git(["branch", "--list", "pushed"], repo)).toBe("");
   }, 60_000);
 });
 
@@ -890,5 +934,33 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
 
     expect(git(["branch", "--list", "pushed"], repo)).toBe("");
     expect(git(["worktree", "list"], repo).split("\n")).toHaveLength(1);
+  }, 60_000);
+
+  it("rethrows git's own error when one remote carries the branch and the add fails for another reason", async () => {
+    const repo = createRepo();
+    const worktreePath = path.join(repo, ".paperclip", "worktrees", "one-remote");
+    const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
+    git(["remote", "add", "a", repo], repo);
+    git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
+    // `pushed` is checked out in another worktree, so `worktree add` fails for a reason unrelated to remotes.
+    git(["worktree", "add", "-b", "pushed", path.join(repo, ".paperclip", "worktrees", "other"), "main"], repo);
+    const attempt = ensurePersistedExecutionWorkspaceAvailable({
+      base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
+      workspace: {
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "p",
+        projectWorkspaceId: "w",
+        repoUrl: null,
+        baseRef: "main",
+        branchName: "pushed",
+      },
+      issue: null,
+      agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+    });
+    await expect(attempt).rejects.toThrow(/already (checked out|used by worktree)/);
+    await expect(attempt).rejects.not.toThrow("has no local copy");
   }, 60_000);
 });

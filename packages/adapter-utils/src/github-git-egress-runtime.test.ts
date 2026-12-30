@@ -695,6 +695,25 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     expect(argv).toContain("push");
     expect(argv.join(" ")).toContain("core.hooksPath");
   });
+
+  // Git runs `help` or `version` for these, and reads nothing after them as a global option.
+  it.each(["--help", "-h", "--version", "-v"])("passes `git %s <verb>` through untouched", (flag) => {
+    for (const verb of ["push", "send-pack"]) {
+      expect(buildGitArgv([flag, verb], { ...PRESENT })).toEqual([flag, verb]);
+    }
+  });
+
+  // As the value of `--shallow-file`, the same tokens do not end the options.
+  it.each(["--help", "-h", "--version", "-v"])("guards the verb after `git --shallow-file %s`", (value) => {
+    expect(buildGitArgv(["--shallow-file", value, "push"], { ...PRESENT })).toEqual([
+      "--shallow-file",
+      value,
+      "-c",
+      `core.hooksPath=${HOOKS}`,
+      "push",
+    ]);
+    expect(() => buildGitArgv(["--shallow-file", value, "send-pack"], { ...PRESENT })).toThrow(/send-pack/);
+  });
 });
 
 describe("`git submodule` (BLO-41987)", () => {

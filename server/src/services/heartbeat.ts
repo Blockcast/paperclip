@@ -34460,7 +34460,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     return recovery.scanSilentActiveRuns({ ...opts, issueCreatedAtGte: await getWorktreeExecutionCutoff() });
   }
 
-  async function reconcileProductivityReviews(opts?: { now?: Date; companyId?: string }) {
+  async function reconcileProductivityReviews(opts?: {
+    now?: Date;
+    companyId?: string;
+    loopBudgetMs?: number;
+    shouldStop?: () => boolean;
+  }) {
     return productivityReviews.reconcileProductivityReviews({
       ...opts,
       thresholds: options.productivityReviewMonitorSchedulerIntervalMs
@@ -42541,6 +42546,21 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           (isConfirmedAdapterTimeout(adapterResult) ||
             !isSuccessfulAdapterResult(adapterResult) ||
             Boolean(adapterResult.silentFailure));
+        // A throw before the finalize path builds the full verdict must still keep the adapter's.
+        // shortcut: uses the adapter's raw errorFamily/retryNotBefore; the finalize path's transient_upstream/rate-limit overrides and retry-time clamp+dispersion are not applied. Upgrade by sharing that derivation if a throw here proves common.
+        if (resultFailed && adapterResult) {
+          failedVerdict = {
+            outcome: isConfirmedAdapterTimeout(adapterResult) ? "timed_out" : "failed",
+            errorCode: adapterResult.errorCode ?? null,
+            resultJson: mergeAdapterRecoveryMetadata({
+              resultJson: sanitizeRunResultJsonForStorage(
+                stripAdapterProviderCapacityResetMetadata(adapterResult.resultJson),
+              ),
+              errorFamily: adapterResult.errorFamily,
+              retryNotBefore: adapterResult.retryNotBefore,
+            }),
+          };
+        }
         // A live Job from the original launch still authenticates with this run's tokens.
         if (!reattachRefusal() && !(reattachingJob && !adapterReturned)) await revokeRunGatewayTokens();
       }

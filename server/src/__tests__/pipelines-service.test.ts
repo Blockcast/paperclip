@@ -3138,6 +3138,52 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect((await svc.listCaseEvents(company.id, root.case.id)).filter((event) => event.type === "children_terminal")).toHaveLength(1);
   });
 
+  it("preselects the stage applied last when its advance started the earlier transaction", async () => {
+    const company = await seedCompany();
+    const routine = await seedRoutine(company.id, "Late commit");
+    const onEnter = { type: "run_routine", routineId: routine.id };
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "late-commit",
+      name: "Late commit",
+      actor: userActor,
+      stages: [
+        { key: "plan", name: "Plan", kind: "working" },
+        { key: "waiting", name: "Waiting", kind: "working", config: { autoAdvanceOnChildrenTerminal: "review", onEnter } },
+        { key: "review", name: "Review", kind: "working", config: { onEnter } },
+        { key: "publish", name: "Publish", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const ingest = (caseKey: string, parentCaseId?: string) =>
+      svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, parentCaseId, actor: userActor });
+    const parent = await ingest("parent");
+    const child = await ingest("child", parent.case.id);
+    const move = async (caseId: string, toStageKey: string) => {
+      const [row] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, caseId));
+      return svc.transitionCase({ companyId: company.id, caseId, toStageKey, expectedVersion: row!.version, actor: userActor });
+    };
+
+    // Holding the child row starts the child's transaction before the parent move but applies its advance after.
+    let childMove: ReturnType<typeof move> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${child.case.id} for update`);
+      childMove = move(child.case.id, "done");
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await move(parent.case.id, "waiting");
+    });
+    await childMove;
+    await move(parent.case.id, "publish");
+
+    const stages = await svc.listStages(company.id, pipeline.id);
+    const plan = await svc.getAutomationRetryPlan({ companyId: company.id, caseId: parent.case.id, scope: "previous_stage" });
+    expect(plan.targetStage?.id).toBe(stages.find((stage) => stage.key === "review")!.id);
+  });
+
   it("reports the exited stage's cancelled issue on a previous-stage retry", async () => {
     const company = await seedCompany();
     const routine = await seedRoutine(company.id, "Retry previous stage");

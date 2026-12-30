@@ -155,11 +155,13 @@ const MAX_CANDIDATE_ISSUES = 250;
 // fixed at MAX_CANDIDATE_ISSUES, so the loop's duration is 250 x DB latency; on
 // 2026-11-15 it ran 33-60 s healthy and up to 463 s while
 // `paperclip_pg:probe_latency_seconds:p50_1h` climbed 0.27 -> 1.53 s, which put the
-// recovery chain at 853 s of 900. Unreached candidates get their watermark back,
-// so a slow database costs review latency (more passes) instead of chain length.
+// recovery chain at 853 s of 900. Unreached candidates keep their watermark,
+// so a slow database costs review latency (more passes) instead of pass length.
+// BLO-65713: the sweep now has its own 5-minute slot. At 90 s it reached a median
+// 139 of 250 rows, too few to cover the queue hourly; 210 s still fits the slot.
 const PRODUCTIVITY_REVIEW_LOOP_BUDGET_MS = Math.max(
   30_000,
-  Number(process.env.PRODUCTIVITY_REVIEW_LOOP_BUDGET_MS) || 90_000,
+  Number(process.env.PRODUCTIVITY_REVIEW_LOOP_BUDGET_MS) || 210_000,
 );
 const MAX_RUNS_FOR_STREAK = 100;
 const MAX_NEXT_ACTION_COMMENT_CANDIDATES = 20;
@@ -7087,6 +7089,8 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     issueCreatedAtGte?: Date | null;
     loopBudgetMs?: number;
     nowMs?: () => number;
+    // Shutdown: stop between candidates so a draining process leaves the rest to its successor.
+    shouldStop?: () => boolean;
   }) {
     const now = opts?.now ?? new Date();
     const thresholds = buildThresholds(opts?.thresholds);
@@ -7214,24 +7218,6 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
       .limit(MAX_CANDIDATE_ISSUES);
     result.scanned = candidates.length;
 
-    // Stamp before evaluating, not after: a candidate that throws mid-loop has
-    // already rotated out, so one poison row cannot wedge the window forever
-    // (the failure shape of BLO-30320). A bare column write — it does not
-    // touch `updatedAt`, so the `issues_sync_last_activity_at` trigger stays
-    // quiet and the watermark is invisible to the evidence signals this
-    // detector reads.
-    if (candidates.length > 0) {
-      await db
-        .update(issues)
-        .set({ productivityScannedAt: now })
-        .where(
-          inArray(
-            issues.id,
-            candidates.map((candidate) => candidate.id),
-          ),
-        );
-    }
-
     // BLO-22436: an issue with an unresolved blocker has its queued *routine*
     // runs cancelled by the dependency gate before dispatch (see
     // `cancelQueuedRunForBlockedDependencies` in heartbeat.ts) and therefore
@@ -7309,11 +7295,23 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     const nowMs = opts?.nowMs ?? Date.now;
     const loopStartedAt = nowMs();
     for (const candidate of candidates) {
+      if (opts?.shouldStop?.()) break;
       if (nowMs() - loopStartedAt > loopBudgetMs) {
         result.budgetExhausted = true;
         break;
       }
       result.reached += 1;
+      // Stamp this row only, before evaluating it: a row that throws has already
+      // rotated out (BLO-30320), and a row never reached keeps its FIFO place
+      // (BLO-57547) even when the pass dies. A bare column write, so `updatedAt`
+      // and the activity trigger stay quiet.
+      await db
+        .update(issues)
+        .set({ productivityScannedAt: now })
+        .where(eq(issues.id, candidate.id))
+        .catch((err) => {
+          logger.warn({ err, issueId: candidate.id }, "productivity review watermark write failed; row stays queued");
+        });
       if (recoveredReservations.recoveredSourceIssueIds.has(candidate.id)) {
         continue;
       }
@@ -7476,31 +7474,6 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
           "productivity review reconciliation skipped malformed candidate",
         );
       }
-    }
-
-    // BLO-57547: hand unreached candidates their pre-pass watermark back, so they
-    // stay at the head of the FIFO instead of waiting ceil(N/250) passes for a scan
-    // they never got. Only the budget stop lands here; a throw still leaves the
-    // stamp in place, which is the BLO-30320 poison-row guarantee above.
-    const unreached = candidates.slice(result.reached);
-    if (result.budgetExhausted && unreached.length > 0) {
-      await db
-        .update(issues)
-        .set({
-          productivityScannedAt: sql`case ${issues.id} ${sql.join(
-            unreached.map(
-              (candidate) =>
-                sql`when ${candidate.id}::uuid then ${candidate.productivityScannedAt?.toISOString() ?? null}::timestamptz`,
-            ),
-            sql` `,
-          )} end`,
-        })
-        .where(
-          inArray(
-            issues.id,
-            unreached.map((candidate) => candidate.id),
-          ),
-        );
     }
 
     return result;

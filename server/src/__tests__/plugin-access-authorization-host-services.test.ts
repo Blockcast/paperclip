@@ -104,6 +104,50 @@ describeEmbeddedPostgres("plugin access and authorization host services", () => 
     services.dispose();
   });
 
+  it("rejects a member role outside the human roles", async () => {
+    const company = await createCompany(db, "PAR");
+    const member = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: randomUUID(), status: "active", membershipRole: "viewer" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const services = buildHostServices(db, pluginId, "permissions-extension", createEventBusStub()) as HostServicesWithRuntimeExtras;
+
+    await expect(
+      services.access.updateMember({ companyId: company.id, memberId: member.id, patch: { membershipRole: "superuser" as "admin" } }),
+    ).rejects.toThrow();
+
+    expect(await db.select().from(principalPermissionGrants)).toEqual([]);
+    services.dispose();
+  });
+
+  it("needs the grant capability to restore an archived member", async () => {
+    const company = await createCompany(db, "PAS");
+    const member = await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId: randomUUID(), status: "archived", membershipRole: "admin" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const restore = (capabilities: string[]) =>
+      (buildHostServices(db, pluginId, "permissions-extension", createEventBusStub(), undefined, undefined, {
+        manifest: { capabilities } as any,
+      }) as HostServicesWithRuntimeExtras).access.updateMember({
+        companyId: company.id,
+        memberId: member.id,
+        patch: { status: "active" },
+      });
+
+    await expect(restore(["access.members.write"])).rejects.toThrow("authorization.grants.write");
+    expect(await db.select().from(principalPermissionGrants)).toEqual([]);
+    expect((await db.select().from(companyMemberships))[0]!.status).toBe("archived");
+
+    await restore(["access.members.write", "authorization.grants.write"]);
+    const keys = (await db.select().from(principalPermissionGrants)).map((grant) => grant.permissionKey).sort();
+    expect(keys).toContain("agents:create");
+    const [entry] = await db.select().from(activityLog);
+    expect([...(entry!.details!.roleDefaultGrants as string[])].sort()).toEqual(keys);
+  });
+
   it("redacts invite token hashes and sensitive defaults from plugin invite reads", async () => {
     const company = await createCompany(db, "PAZ");
     const services = buildHostServices(db, pluginId, "permissions-extension", createEventBusStub()) as HostServicesWithRuntimeExtras;

@@ -13033,4 +13033,27 @@ describeEmbeddedPostgres("issueService cross-company parentId (BLO-28635)", () =
 
     expect(ancestors).toEqual([]);
   });
+
+  it("does not return a foreign project or its workspaces for an ancestor that stores one", async () => {
+    const homeCompanyId = await seedCompany("Home");
+    const foreignCompanyId = await seedCompany("Foreign");
+    const foreignProjectId = randomUUID();
+    await db.insert(projects).values({ id: foreignProjectId, companyId: foreignCompanyId, name: "Foreign project", status: "planned" });
+    await db.insert(projectWorkspaces).values({ id: randomUUID(), companyId: foreignCompanyId, projectId: foreignProjectId, name: "Foreign ws" });
+    const parentId = randomUUID();
+    // Direct insert: assertValidIssueProject refuses this shape on new writes; only a stored row can carry it.
+    await db.insert(issues).values({
+      id: parentId, companyId: homeCompanyId, projectId: foreignProjectId,
+      title: "Home parent with foreign project", status: "todo", priority: "medium",
+    });
+    const childId = randomUUID();
+    await db.insert(issues).values({
+      id: childId, companyId: homeCompanyId, parentId, title: "Child", status: "todo", priority: "medium",
+    });
+
+    const ancestors = await svc.getAncestors(childId);
+
+    expect(ancestors).toHaveLength(1);
+    expect(ancestors[0]?.project).toBeNull();
+  });
 });

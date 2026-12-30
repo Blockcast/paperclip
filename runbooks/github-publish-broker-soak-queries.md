@@ -23,7 +23,7 @@ node scripts/github-publish-broker-soak-queries.mjs --window 7d --json
 ```
 
 No credential, no Grafana access, no deploy. Loki
-(`http://loki.monitoring.svc.cluster.local:3100`) is reachable unauthenticated
+(`http://loki-read.monitoring.svc.cluster.local:3100`, the read-only route; direct `loki:3100` is denied to ARC runners) is reachable unauthenticated
 from any agent pod and from ARC runners; override with `PAPERCLIP_LOKI_URL`.
 
 ## ⛔ Read this before you trust a zero

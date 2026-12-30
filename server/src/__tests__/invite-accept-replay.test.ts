@@ -121,6 +121,23 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
     });
   });
 
+  it("keeps a saved proxy Bearer on rotation when the saved x-openclaw-token contains whitespace", () => {
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      {
+        headers: {
+          "x-openclaw-token": "saved token 1234567890",
+          authorization: "Bearer proxy-credential-1234567890",
+        },
+      },
+      { headers: { "x-openclaw-token": "new-token-1234567890" } },
+    ) as { headers: Record<string, string> };
+
+    expect(merged.headers).toEqual({
+      "x-openclaw-token": "new-token-1234567890",
+      authorization: "Bearer proxy-credential-1234567890",
+    });
+  });
+
   it.each([
     ["alone", {}],
     ["beside a proxy Bearer", { authorization: "Bearer proxy-credential-1234567890" }],
@@ -136,6 +153,43 @@ describe("mergeJoinDefaultsPayloadForReplay", () => {
     }) as Record<string, unknown>;
 
     expect(normalized.headers).toMatchObject({ "x-openclaw-token": "saved-token-1234567890", ...proxy });
+  });
+
+  it("replaces the saved token when the new one arrives only as an inbound header", () => {
+    const sent = buildJoinDefaultsPayloadForAccept({
+      adapterType: "openclaw_gateway",
+      defaultsPayload: null,
+      inboundOpenClawTokenHeader: "new-token-1234567890",
+    });
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      { headers: { "x-openclaw-token": "old-token-1234567890", "x-custom": "keep-me" } },
+      sent,
+    );
+    expect((merged as { headers: Record<string, string> }).headers).toEqual({
+      "x-openclaw-token": "new-token-1234567890",
+      "x-custom": "keep-me",
+    });
+  });
+
+  it("keeps the saved gateway token when a replay body carries only a proxy Bearer", () => {
+    const sent = buildJoinDefaultsPayloadForAccept({
+      adapterType: "openclaw_gateway",
+      defaultsPayload: { headers: { authorization: "Bearer proxy-credential-1234567890" } },
+      skipAuthorizationToken: true,
+    });
+    const merged = mergeJoinDefaultsPayloadForReplay(
+      {
+        headers: {
+          "x-openclaw-token": "saved-token-1234567890",
+          authorization: "Bearer saved-proxy-1234567890",
+        },
+      },
+      sent,
+    );
+    expect((merged as { headers: Record<string, string> }).headers).toMatchObject({
+      "x-openclaw-token": "saved-token-1234567890",
+      authorization: "Bearer proxy-credential-1234567890",
+    });
   });
 });
 
@@ -290,6 +344,19 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
+  });
+
+  it("stores a gateway token sent only as an x-openclaw-token header on replay", async () => {
+    accessServiceMock.canUser.mockResolvedValue(true);
+    const { app } = createReplayApp(ANONYMOUS);
+    const res = await replay(app, { claimSecret: CLAIM_SECRET }).set(
+      "x-openclaw-token",
+      "new-token-1234567890",
+    );
+    expect(res.status).toBe(202);
+    const written = JSON.stringify(agentServiceMock.update.mock.calls);
+    expect(written).toContain("new-token-1234567890");
+    expect(written).not.toContain("saved-token-1234567890");
   });
 
   it("stores the forwarded IP from a trusted proxy", async () => {

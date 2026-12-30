@@ -752,6 +752,8 @@ describe("startServer feedback export wiring", () => {
       });
       await new Promise((resolve) => setImmediate(resolve));
       sweep.mockClear();
+      // The startup sweep stamps its start time, so the periodic slot opens 5 minutes later.
+      now += 5 * 60_000;
       heartbeatServiceMock.reconcileStrandedAssignedIssues.mockImplementationOnce(
         () => new Promise((_resolve, reject) => {
           releaseChain = () => reject(new Error("released"));

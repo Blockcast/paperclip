@@ -313,6 +313,26 @@ describe("createHostClientHandlers invocation company scope", () => {
     },
   );
 
+  it("needs the grant capability to change a member's role, but not their status", async () => {
+    const updateMember = vi.fn(async () => ({ id: "member-a" }));
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["access.members.write"],
+      services: { access: { updateMember } } as unknown as HostServices,
+    });
+    const context = { invocationScope: { companyId: "company-a" } };
+    const update = (patch: Record<string, unknown>) =>
+      handlers["access.members.update"](
+        { companyId: "company-a", memberId: "member-a", patch },
+        context,
+      );
+
+    await expect(update({ membershipRole: "admin" })).rejects.toThrow("authorization.grants.write");
+    expect(updateMember).not.toHaveBeenCalled();
+    await update({ status: "suspended" });
+    expect(updateMember).toHaveBeenCalledTimes(1);
+  });
+
   it("checks invocation company scope before exposing authorization data", async () => {
     const searchAudit = vi.fn(async () => []);
     const services = {

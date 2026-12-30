@@ -63,6 +63,25 @@ describe("findReusableHumanJoinRequest", () => {
       })?.id
     ).toBe("approved-existing");
   });
+
+  it("does not hand a signed-in user a request owned by another user id with the same email", () => {
+    const rows = [
+      {
+        id: "other-users-request",
+        requestType: "human",
+        status: "approved",
+        requestingUserId: "user-old",
+        requestEmailSnapshot: "person@example.com",
+      },
+    ];
+
+    expect(
+      findReusableHumanJoinRequest(rows, {
+        requestingUserId: "user-new",
+        requestEmailSnapshot: "person@example.com",
+      })
+    ).toBeNull();
+  });
 });
 
 describe("collapseDuplicatePendingHumanJoinRequests", () => {

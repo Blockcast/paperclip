@@ -1172,6 +1172,10 @@ export function createHostClientHandlers(
       return services.access.getMember(params);
     }),
     "access.members.update": gated("access.members.update", async (params) => {
+      // A role change rewrites role-default grants, so it needs the grant capability too.
+      if (params.patch.membershipRole !== undefined && !capabilitySet.has("authorization.grants.write")) {
+        throw new CapabilityDeniedError(pluginId, "access.members.update", "authorization.grants.write");
+      }
       return services.access.updateMember(params);
     }),
     "access.invites.list": gated("access.invites.list", async (params) => {
