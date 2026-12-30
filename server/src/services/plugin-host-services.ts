@@ -3219,7 +3219,7 @@ export function buildHostServices(
         const prior = active?.record ?? {};
         // Structural masking: a plain binding is credential material whatever its key is called.
         const before = sanitizeRecord(baseConfig, { agentConfig: true });
-        // A clear could not put a masked value back, so refuse before writing anything.
+        // A clear could not put a masked value back, so refuse before writing anything. Intended: an env override is unavailable while the agent has any plain env binding (the override replaces all of env).
         const unrecordable = Object.keys(allowed).filter((key) => containsRedactedMarker(before[key]));
         if (unrecordable.length > 0) {
           throw new Error(
