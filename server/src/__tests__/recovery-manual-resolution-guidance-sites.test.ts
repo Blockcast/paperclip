@@ -81,8 +81,6 @@ const EMITTING_FILES: EmittingFile[] = [
     handoffs: [
       // buildExecutionReviewParticipantRecoveryComment + ...UnavailableComment
       { leadIn: '"restore the review stage, or "', knownSites: 2 },
-      // the recovery-issue requiredAction bullet, review-participant arm
-      { leadIn: 'with a live participant, or, on the source issue, "', knownSites: 1 },
       // the recovery-horizon retirement discharge comment
       { leadIn: 'discharge or cancel this recovery action, or "', knownSites: 1 },
     ],
