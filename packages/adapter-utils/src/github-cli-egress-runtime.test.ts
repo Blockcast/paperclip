@@ -1600,6 +1600,14 @@ describe("gh argv spellings (BLO-64621)", () => {
       () => ["api", "-X", "PATCH", "repos/o/r/actions/%76ariables/API_TOKEN", "-f", `value=${digest}`],
     ],
     [
+      "an empty segment before a dot segment under contents",
+      () => ["api", "-X", "PATCH", "repos/o/r/contents//../actions/variables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
+      "a malformed escape beside a variables segment spelled with escapes",
+      () => ["api", "-X", "PATCH", "repos/o/r/environments/e%FF/actions/%76ariables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
       "a digest name that dot segments replace",
       () => ["api", "-X", "PATCH", `${variables}/IMAGE_SHA256/../API_TOKEN`, "-f", `value=${digest}`],
     ],

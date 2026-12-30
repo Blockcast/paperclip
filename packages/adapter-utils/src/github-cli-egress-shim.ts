@@ -317,15 +317,15 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
-// A repository file can sit under such a directory name. A path with dot segments stays a variable write.
 // The path as the server resolves it: percent-decoded once, dot segments applied, query dropped.
 function canonicalApiPath(path: string): string {
   const raw = path.split(/[?#]/)[0];
-  let decoded = raw;
+  let decoded: string;
   try {
     decoded = decodeURIComponent(raw);
   } catch {
-    // shortcut: a malformed escape is read as written, which the server also cannot decode.
+    // Go's unescape takes any %XX, so one invalid UTF-8 escape must not leave the others undecoded.
+    decoded = raw.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   }
   const out: string[] = [];
   for (const part of decoded.split("/")) {
@@ -336,6 +336,8 @@ function canonicalApiPath(path: string): string {
   return out.join("/");
 }
 
+// A repository file can sit under such a directory name. Tested on the raw path: a path with a dot
+// segment (`..`, `%2e`) stays a variable write, whatever it canonicalizes to.
 const CONTENTS_ENDPOINT =
   /^(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)[^/]+\/(?!(?:\.|%2e){1,2}\/)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
@@ -880,7 +882,7 @@ export function scrubGitHubCliInvocation(
     commandName === "api"
       ? positionals.find((path) => {
           const canonical = canonicalApiPath(path);
-          return VARIABLE_ENDPOINT.test(canonical) && !CONTENTS_ENDPOINT.test(canonical);
+          return VARIABLE_ENDPOINT.test(canonical) && !CONTENTS_ENDPOINT.test(path);
         })
       : undefined;
   const storesValue = /^(secret|variable) set$/.test(commandName) || variablePath !== undefined;
