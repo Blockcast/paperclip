@@ -371,6 +371,10 @@ describe("BLO-67473: feedback export", () => {
     ]) {
       expect(sanitize(text)).not.toContain(body);
     }
+    // Text without a secret stays as written; a duplicated key is not all scanned, so it is not.
+    const plain = `{"a": 1,  "b c": [1, "x  \\" y"]}\n`;
+    expect(sanitize(plain)).toBe(plain);
+    expect(sanitize(`{"a": "ghp_${body}",  "a": 1}`)).toBe(`{"a":1}`);
     // A bare JSON string takes the text rules, and must still parse after them.
     expect(JSON.parse(sanitize(`"got\\naaa.bbb.ccc"`))).toBe("got[REDACTED_JWT]");
   });

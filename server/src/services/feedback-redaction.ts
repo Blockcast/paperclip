@@ -215,8 +215,10 @@ function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: 
     return null;
   }
   if (isTooDeep(parsed)) return null;
-  // Always re-serialized: the parse keeps only the last of duplicated keys, so `text` was not all scanned.
   const output = redactJsonValue(parsed, (value) => redactText(value, state, fieldPath));
+  // As written only when nothing was redacted and the parse lost nothing: it keeps the last of
+  // duplicated keys, so `text` may not all have been scanned.
+  if (JSON.stringify(output) === text.replace(/("[^"\\]*(?:\\.[^"\\]*)*")|\s+/g, "$1")) return text;
   const indent = text.trim().includes("\n") ? 2 : 0;
   return JSON.stringify(output, null, indent) + text.slice(text.trimEnd().length);
 }

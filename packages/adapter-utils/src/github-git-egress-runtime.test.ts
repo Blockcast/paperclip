@@ -110,7 +110,7 @@ describe("buildGitArgv", () => {
     // silently disables a repository's pre-commit and commit-msg hooks, so this
     // must not be set globally. `commit` is excluded from this list on purpose
     // — it takes `--signoff`, below — and NOT because the hooks path reaches it.
-    for (const argv of [["status"], ["fetch", "origin"], ["log"]]) {
+    for (const argv of [["status"], ["fetch", "origin"], ["shortlog", "-s"]]) {
       expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
     }
   });
@@ -349,8 +349,9 @@ describe("buildGitArgv", () => {
     ["-c merge.tool=vimdiff mergetool", "mergetool"],
     ["submodule -y", "submodule", "status"],
   ])("passes git under the self-naming alias `%s` (BLO-68680)", (expansion, ...command) => {
-    const argv = ["-c", `alias.${command[0]}=${expansion}`, ...command];
-    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+    const alias = ["-c", `alias.${command[0]}=${expansion}`];
+    const hooks = command[0] === "mergetool" ? ["-c", `core.hooksPath=${HOOKS}`] : [];
+    expect(buildGitArgv([...alias, ...command], { ...PRESENT })).toEqual([...alias, ...hooks, ...command]);
   });
 });
 
@@ -693,7 +694,7 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
           ...PRESENT,
           gitCommandKind,
         });
-      expect(run()).toEqual(argv);
+      expect(run().slice(-argv.length)).toEqual(argv);
       expect(() => run("!git version")).toThrow(/refusing to run the shell alias/);
       expect(() => run("send-pack")).toThrow(/refusing to run `git send-pack`/);
       expect(run("push")).toContain(`core.hooksPath=${HOOKS}`);
@@ -732,7 +733,7 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     for (const argv of [
       ["status"],
       ["fetch", "origin"],
-      ["log"],
+      ["shortlog", "-s"],
       ["rev-parse", "HEAD"],
       ["worktree", "list"],
       ["cat-file", "-p", "HEAD"],
@@ -931,7 +932,7 @@ describe("shell aliases", () => {
   it("leaves ordinary non-shell aliases alone", () => {
     const argv = buildGitArgv(["lg"], {
       ...PRESENT,
-      resolveAlias: (name) => (name === "lg" ? "log --oneline" : null),
+      resolveAlias: (name) => (name === "lg" ? "shortlog -s" : null),
     });
     expect(argv).toEqual(["lg"]);
   });
@@ -2395,8 +2396,8 @@ describe("buildGitArgv force-push refusal (PEN-4869)", () => {
   it("does not touch a non-push, whatever tokens it carries", () => {
     for (const argv of [
       ["status", "--force"],
-      ["log", "origin", "+main"],
-      ["diff", "-f"],
+      ["branch", "origin", "+main"],
+      ["checkout", "-f"],
     ]) {
       expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
     }
@@ -2581,6 +2582,10 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     [["difftool", "-y", `--extcmd=${SHELL}`, "HEAD~1"]],
     [["filter-branch", "-f", "--msg-filter", `{ ${SHELL}; } >&2; cat`, "HEAD~1..HEAD"]],
     [["grep", `--open-files-in-pager=${SHELL}`, "3"]],
+    [["-c", `diff.external=${SHELL}`, "diff", "HEAD~1"]],
+    [["-c", `diff.external=${SHELL}`, "log", "-1", "-p", "--ext-diff"]],
+    [["-c", `diff.external=${SHELL}`, "show", "--ext-diff"]],
+    [["-c", `mergetool.x.cmd=${SHELL}`, "-c", "mergetool.x.trustExitCode=true", "mergetool", "-y", "-t", "x"]],
     [["rx", "HEAD~1"], { rx: EXEC }],
     // Uses every hop and ends on the verb.
     [["a1", "HEAD~1"], { a1: "a2", a2: "a3", a3: "a4", a4: EXEC }],
@@ -2615,6 +2620,14 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
       git(["commit", "-qm", n]);
     }
     if (argv[0] === "bisect") git(["bisect", "start", "HEAD", "HEAD~2"]);
+    if (argv.includes("mergetool")) {
+      // Leaves `f` in conflict, so there is something to merge.
+      git(["checkout", "-q", "-b", "other", "HEAD~1"]);
+      git(["commit", "-q", "--allow-empty", "-m", "x"]);
+      writeFileSync(path.join(repo, "f"), "other");
+      git(["commit", "-qam", "other"]);
+      git(["merge", "-q", "-"]);
+    }
 
     for (const [name, value] of Object.entries(aliases)) git(["config", `alias.${name}`, value]);
 
@@ -2688,6 +2701,16 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
   it("judges the verb left when the hop budget runs out", () => {
     const aliases = { a1: "a2", a2: "a3", a3: "a4", a4: "send-pack" };
     expect(() => buildGitArgv(["a1"], aliased(aliases))).toThrow(/send-pack/);
+  });
+
+  it.each([[["rebase", "main"], 1], [["log", "-1"], 0]])("says that repository hooks do not run under %j: %i time(s)", (argv, times) => {
+    const note = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      buildGitArgv(argv, { ...PRESENT });
+      expect(note.mock.calls.filter(([text]) => String(text).includes("own git hooks do not run under"))).toHaveLength(times);
+    } finally {
+      note.mockRestore();
+    }
   });
 
   it("warns, and still runs, when the hook is missing", () => {
