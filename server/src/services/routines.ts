@@ -4343,6 +4343,7 @@ export function routineService(
       // A plugin can write originRunId (free text): finalize only a run that links back. A dispatch that fails
       // can leave a routine_execution issue behind whose run has no link (reconcileRolledBackDispatch sets it
       // only if it knows the id), so there an unlinked run of the same routine counts too.
+      // shortcut: a managed template's originId override with default visibility is not matched; none has both today.
       const originRunId = routineRunIdFrom(issue.originRunId);
       if (!originRunId) return null;
       const linked = await db
