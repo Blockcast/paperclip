@@ -1636,6 +1636,37 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(routineIssues[0]?.id).toBe(previousIssue.id);
   });
 
+  it("lists a live plugin_operation routine issue as the routine's active issue (BLO-68653)", async () => {
+    const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
+    const liveHeartbeatRunId = randomUUID();
+    const pluginIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      status: "in_progress",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "plugin:acme:operation",
+      originId: routine.id,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: liveHeartbeatRunId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "running",
+      contextSnapshot: { issueId: pluginIssue.id },
+      startedAt: new Date(),
+    });
+    await db
+      .update(issues)
+      .set({ checkoutRunId: liveHeartbeatRunId, executionRunId: liveHeartbeatRunId, executionLockedAt: new Date() })
+      .where(eq(issues.id, pluginIssue.id));
+
+    const listed = (await svc.list(companyId)).find((item) => item.id === routine.id);
+    expect(listed?.activeIssue?.id).toBe(pluginIssue.id);
+  });
+
   it("touches a coalesced routine issue for the manual runner's inbox", async () => {
     const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
     const userId = randomUUID();
@@ -5296,6 +5327,27 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       // `lastResult` is corrected -- the two guards are independent.
       expect((await readTrigger(trigger.id))?.lastResult).toBe("Execution issue completed");
       expect((await readRun(runId))?.status).toBe("completed");
+    });
+
+    // BLO-68653: a plugin can patch `originRunId`, so the sync must only finalize a run that links back.
+    it("does not finalize a run that is not linked to the issue, and tolerates a non-uuid originRunId", async () => {
+      const { companyId, routine, svc, executionIssue } = await abortDispatchWithTrigger();
+      const foreignRunId = randomUUID();
+      await db.insert(routineRuns).values({
+        id: foreignRunId,
+        companyId,
+        routineId: routine.id,
+        triggerId: null,
+        source: "manual",
+        status: "issue_created",
+        triggeredAt: new Date(),
+      });
+
+      for (const originRunId of [foreignRunId, "not-a-uuid"]) {
+        await db.update(issues).set({ status: "done", originRunId }).where(eq(issues.id, executionIssue.id));
+        await expect(svc.syncRunStatusForIssue(executionIssue.id)).resolves.toBeNull();
+      }
+      expect((await readRun(foreignRunId))?.status).toBe("issue_created");
     });
   });
 });

@@ -122,7 +122,6 @@ import {
   CANCELLED_MONITOR_HANDOFF_HORIZON_MS,
   type ModelProfileKey,
   type RequestConfirmationResult,
-  type RoutineRevisionSnapshotV1,
   type RunLivenessState,
   type SourceTrustMetadata,
 } from "@paperclipai/shared";
@@ -170,7 +169,6 @@ import {
   projects,
   routineTriggers,
   projectWorkspaces,
-  routineRevisions,
   routineRuns,
   routines,
   toolMcpGateways,
@@ -666,6 +664,7 @@ import {
   writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
 import { extractSkillMentionIds, isUuidLike } from "@paperclipai/shared";
+import { resolveRoutineEnvForExecutionIssue } from "./routine-env-context.js";
 import { evaluateCodexCredentialReadiness, resolveUseHostCodexHome } from "@paperclipai/adapter-codex-local/server";
 import { environmentService } from "./environments.js";
 import { parseExecutionPolicyBootstrapEnv } from "./execution-policy-bootstrap.js";
@@ -17695,62 +17694,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     issueContext: Awaited<ReturnType<typeof getIssueExecutionContext>> | null,
     queryDb: Pick<Db, "select"> = db,
   ) {
-    if (!issueContext || issueContext.originKind !== "routine_execution" || !issueContext.originId) {
-      return { routineId: null, env: null, responsibleUserId: null };
-    }
-
-    const routineRun = issueContext.originRunId
-      ? await queryDb
-          .select({
-            routineRevisionId: routineRuns.routineRevisionId,
-            responsibleUserId: routineRuns.responsibleUserId,
-          })
-          .from(routineRuns)
-          .where(
-            and(
-              eq(routineRuns.id, issueContext.originRunId),
-              eq(routineRuns.companyId, companyId),
-              eq(routineRuns.routineId, issueContext.originId),
-            ),
-          )
-          .then((rows) => rows[0] ?? null)
-      : null;
-
-    if (routineRun?.routineRevisionId) {
-      const revision = await queryDb
-        .select({
-          snapshot: routineRevisions.snapshot,
-          responsibleUserId: routineRevisions.responsibleUserId,
-        })
-        .from(routineRevisions)
-        .where(
-          and(
-            eq(routineRevisions.id, routineRun.routineRevisionId),
-            eq(routineRevisions.companyId, companyId),
-            eq(routineRevisions.routineId, issueContext.originId),
-          ),
-        )
-        .then((rows) => rows[0] ?? null);
-      const snapshot = revision?.snapshot as RoutineRevisionSnapshotV1 | undefined;
-      if (snapshot?.version === 1) {
-        return {
-          routineId: issueContext.originId,
-          env: snapshot.routine.env ?? null,
-          responsibleUserId: revision?.responsibleUserId ?? snapshot.routine.responsibleUserId ?? null,
-        };
-      }
-    }
-
-    const routine = await queryDb
-      .select({ env: routines.env, responsibleUserId: routines.responsibleUserId })
-      .from(routines)
-      .where(and(eq(routines.id, issueContext.originId), eq(routines.companyId, companyId)))
-      .then((rows) => rows[0] ?? null);
-    return {
-      routineId: issueContext.originId,
-      env: routine?.env ?? null,
-      responsibleUserId: routineRun?.responsibleUserId ?? routine?.responsibleUserId ?? null,
-    };
+    return resolveRoutineEnvForExecutionIssue(companyId, issueContext, queryDb);
   }
 
   async function resolveCompanyDefaultResponsibleUserId(

@@ -537,6 +537,11 @@ function isSubHourlyCronExpression(expression: string, timeZone: string, after: 
   return true;
 }
 
+// shortcut: assumes a plugin-operation issue's originId is the routine id (the default); a template originId override is not matched.
+function routineExecutionOriginCondition() {
+  return sql`(${issues.originKind} = 'routine_execution' or ${issues.originKind} ~ '^plugin:[^:]+:operation(:|$)')`;
+}
+
 function normalizeWebhookTimestampMs(rawTimestamp: string) {
   const parsed = Number(rawTimestamp);
   if (!Number.isFinite(parsed)) return null;
@@ -1413,7 +1418,7 @@ export function routineService(
       .where(
         and(
           eq(issues.companyId, companyId),
-          eq(issues.originKind, "routine_execution"),
+          routineExecutionOriginCondition(),
           inArray(issues.originId, routineIds),
           inArray(issues.status, OPEN_ISSUE_STATUSES),
           visibleIssueCondition(),
@@ -1451,7 +1456,7 @@ export function routineService(
         .where(
           and(
             eq(issues.companyId, companyId),
-            eq(issues.originKind, "routine_execution"),
+            routineExecutionOriginCondition(),
             inArray(issues.originId, missingRoutineIds),
             inArray(issues.status, OPEN_ISSUE_STATUSES),
             visibleIssueCondition(),
@@ -4333,26 +4338,22 @@ export function routineService(
         .where(eq(issues.id, issueId))
         .then((rows) => rows[0] ?? null);
       if (!issue?.originRunId) return null;
-      let runId = routineRunIdFrom(issue.originRunId);
-      if (isPluginOperationIssueOriginKind(issue.originKind)) {
-        // A plugin writes originRunId (free text) on its own issues: finalize only a run that links back.
-        const linked = await db
-          .select({ id: routineRuns.id })
-          .from(routineRuns)
-          .where(
-            and(
-              eq(routineRuns.companyId, issue.companyId),
-              eq(routineRuns.linkedIssueId, issue.id),
-              // text cast: originRunId may not be a UUID
-              sql`${routineRuns.id}::text = ${issue.originRunId}`,
-            ),
-          )
-          .limit(1);
-        if (linked.length === 0) return null;
-        runId = issue.originRunId; // matched routineRuns.id::text, so a uuid
-      } else if (issue.originKind !== "routine_execution" || !runId) {
-        return null;
-      }
+      if (issue.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issue.originKind)) return null;
+      // A plugin can write originRunId (free text) on its own issues: finalize only a run that links back.
+      const originRunId = routineRunIdFrom(issue.originRunId);
+      if (!originRunId) return null;
+      const linked = await db
+        .select({ id: routineRuns.id })
+        .from(routineRuns)
+        .where(
+          and(
+            eq(routineRuns.companyId, issue.companyId),
+            eq(routineRuns.linkedIssueId, issue.id),
+            eq(routineRuns.id, originRunId),
+          ),
+        )
+        .limit(1);
+      const runId = linked[0]?.id;
       if (!runId) return null;
       // PEN-5281: both arms must write `failureReason` explicitly and then
       // correct the trigger. `finalizeRun` is a bare `.set(patch)`, so a key it
