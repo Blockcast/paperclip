@@ -320,15 +320,21 @@ function killWithDescendants(child: ReturnType<typeof spawn>): void {
 
 function killDescendants(pid: number): void {
   const found: number[] = [];
+  // Without this file only `pid` itself dies, so say so (a kernel without CONFIG_PROC_CHILDREN, or macOS).
+  if (!existsSync("/proc/thread-self/children")) {
+    console.warn("[backup] cannot list child processes here; a wrapper's own psql or pg_dump may keep running");
+  }
   stopTree(pid, found);
   // Only once the whole tree is stopped: killing one sibling can hand another the EOF it would act on.
   for (const id of found) signalIfPossible(id, "SIGKILL");
 }
 
 // Stops `pid` and everything below it, and collects the descendants deepest first.
-function stopTree(pid: number, found: number[]): void {
+function stopTree(pid: number, found: number[], deadline?: number): void {
   // Stop first, so a shell cannot run its next command when its child dies.
   const stopSent = signalIfPossible(pid, "SIGSTOP");
+  // One deadline for the whole walk, however many threads it has: the wait blocks the event loop.
+  deadline ??= Date.now() + BACKUP_CLI_STOP_WAIT_MS;
   let tids: string[];
   try {
     tids = readdirSync(`/proc/${pid}/task`);
@@ -336,18 +342,17 @@ function stopTree(pid: number, found: number[]): void {
     return; // Already gone, or no /proc.
   }
   for (const tid of tids) {
-    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`, stopSent)) {
-      stopTree(id, found);
+    for (const id of readStoppedChildren(`/proc/${pid}/task/${tid}`, stopSent, deadline)) {
+      stopTree(id, found, deadline);
       found.push(id);
     }
   }
 }
 
 // SIGSTOP is asynchronous and a fork under way can still finish, so read `children` once the thread has stopped.
-function readStoppedChildren(task: string, stopSent: boolean): number[] {
+function readStoppedChildren(task: string, stopSent: boolean, deadline: number): number[] {
   try {
     // The deadline covers a thread that cannot stop (uninterruptible sleep). A refused stop is not waited for.
-    const deadline = Date.now() + BACKUP_CLI_STOP_WAIT_MS;
     let stat: string;
     do stat = readFileSync(`${task}/stat`, "utf8");
     while (stopSent && !"TtZX".includes(stat.charAt(stat.lastIndexOf(")") + 2)) && Date.now() < deadline);

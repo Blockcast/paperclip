@@ -864,9 +864,9 @@ echo $$ > "$0.pid"
           ).rejects.toThrow("ENAMETOOLONG");
           // The wrapper and both children are stopped before either child is killed.
           expect(signals).toEqual(["SIGSTOP", "SIGSTOP", "SIGSTOP", "SIGKILL", "SIGKILL"]);
-          // A stop that was sent is waited for (100 ms a thread); a refused one is not (three waits would be 300 ms).
+          // A stop that was sent is waited for, 100 ms for the whole tree (three waits would be 300 ms); a refused one is not.
           if (stop === "ignored") expect(stopToKillMs).toBeGreaterThanOrEqual(100);
-          if (stop === "refused") expect(stopToKillMs).toBeLessThan(250);
+          if (stop !== "delivered") expect(stopToKillMs).toBeLessThan(250);
           const other = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number).find((pid) => pid !== spared);
           await vi.waitFor(
             () => {
