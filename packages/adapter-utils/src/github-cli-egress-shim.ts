@@ -874,29 +874,31 @@ export function scrubGitHubCliInvocation(
 
   const parsed = parseGitHubCliArgv(argv);
   const { command, flags, positionals } = parsed;
-  const target = positionals[0] ?? "";
-  io.noteQuery(target); // a `graphql?query=` endpoint
-  // The same query may be percent-encoded, so test it decoded too.
-  for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
   // These commands store the value itself, so a rewrite would save the marker: refuse instead.
   const commandName = command.join(" ");
+  // The value of a flag we do not list parses as a positional and may precede the endpoint, so
+  // `gh api` reads every positional, as the variable path below does.
+  const endpoints = commandName === "api" ? positionals : [];
+  for (const target of endpoints) {
+    io.noteQuery(target); // a `graphql?query=` endpoint
+    // The same query may be percent-encoded, so test it decoded too.
+    for (const query of new URLSearchParams(target.slice(target.indexOf("?") + 1)).getAll("query")) io.noteQuery(query);
+  }
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
-  const endpoint = commandName === "api" ? (positionals[0]?.split(/[?#]/)[0] ?? "") : "";
-  const labelEndpoint = resolvedApiPaths(endpoint).some((path) => /(^|\/)labels(\/|$)/.test(path)) && !CONTENTS_ENDPOINT.test(endpoint);
+  const labelEndpoint = endpoints.some(
+    (path) => !CONTENTS_ENDPOINT.test(path) && resolvedApiPaths(path).some((read) => /(^|\/)labels(\/|$)/i.test(read)),
+  );
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
-  const variablePath =
-    commandName === "api"
-      ? positionals.find(
-          (path) => [path, ...resolvedApiPaths(path)].some((read) => VARIABLE_ENDPOINT.test(read)) && !CONTENTS_ENDPOINT.test(path),
-        )
-      : undefined;
+  const variablePath = endpoints.find(
+    (path) => [path, ...resolvedApiPaths(path)].some((read) => VARIABLE_ENDPOINT.test(read)) && !CONTENTS_ENDPOINT.test(path),
+  );
   const storesValue =
     /^(secret|variable) set$/.test(commandName) ||
     variablePath !== undefined ||
     // `gh` fills in `{branch}` or `:branch` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
-    (commandName === "api" && BRANCH_PLACEHOLDER.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint));
+    endpoints.some((path) => BRANCH_PLACEHOLDER.test(path.split(/[?#]/)[0]) && !CONTENTS_ENDPOINT.test(path));
   let variableNames: VariableNames | undefined;
   if (variablePath !== undefined) {
     const fields: string[] = [];
@@ -1096,7 +1098,7 @@ export function scrubGitHubCliInvocation(
   }
 
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
-  if (labelMutation && resolvedApiPaths(endpoint).some((path) => /(^|\/)graphql$/.test(path))) refusals.push(...rewrites.splice(0));
+  if (labelMutation && endpoints.some((path) => resolvedApiPaths(path).some((read) => /(^|\/)graphql$/i.test(read)))) refusals.push(...rewrites.splice(0));
 
   return {
     argv: out,
