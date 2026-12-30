@@ -6716,15 +6716,18 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
       failureLabel: `git worktree add ${worktreePath}`,
     });
   } catch (error) {
+    const noLocalBranch = !await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
+    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
+    // Decided by repo state, not git's message text, which differs by version (ambiguous remotes now give a hint).
+    const remoteRefs = noLocalBranch ? await listRemoteBranchRefs(repoRoot, branchName) : [];
     if (
-      !gitErrorIncludes(error, "invalid reference")
+      remoteRefs.length === 0
+      && !gitErrorIncludes(error, "invalid reference")
       && !gitErrorIncludes(error, "not a commit")
       && !gitErrorIncludes(error, "unknown revision")
     ) {
       throw error;
     }
-    // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
