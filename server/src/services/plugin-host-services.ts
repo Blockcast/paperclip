@@ -3219,8 +3219,8 @@ export function buildHostServices(
         const prior = active?.record ?? {};
         // Structural masking: a plain binding is credential material whatever its key is called.
         const before = sanitizeRecord(baseConfig, { agentConfig: true });
-        // A clear could not put a masked value back, so refuse before writing anything. Intended: an env override is unavailable while the agent has any plain env binding (the override replaces all of env).
-        const unrecordable = Object.keys(allowed).filter((key) => containsRedactedMarker(before[key]));
+        // A clear could not put a masked secret back, so refuse before writing anything (a masked URL still records, and its clear refuses). Intended: an env override is unavailable while the agent has any plain env binding (the override replaces all of env).
+        const unrecordable = Object.keys(allowed).filter((key) => key === "env" && containsRedactedMarker(before[key]));
         if (unrecordable.length > 0) {
           throw new Error(
             `Adapter override refused; nothing was changed. The current value of ${unrecordable.join(", ")} holds a secret that cannot be recorded. Ask a board user to change it.`,

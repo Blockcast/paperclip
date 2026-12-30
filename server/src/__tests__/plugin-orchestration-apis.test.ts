@@ -1727,7 +1727,10 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
       await expect(
-        services.agents.updateAdapterOverrides({ companyId, agentId, overrides: { env: { X: "y" } } }),
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides: {
+            env: { REGION_TAG: { type: "plain", value: "plaintext-secret-123" }, ANTHROPIC_BASE_URL: "https://api.penstock.run" },
+          },
+        }),
       ).rejects.toThrow(/cannot be recorded/);
 
       const revisions = await revisionsFor(agentId);
@@ -1767,7 +1770,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       await setType("claude_k8s");
       // An env override is refused over a plain binding (it could not be recorded), so start without one.
       await setConfig({ command: "true" });
-      const overridden = (await override({ env: { A: "2" } })).adapterConfig;
+      const overridden = (await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } })).adapterConfig;
       await setType("process");
       await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapterConfig\.env/);
       expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
