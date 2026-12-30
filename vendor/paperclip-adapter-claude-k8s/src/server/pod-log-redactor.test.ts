@@ -128,6 +128,25 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   // rules fall behind JWT, or if the OpenAI rule rises above it.
   const JWT_FIXTURE = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
   const corpus: string[] = [
+    // Serialized quoted values (BLO-67097).
+    ...[
+      'Authorization: Bearer --token --password synthetic-second',
+      'run --token TOKEN= password ="synthetic-second"',
+      'run --token \\"--password \\"\\synthetic-second"',
+      JSON.stringify(["run --token TOKEN=", "x"]),
+      JSON.stringify(["Authorization: Bearer --token ", "x"]),
+      'TOKEN="synthetic value"',
+      'TOKEN="synthetic-value',
+      'run --token "synthetic-value"',
+      'run --password ""',
+      'Authorization: Bearer "synthetic-value"',
+    ].map((text) => JSON.stringify(text)),
+    JSON.stringify(["TOKEN=\\", "next"]),
+    `TOKEN=${"\\".repeat(64)}"synthetic-value`,
+    'run --token \\\\"synthetic-value\\\\"',
+    'Authorization: Bearer \\\\"synthetic-value',
+    'TOKEN=\\\\"synthetic-value',
+    'TOKEN=\\\\",next',
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [
@@ -158,6 +177,9 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     // Empty second part (BLO-66992): fails if the rule is dropped or runs after JWT.
     `got ${[SEG(0), "", SEG(1), SEG(2), SEG(3).repeat(2)].join(".")} end`,
     JSON.stringify({ text: `got\n${[SEG(0), "", SEG(1), SEG(2), SEG(3).repeat(2)].join(".")} end` }),
+    // Two in a row (BLO-67097).
+    `got ${[SEG(0), "", SEG(1), "", SEG(3).repeat(2)].join(".")}...${[SEG(4), "", SEG(5), "", SEG(6).repeat(2)].join(".")} end`,
+    JSON.stringify({ text: `got\n${[SEG(4), SEG(5), SEG(6)].join(".")} end` }),
     // Benign controls that must survive byte-identical. These are dotted, so
     // they reach the value-shape rules rather than short-circuiting the hint
     // prefilter — which is the gap the AC called out in the AC1(a) suite.
@@ -166,6 +188,14 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     "#!/usr/bin/env bash",
     "src/server/pod-log-redactor.test.ts",
     "node_modules/.vite/deps/chunk-ABCDEFGH.js",
+    'run --token \\\\"--password synthetic-second',
+    'run --token \\"PASSWORD="synthetic-second"',
+    'Authorization: Bearer \\\\"--password synthetic-second',
+    'TOKEN=\\"abcTokenXyz==',
+    'run --token \\"--password ":synthetic-second"',
+    'run --token \\"--password=" synthetic-second"',
+    'run --token \\"--password \\"synthetic-second\\"',
+    'run --token \\"abcTokenXyz=}\\"',
   ];
 
   it.each([
@@ -357,6 +387,13 @@ describe("pod-log-redactor: stream transform", () => {
     });
     return out;
   }
+
+  it("withholds a line when a rule throws (BLO-67097)", () => {
+    const value = "abcdefgh1234";
+    const line = `GITHUB_TOKEN=${value} ${".".repeat(6_000_000)}`;
+    expect(() => pod.redactLine(line)).toThrow(RangeError);
+    expect(pod.safeRedactLine(line)).not.toContain(value);
+  });
 
   it("redacts a credential split across chunk boundaries and flushes the tail", async () => {
     const token = composite(3);
