@@ -27,7 +27,7 @@ test("js-yaml resolves above the GHSA-2883-xcg3-v3hh patched floor", async () =>
   const packageJson = JSON.parse(await readFile("package.json", "utf8"));
   const lockfile = await readFile("pnpm-lock.yaml", "utf8");
 
-  assert.equal(packageJson.pnpm.overrides["js-yaml"], ">=4.3.2 <5");
+  assert.equal(packageJson.pnpm.overrides["js-yaml"], ">=4.3.3 <5");
 
   // Two spaces then a bare `js-yaml@`: top-level package keys only. The quoted
   // `'@types/js-yaml@4.0.9'` keys must not match -- that is a distinct
@@ -61,7 +61,7 @@ test("vendored claude-k8s adapter resolves js-yaml above the patched floor", asy
     await readFile(`${dir}/package-lock.json`, "utf8"),
   );
 
-  assert.equal(packageJson.overrides["js-yaml"], ">=4.3.2 <5");
+  assert.equal(packageJson.overrides["js-yaml"], ">=4.3.3 <5");
 
   // Parse the lockfile rather than regexing it: npm keys `packages` by install
   // path, so a nested copy lands at `.../node_modules/js-yaml` and a bare-name

@@ -149,7 +149,7 @@ describe("PEN-1198 audit dependency remediation", () => {
       ">=6.29.1 <7",
     );
     expect(overrides["jsdom>undici"]).toBe(">=7.30.1 <8");
-    expect(overrides["js-yaml"]).toBe(">=4.3.2 <5");
+    expect(overrides["js-yaml"]).toBe(">=4.3.3 <5");
     expect(overrides.multer).toBe(">=2.5.0 <3");
     expect(serverPackageJson.dependencies.multer).toBe("^2.5.0");
   });
@@ -209,7 +209,7 @@ describe("PEN-1198 audit dependency remediation", () => {
       ]),
     });
     expect(remediations["js-yaml"]).toMatchObject({
-      patchedRange: ">=4.3.2 <5",
+      patchedRange: ">=4.3.3 <5",
       advisories: expect.arrayContaining([
         "GHSA-5p4m-2wfm-xmqj",
         "GHSA-2883-xcg3-v3hh",
