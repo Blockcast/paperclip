@@ -907,6 +907,8 @@ describe("scrubGitHubCliInvocation", () => {
       ["a request body name with no located line", input, body({ name: SYNTHETIC_PEM })],
       ["a request body behind a BOM", input, makeIo({ "/tmp/b.json": `\uFEFF${JSON.stringify({ name: redactable })}` })],
       ["an endpoint with a fragment", ["api", "repos/o/r/labels#x", "-f", `name=${redactable}`], makeIo()],
+      ["a percent-escaped segment", ["api", "repos/o/r/%6Cabels/bug", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
+      ["a label name with encoded slashes and dots", ["api", "repos/o/r/labels/a%2F..%2F..%2Fb", "-X", "PATCH", "-f", `new_name=${redactable}`], makeIo()],
     ])("refuses a credential sent as %s", (_label, argv, io) => {
       const result = scrubGitHubCliInvocation(argv, io);
 

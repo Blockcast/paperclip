@@ -883,7 +883,7 @@ export function scrubGitHubCliInvocation(
   // `gh api` stores some values as label names: refuse those too. A `labels` list is one on any
   // endpoint; `name`, `new_name` and a bare list ("") are on a label endpoint.
   const endpoint = commandName === "api" ? (positionals[0]?.split(/[?#]/)[0] ?? "") : "";
-  const labelEndpoint = /(^|\/)labels(\/|$)/.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint);
+  const labelEndpoint = resolvedApiPaths(endpoint).some((path) => /(^|\/)labels(\/|$)/.test(path)) && !CONTENTS_ENDPOINT.test(endpoint);
   const isLabelName = (key: string) =>
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const variablePath =
@@ -1096,7 +1096,7 @@ export function scrubGitHubCliInvocation(
   }
 
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
-  if (labelMutation && /(^|\/)graphql$/.test(endpoint)) refusals.push(...rewrites.splice(0));
+  if (labelMutation && resolvedApiPaths(endpoint).some((path) => /(^|\/)graphql$/.test(path))) refusals.push(...rewrites.splice(0));
 
   return {
     argv: out,
