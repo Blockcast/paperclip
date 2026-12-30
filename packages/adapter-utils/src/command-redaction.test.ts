@@ -224,3 +224,26 @@ describe("redactCommandText: a token right after a serialized escape (BLO-69438)
     expect(() => JSON.parse(out)).not.toThrow();
   });
 });
+
+describe("redactCommandText: a vendor value right after a serialized escape (BLO-69931)", () => {
+  const values = [
+    ["ghp", "_", "a".repeat(24)].join(""),
+    ["github", "_pat_", "a".repeat(24)].join(""),
+    ["sk", "-", "a".repeat(16)].join(""),
+    ["AKI", "A", "A".repeat(16)].join(""),
+    ["AIz", "a", "a".repeat(26)].join(""),
+    ["xox", "b-", "1".repeat(12)].join(""),
+  ];
+
+  it.each(values)("masks %s after \\n and keeps the JSON parseable", (value) => {
+    const out = redactCommandText(JSON.stringify({ a: `x\n${value} tail` }));
+    expect(out).toBe(`{"a":"x\\n${REDACTED_COMMAND_TEXT_VALUE} tail"}`);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
+  it("masks an Authorization bearer header after \\n", () => {
+    const out = redactCommandText(JSON.stringify({ a: "x\nAuthorization: Bearer abc123def456" }));
+    expect(out).not.toContain("abc123def456");
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+});

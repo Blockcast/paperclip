@@ -1723,6 +1723,22 @@ describe("feedback redaction right after a serialized escape (BLO-69438)", () =>
   });
 });
 
+describe("feedback redaction: other rules and email right after a serialized escape (BLO-69931)", () => {
+  it.each([
+    [["ghp", "_", "a".repeat(30)].join(""), "a".repeat(30)],
+    [["sk", "-", "a".repeat(22)].join(""), "a".repeat(22)],
+    ["api_key=hunter2hunter2", "hunter2hunter2"],
+    [["postgres", "://u:pw@db.internal/app"].join(""), "pw@db.internal"],
+    ["jane.doe@example.com", "jane.doe"],
+  ])("masks %s after \\n and keeps the JSON parseable", (value, secret) => {
+    const input = JSON.stringify({ a: `x\n${value} y` });
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED");
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+});
+
 describe("external object error messages (BLO-69438)", () => {
   it("masks header and colon forms, not only `key=value`", async () => {
     const { sanitizeErrorMessage } = await import("../services/external-objects.js");

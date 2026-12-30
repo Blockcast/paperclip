@@ -20,7 +20,7 @@ type RedactionPattern = {
 };
 
 const SECRET_ASSIGNMENT_RE =
-  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
+  /(?:\b|(?<=\\[nrtbf]))(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
 
 // A `kept` group marks text a rule consumes only so it is not scanned again. It is put back as it was.
 const unlessKept = (replacement: string) => (match: string, kept?: string) =>
@@ -46,12 +46,12 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "github_token",
-    regex: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
+    regex: /(?:\b|(?<=\\[nrtbf]))gh[pousr]_[A-Za-z0-9_]{20,}\b/g,
     replacement: "[REDACTED_GITHUB_TOKEN]",
   },
   {
     kind: "provider_api_key",
-    regex: /\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
+    regex: /(?:\b|(?<=\\[nrtbf]))sk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
   {
@@ -59,17 +59,18 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     // When no token starts a run, the second branch takes the whole run, so it is not retried from
     // every hyphen in it (BLO-66950). A run with no hyphen is only tried once. `email` does the same.
     // A run right after a serialized escape (`\n`) starts after the escape letter, so the escape stays parseable (BLO-69438).
+    // The value-anchored rules (token, key, assignment, DSN, email) take `(?<=\\[nrtbf])` as another start, because `\b` fails between the escape letter and the value (BLO-69931).
     regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
     replacement: unlessKept("[REDACTED_JWT]"),
   },
   {
     kind: "dsn",
-    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/[^\s<>'")]+/gi,
+    regex: /(?:\b|(?<=\\[nrtbf]))(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/[^\s<>'")]+/gi,
     replacement: "[REDACTED_CONNECTION_STRING]",
   },
   {
     kind: "email",
-    regex: /\b(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
     replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {

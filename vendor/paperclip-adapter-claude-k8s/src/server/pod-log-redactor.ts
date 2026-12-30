@@ -105,15 +105,15 @@ const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
-  "(\\bAuthorization\\s*:\\s*Bearer\\s+)" + UNQUOTED_VALUE,
+  "((?:\\b|(?<=\\\\[nrtbf]))Authorization\\s*:\\s*Bearer\\s+)" + UNQUOTED_VALUE,
   "gi",
 );
-const COMMAND_OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
-const COMMAND_GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
-const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
-const COMMAND_AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const COMMAND_GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{20,}/g;
-const COMMAND_SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
+const COMMAND_OPENAI_KEY_RE = /(?:\b|(?<=\\[nrtbf]))sk-[A-Za-z0-9_-]{12,}\b/g;
+const COMMAND_GITHUB_TOKEN_RE = /(?:\b|(?<=\\[nrtbf]))gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?:\b|(?<=\\[nrtbf]))github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?:\b|(?<=\\[nrtbf]))(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const COMMAND_GOOGLE_API_KEY_RE = /(?:\b|(?<=\\[nrtbf]))AIza[0-9A-Za-z_-]{20,}/g;
+const COMMAND_SLACK_TOKEN_RE = /(?:\b|(?<=\\[nrtbf]))xox[baprs]-[A-Za-z0-9-]{10,}/g;
 const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 const COMMAND_PEM_CUT_KEY_RE =

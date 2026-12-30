@@ -129,6 +129,10 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   const JWT_FIXTURE = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
   const corpus: string[] = [
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
+    // A vendor value right after a serialized escape (BLO-69931).
+    ...[["ghp", "_", "a".repeat(24)].join(""), ["github", "_pat_", "a".repeat(24)].join(""), ["sk", "-", "a".repeat(16)].join(""), ["AKI", "A", "A".repeat(16)].join(""), ["AIz", "a", "a".repeat(26)].join(""), ["xox", "b-", "1".repeat(12)].join(""), "Authorization: Bearer abc123def456"].flatMap(
+      (v) => [`x\\n${v} tail`, `x\\\\n${v} tail`],
+    ),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [
       `ctx.one ${composite(n)}`,
