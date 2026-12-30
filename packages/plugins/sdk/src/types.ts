@@ -2205,6 +2205,7 @@ export interface PluginGoalsClient {
     status?: Goal["status"];
     parentId?: string;
     ownerAgentId?: string;
+    targetDate?: string | null;
   }): Promise<Goal>;
   update(
     goalId: string,

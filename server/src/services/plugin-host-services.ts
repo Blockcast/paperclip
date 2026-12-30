@@ -3287,6 +3287,7 @@ export function buildHostServices(
           status: params.status as any,
           parentId: params.parentId,
           ownerAgentId: params.ownerAgentId,
+          targetDate: params.targetDate,
         })) as Goal;
       },
       async update(params) {
