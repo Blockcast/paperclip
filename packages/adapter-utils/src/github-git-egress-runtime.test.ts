@@ -1269,6 +1269,30 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(report).not.toContain("rebase -i");
   });
 
+  it("never prints a shell-unsafe tag name in the copy-pasteable remedy", async () => {
+    const repo = tempDir("git-egress-tag-meta-");
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "t@example.invalid"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "T"]);
+    writeFileSync(path.join(repo, "readme.md"), "Nothing interesting here.\n");
+    execFileSync("git", ["-C", repo, "add", "-A"]);
+    execFileSync("git", ["-C", repo, "commit", "-qm", "a completely clean commit"]);
+    const name = "v1;touch-pwned";
+    execFileSync("git", ["-C", repo, "tag", "-a", name, "-m", `Release\n${vendorKey()}\n`]);
+    const tagSha = execFileSync("git", ["-C", repo, "rev-parse", name], { encoding: "utf8" }).trim();
+
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/tags/${name} ${tagSha} refs/tags/${name} ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", repo),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    const report = errors.join("\n");
+    expect(report).toContain("git tag -f -a <tag> -m");
+    expect(report).not.toContain("git tag -f -a v1;");
+  });
+
   it("leaves a lightweight tag to the commit leg", async () => {
     // A lightweight tag's ref points straight at the commit, so there is no tag
     // object to read and the commit leg already covers it. This asserts the
