@@ -1473,6 +1473,8 @@ describe("merge commits (BLO-46233)", () => {
       ["a doubled %% marker", `%% ${body}`],
     ].map(([form, line]) => [`as ${form}`, [`"${begin}",`, `"${end}",`], [`"${begin}",`, line, `"${end}",`], true])),
     ["past a marker-led quoted armor line", [`"${begin}",`, `"Proc-Type: 4,ENCRYPTED\\n"`, `"${end}",`], [`"${begin}",`, `+ "Proc-Type: 4,ENCRYPTED\\n"`, `+ "${body}"`, `"${end}",`], true],
+    ["as a ../ relative path under a header constant", [`"${begin}",`], [`"${begin}",`, "../../packages/SomeModule2/dist/indexFile"], false],
+    ["as a long marker-only line under a header constant", [`"${begin}",`], [`"${begin}",`, "+".repeat(200000) + "!", "/".repeat(200000) + "!"], false],
     ["after a lone marker line", [`"${begin}",`], [`"${begin}",`, "#", `+ "${body}"`], false],
     ["as a marker-led digest under a header constant", [`"${begin}",`], [`"${begin}",`, `- ${"ab3f".repeat(16)}`], false],
     ["before a trailing comment in a CRLF file", [`"${begin}",`, `"${end}",`], [`"${begin}",`, `"${body}", // part 1`, `"${end}",`], true, { eol: "\r\n" }],

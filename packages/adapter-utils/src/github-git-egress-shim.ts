@@ -1326,12 +1326,13 @@ export function commitsForRefUpdate(
 
 // A key body line (PEM wraps at 64, OpenSSH at 70), bare or as a quoted string literal, and the armor
 // lines that may precede the body, quoted the same way. A quoted or marker-led body line needs mixed case and a digit
-// (only a bare token skips that), so hex digests and most paths are not body. The lookaheads keep a long run of `+` from backtracking.
+// (only a bare token skips that), so hex digests and most paths are not body. The lead is bounded to one marker so a long run of `+` or `/` cannot backtrack quadratically.
 // A comment tail may not be followed by code once it closes (`/* x */ loadKey(),` is code, not armor).
 // shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
 const KEY_QUOTE_OPEN = /(?:u8|[rRbBuU@]{0,2})(?:"""|'''|["'`])/.source;
 const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/\/|#|--).*|\/\*(?:(?!\*\/).)*(?:\*\/[ \t\r]*(?:(?:\/\/|#|--).*)?)?)?\r?/.source;
-const KEY_LEAD = String.raw`(?:[/\-+.&#*;%]+[ \t]*)`; // one or more list/comment/concat markers before the literal: `+ "MIIE…"`, `- MIIE…`, `/// MIIE…`
+const KEY_LEAD = String.raw`(?:(?:\/{1,3}|-{1,2}|#{1,2}|;{1,2}|%{1,2}|[+.&*])[ \t]*)`; // one list/comment/concat marker (doubled where real: `///`, `##`) before the literal: `+ "MIIE…"`, `- MIIE…`; bounded so `../` paths are not a lead and a long `+`/`/` run cannot backtrack quadratically
+// shortcut: markers separated by a space (`// - MIIE…`, `> MIIE…`) are not recognised, so that body line closes a published header.
 const KEY_LA = String.raw`(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d)`;
 // Quoted (optionally led) or marker-led bodies need the lookaheads; only a bare token skips them.
 const KEY_BODY_LINE_RE = new RegExp(
