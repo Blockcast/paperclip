@@ -3876,6 +3876,23 @@ describe("BLO-68931: JVM module flags", () => {
     expect(scrubGitHubEgressText(line("--add-opens", v)).redacted).toBe(true);
   });
 
+  it("publishes a module flag nested in another assignment, and refuses an opaque value there", () => {
+    const outer = ["JAVA_TOOL", "OPTIONS"].join("_");
+    for (const flag of ["--add-opens", "--add-exports"]) {
+      expect(scrubGitHubEgressText(`${outer}=${flag}=${MOD}`).redacted).toBe(false);
+      expect(scrubGitHubEgressText(`${outer}=${flag}=java.base/qzjvkxwpfmbtrhdngsqz=ALL-UNNAMED`).redacted).toBe(true);
+    }
+  });
+
+  it("does not exempt a module-flag-shaped value under a sensitive outer name", () => {
+    // 85 chars: under JAVA_MODULE_FLAG_MAX_LENGTH, so only the outer name decides.
+    const blob = `java.base/${["qzjvkxwpfmbtrhd", "gsqzlcnyduvkxwj", "mbtrhdngsqzlcny", "pfmbtrhdngsqzlc"].join(".")}=ALL-UNNAMED`;
+    expect(scrubGitHubEgressText(`${["JAVA_TOOL", "OPTIONS"].join("_")}=--add-opens=${blob}`).redacted).toBe(false);
+    for (const outer of [["DB", "PASSWORD"].join("_"), ["api", "key"].join("_"), "token"]) {
+      expect(scrubGitHubEgressText(`${outer}=--add-opens=${blob}`).redacted).toBe(true);
+    }
+  });
+
   it("still refuses a real credential bound to opens", () => {
     const token = ["aB3dE6gH9jK2", "mN5pQ8sT1vW4yZ7cF0x"].join("");
     for (const name of ["--add-opens", "opens"]) {
