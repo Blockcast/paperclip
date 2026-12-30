@@ -1773,6 +1773,57 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(await revisionsFor(agentId)).toHaveLength(0);
     });
 
+    it("merges an env override into stored env, so a repoint on an agent with other env entries is accepted", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db
+        .update(agents)
+        .set({ adapterConfig: { command: "true", env: { A: { type: "plain", value: "1" } } } })
+        .where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      const updated = await services.agents.updateAdapterOverrides({
+        companyId,
+        agentId,
+        overrides: { env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } },
+      });
+
+      const env = (updated.adapterConfig as { env: Record<string, unknown> }).env;
+      expect(env.A).toEqual({ type: "plain", value: "1" });
+      expect(env).toHaveProperty("ANTHROPIC_BASE_URL");
+    });
+
+    it("refuses an env override when stored env holds a plain secret, which a clear could not restore", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db
+        .update(agents)
+        .set({ adapterConfig: { command: "true", env: { OPENAI_API_KEY: { type: "plain", value: "sk-x" } } } })
+        .where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await expect(
+        services.agents.updateAdapterOverrides({
+          companyId,
+          agentId,
+          overrides: { env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } },
+        }),
+      ).rejects.toThrow(/plain secret values/);
+    });
+
+    it("accepts an env override that leaves a stored plain secret env unchanged", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      const env = { OPENAI_API_KEY: { type: "plain", value: "sk-x" }, ANTHROPIC_BASE_URL: "https://api.penstock.run" };
+      await db.update(agents).set({ adapterConfig: { command: "true", env } }).where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await expect(
+        services.agents.updateAdapterOverrides({
+          companyId,
+          agentId,
+          overrides: { env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } },
+        }),
+      ).resolves.toBeDefined();
+    });
+
     it("clears an override (null) by restoring the pre-override adapterConfig and recording a clear revision", async () => {
       const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());

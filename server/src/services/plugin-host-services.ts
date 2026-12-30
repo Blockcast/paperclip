@@ -3219,6 +3219,10 @@ export function buildHostServices(
         if (rejected.length > 0) {
           throw new Error(`Adapter override contains disallowed keys: ${rejected.join(", ")}`);
         }
+        // An env override merges into stored env, so names it does not send are not counted as changed.
+        const [storedEnv, sentEnv] = [baseConfig.env, allowed.env];
+        const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+        if (isMap(storedEnv) && isMap(sentEnv)) allowed.env = { ...storedEnv, ...sentEnv };
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         // The redactor takes a dotted model id for a JWT. A model id is no secret, and no API returns this record.
@@ -3226,6 +3230,12 @@ export function buildHostServices(
           ...sanitizeRecord(baseConfig),
           ...(typeof baseConfig.model === "string" && { model: baseConfig.model }),
         };
+        // A masked env could never be restored on clear, so refuse a changing apply instead of stranding the override.
+        if ("env" in allowed && adapterValueFingerprint(allowed.env) !== adapterValueFingerprint(baseConfig.env) && containsRedactedMarker(before.env)) {
+          throw new Error(
+            "Adapter override not applied; nothing was changed. The stored env holds plain secret values that cannot be restored on clear. Ask a board user to convert them to secret bindings.",
+          );
+        }
         // Dropping an edited key must be recorded even when this apply leaves the config as it was.
         const dropsEditedKey = Object.entries(prior).some(
           ([key, entry]) => entry.applied !== adapterValueFingerprint(baseConfig[key]),
