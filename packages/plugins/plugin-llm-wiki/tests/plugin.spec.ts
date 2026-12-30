@@ -2117,6 +2117,16 @@ Duplicate headings receive stable suffixes.
     const header = `-----BEGIN ${["PRIVATE", "KEY-----"].join(" ")}`;
     const material = "c3ludGhldGljLWN1dC1ib2R5".repeat(2);
     const prose = `The parser rejects input without ${header}\nafter the preamble.`;
+    // A bullet under a header is prose, not a marked diff line (BLO-69929).
+    const bullets = [
+      `Needs ${header}\n- internationalization support`,
+      `Needs ${header}\n+ internationalization support`,
+      `Needs ${header}\n- Internationalization support`,
+      `Needs ${header}\n- src/components/Button.tsx`,
+      `Needs ${header}\n- 1234567890123456 requests`,
+      // Just under the 32-character floor stays prose: the 16-31 character gap is accepted (BLO-69929).
+      `Needs ${header}\n- ${material.slice(0, 31)}`,
+    ];
     const cuts = [
       `${header}\n${material}`,
       `> ${header}\n> Proc-Type: 4,ENCRYPTED\n> DEK-Info: AES-256-CBC,00FF\n> \n> ${material}`,
@@ -2131,12 +2141,17 @@ Duplicate headings receive stable suffixes.
       `-${header}\n-Comment: C:\\keys\\new\n-\n-${material}`,
       `> ${header}\n> Comment: C:\\releases \n> \n> ${material}`,
       `{"out":"${header}\\nComment: C:\\\\keys\\\\new\\n\\n${material}`,
+      // An indented diff line keeps its mark before the key material (BLO-69929).
+      `${header}\n-    ${material}`,
+      `${header}\n+\t${material}`,
+      `${header}\n-  ${material.slice(0, 32)}`,
+      `${header}\n+\t${material.slice(0, 32)}`,
     ];
     // A long space run after a header once took minutes to test: quadratic backtracking.
     const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;
     harness.seed({
       issues: [issue],
-      issueComments: [...cuts, prose, longRun].map((body, index) => ({
+      issueComments: [...cuts, prose, ...bullets, longRun].map((body, index) => ({
         id: `77777777-7777-4777-8777-77777777779${index}`,
         companyId: COMPANY_ID,
         issueId: issue.id,
@@ -2160,6 +2175,7 @@ Duplicate headings receive stable suffixes.
     expect(run.bundle.markdown).not.toContain(material);
     expect(run.bundle.warnings.filter((warning) => warning.includes("private_key_block"))).toHaveLength(cuts.length);
     expect(run.bundle.markdown).toContain(prose);
+    for (const bullet of bullets) expect(run.bundle.markdown).toContain(bullet);
   });
 
   it("suppresses secret-like issue titles and descriptions in bundles, snapshots, and pages", async () => {
