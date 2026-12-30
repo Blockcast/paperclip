@@ -882,6 +882,9 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
     "git --no-pager push",
     "git --attr-source HEAD push",
     "git --shallow-file f push",
+    // BLO-68804: an interpreter program whose option value is quoted and holds a space.
+    `python3 -c "import os; os.system(\\"git -C 'my dir' push\\")"`,
+    `perl -e 'system("git -c \\"a b\\" push")'`,
     `python3 -c "import os; os.system('git --git-dir d push')"`,
     "gh pr create --title t --body b",
     // BLO-46113: outward writes the text regex never matched.
@@ -1240,6 +1243,11 @@ describe("embedded guard: lock re-assertion before outward side effects (BLO-299
         "gh api repos/O/R/pulls -X GET",
         "gh api repos/O/R/contents/README.md",
         'python3 -c "print(1)"',
+        // BLO-68804: git stops at help/version, so the verb after it never runs.
+        "git --help push",
+        "git -C /w --version push",
+        "git -h push",
+        "git -v push",
       ]) {
         expect((await run(cmd, vars)).status).toBe(0);
       }
