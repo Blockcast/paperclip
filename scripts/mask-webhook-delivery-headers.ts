@@ -8,7 +8,7 @@
  * Payload is NOT rewritten: old rows can still hold the long-lived Slack legacy `token` in `payload`.
  * Rotate that token, or use --delete-older-than-days to drop old rows.
  */
-import postgres from "postgres";
+import { createDb } from "../packages/db/src/index.js";
 import { LOGGED_HEADERS } from "../server/src/middleware/http-log-policy.js";
 
 const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i < 0 ? null : Number(process.argv[i + 1]); };
@@ -17,7 +17,7 @@ const deleteDays = arg("delete-older-than-days");
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is required");
 if (deleteDays !== null && !(Number.isInteger(deleteDays) && deleteDays > 0)) throw new Error("--delete-older-than-days must be a positive integer");
-const sql = postgres(url, { max: 1 });
+const sql = createDb(url, 1).$client;
 const allow = [...LOGGED_HEADERS];
 
 const unmasked = (alias: string) => sql`exists (

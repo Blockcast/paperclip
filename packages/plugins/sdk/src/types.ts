@@ -2101,6 +2101,9 @@ export interface PluginAgentsClient {
    * endpoint); passing `null` clears it: the keys the override set go back to what they were, and
    * other keys are left alone. A clear does nothing if already cleared, and throws if one of those
    * keys was edited since.
+   * `env` is merged by name into the stored `env`: a name you leave out stays, also one from an
+   * earlier override, so clear first to drop it. An `env` change throws if the stored `env` holds
+   * plain secret values, because a clear could not restore them.
    * Both throw, and change nothing, if that would change what runs on the Paperclip server: on an
    * adapter that can run there, only `model` can be set or cleared. A board user has to do the rest.
    * Throws if the agent is not found or not owned by the company. Requires `agents.adapter.write`.
