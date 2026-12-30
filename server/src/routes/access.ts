@@ -75,6 +75,7 @@ import {
   boardAuthService,
   deduplicateAgentName,
   logActivity,
+  type ActivityPublish,
   notifyHireApproved
 } from "../services/index.js";
 import {
@@ -3378,10 +3379,13 @@ export function accessRoutes(
   }
 
   async function approveHumanJoinRequestFromInvite(input: {
+    db: Db;
     req: Request;
     invite: typeof invites.$inferSelect;
     joinRequest: typeof joinRequests.$inferSelect;
     companyId: string;
+    // Set when `db` is a transaction: the caller runs these after the commit.
+    publishers?: ActivityPublish[];
   }) {
     if (input.joinRequest.requestType !== "human") {
       throw badRequest("Only human join requests can be approved through a human invite");
@@ -3401,8 +3405,8 @@ export function accessRoutes(
       const approvedByUserId =
         input.invite.invitedByUserId ?? (isLocalImplicit(input.req) ? "local-board" : null);
       // Approve first, only while still pending: an admin rejection made since the read is not
-      // overwritten, and a failure after this leaves a replayable approved request, not a half-grant.
-      const approved = await db
+      // overwritten, and a failure after this on a replay leaves a replayable approved request, not a half-grant.
+      const approved = await input.db
         .update(joinRequests)
         .set({
           status: "approved",
@@ -3421,7 +3425,7 @@ export function accessRoutes(
         .then((rows) => rows[0] ?? null);
       if (!approved) throw conflict("Join request is no longer pending");
       result = approved;
-      await logActivity(db, {
+      const publish = await logActivity(input.db, {
         companyId: input.companyId,
         actorType: "user",
         actorId: approvedByUserId ?? "board",
@@ -3433,9 +3437,11 @@ export function accessRoutes(
           inviteId: input.invite.id,
           source: "human_invite_accept",
         },
-      });
+      }, input.publishers && { deferPublish: true });
+      input.publishers?.push(publish);
     }
 
+    const access = accessService(input.db);
     await access.ensureMembership(input.companyId, "user", userId, membershipRole, "active");
     await access.setPrincipalGrants(
       input.companyId,
@@ -4211,7 +4217,35 @@ export function accessRoutes(
           throw forbidden("Your membership in this company is suspended");
         }
       }
+      const logJoinRequest = (
+        executor: Db,
+        joinRequest: typeof joinRequests.$inferSelect,
+        options?: { deferPublish: boolean },
+      ) =>
+        logActivity(executor, {
+          companyId,
+          actorType: req.actor.type === "agent" ? "agent" : "user",
+          actorId:
+            req.actor.type === "agent"
+              ? req.actor.agentId ?? "invite-agent"
+              : req.actor.userId ??
+                (requestType === "agent" ? "invite-anon" : "board"),
+          action: inviteAlreadyAccepted
+            ? "join.request_replayed"
+            : "join.requested",
+          entityType: "join_request",
+          entityId: joinRequest.id,
+          details: {
+            requestType,
+            requestIp: requestIp(req),
+            inviteReplay: inviteAlreadyAccepted,
+            reusedExistingJoinRequest:
+              Boolean(existingHumanJoinRequest) && !inviteAlreadyAccepted
+          }
+        }, options);
+      const publishers: ActivityPublish[] = [];
       let created = !inviteAlreadyAccepted
+        // A first human accept is approved and logged here, so a failed write leaves the invite unused.
         ? await db.transaction(async (tx) => {
               const consumed = await tx
                 .update(invites)
@@ -4227,9 +4261,7 @@ export function accessRoutes(
                 .then((rows) => rows[0]);
               // Another accept or a revoke got there first.
               if (!consumed) throw conflict("Invite is no longer available");
-              if (existingHumanJoinRequest) return existingHumanJoinRequest;
-
-              const row = await tx
+              const row = existingHumanJoinRequest ?? (await tx
                 .insert(joinRequests)
                 .values({
                   inviteId: invite.id,
@@ -4254,9 +4286,17 @@ export function accessRoutes(
                   claimSecretHash,
                   claimSecretExpiresAt
                 })
-                .returning()
-                .then((rows) => rows[0]);
-              return row;
+                .returning())[0]!;
+              if (requestType !== "human") return row;
+              publishers.push(await logJoinRequest(tx as unknown as Db, row, { deferPublish: true }));
+              return approveHumanJoinRequestFromInvite({
+                db: tx as unknown as Db,
+                req,
+                invite,
+                joinRequest: row,
+                companyId,
+                publishers,
+              });
             })
         : await db
             .update(joinRequests)
@@ -4396,33 +4436,15 @@ export function accessRoutes(
         }
       }
 
-      await logActivity(db, {
-        companyId,
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId:
-          req.actor.type === "agent"
-            ? req.actor.agentId ?? "invite-agent"
-            : req.actor.userId ??
-              (requestType === "agent" ? "invite-anon" : "board"),
-        action: inviteAlreadyAccepted
-          ? "join.request_replayed"
-          : "join.requested",
-        entityType: "join_request",
-        entityId: created.id,
-        details: {
-          requestType,
-          requestIp: requestIp(req),
-          inviteReplay: inviteAlreadyAccepted,
-          reusedExistingJoinRequest:
-            Boolean(existingHumanJoinRequest) && !inviteAlreadyAccepted
-        }
-      });
+      if (inviteAlreadyAccepted || requestType === "agent") await logJoinRequest(db, created);
+      for (const publish of publishers) await publish();
       } catch (err) {
         logger.warn({ err, inviteId: invite.id }, "invite accept post-commit logging failed");
       }
 
-      if (requestType === "human") {
+      if (inviteAlreadyAccepted && requestType === "human") {
         created = await approveHumanJoinRequestFromInvite({
+          db,
           req,
           invite,
           joinRequest: created,
