@@ -914,6 +914,7 @@ describe("scrubGitHubCliInvocation", () => {
       ["a commented mutation in a request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replace("createLabel(", "createLabel#x\n("), variables: { n: redactable } })],
       ["a mutation in the endpoint", ["api", `graphql?query=${create}`, "-f", `n=${redactable}`], makeIo()],
       ["a mutation in the endpoint after an unlisted flag's value", ["api", "--unlisted", "v", `graphql?query=${encodeURIComponent(create)}`, "-f", `n=${redactable}`], makeIo()],
+      ["a bare mixed-case graphql endpoint after an unlisted flag's value", ["api", "--unlisted", "v", "GraphQL", "-f", `query=${create}`, "-f", `n=${redactable}`], makeIo()],
       ["an encoded mutation in the endpoint", ["api", `graphql?query=${encodeURIComponent(create).replace("createLabel", "createLabel%28")}`, "-f", `n=${redactable}`], makeIo()],
       ["a mutation in a request body that is not JSON", [...graphql, "--input", "/tmp/b.json"], makeIo({ "/tmp/b.json": `${create} ${redactable}` })],
       ["a multi-line createLabel request body", [...graphql, "--input", "/tmp/b.json"], body({ query: create.replaceAll("createLabel(", "\ncreateLabel\n("), variables: { n: redactable } })],

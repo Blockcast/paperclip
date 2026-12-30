@@ -1084,7 +1084,7 @@ export function scrubGitHubCliInvocation(
   }
 
   // GraphQL takes a label name through any variable, so a label mutation refuses every rewrite.
-  if (labelMutation && commandName === "api" && positionals.some((path) => /(^|\/)graphql$/.test(canonicalApiPath(path)))) refusals.push(...rewrites.splice(0));
+  if (labelMutation && commandName === "api" && positionals.some((path) => /(^|\/)graphql$/i.test(canonicalApiPath(path)))) refusals.push(...rewrites.splice(0));
 
   return {
     argv: out,
