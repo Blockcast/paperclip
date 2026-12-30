@@ -6717,9 +6717,11 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     });
   } catch (error) {
     // git only guesses a tracking branch when one remote has it; a new branch from base would drop its commits.
-    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName);
+    // A failed probe must not read as "no remote has it", which recreates from base below: keep git's add error.
+    const remoteRefs = await listRemoteBranchRefs(repoRoot, branchName).catch(() => { throw error; });
     // Decided from the refs, not git's message: newer git answers an ambiguous add with a "multiple remotes" hint.
-    const ambiguousRemotes = remoteRefs.length > 1 && !await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`);
+    const ambiguousRemotes = remoteRefs.length > 1
+      && !await resolveBaseRefSha(repoRoot, `refs/heads/${branchName}`).catch(() => { throw error; });
     if (
       !ambiguousRemotes
       && !gitErrorIncludes(error, "invalid reference")
@@ -6731,7 +6733,9 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     if (remoteRefs.length > 0) {
       throw conflict(
         `Cannot restore ${worktreePath}: branch "${branchName}" has no local copy but exists as ${remoteRefs.join(", ")}. ` +
-          `Create it from the one to keep (git branch ${branchName} <ref>), then retry.`,
+          `Create it from the one to keep (git branch ${branchName} <ref>), then retry. ` +
+          // The add can fail for an unrelated reason while several remotes carry the branch.
+          `git said: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
     const stored = input.workspace.baseRef;
