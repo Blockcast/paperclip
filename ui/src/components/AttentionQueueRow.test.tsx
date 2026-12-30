@@ -136,6 +136,13 @@ const agentJoinItem = () =>
 
 const buttons = (el: HTMLElement) => [...el.querySelectorAll("button")].map((button) => button.textContent?.trim());
 
+// Turns of the event loop, not milliseconds: a query result needs several timers in a row, and on a
+// busy runner one 20 ms wait could end before the last of them was even set.
+const settle = () =>
+  act(async () => {
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setTimeout(resolve, 1));
+  });
+
 describe("AttentionQueueRow", () => {
   it("renders an inline approval resolver when expanded", () => {
     const el = render(
@@ -181,9 +188,7 @@ describe("AttentionQueueRow", () => {
       [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve")!;
     expect(approve().disabled).toBe(true);
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settle();
 
     expect(el.textContent).toContain("Does not run on the Paperclip server");
     expect(el.textContent).toContain("requester prompt");
@@ -204,9 +209,7 @@ describe("AttentionQueueRow", () => {
     const el = render(
       <AttentionQueueRow item={agentJoinItem()} companyId="c1" expanded onToggleExpand={noop} onDismiss={noop} />,
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settle();
 
     expect(el.textContent?.includes("Could not load the requested settings.")).toBe(shown);
     list.mockRestore();
@@ -233,9 +236,7 @@ describe("AttentionQueueRow", () => {
       </>,
       client,
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settle();
 
     expect(el.textContent?.split("Could not load the requested settings.").length).toBe(2);
     list.mockRestore();
@@ -245,7 +246,6 @@ describe("AttentionQueueRow", () => {
     [
       { id: "join-1", requestType: "agent", agentDefaultsPayload: { promptTemplate } } as unknown as CompanyJoinRequest,
     ];
-  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
   const approveButton = (el: HTMLElement) =>
     [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve")!;
 
