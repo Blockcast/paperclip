@@ -1477,6 +1477,7 @@ describe("merge commits (BLO-46233)", () => {
     ["as a long marker-only line under a header constant", [`"${begin}",`], [`"${begin}",`, "+".repeat(200000) + "!", "/".repeat(200000) + "!"], false],
     ["after a lone marker line", [`"${begin}",`], [`"${begin}",`, "#", `+ "${body}"`], false],
     ["as a marker-led digest under a header constant", [`"${begin}",`], [`"${begin}",`, `- ${"ab3f".repeat(16)}`], false],
+    ["as a ./relative path under a header constant", [`"${begin}",`], [`"${begin}",`, "./packages/SomeModule2/dist/indexFile"], false],
     ["before a trailing comment in a CRLF file", [`"${begin}",`, `"${end}",`], [`"${begin}",`, `"${body}", // part 1`, `"${end}",`], true, { eol: "\r\n" }],
     ["after code that follows a closed block comment", [`"${begin}",`], [`"${begin}",`, `"", /* default */ loadKey(),`, `"${body}",`], false],
     ["after code that follows chained block comments", [`"${begin}",`], [`"${begin}",`, `"", /* a */ /* b */ loadKey(),`, `"${body}",`], false],

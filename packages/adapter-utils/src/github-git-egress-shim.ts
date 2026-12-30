@@ -1331,7 +1331,7 @@ export function commitsForRefUpdate(
 // shortcut: a literal with code before it on its line (`key += "…"`) is not recognised.
 const KEY_QUOTE_OPEN = /(?:u8|[rRbBuU@]{0,2})(?:"""|'''|["'`])/.source;
 const KEY_QUOTE_CLOSE = /(?:"""|'''|["'`])[ \t\r+,;.&_)\]}\\]*(?:(?:\/\/|#|--).*|\/\*(?:(?!\*\/).)*(?:\*\/[ \t\r]*(?:(?:\/\/|#|--).*)?)?)?\r?/.source;
-const KEY_LEAD = String.raw`(?:(?:\/{1,3}|-{1,2}|#{1,2}|;{1,2}|%{1,2}|[+.&*])[ \t]*)`; // one list/comment/concat marker (doubled where real: `///`, `##`) before the literal: `+ "MIIE…"`, `- MIIE…`; bounded so `../` paths are not a lead and a long `+`/`/` run cannot backtrack quadratically
+const KEY_LEAD = String.raw`(?:(?:\/{1,3}|-{1,2}|#{1,2}|;{1,2}|%{1,2}|[+&]|[.*](?!/))[ \t]*)`; // one list/comment/concat marker (doubled where real: `///`, `##`) before the literal: `+ "MIIE…"`, `- MIIE…`; bounded so `../` paths are not a lead and a long `+`/`/` run cannot backtrack quadratically
 // shortcut: markers separated by a space (`// - MIIE…`, `> MIIE…`) are not recognised, so that body line closes a published header.
 const KEY_LA = String.raw`(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d)`;
 // Quoted (optionally led) or marker-led bodies need the lookaheads; only a bare token skips them.
