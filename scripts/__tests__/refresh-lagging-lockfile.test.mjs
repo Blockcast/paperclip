@@ -12,7 +12,7 @@ const { packageManager } = JSON.parse(read("package.json"));
 
 // HEAD is a merge of a PR into its base, as `pull_request` checks it out. With
 // `staleBase`, the base holds a manifest change whose lockfile refresh has not landed.
-function mergeCommit(t, { staleBase, change = "Dockerfile", edit = () => "change\n" }) {
+function mergeCommit(t, { staleBase, change = "Dockerfile", edit = () => "change\n", patchHash }) {
   const repo = mkdtempSync(join(tmpdir(), "refresh-lockfile-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const write = (path, content) => {
@@ -33,6 +33,9 @@ function mergeCommit(t, { staleBase, change = "Dockerfile", edit = () => "change
   write("packages/a/package.json", manifest("a"));
   write("packages/b/package.json", manifest("b"));
   exec("pnpm", "install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile");
+  if (patchHash) {
+    write("pnpm-lock.yaml", `${lockfile()}\npatchedDependencies:\n  x@1.0.0:\n    hash: ${patchHash}\n    path: patches/x.patch\n`);
+  }
   git("init", "-q", "-b", "master");
   commit();
   if (staleBase) {
@@ -78,6 +81,13 @@ test("a lockfile the PR edited is checked as committed", (t) => {
   repo.refresh();
   assert.match(repo.lockfile(), /# edited/);
   assert.throws(repo.frozenInstall, outdated);
+});
+
+test("a diff that only moves patch hashes is refreshed on a stale base", (t) => {
+  const edit = (lockfile) => lockfile.replace("hash: aaa", "hash: bbb");
+  const repo = mergeCommit(t, { staleBase: true, change: "pnpm-lock.yaml", edit, patchHash: "aaa" });
+  repo.refresh();
+  repo.frozenInstall();
 });
 
 test("both PR lanes fetch the base parent and refresh before installing", () => {
