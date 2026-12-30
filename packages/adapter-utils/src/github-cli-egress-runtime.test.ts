@@ -1592,6 +1592,18 @@ describe("gh argv spellings (BLO-64621)", () => {
       () => ["api", variables, "-F", "name=API_TOKEN", "-f", "name=IMAGE_SHA256", "-f", `value=${digest}`],
     ],
     [
+      "a name spelled with percent escapes",
+      () => ["api", "-X", "PATCH", `${variables}/API%5FTOKEN`, "-f", `value=${digest}`],
+    ],
+    [
+      "a variables segment spelled with percent escapes",
+      () => ["api", "-X", "PATCH", "repos/o/r/actions/%76ariables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
+      "a digest name that dot segments replace",
+      () => ["api", "-X", "PATCH", `${variables}/IMAGE_SHA256/../API_TOKEN`, "-f", `value=${digest}`],
+    ],
+    [
       "a name followed by slashes, in an owner named actions and a repository named variables",
       () => ["api", "-X", "PATCH", "repos/actions/variables/actions/variables/API_TOKEN//", "-f", `value=${digest}`],
     ],
@@ -1650,6 +1662,14 @@ describe("gh argv spellings (BLO-64621)", () => {
       "a digest renamed by --input",
       ["api", "-X", "PATCH", `${variables}/IMAGE`, "--input", "BODY"],
       `{"name":"IMAGE_SHA256","value":"${digest}"}`,
+    ],
+    [
+      "a digest under a digest name spelled with percent escapes",
+      ["api", "-X", "PATCH", `${variables}/IMAGE%5FSHA256`, "-f", `value=${digest}`],
+    ],
+    [
+      "a digest name that dot segments leave in place",
+      ["api", "-X", "PATCH", `${variables}/API_TOKEN/../IMAGE_SHA256`, "-f", `value=${digest}`],
     ],
     [
       "a digest under a digest name, in a repository named variables",

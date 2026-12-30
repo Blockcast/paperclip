@@ -318,6 +318,24 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
 // A repository file can sit under such a directory name. A path with dot segments stays a variable write.
+// The path as the server resolves it: percent-decoded once, dot segments applied, query dropped.
+function canonicalApiPath(path: string): string {
+  const raw = path.split(/[?#]/)[0];
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // shortcut: a malformed escape is read as written, which the server also cannot decode.
+  }
+  const out: string[] = [];
+  for (const part of decoded.split("/")) {
+    if (part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
 const CONTENTS_ENDPOINT =
   /^(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)[^/]+\/(?!(?:\.|%2e){1,2}\/)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
@@ -860,7 +878,10 @@ export function scrubGitHubCliInvocation(
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const variablePath =
     commandName === "api"
-      ? positionals.find((path) => VARIABLE_ENDPOINT.test(path) && !CONTENTS_ENDPOINT.test(path))
+      ? positionals.find((path) => {
+          const canonical = canonicalApiPath(path);
+          return VARIABLE_ENDPOINT.test(canonical) && !CONTENTS_ENDPOINT.test(canonical);
+        })
       : undefined;
   const storesValue = /^(secret|variable) set$/.test(commandName) || variablePath !== undefined;
   let variableNames: VariableNames | undefined;
@@ -875,7 +896,7 @@ export function scrubGitHubCliInvocation(
     // The path's name is stored only when nothing renames the variable. With `--input`, fields go to
     // the query, so only the body's `name` does.
     const renamed = fields.length > 0 && !flags.some(({ name }) => name === "--input");
-    const fromPath = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(variablePath.split(/[?#]/)[0])?.slice(1) ?? [];
+    const fromPath = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(canonicalApiPath(variablePath))?.slice(1) ?? [];
     variableNames = { fields, unrenamed: renamed ? fields : [...fields, ...fromPath] };
   }
   const refuse = (refusal: GitHubCliContentRefusal) => {
