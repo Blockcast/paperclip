@@ -142,6 +142,7 @@ const ALIAS_KEY_PREFIX = "alias.";
  *                 this wrapper. `submodule` is held back for the same reason
  *                 (`foreach`, and `update` with a `!` update command); only its
  *                 read-only `status` passes, see {@link isReadOnlySubmoduleInvocation}.
+ *                 `for-each-repo` too: it runs any git command, `push` included.
  *   transport     `remote-http{,s}`, `remote-ext`, `remote-fd`, `remote-ftp{,s}`.
  *                 Invoked directly these speak the transport protocol on stdin,
  *                 which includes push.
@@ -162,7 +163,7 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
   "credential-store", "describe", "diagnose", "diff", "diff-files",
   "diff-index", "diff-tree", "difftool", "fast-export", "fast-import", "fetch",
   "fetch-pack", "filter-branch", "fmt-merge-msg", "for-each-ref",
-  "for-each-repo", "format-patch", "fsck", "fsck-objects", "gc",
+  "format-patch", "fsck", "fsck-objects", "gc",
   "get-tar-commit-id", "grep", "hash-object", "help", "hook", "http-fetch",
   "index-pack", "init", "init-db", "interpret-trailers", "log", "ls-files",
   "ls-remote", "ls-tree", "mailinfo", "mailsplit", "maintenance", "merge",
@@ -189,7 +190,7 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
  * lines and `rebase --continue` are covered without copying git's option parser.
  */
 const COMMAND_RUNNING_GIT_VERBS: ReadonlySet<string> = new Set([
-  "bisect", "difftool", "filter-branch", "rebase",
+  "bisect", "difftool", "filter-branch", "grep", "rebase",
 ]);
 
 /** A `-c`/`--config-env` token that pulls in a file, which could set `core.hooksPath` unseen. */
@@ -219,7 +220,7 @@ const KNOWN_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
  */
 const UNALIASABLE_GIT_VERBS: ReadonlySet<string> = new Set([
   ...KNOWN_PUBLISHING_GIT_VERBS,
-  "daemon", "http-backend", "imap-send", "instaweb", "receive-pack", "shell",
+  "daemon", "for-each-repo", "http-backend", "imap-send", "instaweb", "receive-pack", "shell",
   "submodule", "upload-archive", "upload-pack", "flow", "lfs",
 ]);
 
@@ -983,11 +984,12 @@ export function classifyGitInvocation(
   if (!isPush) {
     const definitions = new Map(globals.aliasDefinitions);
     // Command-line definitions beat config files, as they do in git.
-    // Git never expands an alias named after a builtin command-running verb, so
-    // the walk ends there (case-sensitive: git does expand `Rebase`).
+    // Git never expands an alias named after a builtin command-running verb, or
+    // `worktree` (its prune is refused), so the walk ends there even without an
+    // answer from gitCommandKind (case-sensitive: git does expand `Rebase`).
     // `filter-branch` is a script, so `--exec-path` can make git expand its alias.
     const lookup = (name: string): string | null => {
-      if (name !== "filter-branch" && COMMAND_RUNNING_GIT_VERBS.has(name)) return null;
+      if (name === "worktree" || (name !== "filter-branch" && COMMAND_RUNNING_GIT_VERBS.has(name))) return null;
       const kind = gitCommandKind?.(name);
       // Git runs the alias when it cannot execute a `git-<name>` program (broken shebang, an
       // `--exec-path` without it), so an admitted program's alias is judged too.

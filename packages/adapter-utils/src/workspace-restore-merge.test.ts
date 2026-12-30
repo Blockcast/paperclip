@@ -1,8 +1,9 @@
+import { promises as fsPromises } from "node:fs";
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline, withDirectoryMergeLock } from "./workspace-restore-merge.js";
 
@@ -333,6 +334,28 @@ describe("workspace restore merge", () => {
     const targetDir = path.join(rootDir, "target");
     const lockDir = `${targetDir}.paperclip-restore.lock`;
     await mkdir(lockDir); // holder is between mkdir and writeFile(owner.json)
+    let ran = false;
+    const waiter = withDirectoryMergeLock(targetDir, async () => {
+      ran = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(ran).toBe(false);
+    await rm(lockDir, { recursive: true });
+    await waiter;
+    expect(ran).toBe(true);
+  });
+
+  it("does not delete the next holder's lock when the last one is released during the check", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    // The waiter finds no lock folder; the next holder takes the lock before the waiter acts on that.
+    vi.spyOn(fsPromises, "stat").mockImplementationOnce(async () => {
+      await writeFile(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid }));
+      throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    });
     let ran = false;
     const waiter = withDirectoryMergeLock(targetDir, async () => {
       ran = true;
