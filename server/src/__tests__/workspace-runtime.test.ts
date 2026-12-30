@@ -6252,7 +6252,7 @@ describe("realizeExecutionWorkspace", () => {
         [
           "#!/bin/sh",
           `case "$*" in *update-ref*) mkdir -p ${JSON.stringify(path.dirname(lockPath))}; : > ${lock}; (sleep 1; rm -f ${lock}) >/dev/null 2>&1 & ;; esac`,
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
@@ -6289,7 +6289,7 @@ describe("realizeExecutionWorkspace", () => {
         const tables = path.join(gitDir, "reftable/tables.list");
         const shimDir = await makeTempDir("paperclip-submodule-reftable-shim-");
         const shimPath = path.join(shimDir, "git");
-        const real = JSON.stringify(resolveServerGitInvocation([]).command);
+        const real = JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command);
         const aside = JSON.stringify(path.join(shimDir, "tables.list"));
         // A transient fault: the table list is unreadable for the first HEAD lookup only.
         await fs.writeFile(
@@ -6323,7 +6323,7 @@ describe("realizeExecutionWorkspace", () => {
         [
           "#!/bin/sh",
           `case "$*" in *"submodule update"*) printf other/path > ${JSON.stringify(marker)} ;; esac`,
-          `exec ${JSON.stringify(resolveServerGitInvocation([]).command)} "$@"`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
           "",
         ].join("\n"),
         "utf8",
