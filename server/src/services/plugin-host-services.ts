@@ -33,7 +33,7 @@ import type {
   PluginIssueOrchestrationSummary,
   PluginExecutionWorkspaceMetadata,
 } from "@paperclipai/plugin-sdk";
-import { CapabilityDeniedError } from "@paperclipai/plugin-sdk";
+import { CapabilityDeniedError, PLUGIN_ISSUE_PATCH_KEYS } from "@paperclipai/plugin-sdk";
 import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
 import {
   isClosedExecutionWorkspace,
@@ -127,14 +127,14 @@ function assertNoPluginHostCommands(paths: string[]) {
   throw forbidden(`Plugins cannot set fields that can decide what the server runs (${paths.join(", ")}).`);
 }
 
-// A project or goal patch is written to the row as given, so only these keys get through.
+// A project, goal or issue patch is written to the row as given, so only listed keys get through.
 const PLUGIN_PROJECT_PATCH_KEYS = [
   "name", "description", "status", "goalId", "goalIds", "leadAgentId", "targetDate", "color", "icon",
   "executionWorkspacePolicy", "archivedAt",
 ];
 const PLUGIN_GOAL_PATCH_KEYS = ["title", "description", "level", "status", "parentId", "ownerAgentId", "targetDate"];
 
-function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: string[]) {
+function assertPluginPatchKeys(patch: Record<string, unknown>, allowed: readonly string[]) {
   const refused = Object.keys(patch).filter((key) => !allowed.includes(key));
   if (refused.length > 0) throw forbidden(`Plugins cannot set these fields (${refused.join(", ")}).`);
 }
@@ -2240,6 +2240,7 @@ export function buildHostServices(
         const expectedCurrentExecutionRunId = normalizeExpectedRunId(patch.expectedCurrentExecutionRunId);
         delete patch.expectedCurrentCheckoutRunId;
         delete patch.expectedCurrentExecutionRunId;
+        assertPluginPatchKeys(patch, PLUGIN_ISSUE_PATCH_KEYS);
         if (patch.originKind !== undefined) {
           patch.originKind = normalizePluginOriginKind(patch.originKind);
         }
