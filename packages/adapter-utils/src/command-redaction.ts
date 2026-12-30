@@ -10,21 +10,101 @@ const SECRET_NAME_PATTERN =
 // Not `(?:(?!header)char)+`: a group repeated per character overflows the regex stack on a long value.
 const KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----";
 const VALUE_CHAR = String.raw`[^\s"'` + "`" + "]";
+// How a quoted value opens in serialized or repr'd text. An odd run of up to 63 backslashes always
+// escapes the quote. An even or longer run may not, so a delimiter after the quote means it closed a string.
+const ESCAPED_OPENER = String.raw`(?:\\\\){0,31}\\["']|(?:(?:\\\\){1,31}|\\{64,})["'](?![\s,\]}:])`;
+// Fails an escaped-quoted value that is really a second secret name whose own value opens on an
+// escaped quote: only the escaped rules can mask that one, and they need its name.
+const NOT_A_NEXT_SECRET =
+  String.raw`(?!\\+["'](?:-{1,2}${SECRET_NAME_PATTERN}\s+|${SECRET_NAME_PATTERN}\s*=\s*)\\+["']\\*[^\s"'\\,\]}:` + "`])";
 const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${VALUE_CHAR}+)`;
 
-const COMMAND_CLI_SECRET_OPTION_RE = new RegExp(
+// The env name starts only where a run of name characters does, so each run is scanned once.
+const secretNameRules = (value: string, quoteSlashes: string) => ({
   // The second group stops at the run's first hyphen that can open an option; a lookahead is not retried.
-  String.raw`((?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\B|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))-))\2${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${UNQUOTED_VALUE}(\3)`,
-  "gi",
+  cli: new RegExp(
+    String.raw`((?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\B|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))-))\2${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${value}(\3)`,
+    "gi",
+  ),
+  env: new RegExp(
+    String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(${quoteSlashes}["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${value}))`,
+    "gi",
+  ),
+  bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
+});
+// Both sets are needed: an escaped-opener value can swallow the next name, which the plain set still sees.
+const PLAIN_RULES = secretNameRules(UNQUOTED_VALUE, "");
+const ESCAPED_RULES = secretNameRules(
+  `${NOT_A_NEXT_SECRET}(?:${ESCAPED_OPENER})?${UNQUOTED_VALUE}`,
+  String.raw`\\{0,63}`,
 );
-const COMMAND_ENV_SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${UNQUOTED_VALUE}))`,
-  "gi",
-);
-const COMMAND_AUTHORIZATION_BEARER_RE = new RegExp(
-  String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${UNQUOTED_VALUE}`,
-  "gi",
-);
+
+// Takes spans sorted by start, in one pass: a long line can hold many values.
+function replaceSpans(text: string, spans: [number, number][], mask: (length: number) => string) {
+  let output = "";
+  let done = 0;
+  for (const [start, end] of spans) {
+    if (start >= done) output += text.slice(done, start) + mask(end - start);
+    done = Math.max(done, end);
+  }
+  return output + text.slice(done);
+}
+
+// Each rule set is scanned twice and the union of their values is masked: once on the original text, so
+// no rule can remove a name another rule needs, and once with earlier rules' values overwritten by `*`
+// (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
+// hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
+const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
+function maskNamedValues(text: string, redactedValue: string) {
+  const spans: [number, number][] = [];
+  const covered = new Uint8Array(text.length);
+  // Backslashes around an unquoted value escape the quotes there, so they stay.
+  const add = (start: number, value: string): [number, number] | undefined => {
+    const open = /^\\+["']/.exec(value)?.[0] ?? "";
+    let end = value.length;
+    while (end > open.length && value[end - 1] === "\\") end--;
+    if (end <= open.length) return undefined;
+    const span: [number, number] = [start + open.length, start + end];
+    spans.push(span);
+    covered.fill(1, ...span);
+    return span;
+  };
+  // Without an escaped quote the two sets match the same text.
+  for (const rules of /\\["']/.test(text) ? [PLAIN_RULES, ESCAPED_RULES] : [PLAIN_RULES]) {
+    for (const sequential of [false, true]) {
+      let scan = text;
+      for (const rule of ["bearer", "cli", "env"] as const) {
+        const found: [number, number][] = [];
+        for (const match of scan.matchAll(rules[rule])) {
+          let start: number;
+          let value: string;
+          let quoted: string | undefined;
+          if (rule === "bearer") {
+            start = match.index + match[1].length;
+            value = match[0].slice(match[1].length);
+          } else if (rule === "cli") {
+            start = match.index + match[1].length;
+            value = match[0].slice(match[1].length, match[0].length - match[4].length);
+            quoted = match[3] ? value : undefined;
+          } else {
+            // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
+            start = match.index + match[1].length + (match[2]?.length ?? 0);
+            value = match[3] ?? match[4];
+            quoted = match[2] ? match[3] : undefined;
+          }
+          // A quoted match whose name sits inside a value already found, and whose text is only JSON structure,
+          // pairs that name with a string's closing quote and would eat the comma: drop it. Not on the first
+          // character alone, which would expose a quoted secret that starts with a delimiter.
+          if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && covered[match.index]) continue;
+          const span = add(start, value);
+          if (span) found.push(span);
+        }
+        if (sequential) scan = replaceSpans(scan, found, (length) => "*".repeat(length));
+      }
+    }
+  }
+  return replaceSpans(text, spans.sort((a, b) => a[0] - b[0]), () => redactedValue);
+}
 
 /**
  * PEN-3139: vendor credential shapes matched by *value*, with no secret-shaped
@@ -158,11 +238,12 @@ const COMMAND_PEM_CUT_KEY_RE =
 // It starts once per run of name characters (hyphens before the first letter are kept), and has no
 // closing `\b`: backtracking for one made a dotted run of hyphen-ended segments quadratic (BLO-66856).
 const COMMAND_JWT_RE =
-  /(?:(?<![A-Za-z0-9_-]|\\(?=[nrtbf]))(-*)\b|(?<=\\[nrtbf]))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
+  /(?:(?<![A-Za-z0-9_-]|\\(?=[bfnrt]|u[0-9a-fA-F]{4}))(-*)\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
-  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.[A-Za-z0-9_-]+)*/g;
+  /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
+export { COMMAND_EMPTY_KEY_JWE_RE };
 const COMMAND_SECRET_HINTS = [
   "api",
   "key",
@@ -202,14 +283,7 @@ function maybeContainsSecretText(command: string) {
 
 export function redactCommandText(command: string, redactedValue = REDACTED_COMMAND_TEXT_VALUE): string {
   if (!maybeContainsSecretText(command)) return command;
-  return command
-    .replace(COMMAND_AUTHORIZATION_BEARER_RE, `$1${redactedValue}`)
-    .replace(COMMAND_CLI_SECRET_OPTION_RE, `$1${redactedValue}$4`)
-    .replace(
-      COMMAND_ENV_SECRET_ASSIGNMENT_RE,
-      (_match, prefix: string, quote: string | undefined) =>
-        quote ? `${prefix}${quote}${redactedValue}${quote}` : `${prefix}${redactedValue}`,
-    )
+  return maskNamedValues(command, redactedValue)
     // ORDERING INVARIANT (BLO-29553) — self-sufficient prefix-anchored rules,
     // then JWT, then prefix rules that cover no dotted tail. `redactedValue`
     // contains `*`, which is outside `[A-Za-z0-9_-]`, so any replacement made
