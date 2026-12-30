@@ -73,3 +73,26 @@ test("vendored claude-k8s adapter resolves js-yaml above the patched floor", asy
 
   assertPatched(versions, `${dir}/package-lock.json`);
 });
+
+// BLO-69966 / GHSA-2xrw-5p2q-h55j: js-yaml <4.3.3. The opencode-k8s adapter is a
+// separate npm lockfile like claude-k8s above, with its own, higher floor.
+test("vendored opencode-k8s adapter resolves js-yaml >=4.3.3", async () => {
+  const dir = "vendor/paperclip-adapter-opencode-k8s";
+  const packageJson = JSON.parse(await readFile(`${dir}/package.json`, "utf8"));
+  const lockfile = JSON.parse(
+    await readFile(`${dir}/package-lock.json`, "utf8"),
+  );
+
+  assert.equal(packageJson.overrides["js-yaml"], ">=4.3.3 <5");
+
+  const versions = Object.entries(lockfile.packages ?? {})
+    .filter(([path]) => path.endsWith("node_modules/js-yaml"))
+    .map(([, entry]) => entry.version.split(".").map(Number));
+  assert.ok(versions.length > 0, `${dir}: no js-yaml resolution found`);
+  for (const [major, minor, patch] of versions) {
+    assert.ok(
+      major > 4 || (major === 4 && (minor > 3 || (minor === 3 && patch >= 3))),
+      `${dir} resolved vulnerable js-yaml ${major}.${minor}.${patch}`,
+    );
+  }
+});
