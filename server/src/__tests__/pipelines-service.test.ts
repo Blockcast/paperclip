@@ -1016,6 +1016,111 @@ describeEmbeddedPostgres("pipelineService", () => {
     expect(counts).toEqual([0, 1, 0]);
   });
 
+  it("rejects a reparent that would close a cycle with a concurrent reparent", async () => {
+    const { company, pipeline } = await seedPipeline();
+    const ingest = (caseKey: string) =>
+      svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey, title: caseKey, actor: userActor });
+    const x = await ingest("cx");
+    const y = await ingest("cy");
+
+    // A holds y and moves y under x; B (x under y) must wait for it, then see the new parent.
+    let reparentB!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${y.case.id} for update`);
+      reparentB = svc.patchCaseContent({ companyId: company.id, caseId: x.case.id, parentCaseId: y.case.id, actor: userActor });
+      reparentB.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await tx.update(pipelineCases).set({ parentCaseId: x.case.id }).where(eq(pipelineCases.id, y.case.id));
+    });
+    await expect(reparentB).rejects.toMatchObject({ details: { code: "parent_cycle" } });
+    const [fresh] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, x.case.id));
+    expect(fresh!.parentCaseId).toBeNull();
+  });
+
+  it("records the suggestion pending when a review decision lands, not one read before a concurrent suggestion", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-suggestion",
+      name: "Review suggestion",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "done", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rs", title: "RS", actor: userActor });
+    const [ready] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, created.case.id));
+
+    // A holds the case and sets a suggestion without a version bump; B's review decision must wait and report it.
+    let reviewB!: Promise<unknown>;
+    const suggestion = { id: randomUUID(), toStageKey: "done", rationale: "r", createdAt: new Date().toISOString() };
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${created.case.id} for update`);
+      reviewB = svc.reviewCase({ companyId: company.id, caseId: created.case.id, decision: "approve", expectedVersion: ready!.version, actor: userActor });
+      reviewB.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await tx.update(pipelineCases).set({ pendingSuggestion: suggestion }).where(eq(pipelineCases.id, created.case.id));
+    });
+    await reviewB;
+
+    const [decided] = await db.select().from(pipelineCaseEvents)
+      .where(and(eq(pipelineCaseEvents.caseId, created.case.id), eq(pipelineCaseEvents.type, "review_decided")));
+    expect((decided!.payload as { suggestionId: string | null }).suggestionId).toBe(suggestion.id);
+  });
+
+  it("waits on the new parent's lock before taking the case when a review decision reparents", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-reparent",
+      name: "Review reparent",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "done", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const grandparent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-grandparent", title: "G", actor: userActor });
+    // Nested parent: it sits at a deeper level than the child, so the review always locks it first, whatever the random ids.
+    const parent = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-parent", title: "P", parentCaseId: grandparent.case.id, actor: userActor });
+    const child = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rp-child", title: "C", actor: userActor });
+    const [ready] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));
+
+    let review!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${parent.case.id} for update`);
+      review = svc.reviewCase({
+        companyId: company.id,
+        caseId: child.case.id,
+        decision: "approve",
+        edits: { parentCaseId: parent.case.id },
+        expectedVersion: ready!.version,
+        actor: userActor,
+      });
+      review.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        expect(Array.from(waiting)).toHaveLength(1);
+      }, { timeout: 10_000 });
+      // The review is blocked on the parent; the case row must still be free for another writer.
+      await db.transaction(async (other) => {
+        await other.execute(sql`select id from pipeline_cases where id = ${child.case.id} for update nowait`);
+      });
+    });
+    await review;
+    const [fresh] = await db.select().from(pipelineCases).where(eq(pipelineCases.id, child.case.id));
+    expect(fresh!.parentCaseId).toBe(parent.case.id);
+  });
+
   it("rejects parent and blocker cycles and enforces parent depth", async () => {
     const { company, pipeline } = await seedPipeline();
     const a = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "a", title: "A", actor: userActor });
