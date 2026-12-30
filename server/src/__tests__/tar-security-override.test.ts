@@ -6,7 +6,7 @@ const rootPackageJson = JSON.parse(
 );
 
 describe("tar security override", () => {
-  it("keeps tar above the vulnerable ranges (GHSA-25mm-r35j-6hgm)", () => {
-    expect(rootPackageJson.pnpm.overrides.tar).toBe("^8.0.5");
+  it("keeps tar above the vulnerable ranges (GHSA-qxp6-2fh7-hvwj)", () => {
+    expect(rootPackageJson.pnpm.overrides.tar).toBe("^8.1.5");
   });
 });
