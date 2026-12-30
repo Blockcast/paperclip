@@ -1595,6 +1595,13 @@ async function getCaseWithStageForUpdateOrThrow(
   return getCaseWithStageOrThrow(db, companyId, caseId);
 }
 
+// Moves of a case under a new parent take turns within a company: each one walks the ancestors it would join,
+// and two movers only lock their own rows, so without this the walks can both pass and the count updates deadlock.
+// Take it before any case row lock, so no holder of it waits on a row lock held by someone queued behind it.
+async function lockParentMoves(db: PipelineDb, companyId: string) {
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`pipeline-parent-move:${companyId}`}, 0))`);
+}
+
 // Locks these cases and everything above them, deepest first: the order a completion takes its own case
 // and then its ancestors in. The ids bind as one JSON value, so a large stage cannot exceed the parameter limit. "no key update" leaves a child ingest's foreign-key lock free.
 async function lockCasesDeepestFirst(db: PipelineDb, companyId: string, caseIds: string[]) {
@@ -3990,6 +3997,7 @@ export function pipelineService(
     },
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
+    if (input.parentCaseId) await lockParentMoves(tx, input.companyId);
     // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a second mover.
     const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
@@ -6100,7 +6108,9 @@ export function pipelineService(
       const automationLedgers: Array<typeof pipelineAutomationExecutions.$inferSelect> = [];
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
-        const detail = await getCaseWithStageOrThrow(tx, input.companyId, input.caseId);
+        if (input.edits?.parentCaseId) await lockParentMoves(tx, input.companyId);
+        // Lock before reading: the stage, lease and pending suggestion checked below must be the committed ones.
+        const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
         if (detail.stage.kind !== "review") {
           throw unprocessable("Pipeline case is not in a review stage", { code: "validation" });
         }
