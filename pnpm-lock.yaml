@@ -7,7 +7,7 @@ settings:
 overrides:
   rollup: '>=4.59.0'
   semver@7: '>=7.8.6 <8'
-  ws: '>=8.23.0 <9'
+  ws: '>=8.23.2 <9'
   dompurify: '>=3.5.0 <4'
   parse5@8: '>=8.1.1 <9'
   kysely: ^0.28.17
@@ -334,8 +334,8 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1
       ws:
-        specifier: '>=8.23.0 <9'
-        version: 8.23.1
+        specifier: '>=8.23.2 <9'
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: ^22.19.21
@@ -1020,8 +1020,8 @@ importers:
         specifier: ^1.17.0
         version: 1.17.0
       ws:
-        specifier: '>=8.23.0 <9'
-        version: 8.23.1
+        specifier: '>=8.23.2 <9'
+        version: 8.23.4
       zod:
         specifier: '>=4.6.6 <5'
         version: 4.6.7
@@ -6244,7 +6244,7 @@ packages:
   isomorphic-ws@5.0.0:
     resolution: {integrity: sha512-muId7Zzn9ywDsyXgTIafTry2sV3nySZeUDe6YedVd1Hvuuep5AsIlqK+XefWpYTyJG5e503F2xIuT2lcU6rCSw==}
     peerDependencies:
-      ws: '>=8.23.0 <9'
+      ws: '>=8.23.2 <9'
 
   isomorphic.js@0.2.5:
     resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
@@ -8225,8 +8225,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -9658,7 +9658,7 @@ snapshots:
       '@types/stream-buffers': 3.0.8
       form-data: 4.0.6
       hpagent: 1.2.0
-      isomorphic-ws: 5.0.0(ws@8.23.1)
+      isomorphic-ws: 5.0.0(ws@8.23.4)
       js-yaml: 4.3.3
       jsonpath-plus: 10.4.0
       node-fetch: 2.7.0(encoding@0.1.13)
@@ -9667,7 +9667,7 @@ snapshots:
       socks-proxy-agent: 8.0.5
       stream-buffers: 3.0.3
       tar-fs: 3.1.2
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -13591,9 +13591,9 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@5.0.0(ws@8.23.1):
+  isomorphic-ws@5.0.0(ws@8.23.4):
     dependencies:
-      ws: 8.23.1
+      ws: 8.23.4
 
   isomorphic.js@0.2.5:
     optional: true
@@ -15550,7 +15550,7 @@ snapshots:
       recast: 0.23.11
       semver: 7.8.6
       use-sync-external-store: 1.6.0(react@19.2.7)
-      ws: 8.23.1
+      ws: 8.23.4
     optionalDependencies:
       '@types/react': 19.2.17
     transitivePeerDependencies:
@@ -16296,7 +16296,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   wsl-utils@0.1.0:
     dependencies:
