@@ -214,6 +214,10 @@ async function installLocalPluginIfAbsent(
   // upgrade lifecycle stops the running worker, re-reads the package from
   // the stored packagePath, and starts a fresh worker with the new code.
   if (existing) {
+    // Only an admin disables a bundled plugin, so it stays off. After it is
+    // enabled again, the next start brings it up to the bundle version.
+    if (existing.status === "disabled") return;
+
     const bundle = await readBundlePackageJson(spec.absPath);
     if (bundle.name && existing.packageName && bundle.name !== existing.packageName) {
       logger.info(
@@ -263,7 +267,7 @@ async function installLocalPluginIfAbsent(
       await upgradeBundledPlugin(ctx, spec, existing.id, bundle.version, existing.version);
       return;
     }
-    if (existing.status === "disabled" || existing.status === "error" || existing.status === "upgrade_pending") {
+    if (existing.status === "error" || existing.status === "upgrade_pending") {
       await enableBundledPlugin(ctx, spec, existing.id, existing.status);
       return;
     }
