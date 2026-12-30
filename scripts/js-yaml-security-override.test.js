@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-// BLO-32908 / Dependabot alert Blockcast/paperclip#174.
-// GHSA-2883-xcg3-v3hh (CVE-2026-84375): js-yaml >=4.0.0 <4.3.2 lets an empty
-// merge source bypass the maxTotalMergeKeys accounting, so a small document
-// with many empty merges still burns unbounded CPU. Nothing here depends on
+// BLO-32908 / alert #174 (GHSA-2883-xcg3-v3hh, fixed 4.3.2) and BLO-69959 /
+// alert #342 (GHSA-2xrw-5p2q-h55j, uncontrolled resource consumption, fixed
+// 4.3.3): js-yaml >=4.0.0 <4.3.3 is vulnerable. The earlier advisory let an
+// empty merge source bypass the maxTotalMergeKeys accounting, so a small
+// document with many empty merges still burns unbounded CPU. Nothing here depends on
 // js-yaml directly -- scripts/check-workflows-parse.mjs says so outright, and
 // deliberately uses actionlint instead for that reason -- so the only lever is
 // the pnpm override, and the only thing that proves the override took is what
@@ -23,7 +24,7 @@ function assertPatched(versions, where) {
     );
   }
 }
-test("js-yaml resolves above the GHSA-2883-xcg3-v3hh patched floor", async () => {
+test("js-yaml resolves at or above the GHSA-2xrw-5p2q-h55j patched floor (4.3.3)", async () => {
   const packageJson = JSON.parse(await readFile("package.json", "utf8"));
   const lockfile = await readFile("pnpm-lock.yaml", "utf8");
 
@@ -35,7 +36,7 @@ test("js-yaml resolves above the GHSA-2883-xcg3-v3hh patched floor", async () =>
   // vulnerable under this advisory's range if it were folded in here. They
   // start `'@types/`, so the bare-name anchor excludes them even though the
   // optional quote is allowed. Nothing is required after the version, so a
-  // peer-suffixed key (`js-yaml@4.3.2(peer)`) is still checked rather than
+  // peer-suffixed key (`js-yaml@4.3.3(peer)`) is still checked rather than
   // silently skipped.
   const resolutions = [
     ...lockfile.matchAll(/^ {2}'?js-yaml@(\d+)\.(\d+)\.(\d+)/gm),
