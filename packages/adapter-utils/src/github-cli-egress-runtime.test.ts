@@ -1463,6 +1463,10 @@ describe("gh argv spellings (BLO-64621)", () => {
     "repos/:branch/r/contents/actions/variables",
     "https://{branch}/repos/o/r/contents/actions/variables",
     "repos/o/r/contents/{branch}/actions/variables",
+    "repos/{branch}/r/contents/actions/variables",
+    "https://x{branch}/repos/o/r/contents/actions/variables",
+    "repos/o/r/contents/{branch}/actions/variables/X",
+    "repos/o/r/contents/a/{branch}/actions/variables",
   ])("still treats it as a variable write: %s", (path) => {
     const result = run(() => ["api", path, "-f", `value=${syntheticCredential}`]);
 

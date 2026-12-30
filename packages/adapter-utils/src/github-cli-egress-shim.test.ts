@@ -870,14 +870,15 @@ describe("scrubGitHubCliInvocation", () => {
       },
     );
 
-    it("still rewrites a contents write with the placeholder in the path", () => {
+    // A branch named `%2e%2e/labels/x` would lead out of `contents/`, so such a path is no contents write.
+    it("refuses a contents write with the placeholder in the path", () => {
       const result = scrubGitHubCliInvocation(
         ["api", "repos/o/r/contents/{branch}", "-X", "PUT", "-f", `message=${redactable}`],
         makeIo(),
       );
 
-      expect(result.refusals).toEqual([]);
-      expect(result.rewrites).toHaveLength(1);
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
     });
 
     it("still rewrites a contents write with the placeholder in the query", () => {
