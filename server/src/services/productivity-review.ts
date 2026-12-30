@@ -2915,62 +2915,65 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
         // BLO-68683: mark the row while still holding the lock, so a queued inserting attempt sees the new
         // `updatedAt` before its conditional delete. The error is rethrown after the commit.
         try {
-          const current = await tx
-            .select()
-            .from(issues)
-            .where(and(eq(issues.companyId, input.review.companyId), eq(issues.id, input.review.id)))
-            .limit(1)
-            .then((rows) => rows[0] ?? null);
-          if (!current) throw new Error(`Reserved productivity review ${input.review.id} disappeared before finalization`);
-          if (current.identifier && current.issueNumber != null) {
-            return { review: current, finalized: false };
-          }
-          if (current.identifier || current.issueNumber != null) {
-            throw new Error(`Reserved productivity review ${input.review.id} is partially finalized`);
-          }
+          // A SQL error aborts the transaction; the savepoint rolls back only this section so the marker below can commit.
+          return await tx.transaction(async (sp) => {
+            const current = await sp
+              .select()
+              .from(issues)
+              .where(and(eq(issues.companyId, input.review.companyId), eq(issues.id, input.review.id)))
+              .limit(1)
+              .then((rows) => rows[0] ?? null);
+            if (!current) throw new Error(`Reserved productivity review ${input.review.id} disappeared before finalization`);
+            if (current.identifier && current.issueNumber != null) {
+              return { review: current, finalized: false };
+            }
+            if (current.identifier || current.issueNumber != null) {
+              throw new Error(`Reserved productivity review ${input.review.id} is partially finalized`);
+            }
 
-          const allocation = await allocateIdentifier({
-            db: tx,
-            companyId: input.review.companyId,
-            title: input.title,
-            description: input.description,
-            linearIssueIdempotencyKey: input.review.id,
-          });
-          if (allocation.createdLinearSideIssue && allocation.externalIssueId) {
-            createdLinearIssueId = allocation.externalIssueId;
-          }
-          if (allocation.source === "linear") {
-            preserveReservation = true;
-          }
-
-          const [updated] = await tx
-            .update(issues)
-            .set({
-              issueNumber: allocation.issueNumber,
-              identifier: allocation.identifier,
-              updatedAt: input.generatedAt,
-            })
-            .where(
-              and(
-                eq(issues.companyId, input.review.companyId),
-                eq(issues.id, input.review.id),
-                isNull(issues.issueNumber),
-                isNull(issues.identifier),
-              ),
-            )
-            .returning();
-          if (!updated) throw new Error(`Reserved productivity review ${input.review.id} was finalized concurrently`);
-
-          if (allocation.source === "linear" && allocation.externalIssueId) {
-            await tx.insert(linearIssueLinks).values({
+            const allocation = await allocateIdentifier({
+              db: sp,
               companyId: input.review.companyId,
-              paperclipIssueId: updated.id,
-              linearIssueId: allocation.externalIssueId,
-              linearIdentifier: allocation.identifier,
+              title: input.title,
+              description: input.description,
+              linearIssueIdempotencyKey: input.review.id,
             });
-          }
+            if (allocation.createdLinearSideIssue && allocation.externalIssueId) {
+              createdLinearIssueId = allocation.externalIssueId;
+            }
+            if (allocation.source === "linear") {
+              preserveReservation = true;
+            }
 
-          return { review: updated, finalized: true };
+            const [updated] = await sp
+              .update(issues)
+              .set({
+                issueNumber: allocation.issueNumber,
+                identifier: allocation.identifier,
+                updatedAt: input.generatedAt,
+              })
+              .where(
+                and(
+                  eq(issues.companyId, input.review.companyId),
+                  eq(issues.id, input.review.id),
+                  isNull(issues.issueNumber),
+                  isNull(issues.identifier),
+                ),
+              )
+              .returning();
+            if (!updated) throw new Error(`Reserved productivity review ${input.review.id} was finalized concurrently`);
+
+            if (allocation.source === "linear" && allocation.externalIssueId) {
+              await sp.insert(linearIssueLinks).values({
+                companyId: input.review.companyId,
+                paperclipIssueId: updated.id,
+                linearIssueId: allocation.externalIssueId,
+                linearIdentifier: allocation.identifier,
+              });
+            }
+
+            return { review: updated, finalized: true };
+          });
         } catch (error) {
           if (!(error instanceof LinearIssueCreateUnconfirmedError || preserveReservation)) throw error;
           await tx
