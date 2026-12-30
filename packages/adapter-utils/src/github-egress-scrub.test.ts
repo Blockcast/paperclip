@@ -3978,6 +3978,13 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     expect(result.text).not.toContain(opaque);
   });
 
+  it("is linear over a long suffix that names the next assignment", () => {
+    const line = `FOO=aaaaaaaaaaaaaaaa:${"b".repeat(2 ** 18)}=c`;
+    const started = performance.now();
+    expect(scrubGitHubEgressText(line).redacted).toBe(false);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   it("still passes the bare exempt UUID byte-exact", () => {
     const line = `companyId=${uuid}`;
     expect(scrubGitHubEgressText(line).text).toBe(line);
