@@ -1402,7 +1402,6 @@ describeEmbeddedPostgres("heartbeat issue graph liveness escalation", () => {
       },
       workspaceSelection: {
         reuseRecoveryExecutionWorkspace: false,
-        inheritedExecutionWorkspaceFromIssueId: null,
         projectWorkspaceSourceIssueId: blockerIssueId,
       },
     });
