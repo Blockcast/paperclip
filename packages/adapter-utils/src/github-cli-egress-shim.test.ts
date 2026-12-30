@@ -860,7 +860,7 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.rewrites).toEqual([]);
     });
 
-    it.each(["repos/o/r/{branch}/variables/NAME", "repos/o/r/la{branch}", "repos/o/r/{branch}/", "repos/o/r/{branch}/bug"])(
+    it.each(["repos/o/r/:branch", "repos/o/r/{branch}/variables/NAME", "repos/o/r/la{branch}", "repos/o/r/{branch}/", "repos/o/r/{branch}/bug"])(
       "refuses a credential sent to %s",
       (endpoint) => {
         const result = scrubGitHubCliInvocation(["api", endpoint, "-f", `name=${redactable}`], makeIo());

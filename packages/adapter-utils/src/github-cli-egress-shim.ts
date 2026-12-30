@@ -866,8 +866,8 @@ export function scrubGitHubCliInvocation(
   const storesValue =
     /^(secret|variable) set$/.test(commandName) ||
     variablePath !== undefined ||
-    // `gh` fills in `{branch}` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
-    (commandName === "api" && endpoint.includes("{branch}") && !CONTENTS_ENDPOINT.test(endpoint));
+    // `gh` fills in `{branch}` or `:branch` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
+    (commandName === "api" && /\{branch\}|:branch\b/.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint));
   let variableNames: VariableNames | undefined;
   if (variablePath !== undefined) {
     const fields: string[] = [];
@@ -880,7 +880,11 @@ export function scrubGitHubCliInvocation(
     // The path's name is stored only when nothing renames the variable. With `--input`, fields go to
     // the query, so only the body's `name` does.
     const renamed = fields.length > 0 && !flags.some(({ name }) => name === "--input");
-    const fromPath = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(variablePath.split(/[?#]/)[0])?.slice(1) ?? [];
+    const sentPath = variablePath.split(/[?#]/)[0];
+    // Resolving dot segments can lead to another variable, so take such a path's name for a secret's.
+    const fromPath = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(sentPath)
+      ? ["API_TOKEN"]
+      : (/^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(sentPath)?.slice(1) ?? []);
     variableNames = { fields, unrenamed: renamed ? fields : [...fields, ...fromPath] };
   }
   const refuse = (refusal: GitHubCliContentRefusal) => {

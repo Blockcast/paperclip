@@ -287,6 +287,10 @@ describe("sanitizeRecord value-shape gate (BLO-20810)", () => {
     expect(redactSensitiveText(port)).toBe(port);
   });
 
+  it.each(["#Kq2Vt9LmXb", "12#Kq2Vt9LmXb", "7?Kq2Vt9LmXb"])("redacts a connection-string password that starts like %s", (pw) => {
+    expect(redactSensitiveText(`postgres:` + `//app_user:${pw}@db.internal/prod`)).not.toContain("Kq2Vt9LmXb");
+  });
+
   it("redacts a connection-string password longer than 256 characters (BLO-67211)", () => {
     const pw = "Zq7".repeat(100);
     const text = `postgres:` + `//app_user:${pw}@db.internal/prod`;

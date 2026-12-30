@@ -2681,19 +2681,18 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
 
   // A head that starts inside the previous span extends it. A tail is read only past what is already
   // covered, which keeps this linear.
-  const redactUris = (headRe: RegExp, counts: (head: RegExpExecArray) => boolean, needsTail: boolean) => {
+  const redactUris = (headRe: RegExp, counts: (head: RegExpExecArray) => boolean) => {
     const spans: { from: number; to: number }[] = [];
     for (const head of text.matchAll(headRe)) {
       const last = spans.at(-1);
       const headEnd = head.index + head[0].length;
       if ((last && headEnd <= last.to) || !counts(head)) continue;
       URI_TAIL_RE.lastIndex = headEnd;
-      const hasTail = URI_TAIL_RE.test(text);
-      let to = hasTail ? URI_TAIL_RE.lastIndex : headEnd;
+      let to = URI_TAIL_RE.test(text) ? URI_TAIL_RE.lastIndex : headEnd;
       for (QUOTED_NEXT_RE.lastIndex = to; QUOTED_NEXT_RE.test(text); ) to = QUOTED_NEXT_RE.lastIndex;
       if (last && head.index < last.to) last.to = to;
       // The run may hold text before the scheme (`1.https://`), which stays.
-      else if (hasTail || !needsTail) spans.push({ from: head.index + head[0].indexOf(":") - head[1]!.length, to });
+      else spans.push({ from: head.index + head[0].indexOf(":") - head[1]!.length, to });
     }
     if (spans.length === 0) return;
     let kept = "";
@@ -2707,7 +2706,7 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
     text = kept + text.slice(done);
     fired.add("credentialed-uri");
   };
-  redactUris(CREDENTIALED_URI_RE, () => true, false);
+  redactUris(CREDENTIALED_URI_RE, () => true);
 
   apply(DOTTED_RUN_RE, "jwt", redactJwtRun);
 
@@ -2718,7 +2717,6 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   redactUris(
     BARE_USERINFO_URI_RE,
     (head) => isOpaqueSecretValue(EMAIL_LOGIN_RE.exec(head[2]!)?.[1] ?? head[2]!),
-    false,
   );
 
   // PEN-5734: the expectation half of `--force-with-lease=<ref>:<oid>`, which
@@ -2808,7 +2806,7 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
 
 /**
  * `scrubGitHubEgressText` for a value that may hold NULs, which hide text from the detectors.
- * Shared by the `gh` and MCP doors.
+ * Shared by the `gh`, MCP and git doors.
  */
 export function scrubGitHubEgressNulText(text: string): GitHubEgressScrubResult {
   if (!text.includes("\0")) return scrubGitHubEgressText(text);

@@ -649,7 +649,7 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
     ).toThrow(/refusing to run `git send-pack`[\s\S]*alias `publishit`/);
   });
 
-  it.each([SEND_PACK, "http-push", "subtree", "submodule", "upload-pack", "lfs"])(
+  it.each([SEND_PACK, "http-push", "subtree", "submodule", "upload-pack", "lfs", "for-each-repo"])(
     "ignores an alias named `%s`, as git does, instead of judging its expansion (BLO-68680)",
     (verb) => {
       const refusal = new RegExp(`refusing to run \`git ${verb}\``);
@@ -1958,6 +1958,12 @@ describe("buildGitArgv worktree prune refusal (BLO-51647)", () => {
     }
   });
 
+  it("refuses a prune when an alias is named worktree and git's list of builtins is not known", () => {
+    expect(() => buildGitArgv(["worktree", "prune"], { ...PRESENT, resolveAlias: () => "status" })).toThrow(
+      /refusing to run `git worktree prune`/,
+    );
+  });
+
   it.each([
     ["worktree prune", []],
     ["worktree", ["prune"]],
@@ -2574,6 +2580,7 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     [["difftool", "-y", "-x", SHELL, "HEAD~1"]],
     [["difftool", "-y", `--extcmd=${SHELL}`, "HEAD~1"]],
     [["filter-branch", "-f", "--msg-filter", `{ ${SHELL}; } >&2; cat`, "HEAD~1..HEAD"]],
+    [["grep", `--open-files-in-pager=${SHELL}`, "3"]],
     [["rx", "HEAD~1"], { rx: EXEC }],
     // Uses every hop and ends on the verb.
     [["a1", "HEAD~1"], { a1: "a2", a2: "a3", a3: "a4", a4: EXEC }],
