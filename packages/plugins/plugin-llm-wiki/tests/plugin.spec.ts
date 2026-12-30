@@ -2123,6 +2123,8 @@ Duplicate headings receive stable suffixes.
       `Needs ${header}\n- Internationalization support`,
       `Needs ${header}\n- src/components/Button.tsx`,
       `Needs ${header}\n- 1234567890123456 requests`,
+      // Just under the 32-character floor stays prose: the 16-31 character gap is accepted (BLO-69929).
+      `Needs ${header}\n- ${material.slice(0, 31)}`,
     ];
     const cuts = [
       `${header}\n${material}`,
@@ -2141,6 +2143,8 @@ Duplicate headings receive stable suffixes.
       // An indented diff line keeps its mark before the key material (BLO-69929).
       `${header}\n-    ${material}`,
       `${header}\n+\t${material}`,
+      `${header}\n-  ${material.slice(0, 32)}`,
+      `${header}\n+\t${material.slice(0, 32)}`,
     ];
     // A long space run after a header once took minutes to test: quadratic backtracking.
     const longRun = `${header}\nComment:${" ".repeat(100_000)}!`;
