@@ -2907,76 +2907,87 @@ export function productivityReviewService(db: Db, deps?: ProductivityReviewServi
     let createdLinearIssueId: string | null = null;
     let preserveReservation = false;
     try {
-      return await db.transaction(async (tx) => {
+      const outcome = await db.transaction(async (tx) => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${`productivity-review-finalize:${input.review.id}`}, 0))`,
         );
 
-        const current = await tx
-          .select()
-          .from(issues)
-          .where(and(eq(issues.companyId, input.review.companyId), eq(issues.id, input.review.id)))
-          .limit(1)
-          .then((rows) => rows[0] ?? null);
-        if (!current) throw new Error(`Reserved productivity review ${input.review.id} disappeared before finalization`);
-        if (current.identifier && current.issueNumber != null) {
-          return { review: current, finalized: false };
-        }
-        if (current.identifier || current.issueNumber != null) {
-          throw new Error(`Reserved productivity review ${input.review.id} is partially finalized`);
-        }
+        // BLO-68683: mark the row while still holding the lock, so a queued inserting attempt sees the new
+        // `updatedAt` before its conditional delete. The error is rethrown after the commit.
+        try {
+          const current = await tx
+            .select()
+            .from(issues)
+            .where(and(eq(issues.companyId, input.review.companyId), eq(issues.id, input.review.id)))
+            .limit(1)
+            .then((rows) => rows[0] ?? null);
+          if (!current) throw new Error(`Reserved productivity review ${input.review.id} disappeared before finalization`);
+          if (current.identifier && current.issueNumber != null) {
+            return { review: current, finalized: false };
+          }
+          if (current.identifier || current.issueNumber != null) {
+            throw new Error(`Reserved productivity review ${input.review.id} is partially finalized`);
+          }
 
-        const allocation = await allocateIdentifier({
-          db: tx,
-          companyId: input.review.companyId,
-          title: input.title,
-          description: input.description,
-          linearIssueIdempotencyKey: input.review.id,
-        });
-        if (allocation.createdLinearSideIssue && allocation.externalIssueId) {
-          createdLinearIssueId = allocation.externalIssueId;
-        }
-        if (allocation.source === "linear") {
-          preserveReservation = true;
-        }
-
-        const [updated] = await tx
-          .update(issues)
-          .set({
-            issueNumber: allocation.issueNumber,
-            identifier: allocation.identifier,
-            updatedAt: input.generatedAt,
-          })
-          .where(
-            and(
-              eq(issues.companyId, input.review.companyId),
-              eq(issues.id, input.review.id),
-              isNull(issues.issueNumber),
-              isNull(issues.identifier),
-            ),
-          )
-          .returning();
-        if (!updated) throw new Error(`Reserved productivity review ${input.review.id} was finalized concurrently`);
-
-        if (allocation.source === "linear" && allocation.externalIssueId) {
-          await tx.insert(linearIssueLinks).values({
+          const allocation = await allocateIdentifier({
+            db: tx,
             companyId: input.review.companyId,
-            paperclipIssueId: updated.id,
-            linearIssueId: allocation.externalIssueId,
-            linearIdentifier: allocation.identifier,
+            title: input.title,
+            description: input.description,
+            linearIssueIdempotencyKey: input.review.id,
           });
-        }
+          if (allocation.createdLinearSideIssue && allocation.externalIssueId) {
+            createdLinearIssueId = allocation.externalIssueId;
+          }
+          if (allocation.source === "linear") {
+            preserveReservation = true;
+          }
 
-        return { review: updated, finalized: true };
+          const [updated] = await tx
+            .update(issues)
+            .set({
+              issueNumber: allocation.issueNumber,
+              identifier: allocation.identifier,
+              updatedAt: input.generatedAt,
+            })
+            .where(
+              and(
+                eq(issues.companyId, input.review.companyId),
+                eq(issues.id, input.review.id),
+                isNull(issues.issueNumber),
+                isNull(issues.identifier),
+              ),
+            )
+            .returning();
+          if (!updated) throw new Error(`Reserved productivity review ${input.review.id} was finalized concurrently`);
+
+          if (allocation.source === "linear" && allocation.externalIssueId) {
+            await tx.insert(linearIssueLinks).values({
+              companyId: input.review.companyId,
+              paperclipIssueId: updated.id,
+              linearIssueId: allocation.externalIssueId,
+              linearIdentifier: allocation.identifier,
+            });
+          }
+
+          return { review: updated, finalized: true };
+        } catch (error) {
+          if (!(error instanceof LinearIssueCreateUnconfirmedError || preserveReservation)) throw error;
+          await tx
+            .update(issues)
+            .set({ updatedAt: new Date(Math.max(Date.now(), input.review.updatedAt.getTime() + 1)) })
+            .where(and(eq(issues.id, input.review.id), isNull(issues.issueNumber), isNull(issues.identifier)))
+            .catch(() => {});
+          return { failure: error };
+        }
       });
+      if ("failure" in outcome) throw outcome.failure;
+      return outcome;
     } catch (error) {
       const mayHaveLinearIssue = error instanceof LinearIssueCreateUnconfirmedError || preserveReservation;
       if (mayHaveLinearIssue) {
-        // BLO-68683: the rollback left no trace of the Linear issue, so mark the row for the inserting attempt,
-        // whose delete below is conditional on `updatedAt` still being the value it inserted.
-        // shortcut: this write runs after the lock is released, so an inserting attempt already queued on the lock
-        // can delete first (needs a non-Linear throw, e.g. a config error). Accepted: the window is the gap between
-        // two statements; close it by re-checking Linear by idempotency key before the delete if it is ever seen.
+        // BLO-68683: fallback for a failure the in-tx marker could not cover (aborted tx, commit failure). The
+        // inserting attempt's delete below is conditional on `updatedAt` still being the value it inserted.
         await db
           .update(issues)
           .set({ updatedAt: new Date(Math.max(Date.now(), input.review.updatedAt.getTime() + 1)) })
