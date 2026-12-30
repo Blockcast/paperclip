@@ -3222,6 +3222,12 @@ export function buildHostServices(
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
         const before = sanitizeRecord(baseConfig);
+        // A masked env could never be restored on clear, so refuse the apply instead of stranding the override.
+        if ("env" in allowed && containsRedactedMarker(before.env)) {
+          throw new Error(
+            "Adapter override not applied; nothing was changed. The stored env holds plain secret values that cannot be restored on clear. Ask a board user to convert them to secret bindings.",
+          );
+        }
         // Dropping an edited key must be recorded even when this apply leaves the config as it was.
         const dropsEditedKey = Object.entries(prior).some(
           ([key, entry]) => entry.applied !== adapterValueFingerprint(baseConfig[key]),

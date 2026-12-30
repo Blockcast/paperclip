@@ -1722,6 +1722,23 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(env).toHaveProperty("ANTHROPIC_BASE_URL");
     });
 
+    it("refuses an env override when stored env holds a plain secret, which a clear could not restore", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db
+        .update(agents)
+        .set({ adapterConfig: { command: "true", env: { OPENAI_API_KEY: { type: "plain", value: "sk-x" } } } })
+        .where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await expect(
+        services.agents.updateAdapterOverrides({
+          companyId,
+          agentId,
+          overrides: { env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } },
+        }),
+      ).rejects.toThrow(/plain secret values/);
+    });
+
     it("clears an override (null) by restoring the pre-override adapterConfig and recording a clear revision", async () => {
       const { companyId, agentId } = await seedPodAgent();
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
