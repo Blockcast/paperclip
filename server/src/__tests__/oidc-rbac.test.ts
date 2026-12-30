@@ -118,7 +118,15 @@ describe("reconcileDexUser (mocked db)", () => {
           if (Array.isArray(row)) return { onConflictDoNothing: () => ({ returning: async () => [] }) };
           const id = `id-${(store.memberships.length + store.approvals.length + 1)}`;
           if (table === companyMembershipsTable) {
-            store.memberships.push({ id, ...row });
+            // The membership insert is conflict-safe and returns the new row id.
+            return {
+              onConflictDoNothing: () => ({
+                returning: async () => {
+                  store.memberships.push({ id, ...row });
+                  return [{ id }];
+                },
+              }),
+            };
           } else if (table === approvalsTable) {
             store.approvals.push({ id, ...row });
           }
