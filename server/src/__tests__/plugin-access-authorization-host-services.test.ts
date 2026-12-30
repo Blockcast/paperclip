@@ -104,6 +104,22 @@ describeEmbeddedPostgres("plugin access and authorization host services", () => 
     services.dispose();
   });
 
+  it("rejects grants for an archived member, and still clears old ones", async () => {
+    const company = await createCompany(db, "PAA");
+    const principalId = randomUUID();
+    await db
+      .insert(companyMemberships)
+      .values({ companyId: company.id, principalType: "user", principalId, status: "archived", membershipRole: "viewer" });
+    const services = buildHostServices(db, pluginId, "permissions-extension", createEventBusStub()) as HostServicesWithRuntimeExtras;
+    const setGrants = (grants: { permissionKey: "tasks:assign" }[]) =>
+      services.authorization.setGrants({ companyId: company.id, principalType: "user", principalId, grants });
+
+    await expect(setGrants([{ permissionKey: "tasks:assign" }])).rejects.toThrow("Archived members cannot be granted permissions");
+    expect(await db.select().from(principalPermissionGrants)).toEqual([]);
+    await expect(setGrants([])).resolves.toEqual([]);
+    services.dispose();
+  });
+
   it("rejects a member role outside the human roles", async () => {
     const company = await createCompany(db, "PAR");
     const member = await db

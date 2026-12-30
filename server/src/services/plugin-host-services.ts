@@ -3533,6 +3533,10 @@ export function buildHostServices(
         } else {
           const membership = await access.getMembership(companyId, params.principalType as PrincipalType, params.principalId);
           if (!membership) throw new Error("Principal is not a member of this company");
+          // As in access.updateMember: a restore would bring such grants back.
+          if (membership.status === "archived" && params.grants.length > 0) {
+            throw new Error("Archived members cannot be granted permissions");
+          }
         }
         await access.setPrincipalGrants(
           companyId,
