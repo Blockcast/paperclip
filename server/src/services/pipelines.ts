@@ -3987,7 +3987,12 @@ export function pipelineService(
   ) {
     if (input.fields !== undefined) assertJsonSize(input.fields, "fields");
     // Lock before reading: a parent-only change keeps `version`, so the version guard cannot catch a concurrent reparent.
-    const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId);
+    const { case: existing, stage } = await getCaseWithStageForUpdateOrThrow(
+      tx,
+      input.companyId,
+      input.caseId,
+      sql`for no key update`, // "for update" would deadlock with a child ingest's foreign-key lock
+    );
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
     if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
       throw conflict("Pipeline case version conflict", conflictDetailsForCase(current, stage));

@@ -997,7 +997,13 @@ describeEmbeddedPostgres("pipelineService", () => {
     await db.transaction(async (tx) => {
       await tx.execute(sql`select id from pipeline_cases where id = ${x.case.id} for update`);
       reparentB = svc.patchCaseContent({ companyId: company.id, caseId: x.case.id, parentCaseId: q.case.id, actor: userActor });
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      reparentB.catch(() => undefined);
+      // Wait until B is blocked on the lock, so the race is really exercised.
+      for (let i = 0; i < 100; i += 1) {
+        const waiting = await tx.execute(sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`);
+        if (Array.from(waiting).length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       await tx.update(pipelineCases).set({ parentCaseId: r.case.id }).where(eq(pipelineCases.id, x.case.id));
       await tx.update(pipelineCases).set({ childCount: sql`${pipelineCases.childCount} - 1` }).where(eq(pipelineCases.id, p.case.id));
       await tx.update(pipelineCases).set({ childCount: sql`${pipelineCases.childCount} + 1` }).where(eq(pipelineCases.id, r.case.id));
