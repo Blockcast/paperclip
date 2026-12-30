@@ -1265,6 +1265,7 @@ test('BLO-68632: a stale lockfile defers the daily dispatch and says so', () => 
 test('BLO-68632: a later slot the same day dispatches once the lockfile is current, then clears the marker', () => {
   const r = runDispatch({ slot: 'false', stale: 'false', markerAt: TODAY });
   assert.match(r.gh, /workflow run docker\.yml/);
+  assert.match(r.gh, /api --paginate repos\/o\/r\/actions\/artifacts\?name=/);
   assert.match(r.gh, /api -X DELETE repos\/o\/r\/actions\/artifacts\/77/);
   assert.match(r.outputs, /outcome=dispatched/);
 });

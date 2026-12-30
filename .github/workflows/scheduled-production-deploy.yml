@@ -416,7 +416,8 @@ jobs:
           # oldest one says how long the deploy has been held. Only a master run
           # of this repository is trusted to have written one. A failed read
           # means "no marker"; the next slot reads again.
-          if ! MARKERS="$(gh api "repos/$REPO/actions/artifacts?name=deploy-deferred-stale-lockfile&per_page=100" \
+          # Up to 24 markers a day, kept for 7 days, so more than one page.
+          if ! MARKERS="$(gh api --paginate "repos/$REPO/actions/artifacts?name=deploy-deferred-stale-lockfile&per_page=100" \
                 --jq '.artifacts[] | select(.expired != true and .workflow_run.head_branch == "master"
                       and .workflow_run.head_repository_id == .workflow_run.repository_id)
                       | "\(.id) \(.created_at)"')"; then
