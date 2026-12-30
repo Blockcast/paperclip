@@ -5,7 +5,8 @@
  *   DATABASE_URL=... npx tsx scripts/mask-webhook-delivery-headers.ts [--batch 2000] [--delete-older-than-days N]
  *
  * Re-runnable: it only touches rows that still hold an unmasked non-allowlisted value.
- * Payload is not rewritten: the Slack reply addresses it can hold expire after 30 minutes.
+ * Payload is NOT rewritten: old rows can still hold the long-lived Slack legacy `token` in `payload`.
+ * Rotate that token, or use --delete-older-than-days to drop old rows.
  */
 import postgres from "postgres";
 import { LOGGED_HEADERS } from "../server/src/middleware/http-log-policy.js";

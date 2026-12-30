@@ -303,3 +303,15 @@ describe("webhookDisposition — narrowing an untrusted worker result", () => {
     expect(webhookDisposition(input)).toEqual({});
   });
 });
+
+describe("maskDeliveryPayload edges", () => {
+  it("keeps non-string `token` values and redacts values with escaped quotes", async () => {
+    const { maskDeliveryPayload } = await import("../routes/plugins.js");
+    const out = maskDeliveryPayload({
+      page: { token: { next: 1 } },
+      embedded: '{"token":"a\\"b","x":1}',
+    });
+    expect(out.page).toEqual({ token: { next: 1 } });
+    expect(out.embedded).toBe('{"token":"[Redacted]","x":1}');
+  });
+});

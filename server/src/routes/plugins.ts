@@ -247,10 +247,10 @@ const WEBHOOK_NOT_READY_RETRY_AFTER_SECONDS = 30;
 
 // Slack slash commands and interactions carry a short-lived reply address and trigger id,
 // (and the legacy verification `token`), either as fields or inside a JSON string field. The worker still gets the real body.
-const SENDER_REPLY_FIELD = /"(response_url|trigger_id|token)"\s*:\s*"[^"]*"/g;
+const SENDER_REPLY_FIELD = /"(response_url|trigger_id|token)"\s*:\s*"(?:[^"\\]|\\.)*"/g;
 export function maskDeliveryPayload(payload: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(payload), (key, value) =>
-    key === "response_url" || key === "trigger_id" || key === "token"
+    key === "response_url" || key === "trigger_id" || (key === "token" && typeof value === "string")
       ? "[Redacted]"
       : typeof value === "string"
         ? value.replace(SENDER_REPLY_FIELD, '"$1":"[Redacted]"')
@@ -3696,7 +3696,10 @@ export function pluginRoutes(
       // Step 8 (error): Update delivery record to failed
       const finishedAt = new Date();
       const durationMs = finishedAt.getTime() - startedAt.getTime();
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage = (err instanceof Error ? err.message : String(err)).replace(
+        SENDER_REPLY_FIELD,
+        '"$1":"[Redacted]"',
+      );
 
       await db
         .update(pluginWebhookDeliveries)
