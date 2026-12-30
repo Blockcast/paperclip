@@ -898,10 +898,8 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     const pushed = git(["commit-tree", "main^{tree}", "-p", "main", "-m", "pushed"], repo);
     git(["remote", "add", "a", repo], repo);
     git(["update-ref", "refs/remotes/a/pushed", pushed], repo);
-    // A non-empty target makes `worktree add` fail for a reason unrelated to the branch.
-    fs.mkdirSync(worktreePath, { recursive: true });
-    fs.writeFileSync(path.join(worktreePath, "keep"), "x");
-
+    // `pushed` is checked out in another worktree, so `worktree add` fails for a reason unrelated to remotes.
+    git(["worktree", "add", "-b", "pushed", path.join(repo, ".paperclip", "worktrees", "other"), "main"], repo);
     const attempt = ensurePersistedExecutionWorkspaceAvailable({
       base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: "main" },
       workspace: {
@@ -918,7 +916,7 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
       issue: null,
       agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
     });
-    await expect(attempt).rejects.toThrow();
+    await expect(attempt).rejects.toThrow(/already (checked out|used by worktree)/);
     await expect(attempt).rejects.not.toThrow("has no local copy");
   }, 60_000);
 });
