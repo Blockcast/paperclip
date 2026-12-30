@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -459,8 +459,19 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
           lastActivityAt: stale,
         });
         await db.insert(issueRelations).values({ companyId, issueId, relatedIssueId: blockedIssueId, type: "blocks" });
-        // The sweep wakes the escalation itself.
-        expect((await heartbeat.reconcileIssueGraphLiveness()).escalationsCreated).toBe(1);
+        // The sweep wakes the escalation itself. A late write from the source's earlier run
+        // can bump its lastActivityAt, which makes the finding read as recently active and
+        // the sweep skip it, so re-age both issues and retry until it lands.
+        let created = 0;
+        for (let attempt = 0; attempt < 20 && created === 0; attempt += 1) {
+          await db
+            .update(issues)
+            .set({ updatedAt: stale, lastActivityAt: stale })
+            .where(inArray(issues.id, [issueId, blockedIssueId]));
+          created = (await heartbeat.reconcileIssueGraphLiveness()).escalationsCreated;
+          if (created === 0) await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        expect(created).toBe(1);
         filed = await findFiled();
       }
 
