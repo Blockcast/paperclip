@@ -1289,8 +1289,41 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     });
     expect(code).toBe(1);
     const report = errors.join("\n");
-    expect(report).toContain("git tag -f -a <tag> -m");
-    expect(report).not.toContain("git tag -f -a v1;");
+    const remedy = report.split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
+    expect(remedy).toContain("git tag -f -a <tag> -m");
+    expect(remedy).not.toContain("touch-pwned");
+  });
+
+  it("prints a safe tag name verbatim and never a flag-looking one", async () => {
+    const repo = tempDir("git-egress-tag-flag-");
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "t@example.invalid"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "T"]);
+    writeFileSync(path.join(repo, "readme.md"), "Nothing interesting here.\n");
+    execFileSync("git", ["-C", repo, "add", "-A"]);
+    execFileSync("git", ["-C", repo, "commit", "-qm", "a completely clean commit"]);
+    const commit = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    for (const [name, expected] of [
+      ["v1.2.3", "git tag -f -a v1.2.3 -m"],
+      ["-d", "git tag -f -a <tag> -m"],
+    ] as const) {
+      // `git tag` refuses a leading `-`, but the `tag` header of a tag object is author-controlled.
+      const body = `object ${commit}\ntype commit\ntag ${name}\ntagger T <t@example.invalid> 1700000000 +0000\n\nRelease\n${vendorKey()}\n`;
+      const tagSha = execFileSync("git", ["-C", repo, "hash-object", "-t", "tag", "-w", "--stdin"], {
+        encoding: "utf8",
+        input: body,
+      }).trim();
+      execFileSync("git", ["-C", repo, "update-ref", "refs/tags/flagtest", tagSha]);
+      const errors: string[] = [];
+      const code = await runPrePushHook({
+        input: `refs/tags/flagtest ${tagSha} refs/tags/flagtest ${"0".repeat(40)}\n`,
+        runGit: makeGitReader("git", repo),
+        stderr: (message) => errors.push(message),
+      });
+      expect(code).toBe(1);
+      const remedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
+      expect(remedy).toContain(expected);
+    }
   });
 
   it("leaves a lightweight tag to the commit leg", async () => {
