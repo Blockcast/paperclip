@@ -3235,13 +3235,21 @@ export function buildHostServices(
         if (isMap(storedEnv) && isMap(sentEnv)) allowed.env = { ...storedEnv, ...sentEnv };
         assertNoPluginHostExecutionChange(agent, { ...agent, adapterConfig: { ...baseConfig, ...allowed } });
         const prior = active?.record ?? {};
+        // Structural masking: a plain binding is credential material whatever its key is called.
         // The redactor takes a dotted model id for a JWT. A model id is no secret, and no API returns this record.
         const before: Record<string, unknown> = {
-          ...sanitizeRecord(baseConfig),
+          ...sanitizeRecord(baseConfig, { agentConfig: true }),
           ...(typeof baseConfig.model === "string" && { model: baseConfig.model }),
         };
         // A masked env could never be restored on clear, so refuse a changing apply instead of stranding the override.
-        if ("env" in allowed && adapterValueFingerprint(allowed.env) !== adapterValueFingerprint(baseConfig.env) && containsRedactedMarker(before.env)) {
+        // An env override still in place keeps its own `previous`, so `before.env` is not recorded and may be masked.
+        const storedEnvFingerprint = adapterValueFingerprint(baseConfig.env);
+        if (
+          "env" in allowed
+          && adapterValueFingerprint(allowed.env) !== storedEnvFingerprint
+          && prior.env?.applied !== storedEnvFingerprint
+          && containsRedactedMarker(before.env)
+        ) {
           throw new Error(
             "Adapter override not applied; nothing was changed. The stored env holds plain secret values that cannot be restored on clear. Ask a board user to convert them to secret bindings.",
           );

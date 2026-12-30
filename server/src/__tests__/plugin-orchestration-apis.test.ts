@@ -12,6 +12,8 @@ import {
   budgetPolicies,
   companies,
   companyMemberships,
+  companySecretBindings,
+  companySecrets,
   costEvents,
   createDb,
   executionWorkspaces,
@@ -87,6 +89,8 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.delete(projects);
     await db.delete(goals);
     await db.delete(plugins);
+    await db.delete(companySecretBindings);
+    await db.delete(companySecrets);
     await db.delete(agents);
     await db.delete(pluginEventOutbox);
     await db.delete(companyMemberships);
@@ -1791,9 +1795,11 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
 
     it("merges an env override into stored env, so a repoint on an agent with other env entries is accepted", async () => {
       const { companyId, agentId } = await seedPodAgent();
+      const [secret] = await db.insert(companySecrets).values({ companyId, key: "a", name: "a", provider: "local_encrypted" }).returning();
+      const bound = { type: "secret_ref", secretId: secret!.id, version: "latest" };
       await db
         .update(agents)
-        .set({ adapterConfig: { command: "true", env: { A: { type: "plain", value: "1" } } } })
+        .set({ adapterConfig: { command: "true", env: { A: bound } } })
         .where(eq(agents.id, agentId));
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
 
@@ -1804,7 +1810,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       });
 
       const env = (updated.adapterConfig as { env: Record<string, unknown> }).env;
-      expect(env.A).toEqual({ type: "plain", value: "1" });
+      expect(env.A).toMatchObject(bound);
       expect(env).toHaveProperty("ANTHROPIC_BASE_URL");
     });
 
@@ -1856,6 +1862,25 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       expect(sources).toContain("plugin:adapter-override:clear");
     });
 
+    it("refuses an env override when stored env holds a plain secret under a neutral name, and records nothing", async () => {
+      const { companyId, agentId } = await seedPodAgent();
+      await db.update(agents).set({
+        adapterConfig: { command: "true", env: { REGION_TAG: { type: "plain", value: "plaintext-secret-123" } } },
+      }).where(eq(agents.id, agentId));
+      const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
+
+      await expect(
+        services.agents.updateAdapterOverrides({ companyId, agentId, overrides: {
+            env: { REGION_TAG: { type: "plain", value: "plaintext-secret-123" }, ANTHROPIC_BASE_URL: "https://api.penstock.run" },
+          },
+        }),
+      ).rejects.toThrow(/plain secret values/);
+
+      const revisions = await revisionsFor(agentId);
+      expect(JSON.stringify(revisions)).not.toContain("plaintext-secret-123");
+      expect(revisions).toHaveLength(0);
+    });
+
     it("refuses to change what runs on the server, when it applies an override and when it clears one", async () => {
       const { companyId, agentId } = await seedCompanyAndAgent(); // a `process` agent
       const services = buildHostServices(db, "plugin-record-id", pluginKey, createEventBusStub());
@@ -1886,7 +1911,9 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       // Undoing an `env` override on an agent that now runs on the server is the board's to do.
       const setType = (adapterType: string) => db.update(agents).set({ adapterType }).where(eq(agents.id, agentId));
       await setType("claude_k8s");
-      const overridden = (await override({ env: { A: { type: "plain", value: "1" }, ANTHROPIC_BASE_URL: "https://api.penstock.run" } })).adapterConfig;
+      // An env override is refused over a plain binding (it could not be recorded), so start without one.
+      await setConfig({ command: "true" });
+      const overridden = (await override({ env: { ANTHROPIC_BASE_URL: "https://api.penstock.run" } })).adapterConfig;
       await setType("process");
       await expect(override(null)).rejects.toThrow(/nothing was changed\. .*adapterConfig\.env/);
       expect((await services.agents.get({ companyId, agentId }))!.adapterConfig).toEqual(overridden);
@@ -1943,6 +1970,16 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       await setConfig(later);
       await override(null);
       expect(await config()).toEqual(later);
+    });
+
+    it("changes an env override that is still in place, and one clear undoes both", async () => {
+      const { config, override } = await overrideHarness();
+      await override({ env: { ANTHROPIC_BASE_URL: "https://a.example" } });
+      await override({ env: { ANTHROPIC_BASE_URL: "https://b.example" } });
+      expect((await config()).env).toEqual({ ANTHROPIC_BASE_URL: { type: "plain", value: "https://b.example" } });
+
+      await override(null);
+      expect(await config()).toEqual({ command: "true" });
     });
 
     it("keeps a later board value after a clear that found nothing to put back", async () => {
