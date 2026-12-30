@@ -2117,7 +2117,13 @@ Duplicate headings receive stable suffixes.
     const material = "c3ludGhldGljLWN1dC1ib2R5".repeat(2);
     const prose = `The parser rejects input without ${header}\nafter the preamble.`;
     // A bullet under a header is prose, not a marked diff line (BLO-69929).
-    const bullets = [`Needs ${header}\n- internationalization support`, `Needs ${header}\n+ internationalization support`];
+    const bullets = [
+      `Needs ${header}\n- internationalization support`,
+      `Needs ${header}\n+ internationalization support`,
+      `Needs ${header}\n- Internationalization support`,
+      `Needs ${header}\n- src/components/Button.tsx`,
+      `Needs ${header}\n- 1234567890123456 requests`,
+    ];
     const cuts = [
       `${header}\n${material}`,
       `> ${header}\n> Proc-Type: 4,ENCRYPTED\n> DEK-Info: AES-256-CBC,00FF\n> \n> ${material}`,

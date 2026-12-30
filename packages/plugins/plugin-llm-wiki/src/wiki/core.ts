@@ -591,10 +591,9 @@ const DISTILLATION_PRIVATE_KEY_CUT_RE =
 const DISTILLATION_KEY_MATERIAL_RE = /(?:^|[\s>])[A-Za-z0-9+/]{16}/i;
 
 // A removed diff line keeps its `-`, which would hide the material behind it. The mark counts when it touches a
-// material character, ends its line, or is indented before a key-like run (a digit, `+`, `/` or mixed case, so a
-// bullet such as `- internationalization support` stays prose) (BLO-69929).
-const DISTILLATION_DIFF_MARK_TAIL =
-  "(?:(?![^A-Za-z0-9+/\\n])|(?=[ \\t]+(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]|[A-Z][a-z]))[A-Za-z0-9+/]{16}))";
+// material character, ends its line, or is indented before a full 32-character base64 run, so a bullet such as
+// `- internationalization support`, a path or a number stays prose (BLO-69929).
+const DISTILLATION_DIFF_MARK_TAIL = "(?:(?![^A-Za-z0-9+/\\n])|(?=[ \\t]+[A-Za-z0-9+/]{32}))";
 const DISTILLATION_DIFF_REMOVAL_MARK_RE = new RegExp(`(\\n)-${DISTILLATION_DIFF_MARK_TAIL}`, "g");
 // An added diff line keeps its `+` the same way. Tried apart, since key material may itself start with `+`.
 const DISTILLATION_DIFF_ADDITION_MARK_RE = new RegExp(`(\\n)\\+${DISTILLATION_DIFF_MARK_TAIL}`, "g");
