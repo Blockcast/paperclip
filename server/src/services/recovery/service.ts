@@ -6220,10 +6220,6 @@ export function recoveryService(
       .then((rows) => rows[0] ?? null);
   }
 
-  function isStrandedIssueRecoveryIssue(issue: typeof issues.$inferSelect) {
-    return issue.originKind === STRANDED_ISSUE_RECOVERY_ORIGIN_KIND;
-  }
-
   async function buildNestedStrandedRecoveryLine(issue: typeof issues.$inferSelect, prefix: string) {
     const sourceIssueId = readNonEmptyString(issue.originId);
     const sourceIssue = sourceIssueId
