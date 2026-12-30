@@ -5339,27 +5339,22 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       expect(await readRun(executionIssue.originRunId!)).toMatchObject({ status: "completed", failureReason: null });
     });
 
-    // BLO-68653: a plugin can patch `originRunId`, so the sync must not finalize a run of another issue.
-    it("does not finalize a run that is linked to another issue, and tolerates a non-uuid originRunId", async () => {
+    // BLO-68653: a plugin can patch `originRunId`, so the sync must not finalize a run of another issue or routine.
+    it("does not finalize a run of another issue or routine, and tolerates a non-uuid originRunId", async () => {
       const { companyId, routine, svc, executionIssue } = await abortDispatchWithTrigger();
       const [otherIssue] = await db.insert(issues).values({ companyId, title: "Other issue", status: "todo" }).returning();
-      const foreignRunId = randomUUID();
-      await db.insert(routineRuns).values({
-        id: foreignRunId,
-        companyId,
-        routineId: routine.id,
-        triggerId: null,
-        source: "manual",
-        status: "issue_created",
-        linkedIssueId: otherIssue!.id,
-        triggeredAt: new Date(),
-      });
+      const otherRoutine = (await seedFixture()).routine;
+      const base = { companyId, triggerId: null, source: "manual", status: "issue_created", triggeredAt: new Date() };
+      const foreignRuns = await db.insert(routineRuns).values([
+        { ...base, routineId: routine.id, linkedIssueId: otherIssue!.id },
+        { ...base, routineId: otherRoutine.id },
+      ]).returning();
 
-      for (const originRunId of [foreignRunId, "not-a-uuid"]) {
+      for (const originRunId of [...foreignRuns.map((run) => run.id), "not-a-uuid"]) {
         await db.update(issues).set({ status: "done", originRunId }).where(eq(issues.id, executionIssue.id));
         await expect(svc.syncRunStatusForIssue(executionIssue.id)).resolves.toBeNull();
       }
-      expect((await readRun(foreignRunId))?.status).toBe("issue_created");
+      for (const run of foreignRuns) expect((await readRun(run.id))?.status).toBe("issue_created");
     });
   });
 });

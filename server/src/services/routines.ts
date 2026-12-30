@@ -4332,6 +4332,7 @@ export function routineService(
           companyId: issues.companyId,
           status: issues.status,
           originKind: issues.originKind,
+          originId: issues.originId,
           originRunId: issues.originRunId,
         })
         .from(issues)
@@ -4339,9 +4340,9 @@ export function routineService(
         .then((rows) => rows[0] ?? null);
       if (!issue?.originRunId) return null;
       if (issue.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issue.originKind)) return null;
-      // A plugin can write originRunId (free text) on its own issues: finalize only a run that links back.
-      // A plugin cannot create a routine_execution issue, so there a run without a link counts too: a dispatch
-      // that fails can leave its issue behind (reconcileRolledBackDispatch links it only if it knows the id).
+      // A plugin can write originRunId (free text): finalize only a run that links back. A dispatch that fails
+      // can leave a routine_execution issue behind whose run has no link (reconcileRolledBackDispatch sets it
+      // only if it knows the id), so there an unlinked run of the same routine counts too.
       const originRunId = routineRunIdFrom(issue.originRunId);
       if (!originRunId) return null;
       const linked = await db
@@ -4352,7 +4353,10 @@ export function routineService(
             eq(routineRuns.companyId, issue.companyId),
             isPluginOperationIssueOriginKind(issue.originKind)
               ? eq(routineRuns.linkedIssueId, issue.id)
-              : or(eq(routineRuns.linkedIssueId, issue.id), isNull(routineRuns.linkedIssueId)),
+              : or(
+                  eq(routineRuns.linkedIssueId, issue.id),
+                  and(isNull(routineRuns.linkedIssueId), sql`${routineRuns.routineId}::text = ${issue.originId}`),
+                ),
             eq(routineRuns.id, originRunId),
           ),
         )
