@@ -4340,8 +4340,8 @@ export function routineService(
       if (!issue?.originRunId) return null;
       if (issue.originKind !== "routine_execution" && !isPluginOperationIssueOriginKind(issue.originKind)) return null;
       // A plugin can write originRunId (free text) on its own issues: finalize only a run that links back.
-      // Every issue a dispatch makes is linked: the transaction that creates it sets linkedIssueId, and a
-      // rolled-back dispatch leaves no issue behind.
+      // A plugin cannot create a routine_execution issue, so there a run without a link counts too: a dispatch
+      // that fails can leave its issue behind (reconcileRolledBackDispatch links it only if it knows the id).
       const originRunId = routineRunIdFrom(issue.originRunId);
       if (!originRunId) return null;
       const linked = await db
@@ -4350,7 +4350,9 @@ export function routineService(
         .where(
           and(
             eq(routineRuns.companyId, issue.companyId),
-            eq(routineRuns.linkedIssueId, issue.id),
+            isPluginOperationIssueOriginKind(issue.originKind)
+              ? eq(routineRuns.linkedIssueId, issue.id)
+              : or(eq(routineRuns.linkedIssueId, issue.id), isNull(routineRuns.linkedIssueId)),
             eq(routineRuns.id, originRunId),
           ),
         )

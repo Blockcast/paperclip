@@ -5329,9 +5329,20 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       expect((await readRun(runId))?.status).toBe("completed");
     });
 
-    // BLO-68653: a plugin can patch `originRunId`, so the sync must only finalize a run that links back.
-    it("does not finalize a run that is not linked to the issue, and tolerates a non-uuid originRunId", async () => {
+    it("finalizes a run without a link when its execution issue closes", async () => {
+      const { svc, executionIssue } = await abortDispatchWithTrigger();
+      await db.update(routineRuns).set({ linkedIssueId: null }).where(eq(routineRuns.id, executionIssue.originRunId!));
+
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, executionIssue.id));
+      await svc.syncRunStatusForIssue(executionIssue.id);
+
+      expect(await readRun(executionIssue.originRunId!)).toMatchObject({ status: "completed", failureReason: null });
+    });
+
+    // BLO-68653: a plugin can patch `originRunId`, so the sync must not finalize a run of another issue.
+    it("does not finalize a run that is linked to another issue, and tolerates a non-uuid originRunId", async () => {
       const { companyId, routine, svc, executionIssue } = await abortDispatchWithTrigger();
+      const [otherIssue] = await db.insert(issues).values({ companyId, title: "Other issue", status: "todo" }).returning();
       const foreignRunId = randomUUID();
       await db.insert(routineRuns).values({
         id: foreignRunId,
@@ -5340,6 +5351,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
         triggerId: null,
         source: "manual",
         status: "issue_created",
+        linkedIssueId: otherIssue!.id,
         triggeredAt: new Date(),
       });
 
