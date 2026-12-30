@@ -1637,6 +1637,26 @@ describe("gh argv spellings (BLO-64621)", () => {
       () => ["api", variables, "-F", "name=API_TOKEN", "-f", "name=IMAGE_SHA256", "-f", `value=${digest}`],
     ],
     [
+      "a name spelled with percent escapes",
+      () => ["api", "-X", "PATCH", `${variables}/API%5FTOKEN`, "-f", `value=${digest}`],
+    ],
+    [
+      "a variables segment spelled with percent escapes",
+      () => ["api", "-X", "PATCH", "repos/o/r/actions/%76ariables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
+      "an empty segment before a dot segment under contents",
+      () => ["api", "-X", "PATCH", "repos/o/r/contents//../actions/variables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
+      "a malformed escape beside a variables segment spelled with escapes",
+      () => ["api", "-X", "PATCH", "repos/o/r/environments/e%FF/actions/%76ariables/API_TOKEN", "-f", `value=${digest}`],
+    ],
+    [
+      "a digest name that dot segments replace",
+      () => ["api", "-X", "PATCH", `${variables}/IMAGE_SHA256/../API_TOKEN`, "-f", `value=${digest}`],
+    ],
+    [
       "a name followed by slashes, in an owner named actions and a repository named variables",
       () => ["api", "-X", "PATCH", "repos/actions/variables/actions/variables/API_TOKEN//", "-f", `value=${digest}`],
     ],
@@ -1646,6 +1666,16 @@ describe("gh argv spellings (BLO-64621)", () => {
         () => ["api", "-X", "PATCH", `${variables}/${name}`, "-f", `value=${digest}`],
       ],
     ),
+    ...["actions/variables/IMAGE_SHA256/{branch}/..", "actions/variables/API_TOKEN/:branch/../../.."].map(
+      (path): [string, () => string[]] => [
+        `dot segments beside a branch placeholder, ${path}`,
+        () => ["api", "-X", "PATCH", `repos/o/r/${path}`, "-f", `value=${digest}`],
+      ],
+    ),
+    [
+      "an environment name whose encoded slashes spell another variable",
+      () => ["api", "-X", "PATCH", "repos/o/r/environments/actions%2Fvariables%2FIMAGE_SHA256/variables/API_TOKEN", "-f", `value=${digest}`],
+    ],
   ])("refuses a variable value only its name gives away: %s", (_name, args, file) => {
     const result = run(args, { file });
 
@@ -1703,6 +1733,14 @@ describe("gh argv spellings (BLO-64621)", () => {
       `{"name":"IMAGE_SHA256","value":"${digest}"}`,
     ],
     [
+      "a digest under a digest name spelled with percent escapes",
+      ["api", "-X", "PATCH", `${variables}/IMAGE%5FSHA256`, "-f", `value=${digest}`],
+    ],
+    [
+      "a digest name that dot segments leave in place",
+      ["api", "-X", "PATCH", `${variables}/API_TOKEN/../IMAGE_SHA256`, "-f", `value=${digest}`],
+    ],
+    [
       "a digest under a digest name, in a repository named variables",
       ["api", "-X", "PATCH", "repos/o/variables/actions/variables/IMAGE_SHA256", "-f", `value=${digest}`],
     ],
@@ -1713,6 +1751,10 @@ describe("gh argv spellings (BLO-64621)", () => {
     [
       "a digest under a digest name, in an environment named variables",
       ["api", "-X", "PATCH", "repos/o/r/environments/variables/variables/IMAGE_SHA256", "-f", `value=${digest}`],
+    ],
+    [
+      "a digest under a digest name, in an environment with an encoded slash",
+      ["api", "-X", "PATCH", "repos/o/r/environments/a%2Fb/variables/IMAGE_SHA256", "-f", `value=${digest}`],
     ],
     ["ordinary words", ["variable", "set", "GREETING", "--body", "hello there from the build"]],
     ["a secret, encrypted before it leaves", ["secret", "set", "API_TOKEN", "--body", opaque]],

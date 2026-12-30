@@ -317,8 +317,35 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 
 /** `gh api` paths that store an Actions, agents or environment variable exactly as sent. */
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
-// A repository file can sit under such a directory name, or `labels`. Dot segments get no exemption, nor does a
-// branch placeholder anywhere in the path or host: `gh` fills it in with any `/`, `#` and `%2e` the branch name has.
+const VARIABLE_NAME = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i;
+const BRANCH_PLACEHOLDER = /\{branch\}|:branch\b/;
+// The path as the server resolves it: percent-decoded once, dot segments applied, query dropped.
+function canonicalApiPath(path: string): string {
+  const raw = path.split(/[?#]/)[0];
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // Go's unescape takes any %XX, so one invalid UTF-8 escape must not leave the others undecoded.
+    decoded = raw.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  }
+  const out: string[] = [];
+  for (const part of decoded.split("/")) {
+    if (part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+/** The resolved path with an encoded slash read as a separator, and as part of a name (an environment's can hold one). */
+function resolvedApiPaths(path: string): string[] {
+  return [path, path.replace(/%2f/gi, "%252F")].map(canonicalApiPath);
+}
+
+// A repository file can sit under such a directory name, or `labels`. Tested on the raw path: dot segments get no
+// exemption, whatever they resolve to, nor does a branch placeholder anywhere in the path or host: `gh` fills it in
+// with any `/`, `#` and `%2e` the branch name has.
 const CONTENTS_ENDPOINT =
   /^(?![^?#]*(?:\{|:)branch)(?:https?:\/\/[^/]+(?:\/api\/v3)?\/|\/)?repos\/(?!(?:\.|%2e){1,2}\/)[^/]+\/(?!(?:\.|%2e){1,2}\/)[^/]+\/contents\/(?![^?#]*(?:\.\.|%2e))/i;
 
@@ -861,13 +888,15 @@ export function scrubGitHubCliInvocation(
     (commandName === "api" && /^labels(\[|$)/.test(key)) || (labelEndpoint && /^((new_)?name)?$/.test(key));
   const variablePath =
     commandName === "api"
-      ? positionals.find((path) => VARIABLE_ENDPOINT.test(path) && !CONTENTS_ENDPOINT.test(path))
+      ? positionals.find(
+          (path) => [path, ...resolvedApiPaths(path)].some((read) => VARIABLE_ENDPOINT.test(read)) && !CONTENTS_ENDPOINT.test(path),
+        )
       : undefined;
   const storesValue =
     /^(secret|variable) set$/.test(commandName) ||
     variablePath !== undefined ||
     // `gh` fills in `{branch}` or `:branch` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
-    (commandName === "api" && /\{branch\}|:branch\b/.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint));
+    (commandName === "api" && BRANCH_PLACEHOLDER.test(endpoint) && !CONTENTS_ENDPOINT.test(endpoint));
   let variableNames: VariableNames | undefined;
   if (variablePath !== undefined) {
     const fields: string[] = [];
@@ -880,11 +909,11 @@ export function scrubGitHubCliInvocation(
     // The path's name is stored only when nothing renames the variable. With `--input`, fields go to
     // the query, so only the body's `name` does.
     const renamed = fields.length > 0 && !flags.some(({ name }) => name === "--input");
-    const sentPath = variablePath.split(/[?#]/)[0];
-    // Resolving dot segments can lead to another variable, so take such a path's name for a secret's.
-    const fromPath = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(sentPath)
+    // `gh` fills a branch placeholder in later, with any `/` and `%2e` the name has, which can lead to
+    // another variable: take such a path's name for a secret's.
+    const fromPath = BRANCH_PLACEHOLDER.test(variablePath)
       ? ["API_TOKEN"]
-      : (/^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i.exec(sentPath)?.slice(1) ?? []);
+      : resolvedApiPaths(variablePath).flatMap((path) => VARIABLE_NAME.exec(path)?.slice(1) ?? []);
     variableNames = { fields, unrenamed: renamed ? fields : [...fields, ...fromPath] };
   }
   const refuse = (refusal: GitHubCliContentRefusal) => {
