@@ -1534,6 +1534,14 @@ describe("redactSensitiveText env-dump lines around a cut key (BLO-66530)", () =
     [join, `${tail} ${tail}\n${tail}`, tail],
     [join, `\\n\n${tail}`, tail],
     [join, `\\r\\n\n\\n\n${tail}`, tail],
+    [join, `${short}=.host.internal`, short],
+    [join, `${short}\\n=abcd\\n-----END ${["PRIVATE", "KEY-----"].join(" ")}`, short],
+    [join, `${short}\\n----`, short],
+    [join, `${short}...[truncated]`, short],
+    [join, `${short}…`, short],
+    [join, `${short} [truncated]`, short],
+    [join, `${short}(truncated)`, short],
+    [join, `${short}\\n...[truncated]`, short],
   ]))("keeps the header for a first line joined by %j and continued by %j", (join, rest, secret) => {
     expect(redactSensitiveText(`X_PRIVATE_KEY=${begin}${join}${body}\n${rest}`)).not.toContain(secret);
   });
