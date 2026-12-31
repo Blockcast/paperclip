@@ -851,6 +851,23 @@ describe("scrubGitHubCliInvocation", () => {
     expect(result.rewrites).toEqual([]);
   });
 
+  // BLO-69626: `gh` also fills in `{owner}`/`{repo}`, so as the final segment they can name a label or variable collection.
+  describe("a final owner or repo placeholder", () => {
+    it.each(["repos/o/r/{repo}", "repos/o/{repo}", "repos/o/r/:repo", "repos/o/r/{owner}/"])("refuses a credential sent to %s", (endpoint) => {
+      const result = scrubGitHubCliInvocation(["api", endpoint, "-f", `name=${redactable}`], makeIo());
+
+      expect(result.refusals).toHaveLength(1);
+      expect(result.rewrites).toEqual([]);
+    });
+
+    it("still rewrites a credential sent to a path that only starts with the placeholders", () => {
+      const result = scrubGitHubCliInvocation(["api", "repos/{owner}/{repo}/issues", "-f", `title=${redactable}`], makeIo());
+
+      expect(result.refusals).toEqual([]);
+      expect(result.rewrites).not.toEqual([]);
+    });
+  });
+
   // BLO-69277: `gh` fills in `{branch}` after the endpoint check, so it can name a label or variable collection.
   describe("a final branch placeholder", () => {
     it("refuses a credential sent to it", () => {
