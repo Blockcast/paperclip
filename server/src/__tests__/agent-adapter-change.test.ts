@@ -69,4 +69,12 @@ describe("cleanupIfAdapterTypeChangeOwed", () => {
     const marker = new PgDialect().sqlToQuery(wheres[wheres.length - 1] as never);
     expect(marker.params).toEqual(["a", "claude_k8s"]);
   });
+
+  it("still cancels reservation holders when the marker is non-external but the caller's from is external", async () => {
+    const { db, set } = fakeDb("process");
+    const cancel = vi.fn(async () => undefined);
+    await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "http" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ adapterType: "http" }));
+  });
 });
