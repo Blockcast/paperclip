@@ -45,3 +45,23 @@ export async function cleanupAfterAdapterTypeChange(
     );
   }
 }
+
+/**
+ * Re-runs the cleanup when the stored runtime state still names another adapter than the agent has.
+ * The cleanup runs after the agent update commits, so a failure in between leaves the new adapter type
+ * with the old session; a retry then sees no type change. The runtime row's adapterType is the marker:
+ * the cleanup is what moves it to `to`. `fromHint` covers an agent with no runtime row yet.
+ */
+export async function cleanupIfAdapterTypeChangeOwed(
+  db: Db,
+  heartbeat: Parameters<typeof cleanupAfterAdapterTypeChange>[1],
+  input: { agentId: string; to: string; fromHint: string },
+) {
+  const [row] = await db
+    .select({ adapterType: agentRuntimeState.adapterType })
+    .from(agentRuntimeState)
+    .where(eq(agentRuntimeState.agentId, input.agentId));
+  const from = row?.adapterType ?? input.fromHint;
+  if (from === input.to) return;
+  await cleanupAfterAdapterTypeChange(db, heartbeat, { agentId: input.agentId, from, to: input.to });
+}
