@@ -214,7 +214,7 @@ const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})xox[baprs]-[A
  * shortcut: a multi-megabyte key body (or millions of escaped newlines) still overflows; no real key is that big.
  *
  * A dotted remainder attached where the walk ends goes too: the walk may have taken a token's first
- * segment, which hides the rest from COMMAND_JWT_RE. It stops before dashes that may open the next BEGIN.
+ * segment, which hides the rest from COMMAND_JWT_RE. It stops before a run of five dashes, which may open the next BEGIN. Fewer dashes, or `>`, count as a line prefix, so a bullet like `- ok` ending the text is masked as well.
  *
  * A header that starts a real line owns the whole line, backslashes included. Otherwise:
  * a header value ends at a repeatedly escaped newline only when a blank line, another header or a
@@ -229,7 +229,7 @@ const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 // Branch 2, run over that rest. `^` admits its first header, whose shared dashes are out of view.
 const COMMAND_PEM_CUT_KEY_RE =
-  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:(?<=\n[ \t]*[A-Za-z-]+:)[^\r\n]*(?![^\r\n])|[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*))*(?:[A-Za-z0-9+/=]{16,})?(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[-+>][ \t]*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:(?:[-+>][ \t]*)+[A-Za-z0-9+/=]{1,15}|[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*(?:["'\x60}\])<>\[(…]|\.{3}))|(?=\.[A-Za-z0-9_-])))?(?:(?![A-Za-z0-9_-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*?(?=-----|[^A-Za-z0-9_.-]|$))?/g;
+  /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:(?<=\n[ \t]*[A-Za-z-]+:)[^\r\n]*(?![^\r\n])|[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*))*(?:(?:(?!-----)[->][ \t]*)*[A-Za-z0-9+/=]{16,})?(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:(?!-----)[->][ \t]*)*|(?:(?!-----)[->][ \t]*)+)[A-Za-z0-9+/=]{16,})*(?:(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:(?:(?!-----)[->][ \t]*)+[A-Za-z0-9+/=]{1,15}|[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?))|(?:(?!-----)[->][ \t]*)+[A-Za-z0-9+/=]{1,15}){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*(?:["'\x60}\])<>\[(…]|\.{3}))|(?=\.[A-Za-z0-9_-])))?(?:(?![A-Za-z0-9_-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*?(?=-----|[^A-Za-z0-9_.-]|$))?/g;
 // The tail repetition is unbounded (`*`, not `?`). A 4-segment cap made JWT
 // greedily consume the leftmost four segments of a longer dotted run and strand
 // whatever followed, which in a run containing a token is a surviving token

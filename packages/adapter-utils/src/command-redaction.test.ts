@@ -426,6 +426,9 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     ["quoted lines", "> ", "NL"],
     ["nested quoted lines", "> > ", "NL"],
     ["added diff lines", "+", "NL"],
+    ["glued removed lines", "-", ""],
+    ["glued quoted lines", "> ", ""],
+    ["glued quoted lines, no space", ">", ""],
   ];
   it.each(shapes.flatMap(([n, p, s]) => ["\n", "\\n", "\\\\n"].map((nl) => [n, p, s, nl] as const)))(
     "masks every body line: %s, newline %j",
@@ -437,11 +440,24 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     },
   );
 
-  it.each(["-", " ", "\\", "- ", "> ", "\\n-"])("stays linear on a long run of %j", (unit) => {
+  it.each(["-", " ", "\\", "- ", "> ", "\\n-", "+", "+ ", ">"])("stays linear on a long run of %j", (unit) => {
     for (const input of [begin + unit.repeat(200_000), `${begin}\n${lines[0]}\n${unit.repeat(200_000)}`]) {
       const started = performance.now();
       redactCommandText(input);
       expect(performance.now() - started).toBeLessThan(2_000);
     }
+  });
+
+  it("stays linear on a prefix run that ends in a non-key character", () => {
+    for (const unit of ["+ ", "> ", "- "]) {
+      const started = performance.now();
+      redactCommandText(`${begin}\n${unit.repeat(50_000)}!`);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
+
+  it("masks the bodies of two cut keys in a row", () => {
+    const out = redactCommandText(`${begin}\n${lines[0]}\n${begin}\n${lines[1]}\n- ok`);
+    for (const l of lines.slice(0, 2)) expect(out).not.toContain(l);
   });
 });
