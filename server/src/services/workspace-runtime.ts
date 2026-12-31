@@ -1682,19 +1682,21 @@ export function promptHasRecoveryWarning(prompt: string | undefined, branchName:
 }
 
 // Read-only: an agent has not seen the warning yet, so only `clearRecoveryRecord` drops the record.
-async function readRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string): Promise<string[]> {
+async function readRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string | null): Promise<string[]> {
   const key = recoveredFromKey(branchName);
   const recoveredFrom = await runGit(["config", "--get", key], repoRoot).catch(() => null);
   if (!recoveredFrom) return [];
   // The tracking ref can outlive a branch already merged and deleted on the remote.
   return [
-    `${recoveryWarningStart(branchName)}, so it was created from ${recoveredFrom}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
+    `${recoveryWarningStart(branchName)}, so it was created from ${recoveredFrom}, ${baseRef ? `not from ${baseRef}` : "and no base ref is known for it"}. Check that the branch was not already merged or deleted on the remote before building on it.`,
   ];
 }
 
 // Called once a run whose prompt had the warning has succeeded; any other run leaves it for the next.
 export async function clearRecoveryRecord(cwd: string, branchName: string) {
-  await runGit(["config", "--unset", recoveredFromKey(branchName)], cwd).catch(() => null);
+  await runGit(["config", "--unset", recoveredFromKey(branchName)], cwd).catch((err) => {
+    logger.warn({ err, cwd, branchName }, "failed to clear the recovery record of an execution workspace branch");
+  });
 }
 
 function readRecordedBaseRefSha(metadata: Record<string, unknown> | null | undefined): string | null {
@@ -6922,7 +6924,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     realized.warnings = [
       // First, so the wake payload's warning cap cannot drop it.
       ...(realized.branchName
-        ? await readRecoveryWarnings(repoRoot, realized.branchName, reuseBaseRef ?? "HEAD")
+        ? await readRecoveryWarnings(repoRoot, realized.branchName, reuseBaseRef)
         : []),
       ...repairWarnings,
       ...reuseOwnershipWarnings,
@@ -7156,7 +7158,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     cwd: worktreePath,
     worktreePath,
     warnings: [
-      ...await readRecoveryWarnings(repoRoot, branchName, restoreBaseRef ?? "HEAD"),
+      ...await readRecoveryWarnings(repoRoot, branchName, restoreBaseRef),
       ...stalePrune.warnings,
       ...restoreRefreshWarnings,
       ...restoreOwnershipWarnings,
