@@ -4998,7 +4998,7 @@ export function accessRoutes(
         );
         finalApproved = await finalizeApproval(claimed.updatedAt);
         if (!finalApproved) {
-          // The agent was built from the pre-reset config; drop it so it keeps no membership or grants worth having.
+          // The agent was built from the pre-reset config; drop it. Its membership and default grants are left behind: inert (no agent row or API keys), but still listed.
           try {
             await agents.remove(created.id);
           } catch (removeError) {
