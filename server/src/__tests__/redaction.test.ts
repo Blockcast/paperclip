@@ -149,7 +149,7 @@ describe("redaction", () => {
       ["gsk", "_"],
     ].map(([head, sep]) => `${head}${sep}${"Ab3".repeat(8)}`);
     for (const key of keys) {
-      for (const text of [`got ${key}. done`, JSON.stringify({ text: `got ${key}` }), JSON.stringify({ text: `got\n${key}` })]) {
+      for (const text of [`got ${key}. done`, `\x1b[1m${key}\x1b[0m`, JSON.stringify({ text: `got ${key}` }), JSON.stringify({ text: `got\n${key}` })]) {
         const out = sanitizeFeedbackText(text, createFeedbackRedactionState(), "f", 1000);
         expect(out).not.toContain(key);
         if (text.startsWith("{")) expect(() => JSON.parse(out)).not.toThrow();
