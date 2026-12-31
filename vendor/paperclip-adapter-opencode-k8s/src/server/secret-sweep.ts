@@ -62,17 +62,18 @@ export const jobIsGone = (batchApi: SweepOptions["batchApi"], jobName: string, n
  * retries a gateway timeout under the same run id, after a create that may have landed.
  * Records in `created` the uid of a Secret made under a free name, for a failing caller to delete.
  * A reclaimed name is not recorded: a sibling execution may share it, so it is left to the sweep.
+ * Nor is a Secret returned without a uid: a delete by name alone could hit a sibling's.
  */
 export async function createRunSecret(
   coreApi: Pick<k8s.CoreV1Api, "createNamespacedSecret" | "readNamespacedSecret" | "deleteNamespacedSecret">,
   batchApi: SweepOptions["batchApi"],
   body: k8s.V1Secret,
-  created: Map<string, string | undefined>,
+  created: Map<string, string>,
 ): Promise<void> {
   const { name, namespace, labels } = body.metadata as { name: string; namespace: string; labels?: Record<string, string> };
   try {
     const secret = await withK8sTimeout(coreApi.createNamespacedSecret({ namespace, body }));
-    created.set(name, secret.metadata?.uid);
+    if (secret.metadata?.uid) created.set(name, secret.metadata.uid);
   } catch (err) {
     if (statusOf(err) !== 409) throw err;
     const jobName = name.replace(RUN_SECRET_SUFFIX, "");
