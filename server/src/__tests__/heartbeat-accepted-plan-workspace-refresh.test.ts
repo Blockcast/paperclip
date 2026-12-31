@@ -1721,6 +1721,23 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(await waiting()).toEqual([]);
     await db.update(heartbeatRuns).set({ status: "failed" }).where(ofTakenBack);
     expect(await waiting()).toEqual([card!.id]);
+    // It was queued again after it took the acceptance back, and deferred it on its second start.
+    await db
+      .update(heartbeatRuns)
+      .set({
+        status: "succeeded",
+        contextSnapshot: {
+          issueId,
+          acceptedPlanTakenBackByRunId: takenBackId,
+          acceptedPlanWakeRouting: { runId: takenBackId, otherActiveClaimIssueId: claimIssueId },
+        },
+      })
+      .where(ofTakenBack);
+    expect(await waiting()).toEqual([card!.id]);
+    await db
+      .update(heartbeatRuns)
+      .set({ contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: takenBackId } })
+      .where(ofTakenBack);
     // The deferral started after that run, so it is owed its wake.
     await db.update(heartbeatRuns).set({ status: "succeeded", startedAt: new Date(Date.now() - 60_000) }).where(ofTakenBack);
     expect(await waiting()).toEqual([card!.id]);
