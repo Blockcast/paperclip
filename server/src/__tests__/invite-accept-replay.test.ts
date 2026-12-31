@@ -340,7 +340,11 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
 
   it.each([
     ["the original joiner", ANONYMOUS, { claimSecret: CLAIM_SECRET }],
-    ["a board user who may approve joins and configure the agent", BOARD, {}],
+    [
+      "a board user who may approve joins and configure the agent",
+      BOARD,
+      { agentDefaultsPayload: { url: "wss://other.example", headers: { "x-openclaw-token": "board-token-1234567890" } } },
+    ],
   ])("updates the agent for %s", async (_label, actor, extra) => {
     accessServiceMock.canUser.mockResolvedValue(true);
     accessServiceMock.decide.mockResolvedValue({ allowed: true });
@@ -354,6 +358,18 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
+  });
+
+  it("refuses a url on another origin from a board user who sends no gateway token", async () => {
+    accessServiceMock.canUser.mockResolvedValue(true);
+    accessServiceMock.decide.mockResolvedValue({ allowed: true });
+    for (const status of ["approved", "pending_approval"] as const) {
+      const { app, updates } = createReplayApp(BOARD, status);
+      const res = await replay(app);
+      expect(res.status).toBe(400);
+      expect(updates).toEqual([]);
+    }
+    expect(agentServiceMock.update).not.toHaveBeenCalled();
   });
 
   it("stores a gateway token sent only as an x-openclaw-token header on replay", async () => {
@@ -565,6 +581,20 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     });
     const config = await replayedConfig({ agentDefaultsPayload: { headers: nextToken } });
     expect(config.headers).toEqual({ ...proxied, ...nextToken });
+  });
+
+  it("does not carry another adapter's credentials into the restored gateway config", async () => {
+    mockLiveAgent({ authToken: "x", token: "y", password: "z", deviceToken: "w", model: "m" }, "process");
+    const config = await replayedConfig({});
+    expect(config).toMatchObject({ model: "m", url: "wss://other.example/" });
+    for (const key of ["authToken", "token", "password", "deviceToken"]) expect(config).not.toHaveProperty(key);
+  });
+
+  it.each(["authToken", "token"])("drops a live top-level %s when the re-accept rotates a header token", async (key) => {
+    mockLiveAgent({ ...live, [key]: "live-top-level-token" });
+    const config = await replayedConfig({ agentDefaultsPayload: { headers: { "x-openclaw-token": "next-token-1234567890" } } });
+    expect(config).not.toHaveProperty(key);
+    expect(config.headers).toMatchObject({ "x-openclaw-token": "next-token-1234567890" });
   });
 
   it("restores the saved gateway defaults to an agent moved to another adapter", async () => {

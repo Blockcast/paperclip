@@ -826,6 +826,11 @@ function applyJoinReplayToAgentConfig(input: {
     );
     // As in the replay merge: the adapter would keep using an older credential under another name.
     const rotates = Object.entries(sentHeaders).some(gatewayCredentialFilter(proxied));
+    // A live top-level token outranks every header, so a rotated header token would never run.
+    if (rotates) {
+      delete next.authToken;
+      delete next.token;
+    }
     const isReplaced = gatewayCredentialFilter(proxied, base);
     const kept = Object.entries(base).filter(
       ([name, value]) =>
@@ -4166,9 +4171,10 @@ export function accessRoutes(
         throw conflict("Join request not found");
       }
       // A re-accept rewrites the join and a live agent's config; the invite token alone is shared.
+      let isOriginalJoiner = false;
       if (inviteAlreadyAccepted && requestType === "agent") {
         const storedHash = existingJoinRequestForInvite?.claimSecretHash;
-        const isOriginalJoiner = Boolean(
+        isOriginalJoiner = Boolean(
           req.body.claimSecret &&
             storedHash &&
             tokenHashesMatch(storedHash, hashToken(req.body.claimSecret))
@@ -4240,6 +4246,28 @@ export function accessRoutes(
       // Built after the proxy decision so a body proxy Bearer is not read as a gateway credential.
       const derivedSent = deriveSent(true, proxied);
       const replaySent = withoutProxyToken(derivedSent, requestHeaders, proxied);
+      // Without the claimSecret, a url on another origin must come with its own gateway token,
+      // or the saved one would be sent there.
+      if (
+        inviteAlreadyAccepted &&
+        requestType === "agent" &&
+        !isOriginalJoiner &&
+        derivedSent.url !== undefined
+      ) {
+        const sentOrigin = urlOrigin(derivedSent.url);
+        const movesOrigin = [
+          isPlainObject(savedDefaults) ? savedDefaults.url : undefined,
+          replayAgent ? liveConfig.url : undefined
+        ].some((url) => url !== undefined && urlOrigin(url) !== sentOrigin);
+        const sendsToken = Object.entries(normalizeHeaderMap(replaySent.headers) ?? {}).some(
+          gatewayCredentialFilter(proxied)
+        );
+        if (movesOrigin && !sendsToken) {
+          throw badRequest(
+            "Changing the gateway url to another origin requires a new gateway token or the claimSecret"
+          );
+        }
+      }
       const replayMergedDefaults = inviteAlreadyAccepted
         ? mergeJoinDefaultsPayloadForReplay(savedDefaults, replaySent, proxied)
         : req.body.agentDefaultsPayload ?? null;
@@ -4543,7 +4571,14 @@ export function accessRoutes(
                 requestHeaders: bodyHeaders,
                 proxied: liveProxied
               })
-            : { ...existingAdapterConfig, ...(joinDefaults.normalized ?? {}) };
+            : {
+                ...Object.fromEntries(
+                  Object.entries(existingAdapterConfig).filter(
+                    ([key]) => !["authToken", "token", "password", "deviceToken"].includes(key)
+                  )
+                ),
+                ...(joinDefaults.normalized ?? {})
+              };
         const updatedAgent = await agents.update(created.createdAgentId, {
           adapterType,
           adapterConfig: nextAdapterConfig
