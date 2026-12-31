@@ -27,12 +27,27 @@ describe("redaction", () => {
     },
   );
 
+  it.each([`Enter password: `, `set secret=`])(
+    "leaves a serialized string ending in an empty keyword parseable: %s",
+    (prompt) => {
+      const input = JSON.stringify({ stdout: prompt, x: "y" });
+      const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+      expect(out).toBe(input);
+      expect(() => JSON.parse(out)).not.toThrow();
+    },
+  );
+
+  it("keeps punctuation after a closing quote", () => {
+    const out = sanitizeFeedbackText(`'secret=abc'.`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toBe(`'secret=[REDACTED]'.`);
+  });
+
   it.each([
     [`password="my secret phrase"`, /my secret|phrase/],
     [`secret='a;b c'`, /a;b|c'/],
     [`password=abc"ss123`, /ss123/],
     [`{"m":"password=a\\"b"}`, /\bb\b/],
-    [`password="abc def`, /abc/],
+    [`password="abc def`, /abc|def/],
     [`Authorization: Bearer abc123def"}`, /abc123def/],
   ])("masks the whole value, not just its first token: %s", (input, leaked) => {
     const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
