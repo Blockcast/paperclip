@@ -149,6 +149,9 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     'Authorization: Bearer \\\\"synthetic-value',
     'TOKEN=\\\\"synthetic-value',
     'TOKEN=\\\\",next',
+    // BLO-69995: a value ending a serialized string keeps its closing quote/brace.
+    `{"m":"password=hunter2"}`,
+    `{"m":"Authorization: Bearer abc123def"}`,
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [
