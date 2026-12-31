@@ -1805,7 +1805,7 @@ export function scanAnnotatedTags(
     const { name, header, message } = parseTagObject(raw);
     const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
 
-    // The tag and tagger lines are published with the object like a commit's author line.
+    // The header is published with the object like a commit's author line; it is a deny-list (only `object`/`type` are skipped), so `tag`, `tagger` and any other line are scanned.
     const headerScrub = scrubGitHubEgressNulText(header);
     if (headerScrub.redacted) {
       findings.push({ commit: sha, shortCommit, subject, where: "tag-header", classes: headerScrub.classes });
@@ -1843,9 +1843,9 @@ export function scanAnnotatedTags(
  * The object is a header block (`object`, `type`, `tag`, `tagger`) terminated by
  * ONE blank line, then the free-form message. Splitting on the first blank line
  * rather than counting headers keeps this correct if git ever adds a header, and
- * keeps header text out of the scanned body. The `tag` and `tagger` lines are
- * returned separately for scanning: both are published with the object, and
- * `tag <name>` is free text in a hand-built tag object.
+ * keeps header text out of the scanned body. The header is returned for scanning as
+ * a deny-list: only the `object` and `type` lines are skipped; `tag`, `tagger` and any
+ * other line are scanned, since a hand-built tag object can carry free text in any of them.
  */
 function parseTagObject(raw: string): { name: string | null; header: string; message: string } {
   const separator = raw.indexOf("\n\n");
@@ -1853,7 +1853,9 @@ function parseTagObject(raw: string): { name: string | null; header: string; mes
   const message = separator === -1 ? "" : raw.slice(separator + 2);
   // A deny-list, as for commit headers: only the `object <hex>` and `type <word>` lines are known
   // inert, so `tag`, `tagger` and any other line of a hand-built object (`hash-object --literally`) is scanned.
-  const freeText = header.split("\n").filter((line) => !/^object [0-9a-f]+$/.test(line) && !/^type \w+$/.test(line)).join("\n");
+  const freeText = header.split("\n").filter((line) => !/^object [0-9a-f]{40,64}$/.test(line) && !/^type (commit|tree|blob|tag)$/.test(line))
+    .map((line) => line.replace(/^ /, "")) // continuation line: strip the space so line-anchored detectors apply
+    .join("\n");
   return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: freeText, message };
 }
 
@@ -1965,7 +1967,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     // so only a name made of shell-inert characters, and not starting with `-` (git would read it as an option), is printed verbatim.
     const tagRemedyName = names[0] !== undefined && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(names[0]) ? names[0] : "<tag>";
     lines.push(
-      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
+      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} <commit the tag pointed at> -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
     );
   }
   if (tagFindings.some((finding) => finding.where === "tag-header")) {
