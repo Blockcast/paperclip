@@ -215,6 +215,7 @@ const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})xox[baprs]-[A
  *
  * A dotted remainder attached where the walk ends goes too: the walk may have taken a token's first
  * segment, which hides the rest from COMMAND_JWT_RE. It stops before a run of five dashes, which may open the next BEGIN. Fewer dashes, or `>`, count as a line prefix, so a bullet like `- ok` ending the text is masked as well.
+ * Only a glued `+` (diff-added) is a body character; `+ ` and `+>` prefixes are not covered, as on master (a `+` prefix class made the walk super-linear).
  *
  * A header that starts a real line owns the whole line, backslashes included. Otherwise:
  * a header value ends at a repeatedly escaped newline only when a blank line, another header or a
