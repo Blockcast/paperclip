@@ -130,7 +130,7 @@ function entriesMatch(left: SnapshotEntry | null | undefined, right: SnapshotEnt
   return false;
 }
 
-// A holder between mkdir(lockDir) and writeFile(owner.json) has no owner record yet.
+// A lock folder with no owner file is being released, or its holder has not written the file yet.
 const OWNER_WRITE_GRACE_MS = 5_000;
 
 async function isLockDirYoung(lockDir: string): Promise<boolean> {
@@ -139,111 +139,73 @@ async function isLockDirYoung(lockDir: string): Promise<boolean> {
   return stat === null || Date.now() - stat.mtimeMs < OWNER_WRITE_GRACE_MS;
 }
 
-async function isHolderAlive(lockDir: string): Promise<boolean> {
-  try {
-    const raw = await fs.readFile(path.join(lockDir, "owner.json"), "utf8");
-    const owner = JSON.parse(raw) as { pid?: unknown };
-    const pid = typeof owner.pid === "number" && Number.isFinite(owner.pid) && owner.pid > 0 ? owner.pid : null;
-    if (pid === null) {
-      // Owner record is unparseable / missing pid — stale unless still being written.
-      return isLockDirYoung(lockDir);
-    }
+async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolean> {
+  let pid: unknown = Number(ownerFile.split(".")[1]);
+  if (ownerFile === "owner.json") {
+    // Written by an earlier version, which kept the pid inside the file.
+    const raw = await fs.readFile(path.join(lockDir, ownerFile), "utf8").catch(() => "");
     try {
-      process.kill(pid, 0);
-      return true;
+      pid = (JSON.parse(raw) as { pid?: unknown } | null)?.pid;
     } catch {
-      return false;
+      pid = null;
     }
+  }
+  if (typeof pid !== "number" || !Number.isFinite(pid) || pid <= 0) return isLockDirYoung(lockDir);
+  try {
+    process.kill(pid, 0);
+    return true;
   } catch {
-    // owner.json missing or unreadable — stale unless the lock was just created or is already gone.
-    return isLockDirYoung(lockDir);
+    return false;
   }
 }
 
-// Breaking is check-then-act, so breakers take a mutex and re-check inside it: otherwise a slow
-// waiter can rm the fresh lock a faster waiter just created after breaking the same dead one.
-// The mutex is published by renaming a pre-filled dir into place, so it is never empty (a rename cannot
-// replace it) and carries a token; the holder re-verifies the token before rm so a mutex a peer wrongly
-// claimed can never let two breakers act. shortcut: a crashed breaker's mutex is reclaimed by age (10s)
-// and leaves a `.break.<pid>.<uuid>` dir behind; upgrade if breaks get slow or leftovers pile up.
-async function breakStaleLock(lockDir: string): Promise<void> {
-  const breakDir = `${lockDir}.break`;
-  const token = randomUUID();
-  const tmp = `${breakDir}.${process.pid}.${token}`;
-  const owns = () => fs.readFile(path.join(breakDir, "token"), "utf8").then((t) => t === token, () => false);
-  await fs.mkdir(tmp);
-  await fs.writeFile(path.join(tmp, "token"), token, "utf8");
-  try {
-    await fs.rename(tmp, breakDir);
-  } catch (error) {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
-    const stale = (st: { mtimeMs: number } | null) => st !== null && Date.now() - st.mtimeMs > 10_000;
-    if (stale(await fs.stat(breakDir).catch(() => null))) {
-      // rename is atomic: only one waiter claims the dir. Re-check what we claimed, since a peer may
-      // have replaced the stale mutex between our stat and rename; if so, put the live one back (this
-      // fails harmlessly if a new mutex exists, and its holder's token check then refuses to break).
-      const claimed = `${breakDir}.${process.pid}.${randomUUID()}`;
-      if (await fs.rename(breakDir, claimed).then(() => true, () => false)) {
-        if (!stale(await fs.stat(claimed).catch(() => null))) {
-          await fs.rename(claimed, breakDir).catch(() => undefined);
-        }
-        await fs.rm(claimed, { recursive: true, force: true }).catch(() => undefined);
-      }
+// The name of the owner file is the holder. So a dead holder's lock is taken by renaming that file: the folder
+// stays in place, exactly one waiter wins, and the rename fails if the lock has changed hands since it was read.
+async function tryTakeLock(lockDir: string, ownerFile: string): Promise<boolean> {
+  const lost = (error: NodeJS.ErrnoException) => {
+    // EPERM and EACCES: how Windows refuses a rename onto an existing folder.
+    if (["ENOENT", "EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code ?? "")) return false;
+    throw error;
+  };
+  const names = await fs.readdir(lockDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (names === null) {
+    // Filled before it is put in place, so the folder never stands there without its owner.
+    const staged = `${lockDir}.${ownerFile}`;
+    await fs.mkdir(staged);
+    try {
+      await fs.writeFile(path.join(staged, ownerFile), "", "utf8");
+      return await fs.rename(staged, lockDir).then(() => true, lost);
+    } finally {
+      await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined);
     }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return;
   }
-  try {
-    // Identity-checked break: pin the dir's inode BEFORE judging it dead, rename it away (atomic), and
-    // only delete it if the renamed dir is that same inode. If a fresh lock slipped in, put it back.
-    const judged = await fs.lstat(lockDir).catch(() => null);
-    if ((await owns()) && !(await isHolderAlive(lockDir))) {
-      const grave = `${lockDir}.dead.${process.pid}.${token}`;
-      if (judged && (await fs.rename(lockDir, grave).then(() => true, () => false))) {
-        const got = await fs.lstat(grave).catch(() => null);
-        if (got && got.ino === judged.ino && got.dev === judged.dev) {
-          await fs.rm(grave, { recursive: true, force: true }).catch(() => undefined);
-        } else {
-          await fs.rename(grave, lockDir).catch(() => undefined);
-        }
-      }
-    }
-  } finally {
-    if (await owns()) await fs.rm(breakDir, { recursive: true, force: true }).catch(() => undefined);
+  const holder = names.find((name) => name.startsWith("owner."));
+  if (!holder) {
+    // Left behind by a crash. rmdir removes it only while it is empty.
+    if (!(await isLockDirYoung(lockDir))) await fs.rmdir(lockDir).catch(() => undefined);
+    return false;
   }
+  if (await isHolderAlive(lockDir, holder)) return false;
+  return await fs.rename(path.join(lockDir, holder), path.join(lockDir, ownerFile)).then(() => true, lost);
 }
 
 async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise<void>> {
   const deadline = Date.now() + 30_000;
-  while (true) {
-    try {
-      await fs.mkdir(lockDir);
-      await fs.writeFile(
-        path.join(lockDir, "owner.json"),
-        `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`,
-        "utf8",
-      );
-      return async () => {
-        await fs.rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-      };
-    } catch (error) {
-      const code = error && typeof error === "object" ? (error as { code?: unknown }).code : null;
-      if (code !== "EEXIST") throw error;
-      // Stale-lock detection: if the owner PID is dead (SIGKILL / OOM / crash),
-      // the lockDir would otherwise persist forever and stall restores. Mirror
-      // the materializePaperclipSkillCopy lock pattern — remove and retry.
-      if (!(await isHolderAlive(lockDir))) {
-        await breakStaleLock(lockDir);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for workspace restore lock at ${lockDir}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+  const ownerFile = `owner.${process.pid}.${randomUUID()}`;
+  while (!(await tryTakeLock(lockDir, ownerFile))) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for workspace restore lock at ${lockDir}`);
     }
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  return async () => {
+    // Only this holder's file, then the folder if that left it empty: never the next holder's lock.
+    await fs.rm(path.join(lockDir, ownerFile), { force: true }).catch(() => undefined);
+    await fs.rmdir(lockDir).catch(() => undefined);
+  };
 }
 
 export async function withDirectoryMergeLock<T>(
