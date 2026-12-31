@@ -286,7 +286,7 @@ function prePushHookPresent(hooksDir: string): boolean {
 /**
  * Build the argv the real git is invoked with.
  *
- * `core.hooksPath` is injected on every command (BLO-69925), so a `git push` run by
+ * `core.hooksPath` is injected on every command (BLO-69925), so a push run by
  * a program git starts is checked too. The baked hooks directory holds a hook for
  * each client-side hook name that hands over to the repository's own hook, so the
  * repository's pre-commit and commit-msg still run. Every git process started
