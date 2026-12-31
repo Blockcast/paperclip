@@ -1802,7 +1802,11 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, message } = parseTagObject(raw);
+    const parsed = parseTagObject(raw);
+    const message = parsed.message;
+    // The tag being pushed is the ref's tag, not the header name: `git tag new old`
+    // pushes `refs/tags/new` pointing at an object headed `old`. Deeper chain objects have no ref of their own.
+    const name = depth === 0 && update.remoteRef.startsWith("refs/tags/") ? update.remoteRef.slice("refs/tags/".length) : parsed.name;
 
     if (message) {
       const scrubbed = scrubGitHubEgressNulText(message);
