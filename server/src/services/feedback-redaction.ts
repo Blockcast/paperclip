@@ -248,13 +248,16 @@ function redactEmbeddedJson(line: string, state: FeedbackRedactionState, fieldPa
   pairs.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const output: string[] = [];
   let copiedTo = 0;
+  let labelledTo = 0;
   // Each failed attempt slices and parses up to the whole line; the cap keeps `[[[[x]]]]` linear.
   let misses = 0;
   for (const [start, end] of pairs) {
-    if (start < copiedTo) continue;
+    if (start < Math.max(copiedTo, labelledTo)) continue;
     if (misses >= MAX_EMBEDDED_MISSES) break;
-    // A label right before it takes the fragment as its value, but only up to the next space, comma or semicolon.
-    const json = OPEN_LABEL_RE.test(line.slice(copiedTo, start)) ? null : redactJsonText(line.slice(start, end), state, fieldPath);
+    // A label right before it takes the fragment as its value, so the parts inside are not looked at on their own.
+    const labelled = OPEN_LABEL_RE.test(line.slice(copiedTo, start));
+    if (labelled) labelledTo = end;
+    const json = labelled ? null : redactJsonText(line.slice(start, end), state, fieldPath);
     if (json === null) {
       misses++;
       continue;
