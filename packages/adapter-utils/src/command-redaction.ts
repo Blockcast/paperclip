@@ -23,14 +23,14 @@ const UNQUOTED_VALUE = `(?!${KEY_HEADER})(?:${VALUE_CHAR}+?(?=${KEY_HEADER})|${V
 const secretNameRules = (value: string, quoteSlashes: string) => ({
   // The second group stops at the run's first hyphen that can open an option; a lookahead is not retried.
   cli: new RegExp(
-    String.raw`((?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\B|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))-))\2${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${value}(\3)`,
+    String.raw`((?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m))(?=([A-Za-z0-9_-]*?(?:\B|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m))-))\2${SECRET_NAME_PATTERN}(?:\s+|=)(["']?))${value}(\3)`,
     "gi",
   ),
   env: new RegExp(
     String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(${quoteSlashes}["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${value}))`,
     "gi",
   ),
-  bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
+  bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
 });
 const QUOTED_RULES = {
   // A value in plain quotes holds anything but its own quote, up to the closing quote or the end of the
@@ -149,7 +149,7 @@ function maskNamedValues(text: string, redactedValue: string) {
  * over unstructured text, so nothing may rely on it to decide who reads a
  * transcript.
  */
-const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]{12,}\b/g;
+const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)sk-[A-Za-z0-9_-]{12,}\b/g;
 // SELF-SUFFICIENT (BLO-29553). The `(?:\.…)*` tail means this rule consumes a
 // whole composite `ghs_<seg>.<b64>.<b64>` on its own, without depending on
 // COMMAND_JWT_RE to cover the dotted remainder. That dependency was the leak:
@@ -172,7 +172,7 @@ const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_
 // either (its `ab` segment is under 8 chars).
 // Widen the body class in step with any such change, and re-run
 // blo29553-composite-token-redaction.test.ts.
-const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
 /**
  * Fine-grained PAT. Deliberately its own rule rather than widening the class in
  * COMMAND_GITHUB_TOKEN_RE: that pattern is `gh[pousr]_`, and `github_pat_` has
@@ -182,16 +182,18 @@ const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A
  * Landed ahead of this change by PEN-3139 (#1736), which copied it from the
  * BLO-29553 branch; the two are byte-identical here.
  */
-const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
 /**
  * `AKIA` (long-lived) and `ASIA` (STS session) are the two AWS prefixes that
  * denote an *access key ID*. The other `A…A` prefixes (`AIDA`, `AROA`, …) are
  * unique IDs for users and roles — identifiers, not credentials — and blanking
  * them would be the benign-identifier over-redaction this file warns about.
  */
-const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})AIza[0-9A-Za-z_-]{20,}/g;
-const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})xox[baprs]-[A-Za-z0-9-]{10,}/g;
+const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)AIza[0-9A-Za-z_-]{20,}/g;
+const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)xox[baprs]-[A-Za-z0-9-]{10,}/g;
+// GitLab PAT and Stripe/Groq-style keys; AFTER the PEM rule, because the dash in this class could eat a glued BEGIN line.
+const COMMAND_PREFIXED_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)(?:glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|(?:sk_live_|pk_live_|gsk_)[A-Za-z0-9]{16,})/g;
 /**
  * Matches the header, the base64 body, and the footer when one is present.
  *
@@ -258,7 +260,7 @@ const COMMAND_PEM_CUT_KEY_RE =
 // It starts once per run of name characters (hyphens before the first letter are kept), and has no
 // closing `\b`: backtracking for one made a dotted run of hyphen-ended segments quadratic (BLO-66856).
 const COMMAND_JWT_RE =
-  /(?:(?<![A-Za-z0-9_-]|\\(?=[bfnrt]|u[0-9a-fA-F]{4}))(-*)\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
+  /(?:(?<![A-Za-z0-9_-]|\\(?=[bfnrt]|u[0-9a-fA-F]{4}))(-*)\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 // A JWE with an empty encrypted key (`header..iv.ciphertext.tag`), plus any dotted segments before it,
 // which JWT could no longer match once this rule took the rest. The lookbehind keeps it linear.
 const COMMAND_EMPTY_KEY_JWE_RE =
@@ -294,6 +296,10 @@ const COMMAND_SECRET_HINTS = [
   "aiza",
   "xox",
   "github_pat_",
+  "glpat-",
+  "sk_live_",
+  "pk_live_",
+  "gsk_",
 ] as const;
 
 function maybeContainsSecretText(command: string) {
@@ -355,6 +361,7 @@ export function redactCommandText(command: string, redactedValue = REDACTED_COMM
     .replace(COMMAND_PEM_PRIVATE_KEY_RE, (block, rest?: string) =>
       rest === undefined ? redactedValue : block.replace(COMMAND_PEM_CUT_KEY_RE, redactedValue),
     )
+    .replace(COMMAND_PREFIXED_TOKEN_RE, redactedValue)
     // Ahead of JWT, which would take `iv.ciphertext.tag` and strand the header.
     // In serialized JSON the match can start on the letter of an escape such as `\n`; keep the escape.
     .replace(COMMAND_EMPTY_KEY_JWE_RE, (match, offset: number, input: string) => {
