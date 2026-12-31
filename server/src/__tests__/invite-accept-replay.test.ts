@@ -356,6 +356,7 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       expect.objectContaining({
         adapterConfig: expect.objectContaining({ url: "wss://other.example/" }),
       }),
+      expect.objectContaining({ unchangedSince: expect.anything() }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
   });
