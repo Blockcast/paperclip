@@ -40,6 +40,11 @@ const MATCH_RESCAN = 32;
 const unlessKept = (replacement: string) => (match: string, kept?: string) =>
   kept === undefined ? replacement : match;
 
+// Where a token or an email may start: after a serialized escape (`\n`, `\u000a`), not inside it, so the escape
+// stays parseable (BLO-69438). Only an odd backslash run is an escape: in `\\nick` the `n` is a letter
+// (BLO-70136). Case-sensitive: `\F` is a literal backslash (BLO-70127).
+const RUN_START = String.raw`(?:\b(?<!(?<!\\)(?:\\\\)*\\(?=[nrtbf]|u[0-9a-fA-F]{4}))|(?<=(?<!\\)(?:\\\\)*\\(?:[nrtbf]|u[0-9a-fA-F]{4})))`;
+
 const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
     kind: "pem_block",
@@ -73,8 +78,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     kind: "jwt",
     // When no token starts a run, the second branch takes the whole run, so it is not retried from
     // every hyphen in it (BLO-66950). A run with no hyphen is only tried once. `email` does the same.
-    // A run right after a serialized escape (`\n`) starts after the escape letter, so the escape stays parseable (BLO-69438). Only an odd backslash run is an escape: in `\\nick` the `n` is a letter (BLO-70136).
-    regex: /(?:\b(?<!(?<!\\)(?:\\\\)*\\(?=[nrtbf]))|(?<=(?<!\\)(?:\\\\)*\\[nrtbf]))(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
+    regex: new RegExp(String.raw`${RUN_START}(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))`, "g"),
     replacement: unlessKept("[REDACTED_JWT]"),
   },
   {
@@ -84,7 +88,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    regex: new RegExp(String.raw`${RUN_START}(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|[A-Za-z0-9_]*[.%+-][A-Za-z0-9._%+-]*(?<kept>))`, "g"),
     replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {
