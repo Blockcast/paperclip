@@ -1888,14 +1888,14 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const batchApi = getBatchApi(kubeconfigPath);
   const coreApi = getCoreApi(kubeconfigPath);
-  const preparedSecrets = new Map<string, string | undefined>();
+  const preparedSecrets = new Map<string, string>();
   // Deletes only the objects this execution made under a free name, by uid: a sibling execution may
   // since have replaced one. A failed create is left for a same-run retry or the sweep.
   const cleanupPreparedSecrets = async (): Promise<void> => {
     await Promise.allSettled(
       Array.from(preparedSecrets, ([name, uid]) =>
         withK8sTimeout(
-          coreApi.deleteNamespacedSecret({ name, namespace, ...(uid ? { body: { preconditions: { uid } } } : {}) }),
+          coreApi.deleteNamespacedSecret({ name, namespace, body: { preconditions: { uid } } }),
         ).catch(() => undefined),
       ),
     );
@@ -2039,14 +2039,35 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     if (timedOut) {
       void jobCreate
         ?.then(async (late) => {
-          await withK8sTimeout(batchApi.deleteNamespacedJob({
-            name: jobName,
-            namespace,
-            body: { propagationPolicy: "Background", preconditions: { uid: late.metadata?.uid } },
-          })).catch((deleteErr) => console.warn(`[paperclip] Failed to delete late Job ${namespace}/${jobName}: ${deleteErr}`));
+          const uid = late.metadata?.uid;
+          // By name alone, the delete could hit the Job that a retry of this run made.
+          if (!uid) {
+            console.warn(`[paperclip] Late Job ${namespace}/${jobName} came back without a uid; not deleting it`);
+            return;
+          }
+          try {
+            await withK8sTimeout(batchApi.deleteNamespacedJob({
+              name: jobName,
+              namespace,
+              body: { propagationPolicy: "Background", preconditions: { uid } },
+            }));
+          } catch (deleteErr) {
+            if (!isK8s404(deleteErr)) {
+              console.warn(`[paperclip] Failed to delete late Job ${namespace}/${jobName}: ${deleteErr}`);
+              return;
+            }
+          }
+          await cleanupPreparedSecrets();
         })
-        // A late error does not prove the apiserver never stored the Job; the reaper is the backstop.
-        .catch((lateErr) => console.warn(`[paperclip] Timed-out create of Job ${namespace}/${jobName} failed late, so the Job may still exist: ${lateErr}`));
+        .catch(async (lateErr) => {
+          // A 4xx is the final answer, so no Job can land any more; but a 409 says a Job has the name, and may mount these Secrets.
+          const { code } = (lateErr ?? {}) as { code?: unknown };
+          const rejected = typeof code === "number" && code >= 400 && code < 500 && code !== 409;
+          console.warn(
+            `[paperclip] Timed-out create of Job ${namespace}/${jobName} failed late${rejected ? "" : ", so the Job may still exist"}: ${lateErr}`,
+          );
+          if (rejected) await cleanupPreparedSecrets();
+        });
     }
     const msg = err instanceof Error ? err.message : String(err);
     // The create may have landed despite the error, and that Job needs its Secrets.
@@ -2062,7 +2083,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       return jobExists(batchApi, jobName, namespace);
     };
     // One guard over all the reads: the creation mutex is held no longer than for a single hung one.
-    // After a timed-out create it may still land, so a 404 proves nothing: leave the Secrets to the sweep.
+    // After a timed-out create it may still land, so a 404 proves nothing: leave the Secrets to the late handler or the sweep.
     const gone = !timedOut && (await withK8sTimeout(readJob()).then((exists) => !exists, () => false));
     if (gone) await cleanupPreparedSecrets();
     await onLog("stderr", `[paperclip] Failed to create K8s Job: ${msg}\n`);

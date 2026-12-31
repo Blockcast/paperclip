@@ -180,9 +180,16 @@ describe("createRunSecret", () => {
       readNamespacedSecret: vi.fn(readSecret),
       deleteNamespacedSecret: vi.fn(deleteSecret),
     };
-    const created = new Map<string, string | undefined>();
+    const created = new Map<string, string>();
     await createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(gone) } as never, body, created);
     expect(coreApi.createNamespacedSecret).toHaveBeenCalledTimes(2);
+    expect(created.size).toBe(0);
+  });
+
+  it("does not record a Secret returned without a uid, which could only be deleted by name", async () => {
+    const created = new Map<string, string>();
+    const coreApi = { createNamespacedSecret: vi.fn().mockResolvedValue({ metadata: {} }) };
+    await createRunSecret(coreApi as never, { readNamespacedJob: vi.fn(gone) } as never, body, created);
     expect(created.size).toBe(0);
   });
 });

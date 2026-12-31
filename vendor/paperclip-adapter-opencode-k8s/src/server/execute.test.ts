@@ -430,7 +430,9 @@ function makeCoreApi(
       })
       .mockResolvedValueOnce(exitCodePod),
     listNamespacedSecret: vi.fn().mockResolvedValue({ items: [] }),
-    createNamespacedSecret: vi.fn().mockResolvedValue({}),
+    createNamespacedSecret: vi.fn().mockImplementation(async ({ body }) => ({
+      metadata: { uid: `${body.metadata?.name}-uid` },
+    })),
     readNamespacedSecret: vi.fn().mockRejectedValue(Object.assign(new Error("not found"), { code: 404 })),
     deleteNamespacedSecret: vi.fn().mockResolvedValue({}),
     patchNamespacedSecret: vi.fn().mockResolvedValue({}),
@@ -1420,7 +1422,7 @@ describe("execute — per-run Secret lifecycle", () => {
     const coreApi = makeCoreApi();
     coreApi.createNamespacedSecret.mockImplementation(async ({ body }) => {
       if (body.metadata?.name === `${JOB_NAME}-${suffix}`) throw Object.assign(new Error("rejected"), { code: status });
-      return {};
+      return { metadata: { uid: "secret-uid" } };
     });
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
     vi.mocked(getBatchApi).mockReturnValue(makeBatchApi() as unknown as ReturnType<typeof getBatchApi>);
@@ -1566,11 +1568,19 @@ describe("execute — per-run Secret lifecycle", () => {
     }
   });
 
-  it("deletes a Job that lands after its create timed out", async () => {
+  const secretDeletesByUid = [`${JOB_NAME}-env`, `${JOB_NAME}-mcp`].map((name) => ({
+    name,
+    namespace: NAMESPACE,
+    body: { preconditions: { uid: `${name}-uid` } },
+  }));
+
+  it("deletes a Job that lands after its create timed out, and only then its Secrets", async () => {
     vi.useFakeTimers();
     try {
-      const { batchApi } = mockApis();
+      const { batchApi, coreApi } = mockApis();
       let land!: (job: unknown) => void;
+      let confirmDelete!: () => void;
+      batchApi.deleteNamespacedJob.mockReturnValue(new Promise((resolve) => { confirmDelete = () => resolve({}); }));
       const pending = new Promise((resolve) => { land = resolve; });
       await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
       expect(batchApi.deleteNamespacedJob).not.toHaveBeenCalled();
@@ -1581,24 +1591,86 @@ describe("execute — per-run Secret lifecycle", () => {
       expect(batchApi.deleteNamespacedJob).toHaveBeenCalledWith(expect.objectContaining({
         body: { propagationPolicy: "Background", preconditions: { uid: "late-uid" } },
       }));
+      expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+
+      confirmDelete();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request)).toEqual(secretDeletesByUid);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("logs a timed-out Job create that fails late, naming the Job", async () => {
+  // A 409 means another Job now has the name, and may mount Secrets of the same names.
+  it.each([
+    [404, true],
+    [409, false],
+    [500, false],
+  ])("after a late Job delete fails with HTTP %i, deletes the Secrets: %s", async (code, deletesSecrets) => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const { batchApi } = mockApis();
+      const { batchApi, coreApi } = mockApis();
+      batchApi.deleteNamespacedJob.mockRejectedValue(Object.assign(new Error("delete failed"), { code }));
+      let land!: (job: unknown) => void;
+      const pending = new Promise((resolve) => { land = resolve; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+
+      land({ metadata: { uid: "late-uid" } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(batchApi.deleteNamespacedJob).toHaveBeenCalledTimes(1);
+      expect(coreApi.deleteNamespacedSecret).toHaveBeenCalledTimes(deletesSecrets ? 2 : 0);
+      expect(warn).toHaveBeenCalledTimes(deletesSecrets ? 0 : 1);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not delete a late Job, or its Secrets, by name alone", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { batchApi, coreApi } = mockApis();
+      let land!: (job: unknown) => void;
+      const pending = new Promise((resolve) => { land = resolve; });
+      await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
+
+      land({ metadata: {} });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(batchApi.deleteNamespacedJob).not.toHaveBeenCalled();
+      expect(coreApi.deleteNamespacedSecret).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${NAMESPACE}/${JOB_NAME} came back without a uid`));
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["no status", undefined, false],
+    ["HTTP 504", 504, false],
+    ["HTTP 409", 409, false],
+    ["HTTP 403", 403, true],
+    ["HTTP 422", 422, true],
+  ])("logs a timed-out Job create that fails late with %s, and deletes the Secrets only if no Job was stored", async (_what, code, rejected) => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { batchApi, coreApi } = mockApis();
       let fail!: (err: Error) => void;
       const pending = new Promise((_resolve, reject) => { fail = reject; });
       await executeWithHungCall(batchApi.createNamespacedJob, makeCtx(), pending);
 
-      fail(new Error("socket hang up"));
+      fail(Object.assign(new Error("failed"), { code }));
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${NAMESPACE}/${JOB_NAME} failed late`));
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(`${NAMESPACE}/${JOB_NAME} failed late${rejected ? ": " : ", so the Job may still exist"}`),
+      );
+      expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request)).toEqual(rejected ? secretDeletesByUid : []);
     } finally {
       warn.mockRestore();
       vi.useRealTimers();
@@ -1701,22 +1773,13 @@ describe("execute — per-run Secret lifecycle", () => {
     batchApi.createNamespacedJob.mockRejectedValue(new Error("quota exceeded"));
     batchApi.readNamespacedJob.mockRejectedValue(Object.assign(new Error("not found"), { code: 404 }));
     const coreApi = makeCoreApi();
-    coreApi.createNamespacedSecret.mockImplementation(async ({ body }) => ({
-      metadata: { uid: `${body.metadata?.name}-uid` },
-    }));
     vi.mocked(getBatchApi).mockReturnValue(batchApi as unknown as ReturnType<typeof getBatchApi>);
     vi.mocked(getCoreApi).mockReturnValue(coreApi as unknown as ReturnType<typeof getCoreApi>);
 
     const result = await execute(makeCtx());
 
     expect(result.errorCode).toBe("k8s_job_create_failed");
-    expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request)).toEqual(
-      [`${JOB_NAME}-env`, `${JOB_NAME}-mcp`].map((name) => ({
-        name,
-        namespace: NAMESPACE,
-        body: { preconditions: { uid: `${name}-uid` } },
-      })),
-    );
+    expect(coreApi.deleteNamespacedSecret.mock.calls.map(([request]) => request)).toEqual(secretDeletesByUid);
   });
 
   // No status or a 5xx says nothing about whether the create landed; 409 says a Job has the name.
