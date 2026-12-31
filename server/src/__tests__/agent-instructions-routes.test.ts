@@ -130,9 +130,12 @@ async function createApp(actor: Record<string, unknown> = boardActor()) {
     (req as any).actor = actor;
     next();
   });
+  // The adapter-change cleanup reads the marker, then moves it with `update().set().where().returning()`.
+  const done = () => Object.assign(Promise.resolve([]), { returning: async () => [{ agentId: "agent-1" }] });
   const db = {
+    select: () => ({ from: () => ({ where: async () => [] }) }),
     update: () => ({
-      set: () => ({ where: async () => [] }),
+      set: () => ({ where: done }),
     }),
   };
   app.use("/api", agentRoutes(db as any));

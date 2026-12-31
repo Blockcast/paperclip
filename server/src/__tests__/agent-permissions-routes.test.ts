@@ -267,7 +267,7 @@ function createDbStub(options: { requireBoardApprovalForNewAgents?: boolean } = 
   return {
     update: vi.fn().mockReturnValue({
       set: vi.fn().mockReturnValue({
-        where: vi.fn().mockResolvedValue([]),
+        where: vi.fn(() => Object.assign(Promise.resolve([]), { returning: async () => [{ agentId: "agent-1" }] })),
       }),
     }),
     select: vi.fn().mockReturnValue({
