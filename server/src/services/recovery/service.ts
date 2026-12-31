@@ -8807,11 +8807,19 @@ export function recoveryService(
       // The caller's comment may report a retry that never ran and says nothing about the Job.
       const jobCreateMarker = `Job create of run \`${latestRunForReceipt?.id}\``;
       const defaultedComment = input.comment ?? "Automatic stranded-work recovery needs manual attention.";
+      // The failed create keeps its error code over a later validation failure; the payload still names that repair.
+      const createResult = parseObject(latestRunForReceipt?.resultJson);
+      const repairAfterJob = createResult.workspaceValidation
+        ? " The issue workspace also failed validation. After the Job is settled, repair the workspace link, cwd or git checkout."
+        : createResult.configurationIncomplete
+          ? " Required secret/env bindings are also missing. After the Job is settled, bind them."
+          : "";
       const comment = createMayHaveLanded
         ? `Paperclip queued no follow-up run: the Kubernetes ${jobCreateMarker} ` +
           "failed, but the Job may exist. " +
           "A new run by the same agent would delete that Job as stale and repeat its work. " +
           "Check the Job before resuming or reassigning this issue." +
+          repairAfterJob +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
         : jobMayExist
           ? `${defaultedComment}\n\nAn earlier Kubernetes Job create by an agent on this issue may have left a Job. Check it before resuming or reassigning this issue.`

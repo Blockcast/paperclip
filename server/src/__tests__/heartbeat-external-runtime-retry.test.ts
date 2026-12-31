@@ -3797,7 +3797,19 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     ["an unchanged ownerless action", "paused"],
     ["an action that already announced this owner", "idle", { handBack: true }],
     ["an exhausted successful-run handoff", "idle", { handoff: true }],
-  ] as { 0: string; 1: string; 2?: { handBack?: boolean; handoff?: boolean } }[])("warns about the Job when a failed create re-escalates %s", async (_, ownerStatus, opts = {}) => {
+    ["an action whose run also failed workspace validation", "idle", {
+      resultJson: { workspaceValidation: { reason: "cwd_not_git_checkout" } },
+      repair: "repair the workspace link",
+    }],
+    ["an action whose run also missed a binding", "idle", {
+      resultJson: { configurationIncomplete: { reason: "secret_binding_missing" } },
+      repair: "bind them",
+    }],
+  ] as {
+    0: string;
+    1: string;
+    2?: { handBack?: boolean; handoff?: boolean; resultJson?: Record<string, unknown>; repair?: string };
+  }[])("warns about the Job when a failed create re-escalates %s", async (_, ownerStatus, opts = {}) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const managerId = randomUUID();
@@ -3844,6 +3856,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
         status: "failed",
         errorCode,
         error,
+        resultJson: opts.resultJson,
         contextSnapshot: { issueId },
       }).returning();
       const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
@@ -3879,7 +3892,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]!);
     expect(issue.status).toBe("blocked");
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
-    expect(comments.filter((comment) => comment.body.includes(runId))).toHaveLength(1);
+    const warnings = comments.filter((comment) => comment.body.includes(runId));
+    expect(warnings).toHaveLength(1);
+    if (opts.repair) expect(warnings[0]!.body).toContain(opts.repair);
   }, 120_000);
 
   it.each(["active", "paused", "only the holder active"])("keeps later escalations off the agent holding the Job until it is handed the issue back: agents %s", async (agentStatus) => {
