@@ -22,15 +22,17 @@ type RedactionPattern = {
 
 const SECRET_KEYS =
   "api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring";
+// Where a label may start: a word start, or right after a serialized escape such as `\n`.
+const LABEL_START = String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})`;
 const DSN_SCHEME = String.raw`(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/`;
 // A connection string's user info may hold `,` or `;`, so a value takes it through the `@`. A quoted string or a
 // `{...}` / `[...]` value that opens on a quote, brace or bracket (nested one level deeper, may span lines) is taken whole, so a space or comma inside it does not end the match.
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:"(?:[^"\\]|\\.){0,4096}"[^\s,;]*|\{(?=\s*(?:["']|\w+\s*:))(?:[^{}]|\{[^{}]*\}){0,4096}\}|\[(?=\s*(?:["'{\[\d]|\w+\s*[,\]]))(?:[^\[\]]|\[[^\[\]]*\]){0,4096}\]|(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*))`,
+  String.raw`${LABEL_START}(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:"(?:[^"\\]|\\.){0,4096}"[^\s,;]*|\{(?=\s*(?:["']|\w+\s*:))(?:[^{}]|\{[^{}]*\}){0,4096}\}|\[(?=\s*(?:["'{\[\d]|\w+\s*[,\]]))(?:[^\[\]]|\[[^\[\]]*\]){0,4096}\]|(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*))`,
   "gi",
 );
-const LABEL_RE = new RegExp(String.raw`(?:${SECRET_KEYS})\s*[:=]`, "i");
-const OPEN_LABEL_RE = new RegExp(String.raw`(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
+const LABEL_RE = new RegExp(String.raw`${LABEL_START}(?:${SECRET_KEYS})\s*[:=]`, "i");
+const OPEN_LABEL_RE = new RegExp(String.raw`${LABEL_START}(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
 // An object's edge, a string with the colon that makes it a key, or a number.
 const JSON_TOKEN_RE = /[{}]|("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|-?\d[\d.eE+-]*/g;
 // The letters of a serialized escape such as `\n`: a backslash not itself escaped comes right before.
