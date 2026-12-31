@@ -11503,6 +11503,31 @@ export function issueService(db: Db) {
       };
     },
 
+    // The run that deferred the issue's accepted plan and then, with the other claim done, handled it itself.
+    // Null when a later run deferred again, or when that run failed: then a wake is still owed.
+    findRunThatTookPlanAcceptanceBack: async (input: { companyId: string; agentId: string; issueId: string }) => {
+      const [latest] = await db
+        .select({
+          id: heartbeatRuns.id,
+          status: heartbeatRuns.status,
+          tookBack: sql<boolean>`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId' is not distinct from ${heartbeatRuns.id}::text`,
+        })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.companyId, input.companyId),
+          eq(heartbeatRuns.agentId, input.agentId),
+          eq(heartbeatRuns.contextIssueId, input.issueId),
+          // Its own mark, not one a retry copied from the run before it.
+          sql`${heartbeatRuns.id}::text in (
+            ${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId',
+            ${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId'
+          )`,
+        ))
+        .orderBy(sql`${heartbeatRuns.startedAt} desc nulls last`)
+        .limit(1);
+      return latest?.tookBack && ["running", "succeeded"].includes(latest.status) ? latest.id : null;
+    },
+
     // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
     // Found by the run's issue: a later wake can overwrite the run's `interactionId`.
     listPlanAcceptancesDeferredBy: async (claim: {
@@ -11558,7 +11583,12 @@ export function issueService(db: Db) {
         const newestDeferredStart = deferredRuns
           .filter((run) => run.issueId === issue.id && run.agentId === assigneeAgentId)
           .reduce((max, run) => (run.startedAt && run.startedAt > max ? run.startedAt : max), new Date(0));
-        const [decomposed, humanComments, woken] = await Promise.all([
+        const [takenBackBy, decomposed, humanComments, woken] = await Promise.all([
+          service.findRunThatTookPlanAcceptanceBack({
+            companyId: claim.companyId,
+            agentId: assigneeAgentId,
+            issueId: issue.id,
+          }),
           db
             .select({ id: issuePlanDecompositions.id })
             .from(issuePlanDecompositions)
@@ -11597,7 +11627,7 @@ export function issueService(db: Db) {
             ))
             .limit(1),
         ]);
-        if (decomposed.length > 0 || humanComments.length > 0 || woken.length > 0) continue;
+        if (takenBackBy || decomposed.length > 0 || humanComments.length > 0 || woken.length > 0) continue;
         waiting.push(row);
       }
       return waiting;

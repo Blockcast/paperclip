@@ -28566,7 +28566,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           | "issue_execution_lock_changed"
           | "issue_review_participant_changed"
           | "issue_continuation_waiting_on_review"
-          | "accepted_plan_already_decomposed";
+          | "accepted_plan_already_decomposed"
+          | "accepted_plan_handled_by_deferred_run";
         details: Record<string, unknown>;
       };
 
@@ -28764,9 +28765,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           eq(issuePlanDecompositions.status, "completed"),
         ))
         .limit(1);
+      // Checked here and not only when the wake is queued: the deferred run decides while it starts, and
+      // this run cannot start before that one is over.
+      const takenBackBy = decomposed
+        ? null
+        : await issuesSvc.findRunThatTookPlanAcceptanceBack({ companyId: run.companyId, agentId: run.agentId, issueId });
+      const handledByRunId = decomposed ? decomposed.ownerRunId : takenBackBy;
       // A retry of the run that decomposed still has that run's later work to do.
-      let lineageRunId: string | null = decomposed ? run.id : null;
-      while (lineageRunId && lineageRunId !== decomposed?.ownerRunId) {
+      let lineageRunId: string | null = decomposed || takenBackBy ? run.id : null;
+      while (lineageRunId && lineageRunId !== handledByRunId) {
         const [ancestor] = await db
           .select({ retryOfRunId: heartbeatRuns.retryOfRunId })
           .from(heartbeatRuns)
@@ -28779,6 +28786,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           errorCode: "accepted_plan_already_decomposed",
           reason: "Cancelled because the accepted plan was already decomposed before the queued run could start",
           details: { issueId, rewokenPlanRevisionId, decompositionId: decomposed.id },
+        };
+      }
+      if (takenBackBy && !lineageRunId) {
+        return {
+          stale: true,
+          errorCode: "accepted_plan_handled_by_deferred_run",
+          reason: "Cancelled because the run that had deferred the accepted plan handled it itself",
+          details: { issueId, rewokenPlanRevisionId, handledByRunId: takenBackBy },
         };
       }
     }
@@ -39447,12 +39462,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       if (current?.otherActiveClaimIssueId === acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId) break;
       acceptedPlanWakeRoutingDecision = current;
     }
-    if (!acceptedPlanWakeRoutingDecision && context.acceptedPlanWakeRouting !== undefined) {
+    // Not on a reattach: the Job runs with the prompt that deferred the acceptance, so the re-wake is still owed.
+    if (!acceptedPlanWakeRoutingDecision && context.acceptedPlanWakeRouting !== undefined && reattachFrom === null) {
       delete context.acceptedPlanWakeRouting;
-      // In the row too: this run handles the acceptance itself, so a replay must not wake it again.
+      // In the row too: this run handles the acceptance itself. The completed claim may have seen the
+      // deferral already, so its re-wake looks for this record before it starts.
+      const takenBack = acceptedPlanContinuationWake ? { acceptedPlanTakenBackByRunId: run.id } : {};
+      Object.assign(context, takenBack);
       await db
         .update(heartbeatRuns)
-        .set({ contextSnapshot: sql`${heartbeatRuns.contextSnapshot} - 'acceptedPlanWakeRouting'`, updatedAt: new Date() })
+        .set({
+          contextSnapshot: sql`(${heartbeatRuns.contextSnapshot} - 'acceptedPlanWakeRouting') || ${JSON.stringify(takenBack)}::jsonb`,
+          updatedAt: new Date(),
+        })
         .where(eq(heartbeatRuns.id, run.id));
     }
     const routineEnvContext = await getRoutineEnvForExecutionIssue(agent.companyId, issueContext);
@@ -50854,7 +50876,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
      * assertion possible without changing production fire-and-forget
      * semantics. Do not call from production code.
      */
-    __test_executeRunForTesting: (runId: string) => executeRun(runId),
+    __test_executeRunForTesting: (runId: string, reattachFrom?: Parameters<typeof executeRun>[1]) =>
+      executeRun(runId, reattachFrom),
 
     /**
      * Test-only read of the bounded forward scan's resume cursor for an agent.

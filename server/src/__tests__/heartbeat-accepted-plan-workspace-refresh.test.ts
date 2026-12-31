@@ -1280,7 +1280,10 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(adapterInput.context.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
   }, 120_000);
 
-  it("does not defer an acceptance to a claim that completes while the deferral is being saved", async () => {
+  it.each([
+    ["at work", true],
+    ["done", false],
+  ])("handles an acceptance once when the claim completes while the deferral is saved, and its wake finds the run %s", async (_, wokenAtWork) => {
     const companyId = randomUUID();
     const claimIssueId = randomUUID();
     const deferredIssueId = randomUUID();
@@ -1337,6 +1340,30 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         interactionKind: "request_confirmation",
         interactionStatus: "accepted",
       };
+      // The claim's completion can see the deferral before the run drops it, and then queues one more wake.
+      const rewake = () =>
+        heartbeat.wakeup(agentId, {
+          source: "automation",
+          triggerDetail: "system",
+          reason: "issue_commented",
+          payload: { ...acceptance, mutation: "interaction", deferredPlanAcceptanceId: acceptance.interactionId },
+          contextSnapshot: {
+            ...acceptance,
+            taskId: deferredIssueId,
+            wakeReason: "issue_commented",
+            source: "issue.accepted_plan_decomposition",
+            forceFreshSession: true,
+            workspaceRefreshReason: "accepted_plan_confirmation",
+            rewokenPlanRevisionId: randomUUID(),
+          },
+        });
+      const finish = adapterExecute.getMockImplementation()!;
+      if (wokenAtWork) {
+        adapterExecute.mockImplementationOnce(async (input) => {
+          await rewake();
+          return finish(input);
+        });
+      }
       const run = await heartbeat.wakeup(agentId, {
         source: "automation",
         triggerDetail: "system",
@@ -1350,9 +1377,49 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       const context = adapterExecute.mock.calls[0]![0].context;
       expect(context.acceptedPlanWakeRouting).toBeUndefined();
       expect(context.paperclipTaskMarkdown).toContain("Create child issues from the approved plan only");
+
+      // Whenever it comes, the claim's own wake runs nothing more.
+      if (!wokenAtWork) await rewake();
+      await vi.waitFor(async () => {
+        const [woken] = await db
+          .select({ wakeStatus: agentWakeupRequests.status, runStatus: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode })
+          .from(agentWakeupRequests)
+          .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, agentWakeupRequests.runId))
+          .where(sql`${agentWakeupRequests.payload} ->> 'deferredPlanAcceptanceId' = ${acceptance.interactionId}`);
+        expect(woken).toMatchObject({ runStatus: "cancelled", errorCode: "accepted_plan_handled_by_deferred_run" });
+      }, { timeout: 60_000 });
+      expect(adapterExecute).toHaveBeenCalledTimes(1);
     } finally {
       await db.execute(sql`drop function complete_claim_on_deferral cascade`);
     }
+  }, 120_000);
+
+  it("does not take a deferred acceptance back when it is attached to its Job again", async () => {
+    const issueId = randomUUID();
+    const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9651" }]);
+    const runId = randomUUID();
+    const acceptedPlanWakeRouting = { runId, otherActiveClaimIssueId: randomUUID() };
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "running",
+      startedAt: new Date(),
+      contextSnapshot: {
+        issueId,
+        taskId: issueId,
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+        workspaceRefreshReason: "accepted_plan_confirmation",
+        acceptedPlanWakeRouting,
+      },
+    });
+    const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+    await heartbeat.__test_executeRunForTesting(runId, { name: "agent-job", uid: "job-uid" });
+    // The claim is done, but the Job runs with the prompt that deferred the plan: the claim's re-wake is owed.
+    const context = (await heartbeat.getRun(runId))!.contextSnapshot;
+    expect(context).toMatchObject({ acceptedPlanWakeRouting });
+    expect(context).not.toHaveProperty("acceptedPlanTakenBackByRunId");
   }, 120_000);
 
   it("keeps a deferred plan acceptance on retry and re-wakes it when the other claim completes", async () => {
@@ -1640,6 +1707,25 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(await waiting()).toEqual([card!.id]);
     await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
 
+    // A later run found the claim done and handled the acceptance itself: no wake, unless that run failed.
+    const takenBackId = randomUUID();
+    const ofTakenBack = eq(heartbeatRuns.id, takenBackId);
+    await db.insert(heartbeatRuns).values({
+      id: takenBackId,
+      companyId,
+      agentId,
+      status: "succeeded",
+      startedAt: new Date(Date.now() + 60_000),
+      contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: takenBackId },
+    });
+    expect(await waiting()).toEqual([]);
+    await db.update(heartbeatRuns).set({ status: "failed" }).where(ofTakenBack);
+    expect(await waiting()).toEqual([card!.id]);
+    // The deferral started after that run, so it is owed its wake.
+    await db.update(heartbeatRuns).set({ status: "succeeded", startedAt: new Date(Date.now() - 60_000) }).where(ofTakenBack);
+    expect(await waiting()).toEqual([card!.id]);
+    await db.delete(heartbeatRuns).where(ofTakenBack);
+
     const otherAgentId = randomUUID();
     await db.insert(agents).values({
       id: otherAgentId,
@@ -1672,7 +1758,9 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     ["runs a retry of the run that decomposed the plan", "owner", "succeeded"],
     // An older pod's merge keeps the marker but overwrites `source` with the other wake's.
     ["keeps a run whose marker survived a merge with another wake", null, "succeeded", "issue.assigned"],
-  ])("%s", async (_name, retryOf, status, source = "issue.accepted_plan_decomposition") => {
+    ["cancels a re-woken acceptance that the deferred run handled itself", null, "cancelled", undefined, true],
+    ["runs a follow-up of the run that took the acceptance back", "owner", "succeeded", undefined, true],
+  ])("%s", async (_name, retryOf, status, source = "issue.accepted_plan_decomposition", takenBack = false) => {
     const issueId = randomUUID();
     const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9801" }]);
     const revisionId = await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
@@ -1689,17 +1777,24 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     };
     const ownerRunId = await earlierRun();
     const retryOfRunId = retryOf === "owner" ? ownerRunId : retryOf === "other" ? await earlierRun() : null;
-    await db.insert(issuePlanDecompositions).values({
-      companyId,
-      sourceIssueId: issueId,
-      acceptedPlanRevisionId: revisionId,
-      acceptedInteractionId: card!.id,
-      status: "completed",
-      completedAt: new Date(),
-      requestFingerprint: "done",
-      ownerAgentId: agentId,
-      ownerRunId,
-    });
+    if (takenBack) {
+      await db
+        .update(heartbeatRuns)
+        .set({ status: "succeeded", contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: ownerRunId } })
+        .where(eq(heartbeatRuns.id, ownerRunId));
+    } else {
+      await db.insert(issuePlanDecompositions).values({
+        companyId,
+        sourceIssueId: issueId,
+        acceptedPlanRevisionId: revisionId,
+        acceptedInteractionId: card!.id,
+        status: "completed",
+        completedAt: new Date(),
+        requestFingerprint: "done",
+        ownerAgentId: agentId,
+        ownerRunId,
+      });
+    }
     const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
     const acceptance = {
       issueId,
@@ -1730,6 +1825,8 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       expect((await heartbeat.getRun(run!.id))?.status).toBe(status);
     }, { timeout: 30_000 });
     expect((await heartbeat.getRun(run!.id))?.errorCode ?? null)
-      .toBe(status === "cancelled" ? "accepted_plan_already_decomposed" : null);
+      .toBe(
+        status !== "cancelled" ? null : takenBack ? "accepted_plan_handled_by_deferred_run" : "accepted_plan_already_decomposed",
+      );
   }, 60_000);
 });
