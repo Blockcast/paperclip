@@ -13,7 +13,7 @@ import {
   stripRedactedEnvBindingsFromAdapterConfig,
 } from "../agent-redaction.js";
 import { diffAgentAdapterSecretBindings } from "../services/agent-secret-bindings.js";
-import { agentRuntimeState, agents as agentsTable, companies, heartbeatRuns, issues as issuesTable, projects as projectsTable } from "@paperclipai/db";
+import { agents as agentsTable, companies, heartbeatRuns, issues as issuesTable, projects as projectsTable } from "@paperclipai/db";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lte, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -143,6 +143,7 @@ import {
 } from "../lib/issue-list-query.js";
 import { recoveryObservabilityService } from "../services/recovery-observability.js";
 import { logger } from "../middleware/logger.js";
+import { cleanupAfterAdapterTypeChange } from "../services/agent-adapter-change.js";
 import { runClaudeLogin } from "@paperclipai/adapter-claude-local/server";
 import { DEFAULT_CODEX_LOCAL_BYPASS_APPROVALS_AND_SANDBOX } from "@paperclipai/adapter-codex-local";
 import { DEFAULT_CURSOR_LOCAL_MODEL } from "@paperclipai/adapter-cursor-local";
@@ -5040,75 +5041,13 @@ export function agentRoutes(
     // PVC, so claude_k8s passing it as `--resume <id>` fails with
     // `error_during_execution: "No conversation found with session ID"`).
     // The adapter should start fresh on the new substrate.
+    // Sessions and external-runtime reservations are not portable across adapters (BLO-28865).
     if (existing.adapterType !== agent.adapterType) {
-      await db
-        .update(agentRuntimeState)
-        .set({
-          sessionId: null,
-          stateJson: {},
-          lastRunStatus: null,
-          lastError: null,
-          adapterType: agent.adapterType,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentRuntimeState.agentId, agent.id));
-
-      // BLO-28865: the in-flight run's external-runtime reservation is not
-      // portable across adapters either, and unlike the session id it is
-      // load-bearing. `recordExpectedExternalRuntimeJobName` matches a
-      // `launched` reservation by exact `expectedJobName` equality; the new
-      // adapter presents a differently-prefixed Job name, so zero rows match
-      // and every subsequent launch throws. The row stays unreleased, so it
-      // keeps holding the agent's slot
-      // (`external_runtime_reservations_active_slot_idx`) and ALL launches for
-      // that agent stall -- not just the migrated one. Before this, recovery
-      // was incidental: it arrived only when the orphaned Job exited on its
-      // own or was force-killed at EXTERNAL_LIFECYCLE_HARD_STALE_MS (45 min).
-      //
-      // Cancel the in-flight runs instead of touching the reservation. This is
-      // deliberate, and the ordering is the whole point: the reservation still
-      // holds the OLD Job's name/UID, which is the only handle the cancel
-      // cascade's exact-name delete has on it. `cancelRunInternal` finalizes
-      // the run terminal, deletes that exact old-named Job, then promotes the
-      // next queued run. The reaper releases the now-terminal run's
-      // reservation on its next pass.
-      //
-      // Scoped to reservation HOLDERS specifically, not every active run for
-      // the agent (which is what the pause path's `cancelActiveForAgent`
-      // does). A `queued` run has never been dispatched, holds no reservation
-      // and no Job, and would launch perfectly well under the new adapter --
-      // killing it would be collateral damage from a config edit.
-      //
-      // Do NOT "fix" this by re-arming the reservation instead
-      // (`rearmExternalRuntimeReservationForRetry`): it nulls jobName/jobUid,
-      // which unwedges launches while abandoning a live pre-migration Job that
-      // still holds node CPU and can still make model calls.
-      //
-      // Gate on the PREVIOUS adapter type: the stranded reservation and the
-      // orphaned Job both belong to the substrate being migrated away from. A
-      // process -> claude_k8s change has no external-lifecycle run to cancel.
-      if (EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(existing.adapterType)) {
-        try {
-          await heartbeat.cancelExternalRuntimeReservationHoldersForAgent(
-            id,
-            `Cancelled because the agent's adapter type changed from ${existing.adapterType} to ${agent.adapterType}`,
-          );
-        } catch (error) {
-          // Non-fatal, and deliberately so: the adapter-type change itself has
-          // already committed, and refusing to return it would leave the
-          // caller believing the migration failed when it did not. The reaper
-          // and alert still expose the stranded state if teardown fails.
-          logger.warn(
-            {
-              err: error,
-              agentId: id,
-              from: existing.adapterType,
-              to: agent.adapterType,
-            },
-            "adapter-type change: reservation-holder teardown failed",
-          );
-        }
-      }
+      await cleanupAfterAdapterTypeChange(db, heartbeat, {
+        agentId: id,
+        from: existing.adapterType,
+        to: agent.adapterType,
+      });
     }
 
     // Auto-wakeup when heartbeat.enabled flips false → true (BLO-13048).

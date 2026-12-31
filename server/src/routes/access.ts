@@ -67,11 +67,13 @@ import {
 } from "../services/invite-rate-limit.js";
 import { originAndPathForLog } from "../middleware/http-log-policy.js";
 import { logger } from "../middleware/logger.js";
+import { cleanupAfterAdapterTypeChange } from "../services/agent-adapter-change.js";
 import { validate } from "../middleware/validate.js";
 import { collectReachableInterfaceHosts } from "../runtime-api.js";
 import {
   accessService,
   agentService,
+  heartbeatService,
   boardAuthService,
   deduplicateAgentName,
   logActivity,
@@ -4439,6 +4441,14 @@ export function accessRoutes(
               Boolean(existingHumanJoinRequest) && !inviteAlreadyAccepted
           }
         }, options);
+      // An approval is building the agent from this row; a write now would not reach it.
+      if (
+        existingJoinRequestForInvite?.status === "approved" &&
+        existingJoinRequestForInvite.requestType === "agent" &&
+        !existingJoinRequestForInvite.createdAgentId
+      ) {
+        throw conflict("Join request is being approved; retry");
+      }
       const publishers: ActivityPublish[] = [];
       let created = !inviteAlreadyAccepted
         // A first human accept is approved and logged here, so a failed write leaves the invite unused.
@@ -4581,9 +4591,24 @@ export function accessRoutes(
         const updatedAgent = await agents.update(created.createdAgentId, {
           adapterType,
           adapterConfig: nextAdapterConfig
-        }, { unchangedSince: existingAgent }); // an edit saved after the read above is refused (409), not overwritten
+        }, {
+          unchangedSince: existingAgent, // an edit saved after the read above is refused (409), not overwritten
+          recordRevision: {
+            createdByAgentId: req.actor.type === "agent" ? req.actor.agentId ?? null : null,
+            createdByUserId: req.actor.type === "agent" ? null : req.actor.userId ?? null,
+            source: "invite_reaccept"
+          }
+        });
         if (!updatedAgent) {
           throw conflict("Approved join request agent not found");
+        }
+        // Same cleanup as PATCH /agents/:id when the adapter type moves.
+        if (existingAgent.adapterType !== updatedAgent.adapterType) {
+          await cleanupAfterAdapterTypeChange(db, heartbeatService(db), {
+            agentId: updatedAgent.id,
+            from: existingAgent.adapterType,
+            to: updatedAgent.adapterType
+          });
         }
         await logActivity(db, {
           companyId,
@@ -4848,6 +4873,32 @@ export function accessRoutes(
           req.actor.userId ?? null
         );
       } else {
+        // Claim the row first. A re-accept writes only over a row it read as pending, so once
+        // this succeeds it cannot change the config the agent is built from.
+        const claimed = await db
+          .update(joinRequests)
+          .set({ status: "approved" })
+          .where(and(eq(joinRequests.id, requestId), eq(joinRequests.status, "pending_approval")))
+          .returning()
+          .then((rows) => rows[0] ?? null);
+        if (!claimed) throw conflict("Join request is not pending");
+        const releaseClaim = () =>
+          db
+            .update(joinRequests)
+            .set({ status: "pending_approval" })
+            .where(
+              and(
+                eq(joinRequests.id, requestId),
+                eq(joinRequests.status, "approved"),
+                isNull(joinRequests.createdAgentId)
+              )
+            );
+        // A re-accept landed between the read above and the claim: the agent would be built from old config.
+        if (claimed.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+          await releaseClaim();
+          throw conflict("Join request changed since it was loaded. Review it and approve again.");
+        }
+        try {
         const existingAgents = await agents.list(companyId);
         const managerId = resolveJoinRequestAgentManagerId(existingAgents);
         if (!managerId) {
@@ -4907,6 +4958,11 @@ export function accessRoutes(
           grants,
           req.actor.userId ?? null
         );
+        } catch (error) {
+          // No agent was recorded on the row, so give it back for another attempt.
+          await releaseClaim();
+          throw error;
+        }
       }
 
       const approved = await db
