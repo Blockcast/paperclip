@@ -88,7 +88,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "phone",
-    regex: /(?:(?<!\w)|(?<=\\[nrtbf]))(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
+    regex: /(?:(?<!\w)|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
     replacement: "[REDACTED_PHONE]",
   },
 ];
