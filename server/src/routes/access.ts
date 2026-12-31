@@ -4999,9 +4999,11 @@ export function accessRoutes(
         finalApproved = await finalizeApproval(claimed.updatedAt);
         if (!finalApproved) {
           // The agent was built from the pre-reset config; drop it so it keeps no membership or grants worth having.
-          await agents.remove(created.id).catch((removeError) => {
+          try {
+            await agents.remove(created.id);
+          } catch (removeError) {
             logger.error({ err: removeError, requestId }, "failed to remove agent from a fenced-out join approval");
-          });
+          }
           throw conflict("Join request was reset while it was being approved. Review it and approve again.");
         }
         } catch (error) {
