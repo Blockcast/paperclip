@@ -1629,6 +1629,43 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(remedy).not.toContain("touch-pwned");
   });
 
+  it("names the pushed ref's tag in the remedy, not the tag object's header name", async () => {
+    const repo = tempDir("git-egress-tag-alias-");
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "t@example.invalid"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "T"]);
+    writeFileSync(path.join(repo, "readme.md"), "Nothing interesting here.\n");
+    execFileSync("git", ["-C", repo, "add", "-A"]);
+    execFileSync("git", ["-C", repo, "commit", "-qm", "a completely clean commit"]);
+    execFileSync("git", ["-C", repo, "tag", "-a", "old", "-m", `Release\n${vendorKey()}\n`]);
+    const tagSha = execFileSync("git", ["-C", repo, "rev-parse", "old"], { encoding: "utf8" }).trim();
+    // Same annotated object, second ref: its header still says `old`.
+    execFileSync("git", ["-C", repo, "update-ref", "refs/tags/new", tagSha]);
+
+    const errors: string[] = [];
+    const code = await runPrePushHook({
+      input: `refs/tags/new ${tagSha} refs/tags/new ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", repo),
+      stderr: (message) => errors.push(message),
+    });
+    expect(code).toBe(1);
+    const remedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
+    expect(remedy).toContain("git tag -f -a new -m");
+    expect(remedy).not.toContain("-a old");
+
+    // `git push origin refs/tags/new:refs/tags/release-1`: the local tag to recreate is `new`.
+    errors.length = 0;
+    const renamed = await runPrePushHook({
+      input: `refs/tags/new ${tagSha} refs/tags/release-1 ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", repo),
+      stderr: (message) => errors.push(message),
+    });
+    expect(renamed).toBe(1);
+    const renamedRemedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
+    expect(renamedRemedy).toContain("git tag -f -a new -m");
+    expect(renamedRemedy).not.toContain("release-1");
+  });
+
   it("prints a safe tag name verbatim and never a flag-looking one", async () => {
     const repo = tempDir("git-egress-tag-flag-");
     execFileSync("git", ["init", "-q", repo]);
@@ -1642,16 +1679,16 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
       ["v1.2.3", "git tag -f -a v1.2.3 <commit> -m"],
       ["-d", "git tag -f -a <tag> <commit> -m"],
     ] as const) {
-      // `git tag` refuses a leading `-`, but the `tag` header of a tag object is author-controlled.
+      // `git tag` refuses a leading `-`, but a pushed ref name is author-controlled.
       const body = `object ${commit}\ntype commit\ntag ${name}\ntagger T <t@example.invalid> 1700000000 +0000\n\nRelease\n${vendorKey()}\n`;
       const tagSha = execFileSync("git", ["-C", repo, "hash-object", "-t", "tag", "-w", "--stdin"], {
         encoding: "utf8",
         input: body,
       }).trim();
-      execFileSync("git", ["-C", repo, "update-ref", "refs/tags/flagtest", tagSha]);
+      execFileSync("git", ["-C", repo, "update-ref", `refs/tags/${name}`, tagSha]);
       const errors: string[] = [];
       const code = await runPrePushHook({
-        input: `refs/tags/flagtest ${tagSha} refs/tags/flagtest ${"0".repeat(40)}\n`,
+        input: `refs/tags/${name} ${tagSha} refs/tags/${name} ${"0".repeat(40)}\n`,
         runGit: makeGitReader("git", repo),
         stderr: (message) => errors.push(message),
       });
