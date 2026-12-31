@@ -4673,6 +4673,15 @@ const absentOn = (...codes: string[]) => (error: NodeJS.ErrnoException) => {
 // A repair moves HEAD to the pin, which would leave commits only a detached HEAD held to the reflog.
 // Only the gitdirs of `paths` can be moved, so damage in any other one does not stop the repair.
 async function keepDetachedSubmoduleHeads(cwd: string, paths: string[], env: NodeJS.ProcessEnv) {
+  // A submodule that carries its own `.git` directory is moved by the repair like any other. It is
+  // written only when it really sits inside this checkout, which a symlinked path would not.
+  const checkoutsRoot = await fs.realpath(cwd);
+  for (const submodule of paths) {
+    const own = await fs.realpath(path.join(cwd, submodule, ".git")).catch(absentOn("ENOENT", "ENOTDIR"));
+    if (own && own.startsWith(checkoutsRoot + path.sep) && (await fs.stat(own)).isDirectory()) {
+      await keepDetachedHeadsIn(own, env);
+    }
+  }
   const modules = path.resolve(cwd, await runGit(["rev-parse", "--git-path", "modules"], cwd, { env, timeoutMs: 60_000 }));
   const root = await fs.realpath(modules).catch(absentOn("ENOENT", "ENOTDIR"));
   if (!root) return;
@@ -4846,6 +4855,9 @@ async function checkOutEmptySubmodules(input: {
   }
 }
 
+// The last entry of a marker names the run that wrote it, so a run removes only its own marker.
+const REPAIR_OWNER_PREFIX = "\u0001owner=";
+
 // Paths of a repair that never finished: git can read them as healthy with files missing (BLO-66441).
 async function readSubmoduleRepairMarker(cwd: string, env: NodeJS.ProcessEnv) {
   const marker = path.resolve(
@@ -4856,7 +4868,7 @@ async function readSubmoduleRepairMarker(cwd: string, env: NodeJS.ProcessEnv) {
     if (error.code !== "ENOENT") throw error;
     return "";
   });
-  const unfinished = listed.split("\0").filter(Boolean);
+  const unfinished = listed.split("\0").filter((entry) => entry && !entry.startsWith(REPAIR_OWNER_PREFIX));
   return { marker, unfinished };
 }
 
@@ -4973,7 +4985,7 @@ async function ensureGitSubmodulesReady(input: {
   };
 
   try {
-    const claim = missingPaths.join("\0");
+    const claim = [...missingPaths, `${REPAIR_OWNER_PREFIX}${randomUUID()}`].join("\0");
     await fs.writeFile(marker, claim, "utf8");
     await keepDetachedSubmoduleHeads(input.cwd, missingPaths, env);
     // `sync` skips submodules that were never initialised, so register them first.
