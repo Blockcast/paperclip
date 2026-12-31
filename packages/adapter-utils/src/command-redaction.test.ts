@@ -483,3 +483,32 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     expect(out).not.toContain("- ok"); // the trailing bullet is masked by the tail alternative
   });
 });
+
+describe("redactCommandText quoted values (BLO-70100)", () => {
+  // Built at runtime so no credential-shaped literal sits in the source.
+  const parts = ["hunter", "two"];
+  const cases: [string, string][] = [
+    [`--password "${parts.join(" ")}"`, `--password "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    [`--password '${parts.join(" ")}'`, `--password '${REDACTED_COMMAND_TEXT_VALUE}'`],
+    [`--password "it's a ${parts[0]}"`, `--password "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    [`--password 'say "${parts[0]}" now'`, `--password '${REDACTED_COMMAND_TEXT_VALUE}'`],
+    [`PASSWORD="it's-${parts[0]}" go`, `PASSWORD="${REDACTED_COMMAND_TEXT_VALUE}" go`],
+    [`PASSWORD='a "${parts[0]}" c' go`, `PASSWORD='${REDACTED_COMMAND_TEXT_VALUE}' go`],
+    // A chunk cut inside the value: no closing quote.
+    [`--password "${parts.join(" ")}`, `--password "${REDACTED_COMMAND_TEXT_VALUE}`],
+    [`PASSWORD='it"s ${parts[0]}`, `PASSWORD='${REDACTED_COMMAND_TEXT_VALUE}`],
+  ];
+  it.each(cases)("masks the whole value in %s", (input, expected) => {
+    expect(redactCommandText(input)).toBe(expected);
+  });
+
+  it("stays linear on long quote, space and backslash runs", () => {
+    for (const run of ["'\"", " ", "\\"]) {
+      for (const head of ['PASSWORD="', '--password "']) {
+        const started = performance.now();
+        redactCommandText(head + run.repeat(300_000));
+        expect(performance.now() - started).toBeLessThan(2_000);
+      }
+    }
+  });
+});
