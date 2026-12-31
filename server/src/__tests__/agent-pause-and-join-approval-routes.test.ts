@@ -140,6 +140,7 @@ describe("join approval", () => {
       agentName: "Joiner",
       adapterType,
       agentDefaultsPayload: {},
+      updatedAt: new Date(),
     };
     const selects = [[joinRequest], [{ id: "invite-1" }]];
     const db = {
