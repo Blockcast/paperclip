@@ -1652,6 +1652,7 @@ describe("execute — per-run Secret lifecycle", () => {
   it.each([
     ["no status", undefined, false],
     ["HTTP 504", 504, false],
+    ["HTTP 408", 408, false],
     ["HTTP 409", 409, false],
     ["HTTP 403", 403, true],
     ["HTTP 422", 422, true],
