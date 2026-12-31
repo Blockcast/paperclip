@@ -746,6 +746,22 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     await db.transaction(async (tx) => {
+      if (grants.length > 0) {
+        // Lock like setMemberPermissions so an archive cannot land between a caller's check and this write.
+        const member = await tx
+          .select({ status: companyMemberships.status })
+          .from(companyMemberships)
+          .where(
+            and(
+              eq(companyMemberships.companyId, companyId),
+              eq(companyMemberships.principalType, principalType),
+              eq(companyMemberships.principalId, principalId),
+            ),
+          )
+          .for("update")
+          .then((rows) => rows[0] ?? null);
+        if (member) assertCanHoldGrants(member.status, grants);
+      }
       await lockPrincipalGrants(tx, companyId, principalType, principalId);
       await tx
         .delete(principalPermissionGrants)
