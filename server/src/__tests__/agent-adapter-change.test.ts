@@ -1,14 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { agents } from "@paperclipai/db";
 import { cleanupAfterAdapterTypeChange, cleanupIfAdapterTypeChangeOwed } from "../services/agent-adapter-change.js";
 
-function fakeDb(runtimeAdapterType: string | null) {
+function fakeDb(runtimeAdapterType: string | null, opts: { updatedRows?: number; agentAdapterType?: string } = {}) {
   const wheres: unknown[] = [];
-  const set = vi.fn(() => ({ where: vi.fn(async (w: unknown) => void wheres.push(w)) }));
+  const rows = Array.from({ length: opts.updatedRows ?? 1 }, () => ({ agentId: "a" }));
+  const set = vi.fn(() => ({
+    where: vi.fn((w: unknown) => {
+      wheres.push(w);
+      return Object.assign(Promise.resolve(), { returning: async () => rows });
+    }),
+  }));
   const values = vi.fn(() => ({ onConflictDoNothing: vi.fn(async () => undefined) }));
   const db = {
     insert: () => ({ values }),
-    select: () => ({ from: () => ({ where: async () => (runtimeAdapterType ? [{ adapterType: runtimeAdapterType }] : []) }) }),
+    select: () => ({
+      from: (t: unknown) => ({
+        where: async () => {
+          const type = t === agents ? opts.agentAdapterType : runtimeAdapterType;
+          return type ? [{ adapterType: type }] : [];
+        },
+      }),
+    }),
     update: () => ({ set }),
   };
   return { db: db as never, set, values, wheres };
@@ -76,5 +90,32 @@ describe("cleanupIfAdapterTypeChangeOwed", () => {
     await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "http" });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ adapterType: "http" }));
+  });
+
+  it("records the caller's external from as the marker when the cancel fails against a non-external marker, so the retry cancels", async () => {
+    const { db, set } = fakeDb("process");
+    const cancel = vi.fn().mockRejectedValueOnce(new Error("boom"));
+    await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "http" });
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ adapterType: "claude_k8s" }));
+    expect(set).not.toHaveBeenCalledWith(expect.objectContaining({ adapterType: "http" }));
+  });
+
+  it("uses a revert reason when the cancel is owed for a change back to the same adapter", async () => {
+    const { db } = fakeDb("claude_k8s");
+    const cancel = vi.fn(async () => undefined);
+    await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "claude_k8s" });
+    expect(cancel).toHaveBeenCalledWith("a", expect.stringContaining("reverted"));
+  });
+
+  it("still lands the marker on `to` when a concurrent change moved it but the agent is on `to`", async () => {
+    const { db, set } = fakeDb("claude_k8s", { updatedRows: 0, agentAdapterType: "process" });
+    await cleanupAfterAdapterTypeChange(db, heartbeat(), { agentId: "a", from: "claude_k8s", to: "process" });
+    expect(set.mock.calls.filter((c) => (c as unknown[])[0] && (c as any)[0].adapterType === "process")).toHaveLength(2);
+  });
+
+  it("leaves the marker alone when a concurrent change moved it and the agent is no longer on `to`", async () => {
+    const { db, set } = fakeDb("claude_k8s", { updatedRows: 0, agentAdapterType: "http" });
+    await cleanupAfterAdapterTypeChange(db, heartbeat(), { agentId: "a", from: "claude_k8s", to: "process" });
+    expect(set.mock.calls.filter((c) => (c as any)[0].adapterType === "process")).toHaveLength(1);
   });
 });
