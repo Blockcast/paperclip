@@ -495,17 +495,19 @@ describe("a brokered push does not take instructions from the checkout", () => {
   });
 
   it("refuses links that fan ref directories out without end", async () => {
-    // Ten links per level and no loop: 10^5 names over six directories.
-    const level = (depth: number) => path.join(workspaceRoot, `fan-${depth}`);
-    for (let depth = 0; depth <= 5; depth += 1) mkdirSync(level(depth));
-    for (let depth = 0; depth < 5; depth += 1) {
-      for (let link = 0; link < 10; link += 1) symlinkSync(level(depth + 1), path.join(level(depth), `${link}`));
-    }
-    symlinkSync(level(0), path.join(checkout, ".git", "refs", "heads", "fan"));
+    // A hundred links to one directory of a thousand names: over the cap after about a hundred listings.
+    // Dot names are counted but never opened, so the test stays fast.
+    const wide = path.join(workspaceRoot, "wide");
+    const fan = path.join(workspaceRoot, "fan");
+    mkdirSync(wide);
+    mkdirSync(fan);
+    for (let name = 0; name < 1000; name += 1) writeFileSync(path.join(wide, `.${name}`), "");
+    for (let link = 0; link < 100; link += 1) symlinkSync(wide, path.join(fan, `${link}`));
+    symlinkSync(fan, path.join(checkout, ".git", "refs", "heads", "fan"));
     const result = await brokered(["push", "origin", "main"]);
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("too many refs");
-  }, 600_000);
+  });
 
   // The climb passes directories the listing still holds, which must stay open.
   it("follows a ref link that climbs with `..`, then reads on beside it", async () => {
