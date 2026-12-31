@@ -3977,6 +3977,13 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     }
   });
 
+  it.each([
+    ["digit-led suffix before =<16 chars>", `FOO=aaaaaaaaaaaaaaaa:9${opaque}E=bbbbbbbbbbbbbbbb`],
+    ["2-char name after the suffix", `FOO=aaaaaaaaaaaaaaaa:${opaque}.ab=bbbbbbbbbbbbbbbb`],
+  ])("redacts the suffix when the lookahead tail is not a bindable name (%s)", (_label, text) => {
+    expect(scrubGitHubEgressText(text).text).not.toContain(opaque);
+  });
+
   it.each([",", ")", ";", "\"", ".", "-", "/", "'"])("redacts a suffix whose `=` pad is followed by %s", (tail) => {
     const result = scrubGitHubEgressText(`companyId=${uuid}:${opaque}=${tail}`);
     expect(result.classes).toEqual(["high-entropy-assignment"]);
