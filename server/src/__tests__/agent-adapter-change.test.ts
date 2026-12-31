@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { cleanupIfAdapterTypeChangeOwed } from "../services/agent-adapter-change.js";
+import { cleanupAfterAdapterTypeChange, cleanupIfAdapterTypeChangeOwed } from "../services/agent-adapter-change.js";
 
 function fakeDb(runtimeAdapterType: string | null) {
   const wheres: unknown[] = [];
@@ -56,6 +56,16 @@ describe("cleanupIfAdapterTypeChangeOwed", () => {
   it("guards the marker write on the old adapter, so a stale cleanup cannot overwrite a concurrent change", async () => {
     const { db, wheres } = fakeDb("claude_k8s");
     await cleanupIfAdapterTypeChangeOwed(db, heartbeat(), { agentId: "a", companyId: "c", to: "process", fromHint: "claude_k8s" });
+    const marker = new PgDialect().sqlToQuery(wheres[wheres.length - 1] as never);
+    expect(marker.params).toEqual(["a", "claude_k8s"]);
+  });
+
+  it("uses the stored marker, not the caller's from, so a PATCH after a failed cleanup still moves the marker", async () => {
+    const { db, set, wheres } = fakeDb("claude_k8s");
+    const cancel = vi.fn(async () => undefined);
+    await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "process", to: "http" });
+    expect(cancel).toHaveBeenCalledWith("a", expect.stringContaining("from claude_k8s to http"));
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ adapterType: "http" }));
     const marker = new PgDialect().sqlToQuery(wheres[wheres.length - 1] as never);
     expect(marker.params).toEqual(["a", "claude_k8s"]);
   });
