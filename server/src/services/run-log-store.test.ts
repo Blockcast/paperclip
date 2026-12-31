@@ -522,11 +522,38 @@ describe("createDurableRunLogStore reattach", () => {
     ]);
   });
 
-  it("starts an empty file and skips no line when the run is not reattached", async () => {
-    const { store, logRef } = await firstAttempt();
+  it("keeps the earlier transcript and skips no line when the run is started again without a reattach", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    expect(first).toEqual({ store: "local_file", logRef: first.logRef });
+    await store.append(first, { stream: "stdout", chunk: "one\nsame\n", ts, seq: 7 });
+    const file = path.join(baseDir, first.logRef);
+    await fs.appendFile(file, '{"ts":"torn');
+    const before = await fs.readFile(file, "utf8");
+
     const handle = await store.begin(begin);
-    for (const chunk of ["one\n", "same\n", "same\n"]) await store.append(handle, { stream: "stdout", chunk, ts });
-    expect(await chunksOf(logRef)).toEqual(["one\n", "same\n", "same\n"]);
+    expect(handle.persisted).toBeUndefined();
+    expect(handle).toMatchObject({ lastSeq: 8, bytes: (await fs.stat(file)).size });
+    for (const chunk of ["one\n", "same\n"]) await store.append(handle, { stream: "stdout", chunk, ts, seq: 9 });
+    const after = await fs.readFile(file, "utf8");
+    expect(after.startsWith(before)).toBe(true);
+    const records = after.slice(before.length).trim().split("\n").map((record) => JSON.parse(record));
+    expect(records.map(({ stream, seq, restart }) => [stream, seq, restart])).toEqual([
+      ["system", 8, true],
+      ["stdout", 9, undefined],
+      ["stdout", 9, undefined],
+    ]);
+    expect((await store.finalize(handle)).bytes).toBe(Buffer.byteLength(after));
+  });
+
+  it("matches a replay only with what was stored since the run was last started again", async () => {
+    const { store, logRef } = await firstAttempt();
+    const second = await store.begin(begin);
+    await store.append(second, { stream: "stdout", chunk: "one\n", ts });
+    const handle = await store.begin(reattach);
+    // The first attempt stored a "same" too, but this one is new output.
+    await store.append(handle, { stream: "stdout", chunk: "one\nsame\n", ts });
+    expect((await chunksOf(logRef)).slice(-2)).toEqual(["one\n", "same\n"]);
   });
 
   it("holds nothing of a transcript of more than a million lines, and writes the replay again", async () => {

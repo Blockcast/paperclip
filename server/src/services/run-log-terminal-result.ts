@@ -87,6 +87,12 @@ export function findTerminalResultEventInRunLogTail(
   for (const envelopeLine of tail.split("\n")) {
     const envelope = parseJsonObject(envelopeLine);
     if (!envelope) continue;
+    if (envelope.restart === true) {
+      // What the run said before it was started again is not how it ended.
+      lines.length = 0;
+      pending = "";
+      continue;
+    }
     if (envelope.stream !== "stdout") continue;
     if (typeof envelope.chunk !== "string") continue;
 

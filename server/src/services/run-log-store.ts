@@ -13,9 +13,9 @@ export interface RunLogHandle {
   logRef: string;
   /** Stdout lines earlier attempts persisted, not to be written twice. */
   persisted?: PersistedLines;
-  /** On a reattach: highest `seq` already in the file, so the new attempt numbers past it. */
+  /** When the file was kept: highest `seq` already in it, so the new attempt numbers past it. */
   lastSeq?: number;
-  /** On a reattach: file size when the handle was opened. */
+  /** When the file was kept: its size when the handle was opened. */
   bytes?: number;
   /** Settles when the appends made so far have run. */
   queue?: Promise<unknown>;
@@ -64,7 +64,10 @@ export interface RunLogFinalizeSummary {
 }
 
 export interface RunLogStore {
-  /** Empties a file that is already there. `reattach` keeps it, and `append` then skips the lines it holds. */
+  /**
+   * A file that is already there is kept and written on. With `reattach`, `append` skips the lines it holds;
+   * without it, a `restart` record is added and nothing is skipped.
+   */
   begin(input: { companyId: string; agentId: string; runId: string; reattach?: boolean }): Promise<RunLogHandle>;
   append(
     handle: RunLogHandle,
@@ -215,7 +218,7 @@ function mergeInserts(order: string[], inserts: [number, string][]) {
   return merged;
 }
 
-async function readPersisted(absPath: string) {
+async function readPersisted(absPath: string, hold = true) {
   let order: string[] = [];
   // Positions rise within one attempt; they are merged when they stop rising.
   let inserts: [number, string][] = [];
@@ -228,14 +231,19 @@ async function readPersisted(absPath: string) {
   const events: { seq: number; at?: number[]; keys: string[] }[] = [];
   let lineCount = 0;
   const take = (record: string) => {
-    let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
+    let event: { stream?: string; chunk?: string; seq?: number; at?: number[]; restart?: boolean };
     try {
       event = JSON.parse(record);
     } catch {
       return; // torn by a crash mid-append
     }
     if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
-    if (event.stream !== "stdout" || !event.chunk) return;
+    if (event.restart) {
+      // The lines before it are another attempt's: this one's pod log does not replay them.
+      events.length = 0;
+      lineCount = 0;
+    }
+    if (!hold || event.stream !== "stdout" || !event.chunk) return;
     // Status lines are never matched, so they take no position.
     const lines = splitLines(event.chunk).filter((line) => !isStatusLine(line));
     lineCount += lines.length;
@@ -269,6 +277,15 @@ async function readPersisted(absPath: string) {
   // Without this the next record would join the torn one and be lost with it.
   if (tail) await fs.appendFile(absPath, "\n", "utf8");
   return { persisted, lastSeq, bytes: (await fs.stat(absPath)).size };
+}
+
+/** Writes on after an earlier attempt that is not replayed, and marks for the readers where the new one begins. */
+async function markRestart(absPath: string) {
+  const seq = (await readPersisted(absPath, false)).lastSeq + 1;
+  const chunk = "[paperclip] The run was started again. The output above is from before.\n";
+  const record = { ts: new Date().toISOString(), stream: "system", chunk, seq, restart: true };
+  await fs.appendFile(absPath, `${JSON.stringify(record)}\n`, "utf8");
+  return { lastSeq: seq, bytes: (await fs.stat(absPath)).size };
 }
 
 function dropPersistedLines(persisted: PersistedLines, chunk: string) {
@@ -482,10 +499,11 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const relPath = path.join(relDir, `${runId}.ndjson`);
       await ensureDir(relDir);
       const absPath = resolveWithin(basePath, relPath);
-      let earlier: Awaited<ReturnType<typeof readPersisted>> | undefined;
+      let earlier: Pick<RunLogHandle, "persisted" | "lastSeq" | "bytes"> | undefined;
       try {
-        await fs.writeFile(absPath, "", { encoding: "utf8", flag: input.reattach ? "a" : "w" });
+        await fs.writeFile(absPath, "", { encoding: "utf8", flag: "a" });
         if (input.reattach) earlier = await readPersisted(absPath);
+        else if ((await fs.stat(absPath)).size > 0) earlier = await markRestart(absPath);
       } catch (err) {
         // The other half of "open the log": the directory can be present and
         // traversable while the file itself is not creatable.

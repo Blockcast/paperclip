@@ -70,6 +70,14 @@ describe("findTerminalResultEventInRunLogTail", () => {
     expect(found?.emittedAtMs).toBe(Date.parse("2026-09-08T21:55:56.200Z"));
   });
 
+  it("does not take the result of the attempt before the run was started again", () => {
+    const refused = envelope("stdout", `${JSON.stringify(REFUSAL_EVENT)}\ncut off`, "2026-09-08T21:55:56.000Z", 16);
+    const restarted = JSON.stringify({ ts: "2026-09-08T21:56:00.000Z", stream: "system", chunk: "again\n", seq: 17, restart: true });
+    const second = envelope("stdout", '{"type":"result","is_error":false}\n', "2026-09-08T21:57:00.000Z", 18);
+    expect(findTerminalResultEventInRunLogTail([refused, restarted].join("\n"))).toBeNull();
+    expect(findTerminalResultEventInRunLogTail([refused, restarted, second].join("\n"))?.event.is_error).toBe(false);
+  });
+
   it("recovers a terminal result the process never newline-terminated", () => {
     const tail = envelope("stdout", JSON.stringify(REFUSAL_EVENT), "2026-09-08T21:55:56.000Z", 16);
     expect(findTerminalResultEventInRunLogTail(tail)?.event.api_error_status).toBe(429);

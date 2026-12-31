@@ -21,7 +21,7 @@ const ADAPTER_TYPE = "run_log_replay";
 // Bigger than this attempt's own output, and under the 64 KB past which a line is re-split.
 const REPLAYED = `${"r".repeat(20_000)}\n`;
 
-// BLO-66516: a reattached run keeps its log file, while the row's counters can lag it.
+// BLO-66516: a run that starts again keeps its log file, while the row's counters can lag it.
 (support.supported ? describe : describe.skip)("heartbeat run log on reattach", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
@@ -63,7 +63,7 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
 
   it.each([
     ["numbers past the kept file and does not publish replayed lines again", true],
-    ["empties the file and publishes every line of a run that is not reattached", false],
+    ["keeps the file and publishes every line of a run that is started again without a reattach", false],
   ])("%s", async (_, reattached) => {
     const heartbeat = heartbeatService(db);
     const companyId = randomUUID();
@@ -116,11 +116,10 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
 
       const { content } = await store.read(earlier);
       const records = content.trim().split("\n").map((r) => JSON.parse(r) as { seq: number; chunk: string });
-      expect(records.filter((r) => r.chunk === REPLAYED)).toHaveLength(1);
+      expect(records.filter((r) => r.chunk === REPLAYED)).toHaveLength(reattached ? 1 : 2);
       // The live view keeps only a chunk's tail, so match on content rather than the whole line.
       expect(live.some((event) => event.chunk.includes("rrrr"))).toBe(!reattached);
-      expect(records.some((r) => r.seq === 40)).toBe(reattached);
-      if (!reattached) return;
+      expect(records[0]!.seq).toBe(40);
       expect(records.slice(1).every((r) => r.seq > 40)).toBe(true);
       expect(live.find((event) => event.chunk === "fresh\n")?.seq).toBeGreaterThan(40);
       expect(midRunBytes).toBeGreaterThan(earlierBytes);
