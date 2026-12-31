@@ -643,6 +643,7 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     ["shell prompt lines", "$ ", "NL"],
     ["numbered lines", "12: ", "NL"],
     ["cat -n lines", "     7\t", "NL"],
+    ["cat -n lines, escaped tab", "     7\\t", "NL"],
     ["glued comment lines", "# ", ""],
   ];
   it.each(shapes.flatMap(([n, p, s]) => ["\n", "\\n", "\\\\n"].map((nl) => [n, p, s, nl] as const)))(
@@ -655,7 +656,7 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     },
   );
 
-  it.each(["-", " ", "\\", "- ", "> ", "\\n-", "+", "+ ", ">", "# ", "// ", "/", "* ", "| ", "$ ", "12: ", "1\t"])("stays linear on a long run of %j", (unit) => {
+  it.each(["-", " ", "\\", "- ", "> ", "\\n-", "+", "+ ", ">", "# ", "// ", "/", "* ", "| ", "$ ", "12: ", "1\t", "1\\t"])("stays linear on a long run of %j", (unit) => {
     for (const input of [begin + unit.repeat(200_000), `${begin}\n${lines[0]}\n${unit.repeat(200_000)}`]) {
       const started = performance.now();
       pod.redactText(input);
