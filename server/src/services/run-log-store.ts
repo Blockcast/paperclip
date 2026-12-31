@@ -27,8 +27,13 @@ const QUEUE_WAIT_MS = 30_000;
 /** Where each line sits (hash -> positions, last first), and how far the replay has got. */
 interface PersistedLines {
   positions: Map<string, number[]>;
-  total: number;
+  /** The hashes in stream order. */
+  order: string[];
   next: number;
+  /** Whether the first line sent was the first one stored. If not, the pod log may have been rotated. */
+  fromStart?: boolean;
+  /** Set while the last line matched past `from`, where the replay was before it. */
+  jump?: { from: number; line: string };
   /** Lines this attempt has written, which shift the positions of the ones after them. */
   added: number;
 }
@@ -245,7 +250,7 @@ async function readPersisted(absPath: string) {
     });
   }
   merge();
-  const persisted: PersistedLines = { positions: new Map(), total: order.length, next: 0, added: 0 };
+  const persisted: PersistedLines = { positions: new Map(), order, next: 0, added: 0 };
   for (let position = order.length - 1; position >= 0; position--) {
     const at = persisted.positions.get(order[position]!);
     if (at) at.push(position);
@@ -258,22 +263,52 @@ async function readPersisted(absPath: string) {
 
 function dropPersistedLines(persisted: PersistedLines, chunk: string) {
   const at: number[] = [];
+  const kept: string[] = [];
   let outOfPlace = false;
-  const kept = splitLines(chunk).filter((line) => {
-    if (!line || isStatusLine(line)) return true; // neither takes a position
-    const found = persisted.positions.get(lineKey(line));
+  const keep = (line: string) => {
+    outOfPlace ||= persisted.next < persisted.order.length;
+    at.push(persisted.next + persisted.added + at.length);
+    kept.push(line);
+  };
+  for (const line of splitLines(chunk)) {
+    if (!line || isStatusLine(line)) {
+      kept.push(line); // neither takes a position
+      continue;
+    }
+    const key = lineKey(line);
+    if (isMistakenJump(persisted, key)) {
+      const { from, line: jumped } = persisted.jump!;
+      persisted.positions.get(lineKey(jumped))!.push(persisted.next - 1);
+      persisted.next = from;
+      keep(jumped);
+    }
+    persisted.jump = undefined;
+    const found = persisted.positions.get(key);
     // Matched in order: a line the replay has gone past cannot swallow new output.
     while (found?.length && found[found.length - 1]! < persisted.next) found.pop();
     const position = found?.pop();
-    if (position !== undefined) {
-      persisted.next = position + 1;
-      return false;
+    persisted.fromStart ??= position === 0;
+    if (position === undefined) {
+      keep(line);
+      continue;
     }
-    outOfPlace ||= persisted.next < persisted.total;
-    at.push(persisted.next + persisted.added + at.length);
-    return true;
-  });
+    if (position > persisted.next) persisted.jump = { from: persisted.next, line };
+    persisted.next = position + 1;
+  }
   return { chunk: kept.join(""), at: outOfPlace ? at : undefined, added: at.length };
+}
+
+/**
+ * True when the line before this one was stored differently (or not at all) and matched a later copy of itself:
+ * this line has no copy ahead, but carries on where the replay was before.
+ *
+ * shortcut: decided only for a replay that began with the first stored line. Stored `x, b, a` and sent `a, b` can be
+ * a replay whose first line was stored as `x`, or one that starts at `a` because the pod log was rotated, with a new
+ * `b`. Both look the same here, so `b` is written: a line twice, not a line lost.
+ */
+function isMistakenJump({ fromStart, jump, next, order, positions }: PersistedLines, key: string) {
+  if (!jump || !fromStart || (positions.get(key)?.[0] ?? next) >= next) return false;
+  return [jump.from, jump.from + 1].some((position) => position < next - 1 && order[position] === key);
 }
 
 function normalizeKeyPrefix(prefix: string | undefined): string {

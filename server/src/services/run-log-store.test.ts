@@ -594,6 +594,25 @@ describe("createDurableRunLogStore reattach", () => {
     expect(await chunksOf(handle.logRef)).toEqual(["one\ndone\n", "one\n"]);
   });
 
+  it.each([
+    ["a line stored differently", "x\na\uFFFD\nb\nc\na\n", "x\na\nb\nc\na\nnew\n", "a\nnew\n"],
+    ["a line stored differently, with more after the copy", "x\na\uFFFD\nb\na\nz\n", "x\na\nb\na\nz\nnew\n", "a\nnew\n"],
+    ["a line that was never stored", "x\nb\nc\na\n", "x\na\nb\nc\na\nnew\n", "a\nnew\n"],
+  ])("does not repeat the lines between when a later copy matched for %s", async (_, stored, replay, written) => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    for (const [runId, chunks] of Object.entries({ whole: [replay], lines: replay.split(/(?<=\n)/) })) {
+      const run = { ...begin, runId };
+      const first = await store.begin(run);
+      await store.append(first, { stream: "stdout", chunk: stored, ts });
+      // The second reattach writes nothing more.
+      for (let reattach = 0; reattach < 2; reattach++) {
+        const handle = await store.begin(run);
+        for (const chunk of chunks) await store.append(handle, { stream: "stdout", chunk, ts });
+        expect((await chunksOf(first.logRef)).join("")).toBe(stored + written);
+      }
+    }
+  });
+
   it("does not count a line whose write failed", async () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
     const first = await store.begin(begin);
