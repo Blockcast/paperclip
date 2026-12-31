@@ -4858,7 +4858,8 @@ export function accessRoutes(
       }
 
       let createdAgentId: string | null = existing.createdAgentId ?? null;
-      const finalizeApproval = () =>
+      // `fence` is the claim's updatedAt: a write from a lease-expired approver must not touch a row that was reset and re-claimed since.
+      const finalizeApproval = (fence?: Date) =>
         db
         .update(joinRequests)
         .set({
@@ -4869,7 +4870,14 @@ export function accessRoutes(
           createdAgentId,
           updatedAt: new Date()
         })
-        .where(eq(joinRequests.id, requestId))
+        .where(
+          fence
+            ? and(
+                eq(joinRequests.id, requestId),
+                sql`date_trunc('milliseconds', ${joinRequests.updatedAt}) = ${fence.toISOString()}::timestamptz`
+              )
+            : eq(joinRequests.id, requestId)
+        )
         .returning()
         .then((rows) => rows[0]);
       let finalApproved: Awaited<ReturnType<typeof finalizeApproval>> | null = null;
@@ -4924,7 +4932,8 @@ export function accessRoutes(
               and(
                 eq(joinRequests.id, requestId),
                 eq(joinRequests.status, "approved"),
-                isNull(joinRequests.createdAgentId)
+                isNull(joinRequests.createdAgentId),
+                sql`date_trunc('milliseconds', ${joinRequests.updatedAt}) = ${claimed.updatedAt.toISOString()}::timestamptz`
               )
             );
         try {
@@ -4987,7 +4996,10 @@ export function accessRoutes(
           grants,
           req.actor.userId ?? null
         );
-        finalApproved = await finalizeApproval();
+        finalApproved = await finalizeApproval(claimed.updatedAt);
+        if (!finalApproved) {
+          throw conflict("Join request was reset while it was being approved. Review it and approve again.");
+        }
         } catch (error) {
           // No agent was recorded on the row, so give it back for another attempt.
           // A failed release must not replace the error that got us here.

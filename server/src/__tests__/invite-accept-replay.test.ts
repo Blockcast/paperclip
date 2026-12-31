@@ -883,4 +883,30 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
     expect(after!.status).toBe("pending_approval");
   });
+
+  it("fences a lease-expired approver: it cannot finalize or release a row that was reset and re-claimed", async () => {
+    vi.clearAllMocks();
+    const { app, companyId, token, join } = await seedPendingJoin();
+    const url = `/api/companies/${companyId}/join-requests/${join.id}/approve`;
+    const staleAgentId = randomUUID();
+    let second: request.Response | undefined;
+    agentServiceMock.create.mockImplementationOnce(async () => {
+      // A's lease lapses, the joiner re-accepts (reset to pending), and B claims the row.
+      await db.update(joinRequests).set({ updatedAt: new Date(Date.now() - 10 * 60_000) }).where(eq(joinRequests.id, join.id));
+      expect((await reaccept(app, token)).status).toBeLessThan(300);
+      agentServiceMock.create.mockImplementationOnce(async () => {
+        const [claimedByB] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
+        expect(claimedByB!.status).toBe("approved");
+        return { id: randomUUID() };
+      });
+      second = await request(app).post(url).send({});
+      return { id: staleAgentId };
+    });
+    const res = await request(app).post(url).send({});
+    expect(res.status).toBe(409);
+    expect(second!.status).toBe(200);
+    const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
+    expect(after!.status).toBe("approved");
+    expect(after!.createdAgentId).not.toBe(staleAgentId);
+  });
 });
