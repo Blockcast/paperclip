@@ -37,7 +37,7 @@ change to open.
   for as long as both exist, which is how the staged rollout stays safe.
 - **`*.md` is excluded from the `COPY`.** Everything installed from here lands 0755, so
   a doc file added later would ship executable. Same rule as `../github-wrappers/`.
-- **Every other client-side hook name is a stub that hands over to the repository** (BLO-69925).
+- **Every other client-side hook name is a stub (not `push-to-checkout`, a receive-side hook that replaces git's own worktree update, nor `fsmonitor-watchman`, which never runs) that hands over to the repository** (BLO-69925).
   The guard injects `core.hooksPath` on every git command, so that a `git push` started by a
   program git runs (a `commit` editor, a filter, textconv, ssh) still reaches `pre-push`.
   Each stub `exec`s `paperclip-delegate <hook>`, which runs the repository's own hook of that

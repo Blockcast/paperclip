@@ -2731,6 +2731,12 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     expect(argv).toEqual(["-c", `core.hooksPath=${HOOKS}`, "commit", "--signoff", "-m", "m"]);
   });
 
+  it("refuses a commit reached through an alias that sets its own core.hooksPath (BLO-69925)", () => {
+    expect(() => buildGitArgv(["ci", "-m", "m"], aliased({ ci: "-c core.hooksPath=/x commit" }))).toThrow(
+      /sets core\.hooksPath/,
+    );
+  });
+
   it.each([["commit", "-m", "m"], ["status"], ["add", "-A"], ["stash", "show", "-p"], ["whatchanged"]])(
     "puts the guard hooks on every verb, `%s` included, so a push from a child is checked (BLO-69925)",
     (...argv) => {
