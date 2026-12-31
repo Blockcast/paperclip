@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentRuntimeState } from "@paperclipai/db";
 import { EXTERNAL_LIFECYCLE_ADAPTER_TYPES } from "@paperclipai/shared/validators/agent";
@@ -50,7 +50,8 @@ export async function cleanupAfterAdapterTypeChange(
   await db
     .update(agentRuntimeState)
     .set({ adapterType: input.to, updatedAt: new Date() })
-    .where(eq(agentRuntimeState.agentId, input.agentId));
+    // Guarded on `from`: a slow A->B cleanup must not overwrite a concurrent B->C change.
+    .where(and(eq(agentRuntimeState.agentId, input.agentId), eq(agentRuntimeState.adapterType, input.from)));
 }
 
 /**
