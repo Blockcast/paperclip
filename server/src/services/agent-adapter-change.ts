@@ -52,6 +52,14 @@ export async function cleanupAfterAdapterTypeChange(
         { err: error, agentId: input.agentId, from: input.from, to: input.to },
         "adapter-type change: reservation-holder teardown failed",
       );
+      // No runtime row (PATCH path never inserts one): the updates below would match nothing, so write the marker.
+      const [owner] = await db.select({ companyId: agents.companyId }).from(agents).where(eq(agents.id, input.agentId));
+      if (owner) {
+        await db
+          .insert(agentRuntimeState)
+          .values({ agentId: input.agentId, companyId: owner.companyId, adapterType: callerInput.from })
+          .onConflictDoNothing();
+      }
       // The cancel was triggered by the caller's external `from` while the marker is not external: record that
       // type, or the retry would read the non-external marker, skip the cancel and strand the holder.
       if (!EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) {
