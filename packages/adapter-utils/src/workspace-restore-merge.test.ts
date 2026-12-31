@@ -110,6 +110,42 @@ describe("workspace restore merge", () => {
     await run;
   });
 
+  it("puts a lock back when the dir it renamed away is not the one it judged dead", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    // The pinned identity differs from what gets renamed: as if a fresh lock replaced the dead one.
+    const realLstat = fsPromises.lstat.bind(fsPromises);
+    let lied = false;
+    const spy = vi.spyOn(fsPromises, "lstat").mockImplementation((async (p: string) => {
+      const st = await realLstat(p);
+      if (!lied && p === lockDir) {
+        lied = true;
+        return { ...st, ino: st.ino + 1 };
+      }
+      return st;
+    }) as typeof fsPromises.lstat);
+    const realRename = fsPromises.rename.bind(fsPromises);
+    const putBacks: string[] = [];
+    const renameSpy = vi.spyOn(fsPromises, "rename").mockImplementation((async (from: string, to: string) => {
+      if (to === lockDir) putBacks.push(from);
+      return realRename(from, to);
+    }) as typeof fsPromises.rename);
+    let holders = 0;
+    await withDirectoryMergeLock(targetDir, async () => {
+      holders++;
+    });
+    spy.mockRestore();
+    renameSpy.mockRestore();
+    expect(lied).toBe(true);
+    expect(holders).toBe(1);
+    expect(putBacks).toHaveLength(1);
+    expect((await readdir(rootDir)).filter((n) => n.includes(".dead."))).toEqual([]);
+  });
+
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
     "replaces a %s the host put where the run changed a directory, without writing through it (history error: %s)",
     async (kind, historyError) => {

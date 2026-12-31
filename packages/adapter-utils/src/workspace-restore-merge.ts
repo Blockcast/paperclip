@@ -196,10 +196,19 @@ async function breakStaleLock(lockDir: string): Promise<void> {
     return;
   }
   try {
-    // shortcut: ownership is re-read right before rm, which narrows but does not close the check-then-act
-    // window (needs a crashed breaker plus 3+ waiters in lockstep); upgrade if it is ever observed.
-    if ((await owns()) && !(await isHolderAlive(lockDir)) && (await owns())) {
-      await fs.rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+    // Identity-checked break: pin the dir's inode BEFORE judging it dead, rename it away (atomic), and
+    // only delete it if the renamed dir is that same inode. If a fresh lock slipped in, put it back.
+    const judged = await fs.lstat(lockDir).catch(() => null);
+    if ((await owns()) && !(await isHolderAlive(lockDir))) {
+      const grave = `${lockDir}.dead.${process.pid}.${token}`;
+      if (judged && (await fs.rename(lockDir, grave).then(() => true, () => false))) {
+        const got = await fs.lstat(grave).catch(() => null);
+        if (got && got.ino === judged.ino && got.dev === judged.dev) {
+          await fs.rm(grave, { recursive: true, force: true }).catch(() => undefined);
+        } else {
+          await fs.rename(grave, lockDir).catch(() => undefined);
+        }
+      }
     }
   } finally {
     if (await owns()) await fs.rm(breakDir, { recursive: true, force: true }).catch(() => undefined);
