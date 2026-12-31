@@ -1819,3 +1819,13 @@ describe("external object error messages (BLO-69438)", () => {
     expect(sanitizeErrorMessage("Missing key:\nrepo not found")).toBe("Missing key:\nrepo not found");
   });
 });
+
+describe("feedback jwt rule gaps (BLO-70136)", () => {
+  const run = (t: string) => sanitizeFeedbackText(t, createFeedbackRedactionState(), "f", 1000);
+  it("masks the whole of a five-part dotted token", () => {
+    expect(run("got aaa.bbb.ccc.ddd.eee end")).toBe("got [REDACTED_JWT] end");
+  });
+  it("masks a hyphenated word after an escaped backslash followed by a letter", () => {
+    expect(run("C:\\\\nick-abc")).toBe("C:\\\\[REDACTED_JWT]");
+  });
+});
