@@ -7241,6 +7241,10 @@ function alertmanagerAggregateCreationFingerprint(
   return fingerprint;
 }
 
+// An in-flight claim that has not moved for this long, and whose owner run is over, stops deferring plans.
+export const PLAN_CLAIM_STALE_MS = 30 * 60 * 1000;
+export const PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES = ["queued", "running", "scheduled_retry"] as const;
+
 export function issueService(db: Db) {
   const instanceSettings = instanceSettingsService(db);
   // BLO-34207: `update` and `addComment` are called from inside a transaction
@@ -11537,6 +11541,26 @@ export function issueService(db: Db) {
         .limit(1);
       return latest && !latest.deferred ? latest.id : null;
     },
+
+    // In-flight claims that nothing is finishing: the owner run is over (or gone) and the claim has not moved.
+    listStalePlanDecompositionClaims: async (now: Date = new Date()) =>
+      db
+        .select({
+          id: issuePlanDecompositions.id,
+          companyId: issuePlanDecompositions.companyId,
+          sourceIssueId: issuePlanDecompositions.sourceIssueId,
+          createdAt: issuePlanDecompositions.createdAt,
+        })
+        .from(issuePlanDecompositions)
+        .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, issuePlanDecompositions.ownerRunId))
+        .where(and(
+          eq(issuePlanDecompositions.status, "in_flight"),
+          lt(issuePlanDecompositions.updatedAt, new Date(now.getTime() - PLAN_CLAIM_STALE_MS)),
+          or(
+            isNull(heartbeatRuns.status),
+            notInArray(heartbeatRuns.status, [...PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES]),
+          ),
+        )),
 
     // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
     // Found by the run's issue: a later wake can overwrite the run's `interactionId`.

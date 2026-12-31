@@ -2824,7 +2824,7 @@ function buildRequestItemVerdictsWakeIdempotencyKey(args: {
   return `request_item_verdicts:${args.issueId}:${args.interactionId}:${bucket}`;
 }
 
-function queueResolvedInteractionContinuationWakeup(input: {
+export function queueResolvedInteractionContinuationWakeup(input: {
   heartbeat: ReturnType<typeof heartbeatService>;
   issue: { id: string; assigneeAgentId: string | null; status: string };
   interaction: {
@@ -2934,6 +2934,33 @@ function queueResolvedInteractionContinuationWakeup(input: {
     interactionId: input.interaction.id,
     agentId: input.issue.assigneeAgentId,
   }, "failed to wake assignee on issue interaction resolution"));
+}
+
+// Wakes the plan acceptances deferred by claims that nothing is finishing; a wake already on record is not repeated.
+export async function wakePlanAcceptancesDeferredByStaleClaims(
+  db: Db,
+  heartbeat: ReturnType<typeof heartbeatService>,
+) {
+  const svc = issueService(db);
+  let woken = 0;
+  for (const claim of await svc.listStalePlanDecompositionClaims()) {
+    const deferred = await svc.listPlanAcceptancesDeferredBy(claim);
+    for (const { issue, interaction } of deferred) {
+      const planTarget = readPlanConfirmationTargetForIssue(interaction.payload, issue.id);
+      queueResolvedInteractionContinuationWakeup({
+        heartbeat,
+        issue,
+        interaction,
+        actor: { actorType: "user", actorId: "system" },
+        source: "issue.accepted_plan_decomposition_stale",
+        deferredByDecompositionId: claim.id,
+        forceFreshSession: planTarget !== null,
+        workspaceRefreshReason: planTarget ? "accepted_plan_confirmation" : null,
+      });
+      woken += 1;
+    }
+  }
+  return woken;
 }
 
 function readCheckboxSelectionForWake(input: {

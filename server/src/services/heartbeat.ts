@@ -366,7 +366,7 @@ import {
   REUSE_FAILURE_HEADLINE,
   REUSE_FAILURE_NO_CAUSE_HEADLINE,
 } from "./workspace-reuse-refusal-class.js";
-import { issueService } from "./issues.js";
+import { issueService, PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES, PLAN_CLAIM_STALE_MS } from "./issues.js";
 import {
   ISSUE_EXECUTION_LOCK_HOLDING_RUN_STATUSES,
   ISSUE_EXECUTION_LOCK_REAPABLE_NEVER_STARTED_RUN_STATUSES,
@@ -11415,10 +11415,16 @@ async function resolveAcceptedPlanWakeRoutingDecision(args: {
     })
     .from(issuePlanDecompositions)
     .innerJoin(issues, eq(issues.id, issuePlanDecompositions.sourceIssueId))
+    .leftJoin(heartbeatRuns, eq(heartbeatRuns.id, issuePlanDecompositions.ownerRunId))
     .where(and(
       eq(issuePlanDecompositions.companyId, args.companyId),
       eq(issuePlanDecompositions.ownerAgentId, args.agentId),
       eq(issuePlanDecompositions.status, "in_flight"),
+      // A claim whose owner run is over, and that has not moved for a while, is stuck: it defers nothing.
+      or(
+        gt(issuePlanDecompositions.updatedAt, new Date(Date.now() - PLAN_CLAIM_STALE_MS)),
+        inArray(heartbeatRuns.status, [...PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES]),
+      ),
     ))
     .orderBy(desc(issuePlanDecompositions.updatedAt), asc(issuePlanDecompositions.createdAt));
 
