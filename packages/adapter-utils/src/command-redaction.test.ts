@@ -538,7 +538,7 @@ describe("redactCommandText prefixed vendor tokens (BLO-67685)", () => {
     ["pk_li", "ve_abcdEFGH1234ijklMNOP5678"],
     ["gs", "k_abcdEFGH1234ijklMNOP5678"],
   ].map(([a, b]) => a + b);
-  const leads = ["x ", "\u001b[32m", "\\u001b[32m", "\u001b[1;32m"];
+  const leads = ["x ", "\u001b[32m", "\\u001b[32m", "\u001b[1;32m", "\r\u001b[2K", "\u001b[?25h"];
 
   it.each(values.flatMap((value) => leads.map((lead) => [lead, value] as const)))(
     "masks the value after lead %j, raw and serialized",
@@ -550,4 +550,13 @@ describe("redactCommandText prefixed vendor tokens (BLO-67685)", () => {
       expect(JSON.parse(out)).toHaveProperty("text");
     },
   );
+
+  it("masks a vendor token that is a segment of a dotted composite", () => {
+    const sig = "c2lnbmF0dXJl";
+    for (const value of values.slice(2)) {
+      const out = redactCommandText(`eyJhbGciOiJIUzI1NiJ9.${value}.${sig}`);
+      expect(out).not.toContain(sig);
+      expect(out).not.toContain(value);
+    }
+  });
 });
