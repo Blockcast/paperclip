@@ -222,6 +222,38 @@ function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: 
   });
 }
 
+/** JSON objects and arrays inside a line that is not JSON, as [start, end) spans with the redacted text. */
+function redactEmbeddedJson(line: string, state: FeedbackRedactionState, fieldPath: string): string | null {
+  // shortcut: brackets are matched without regard to strings, so a bracket inside a string value leaves
+  // that fragment to the plain rules; upgrade if such lines show up.
+  const stack: number[] = [];
+  const pairs: Array<[number, number]> = [];
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === "{" || c === "[") stack.push(i);
+    else if (c === "}" || c === "]") {
+      const start = stack.pop();
+      if (start === undefined) continue;
+      if (line[start] === (c === "}" ? "{" : "[")) pairs.push([start, i + 1]);
+      else stack.length = 0;
+    }
+  }
+  pairs.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const output: string[] = [];
+  let copiedTo = 0;
+  for (const [start, end] of pairs) {
+    // A label right before it takes the fragment as its value, which the plain rules mask whole.
+    if (start < copiedTo || OPEN_LABEL_RE.test(line.slice(copiedTo, start))) continue;
+    const json = redactJsonText(line.slice(start, end), state, fieldPath);
+    if (json === null) continue;
+    output.push(applyPatterns(line.slice(copiedTo, start), FREE_TEXT_PATTERNS, state, fieldPath), json);
+    copiedTo = end;
+  }
+  if (copiedTo === 0) return null;
+  output.push(applyPatterns(line.slice(copiedTo), FREE_TEXT_PATTERNS, state, fieldPath));
+  return output.join("");
+}
+
 // JSON is redacted value by value, so a match cannot take the closing quotes and braces with it.
 function redactText(input: string, state: FeedbackRedactionState, fieldPath: string): string {
   // PEM blocks go first, over the whole text, because one can span several serialized lines.
@@ -239,7 +271,7 @@ function redactText(input: string, state: FeedbackRedactionState, fieldPath: str
   // A label at the end of a line takes its value from the next one, so those two stay together.
   let openLabel = false;
   for (const line of text.split("\n")) {
-    const json = openLabel ? null : redactJsonText(line, state, fieldPath);
+    const json = openLabel ? null : redactJsonText(line, state, fieldPath) ?? redactEmbeddedJson(line, state, fieldPath);
     if (line.trim()) openLabel = OPEN_LABEL_RE.test(line);
     if (json === null) {
       plain.push(line);
