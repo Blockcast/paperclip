@@ -27,6 +27,19 @@ describe("redaction", () => {
     },
   );
 
+  it.each([
+    [`password="my secret phrase"`, /my secret|phrase/],
+    [`secret='a;b c'`, /a;b|c'/],
+    [`password=abc"ss123`, /ss123/],
+    [`{"m":"password=a\\"b"}`, /\bb\b/],
+    [`password="abc def`, /abc/],
+    [`Authorization: Bearer abc123def"}`, /abc123def/],
+  ])("masks the whole value, not just its first token: %s", (input, leaked) => {
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toContain("REDACTED");
+    expect(out).not.toMatch(leaked);
+  });
+
   it("redacts sensitive keys and nested secret values", () => {
     const input = {
       apiKey: "abc123",
