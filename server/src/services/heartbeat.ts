@@ -2288,11 +2288,18 @@ const JOB_CREATE_MAY_HAVE_LANDED_PREFIX =
   "An earlier Job create in this run may have landed, so it is not retried as a new run: ";
 
 export function shouldScheduleAutomaticRunRetry(
-  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson" | "contextSnapshot">,
+  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson" | "contextSnapshot"> & {
+    error?: string | null;
+  },
 ) {
   // These outcomes can follow non-idempotent external work. Reject them before
   // reading merged result metadata, which may contain a stale transient family.
-  if (run.errorCode === "job_missing" || run.errorCode === "k8s_pod_schedule_failed") {
+  if (
+    run.errorCode === "job_missing" ||
+    run.errorCode === "k8s_pod_schedule_failed" ||
+    // Its message keeps the upstream text, and that alone can tag the run transient.
+    isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)
+  ) {
     return false;
   }
 
@@ -42485,8 +42492,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               reattachingJob = null;
             }
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
-            // no Job, and a new run would delete that Job as stale. The upstream text is replaced
-            // because it alone can tag the run for retry.
+            // no Job, and a new run would delete that Job as stale.
             // BLO-68311: any other non-successful result (PVC setup, prompt staging, a pre-create
             // refusal) is marked too; the original code stays in the message. A later launch or
             // adoption clears the flag.
