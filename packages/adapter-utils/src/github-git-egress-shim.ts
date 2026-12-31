@@ -1631,7 +1631,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // The stored bytes, which no setting can re-decode, and the text `git log` on a
   // clone shows, decoded by the commit's `encoding` header. Either one can hide material.
   const object = readGit(runGit, ["cat-file", "commit", commit], commit);
-  const stored = parseTagObject(object).message;
+  const stored = parseGitObject(object).message;
   const decoded = readGit(runGit, ["log", "-1", "--encoding=UTF-8", "--format=%B", commit], commit);
   // NUL-aware like the `gh` and MCP doors: UTF-16 text decoded as UTF-8 hides from the detectors.
   const fired = [stored, decoded]
@@ -1811,7 +1811,7 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, target, header, message } = parseTagObject(raw);
+    const { name, target, header, message } = parseGitObject(raw);
     const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
 
     // The header is published with the object like a commit's author line; it is a deny-list (only `object`/`type` are skipped), so `tag`, `tagger` and any other line are scanned.
@@ -1859,7 +1859,7 @@ export function scanAnnotatedTags(
  * a deny-list: only the `object` and `type` lines are skipped; `tag`, `tagger` and any
  * other line are scanned, since a hand-built tag object can carry free text in any of them.
  */
-function parseTagObject(raw: string): { name: string | null; target: string | undefined; header: string; message: string } {
+function parseGitObject(raw: string): { name: string | null; target: string | undefined; header: string; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);

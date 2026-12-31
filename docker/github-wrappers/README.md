@@ -155,7 +155,7 @@ Two consequences worth knowing before editing anything here:
   `PAPERCLIP_GITHUB_BROKER_ROLE=server` set — which is what makes the runtimes
   do the work locally instead of forwarding again. So there is still exactly one
   definition of each door, and the scan that decides what a push may contain is
-  still the pre-push hook running `scrubGitHubEgressText`. A change here changes
+  still the pre-push hook running `scrubGitHubEgressNulText`. A change here changes
   both sides at once, which is the point.
 
 None of this is a security control in itself. The boundary is that the

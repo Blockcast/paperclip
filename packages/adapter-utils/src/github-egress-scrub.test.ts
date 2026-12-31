@@ -10,6 +10,7 @@ import {
   type GitHubEgressScrubClass,
   locateGitHubEgressMatches,
   redactionMarker,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
@@ -653,6 +654,102 @@ describe("scrubGitHubEgressText", () => {
       const text = `${["sk", "notes-for-the"].join("-")}-${tokens[0]}`;
       expect(scrubGitHubEgressText(text).classes).toEqual(["vendor-key"]);
     });
+  });
+
+  describe("a key with one NUL before it and another inside it", () => {
+    // Built at runtime, so no token-shaped literal is committed.
+    const tail = "Ab3".repeat(9);
+    const fine = [["gh", "p_"].join("") + tail.slice(0, 10), tail] as const;
+    const aws = [["AK", "IA"].join("") + "ABCD1234", "EFGH5678"] as const;
+    const ocean = [["dop", "_v1_"].join("") + "a1".repeat(10), "b2".repeat(6)] as const;
+
+    it.each([
+      ["a GitHub token", fine],
+      ["an sk- key", [["s", "k-"].join("") + tail.slice(0, 10), tail] as const],
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}`).classes).toContain("vendor-key");
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}\0more`).classes).toContain("vendor-key");
+    });
+
+    // These two have a closed tail, so a following word hides the edge a NUL gave them.
+    it.each([
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s with only a NUL between it and the next word", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(` ${head}\0${rest}\0zzzz`).classes).toContain("vendor-key");
+    });
+
+    it("lifts the word edge only where a NUL stood", () => {
+      expect(scrubGitHubEgressNulText(`\0word${fine[0]}${fine[1]}`).redacted).toBe(false);
+    });
+
+    // UTF-16 puts a NUL beside every ASCII character, which is padding, not an edge.
+    it.each([
+      ["UTF-16LE", (text: string) => Buffer.from(text, "utf16le").toString("utf8")],
+      ["UTF-16BE", (text: string) => Buffer.from(text, "utf16le").swap16().toString("utf8")],
+    ])("passes a hyphenated word in %s", (_name, encode) => {
+      const word = "see tas" + "k-definition-v2-prod\r\nand dis" + "k-pressure-node-12-total\n";
+      for (const text of [word, `\ufeff${word}`]) {
+        expect(scrubGitHubEgressNulText(encode(text)).redacted).toBe(false);
+      }
+    });
+
+    it.each([
+      ["an AWS key id", `${aws[0]}${aws[1]}MOREWORD`],
+      ["a DigitalOcean key", `${ocean[0]}${"c3".repeat(16)}zz`],
+    ])("needs a right edge after %s when the value holds a NUL elsewhere", (_name, run) => {
+      expect(scrubGitHubEgressNulText(`${run}\n\0\0binary`).redacted).toBe(false);
+      expect(scrubGitHubEgressNulText(`word\0${run}`).redacted).toBe(false);
+    });
+
+    it.each([
+      ["straight after the shortest key", `word\0${ocean[0]}${ocean[1]}\0abcxyz`],
+      ["inside a longer key", `word\0${ocean[0]}${ocean[1]}\0${"c3".repeat(8)}`],
+      ["a lone word-shaped piece inside a split key", `word\0${["gh", "p_"].join("")}Ab3Ab3\0kqz\0${"Ab3".repeat(6)}`],
+      ["after a key that follows a clean match", `${aws[0]}${aws[1]}MORE ${aws[0]}\0${aws[1]}\0zzzz`],
+    ])("takes a NUL %s as its right edge", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+
+    it.each([
+      ["a locale table", "si-LK\0sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a value", "sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a line", "locales:\nsk-SK\0sl-SI\0es-419\0sr-Latn-RS\0"],
+      ["short strings after a key prefix", `x ${aws[0].slice(0, 4)}\0ABCDEFGH\0IJKLMNOP\0zz`],
+      ["a symbol table after a key prefix", `x\0${["ps", "k_"].join("")}handshake\0main\0init\0`],
+      ["identifiers after a key prefix", `x\0${["gh", "p_"].join("")}list\0id\0getSessionName\0SSL_CTX_new\0sha256_init\0`],
+    ])("does not join %s across two NULs", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).redacted).toBe(false);
+    });
+
+    it("passes a very long string between NULs", () => {
+      expect(scrubGitHubEgressNulText(`x\0${"ab_".repeat(2_000_000)}\0`).redacted).toBe(false);
+    });
+
+    // Only `sk-` and `AKIA` end at a second NUL; a random piece is not a word.
+    it.each([
+      ["a GitHub token after a word", `word\0${fine[0].slice(0, 10)}\0Ab3Ab3\0Ab3Ab3\0Ab3Ab3Ab3`],
+      ["a DigitalOcean key before a word", ` ${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}\0zzzz`],
+      ["a DigitalOcean key after a word", `word\0${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}`],
+    ])("catches %s split by more than one NUL", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+
+    // The preceding character's low byte is zero, and the key ends the input.
+    it("reads a UTF-16BE key that follows a character with a zero low byte", () => {
+      const text = Buffer.from(`\u4e00${aws[0]}${aws[1]}`, "utf16le").swap16().toString("utf8");
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+  });
+
+  it.each(["\n", "\r\n"])("reads a NUL-separated dump with a value spanning lines (%j)", (newline) => {
+    const entries = ["VAR_A=1", "VAR_B=2", `VAR_C=first${newline}second`, "VAR_D=4", "VAR_E=5"];
+    for (const text of [entries.join("\0"), `${entries.join("\0")}\0`, `@@\n${entries.join("\0")}`]) {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("environment-dump");
+    }
+    expect(scrubGitHubEgressNulText(`${entries.slice(1).join("\0")}\0`).redacted).toBe(false);
   });
 
   describe("detector: environment-dump", () => {
