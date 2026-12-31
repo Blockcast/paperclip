@@ -836,6 +836,7 @@ export async function createApp(
       deploymentExposure: opts.deploymentExposure,
       bindHost: opts.bindHost,
       allowedHostnames: opts.allowedHostnames,
+      pluginWorkerManager: workerManager,
     }),
   );
   app.use("/api", api);

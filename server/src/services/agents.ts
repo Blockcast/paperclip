@@ -844,9 +844,8 @@ export function agentService(db: Db) {
       // is NOT a complete audit of config writes and must not be cited as one
       // (PEN-5321). A caller that omits `recordRevision` updates the row and
       // leaves no audit trace, and several live callers do exactly that —
-      // `company-portability` import, `activatePendingApproval` below, the
-      // instructions-bundle materializer and the join-request replay in
-      // `routes/`, plus the raw writers that never come through this function
+      // `company-portability` import, `activatePendingApproval` below and the
+      // instructions-bundle materializer, plus the raw writers that never come through this function
       // at all: the two `budget_monthly_cents` mirrors in `services/budgets.ts`
       // and the `reportsTo` null-out in `remove` below, which clears that
       // column on every direct report of a deleted agent.

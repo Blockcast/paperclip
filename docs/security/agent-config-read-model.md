@@ -954,7 +954,6 @@ revision row. Cited by symbol; grep for it.
 | the agent import in `services/company-portability.ts` | every config column, including `runtimeConfig` and `reportsTo` | company import / restore |
 | `activatePendingApproval` (`services/agents.ts`) | every config column the board edited on the hire card | board approval of a hire |
 | the instructions-bundle materializer (`routes/agents.ts`) | `adapterConfig` | `PATCH /agents/:id/instructions-bundle`, and the lazy migration off a legacy prompt template |
-| the join-request replay (`routes/access.ts`) | `adapterType`, `adapterConfig` | approving a company join request |
 | `agentService.create` | all of them — **there is no creation revision at all** | every hire |
 | `agentService.remove` (`services/agents.ts`) | `reportsTo`, on every *direct report* of the deleted agent — not on the agent being deleted | `DELETE /api/agents/:id` |
 

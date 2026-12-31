@@ -870,4 +870,17 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     expect(second!.status).toBe(409);
     expect(agentServiceMock.create).toHaveBeenCalledTimes(2);
   });
+
+  it("gives a join back as pending when its approval claim outlived the lease", async () => {
+    vi.clearAllMocks();
+    const { app, token, join } = await seedPendingJoin();
+    await db
+      .update(joinRequests)
+      .set({ status: "approved", updatedAt: new Date(Date.now() - 10 * 60_000) })
+      .where(eq(joinRequests.id, join.id));
+    const res = await reaccept(app, token);
+    expect(res.status).toBeLessThan(300);
+    const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
+    expect(after!.status).toBe("pending_approval");
+  });
 });
