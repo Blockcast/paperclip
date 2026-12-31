@@ -2277,11 +2277,19 @@ const K8S_PRE_JOB_REFUSAL_ERROR_CODES: ReadonlySet<string> = new Set([
 ]);
 
 // Pre-create failures (PVC setup, prompt staging) share this code; only the create call has this prefix.
-function isK8sJobCreateCallFailure(result: { errorCode?: string | null; errorMessage?: string | null }) {
-  return (
-    result.errorCode === "k8s_job_create_failed" &&
-    result.errorMessage?.startsWith("Failed to create Kubernetes Job:") === true
-  );
+// The adapters put the API's own text after it once they know that no Job is there, else "may already have a Job".
+// A text that shows no clear refusal counts as "may exist": a 504, 408 or 499 can come from a proxy that passed
+// the request on.
+function mayK8sJobCreateHaveLanded(result: { errorCode?: string | null; errorMessage?: string | null }) {
+  const prefix = "Failed to create Kubernetes Job: ";
+  if (result.errorCode !== "k8s_job_create_failed" || !result.errorMessage?.startsWith(prefix.trimEnd())) return false;
+  const reason = result.errorMessage.slice(prefix.length);
+  const refused =
+    // The API stored nothing. 500 only when an admission webhook could not be asked.
+    /^HTTP-Code: (?:4(?:0[01349]|13|22|29)\b|500\b[\s\S]*failed calling webhook)/.test(reason) ||
+    // The request was never sent.
+    /^request to \S+ failed, reason: (?:connect ECONNREFUSED|getaddrinfo (?:ENOTFOUND|EAI_AGAIN))\b/.test(reason);
+  return !refused;
 }
 
 // BLO-68311: recorded on any failure after a create that may have landed, so no new run reaps its Job.
@@ -39117,8 +39125,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         return write(Object.fromEntries(Object.entries(payload).filter(([key]) => kept.includes(key))));
       }
     };
-    // A k8s create call failed in this run and no later launch has settled it, so its Job may exist.
-    let jobCreateFailed = false;
+    // A k8s create call in this run may have made a Job, and no later launch has settled it.
+    let jobCreateMayHaveLanded = false;
     const revokeRunGatewayTokens = async () => {
       try {
         await revokeHeartbeatRunGatewayTokens({ db, companyId: run.companyId, runId: run.id });
@@ -42329,7 +42337,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 onExternalRuntimeLaunched: executionReservation
                   ? async ({ jobName, jobUid }) => {
                        // Job names are per run, so this create or adoption settles any earlier failed create.
-                       jobCreateFailed = false;
+                       jobCreateMayHaveLanded = false;
                        const stamped = await recordExternalRuntimeJobIdentity(db, {
                          runId: run.id,
                          reservationId: executionReservation.id,
@@ -42372,7 +42380,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 },
                 authToken: authToken ?? undefined,
               }).finally(() => retryRestoreFailureFlag?.()); // before the release, so a promoted run reads the flag
-              jobCreateFailed ||= isK8sJobCreateCallFailure(adapterResult);
+              jobCreateMayHaveLanded ||= mayK8sJobCreateHaveLanded(adapterResult);
               if (
                 !isK8sAdapter(agent.adapterType) ||
                 !isRetryableK8sCcrotateThrottleResult(adapterResult) ||
@@ -42508,9 +42516,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
             // no Job, and a new run would delete that Job as stale.
             // BLO-68311: any other non-successful result (PVC setup, prompt staging, a pre-create
-            // refusal) is marked too; the original code stays in the message. A later launch or
-            // adoption clears the flag.
-            if (jobCreateFailed && !isSuccessfulAdapterResult(adapterResult) && !isK8sJobCreateCallFailure(adapterResult)) {
+            // refusal, a create the API refused) is marked too; the original code stays in the message.
+            // A later launch or adoption clears the flag.
+            if (jobCreateMayHaveLanded && !isSuccessfulAdapterResult(adapterResult) && !mayK8sJobCreateHaveLanded(adapterResult)) {
               adapterResult = {
                 ...adapterResult,
                 errorCode: "k8s_job_create_failed",
@@ -43602,13 +43610,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         await getCurrentUserRedactionOptions(),
       );
       // BLO-68311: a relaunch that throws needs the same marker as one that returns a refusal.
-      const message = jobCreateFailed ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${failureMessage}` : failureMessage;
+      const message = jobCreateMayHaveLanded ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${failureMessage}` : failureMessage;
       const workspaceValidationFailure = isWorkspaceValidationFailure(err) ? err : null;
       const configurationIncompleteFailure = isConfigurationIncompleteFailure(err) ? err : null;
       const recordedResponsibleUserDenialCode =
         normalizeResponsibleUserDenialCode((await getRun(run.id).catch(() => null))?.errorCode);
       const failureErrorCode =
-        (jobCreateFailed ? "k8s_job_create_failed" : null)
+        (jobCreateMayHaveLanded ? "k8s_job_create_failed" : null)
         ?? workspaceValidationFailure?.code
         ?? configurationIncompleteFailure?.code
         ?? recordedResponsibleUserDenialCode
@@ -43807,7 +43815,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             await getCurrentUserRedactionOptions(),
           );
           // BLO-68311: same marker as the inner catch, so a handler that threw before its write cannot lose it.
-          const message = jobCreateFailed ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${setupFailureMessage}` : setupFailureMessage;
+          const message = jobCreateMayHaveLanded ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${setupFailureMessage}` : setupFailureMessage;
           // A missing secret/env binding is a known pre-dispatch configuration gap,
           // not an opaque setup crash. Surface it with its own errorCode so the
           // recovery path routes it to a human owner instead of looping retries.
@@ -43822,7 +43830,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // non-retryable failures and escalate to `blocked` instead of
           // re-dispatching another doomed continuation. See BLO-1498.
           const setupErrorCode =
-            (jobCreateFailed ? "k8s_job_create_failed" : null) ??
+            (jobCreateMayHaveLanded ? "k8s_job_create_failed" : null) ??
             workspaceValidationSetupFailure?.code ??
             configurationIncompleteSetupFailure?.code ??
             recordedResponsibleUserDenialCode ??
