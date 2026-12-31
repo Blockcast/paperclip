@@ -3906,7 +3906,18 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       });
     };
 
-    await escalate(agentId, "k8s_job_create_failed", jobMayExistMessage);
+    // A create that may have landed is remembered even when a later run, not it, is what escalates.
+    await db.insert(heartbeatRuns).values({
+      id: randomUUID(),
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      status: "failed",
+      errorCode: "k8s_job_create_failed",
+      error: jobMayExistMessage,
+      contextSnapshot: { issueId },
+    });
+    await escalate(agentId, "process_lost", "boom");
     if (agentStatus === "paused") {
       // No one can own recovery, so the row stays on the holder and must not become dispatchable.
       await escalate(managerId, "process_lost", "boom");
