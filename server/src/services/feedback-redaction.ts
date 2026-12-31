@@ -26,7 +26,7 @@ const DSN_SCHEME = String.raw`(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|a
 // A connection string's user info may hold `,` or `;`, so a value takes it through the `@`. A quoted string or a
 // `{...}` / `[...]` value that opens on a quote, brace or bracket (nested one level deeper, may span lines) is taken whole, so a space or comma inside it does not end the match.
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:"(?:[^"\\]|\\.){0,4096}"[^\s,;]*|\{(?=\s*")(?:[^{}]|\{[^{}]*\}){0,4096}\}|\[(?=\s*["{\[])(?:[^\[\]]|\[[^\[\]]*\]){0,4096}\]|(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*))`,
+  String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:"(?:[^"\\]|\\.){0,4096}"[^\s,;]*|\{(?=\s*(?:["']|\w+\s*:))(?:[^{}]|\{[^{}]*\}){0,4096}\}|\[(?=\s*(?:["'{\[\d]|\w+\s*[,\]]))(?:[^\[\]]|\[[^\[\]]*\]){0,4096}\]|(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*))`,
   "gi",
 );
 const OPEN_LABEL_RE = new RegExp(String.raw`(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
