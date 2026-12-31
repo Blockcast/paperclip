@@ -1811,6 +1811,11 @@ describe("feedback redaction right after a serialized escape (BLO-69438)", () =>
     const out = sanitizeFeedbackText(`got {"a":"x${esc}4155550123"}`, createFeedbackRedactionState(), "f", 1000);
     expect(out).toBe(`got {"a":"x${esc}[REDACTED_PHONE]"}`);
   });
+  it.each(["\\n", "\\t"])("masks an email after %s without leaving a lone backslash (BLO-69931)", (esc) => {
+    const out = sanitizeFeedbackText(`{"a":"x${esc}user@example.com"}`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toBe(`{"a":"x${esc}[REDACTED_EMAIL]"}`);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
 });
 
 describe("external object error messages (BLO-69438)", () => {
