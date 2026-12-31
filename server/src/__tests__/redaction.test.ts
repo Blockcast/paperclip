@@ -1904,6 +1904,12 @@ describe("secret assignment with a quoted or JSON value (BLO-70182)", () => {
     expect(output).toBe(`${input.split(/[:=]/)[0]}=[REDACTED]`);
   });
 
+  // `nopassword` is no label, so the JSON behind it is read as JSON, where the escaped quotes are seen.
+  it.each(["nopassword=x", "x_secret:", "nopassword= "])("reads the JSON behind %s, which only ends in a key name", (before) => {
+    const output = sanitizeFeedbackText(`${before}{"m":"password=\\"a b hunter2\\""}`, createFeedbackRedactionState(), "f", 1000);
+    expect(output).toBe(`${before}{"m":"password=[REDACTED]"}`);
+  });
+
   it("swallows only one line of an unclosed-looking brace or bracket", () => {
     const output = sanitizeFeedbackText("auth: [see docs\nnext line safe]", createFeedbackRedactionState(), "f", 1000);
     expect(output).toContain("next line safe]");
