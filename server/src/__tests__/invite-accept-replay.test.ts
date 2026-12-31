@@ -22,20 +22,29 @@ const accessServiceMock = vi.hoisted(() => ({
   canUser: vi.fn(),
   hasPermission: vi.fn(),
   decide: vi.fn(),
+  ensureMembership: vi.fn(),
+  setPrincipalGrants: vi.fn(),
 }));
 const agentServiceMock = vi.hoisted(() => ({
   getById: vi.fn(),
   update: vi.fn(),
+  list: vi.fn(),
+  create: vi.fn(),
 }));
+const cleanupMock = vi.hoisted(() => vi.fn());
 const logActivityMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/index.js", () => ({
   accessService: () => accessServiceMock,
   agentService: () => agentServiceMock,
   boardAuthService: () => ({}),
-  deduplicateAgentName: vi.fn(),
+  heartbeatService: () => ({}),
+  deduplicateAgentName: (name: string) => name,
   logActivity: logActivityMock,
   notifyHireApproved: vi.fn(),
+}));
+vi.mock("../services/agent-adapter-change.js", () => ({
+  cleanupAfterAdapterTypeChange: cleanupMock,
 }));
 
 describe("canReplayOpenClawGatewayInviteAccept", () => {
@@ -298,7 +307,10 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       adapterType: "openclaw_gateway",
       adapterConfig: {},
     });
-    agentServiceMock.update.mockResolvedValue({ id: "agent-1" });
+    agentServiceMock.update.mockImplementation(async (id: string, data: { adapterType: string }) => ({
+      id,
+      adapterType: data.adapterType,
+    }));
   });
 
   it.each(["approved", "pending_approval"] as const)(
@@ -577,13 +589,32 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
   it("writes only if the agent is unchanged since the read, and surfaces a refusal", async () => {
     mockLiveAgent(live);
     await replayedConfig({});
-    expect(agentServiceMock.update.mock.calls[0]![2]).toEqual({
+    expect(agentServiceMock.update.mock.calls[0]![2]).toMatchObject({
       unchangedSince: expect.objectContaining({ id: "agent-1", adapterConfig: live }),
     });
     agentServiceMock.update.mockRejectedValueOnce(conflict("The agent's configuration changed"));
     const { app } = createReplayApp(ANONYMOUS);
     const res = await replay(app, { claimSecret: CLAIM_SECRET });
     expect(res.status).toBe(409);
+  });
+
+  it("records a config revision for the rewrite", async () => {
+    mockLiveAgent(live);
+    await replayedConfig({});
+    expect(agentServiceMock.update.mock.calls[0]![2].recordRevision).toMatchObject({ source: "invite_reaccept" });
+  });
+
+  it("runs the adapter-change cleanup only when the adapter type moved", async () => {
+    mockLiveAgent(live);
+    await replayedConfig({});
+    expect(cleanupMock).not.toHaveBeenCalled();
+    mockLiveAgent({}, "process");
+    await replayedConfig({});
+    expect(cleanupMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      agentId: "agent-1",
+      from: "process",
+      to: "openclaw_gateway",
+    });
   });
 
   it("keeps a proxy Bearer added while the re-accept runs", async () => {
@@ -739,5 +770,104 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join!.id));
     expect(after!.agentDefaultsPayload).toEqual(saved);
     expect(agentServiceMock.update).not.toHaveBeenCalled();
+  });
+
+  async function seedPendingJoin() {
+    const companyId = randomUUID();
+    const token = `pcp_invite_${companyId}`;
+    await db.insert(companies).values({ id: companyId, name: "Approve", issuePrefix: companyId.slice(0, 6) });
+    const [invite] = await db
+      .insert(invites)
+      .values({
+        companyId,
+        inviteType: "company_join",
+        allowedJoinTypes: "agent",
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        acceptedAt: new Date(),
+      })
+      .returning();
+    const saved = { url: "wss://gateway.example/", headers: { "x-openclaw-token": "saved-token-1234567890" } };
+    const [join] = await db
+      .insert(joinRequests)
+      .values({
+        inviteId: invite!.id,
+        companyId,
+        requestType: "agent",
+        adapterType: "openclaw_gateway",
+        status: "pending_approval",
+        requestIp: "127.0.0.1",
+        agentName: "Gateway Agent",
+        agentDefaultsPayload: saved,
+        claimSecretHash: createHash("sha256").update(CLAIM_SECRET).digest("hex"),
+      })
+      .returning();
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { ...BOARD, companyIds: [companyId], memberships: [{ ...BOARD.memberships[0], companyId }] };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "authenticated",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+    accessServiceMock.decide.mockResolvedValue({ allowed: true });
+    accessServiceMock.canUser.mockResolvedValue(true);
+    accessServiceMock.hasPermission.mockResolvedValue(true);
+    accessServiceMock.ensureMembership.mockResolvedValue(undefined);
+    accessServiceMock.setPrincipalGrants.mockResolvedValue(undefined);
+    agentServiceMock.list.mockResolvedValue([{ id: randomUUID(), role: "ceo", reportsTo: null, name: "CEO", status: "idle" }]);
+    return { app, companyId, token, join: join!, saved };
+  }
+  const reaccept = (app: express.Express, token: string) =>
+    request(app)
+      .post(`/api/invites/${token}/accept`)
+      .send({
+        requestType: "agent",
+        adapterType: "openclaw_gateway",
+        claimSecret: CLAIM_SECRET,
+        agentDefaultsPayload: { url: "wss://other.example" },
+      });
+
+  it("refuses a re-accept that lands while an approval builds the agent", async () => {
+    vi.clearAllMocks();
+    const { app, companyId, token, join, saved } = await seedPendingJoin();
+    let overlapped: request.Response | undefined;
+    agentServiceMock.create.mockImplementation(async (_company: string, input: { adapterConfig: unknown }) => {
+      overlapped = await reaccept(app, token);
+      return { id: randomUUID(), adapterConfig: input.adapterConfig };
+    });
+    const res = await request(app).post(`/api/companies/${companyId}/join-requests/${join.id}/approve`).send({});
+    expect(res.status).toBe(200);
+    expect(overlapped!.status).toBe(409);
+    const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
+    expect(after!.agentDefaultsPayload).toEqual(saved);
+    expect(agentServiceMock.create.mock.calls[0]![1].adapterConfig).toMatchObject({ url: "wss://gateway.example/" });
+  });
+
+  it("does not approve twice, and gives the join back when creating the agent fails", async () => {
+    vi.clearAllMocks();
+    const { app, companyId, join } = await seedPendingJoin();
+    agentServiceMock.create.mockRejectedValueOnce(new Error("boom"));
+    const url = `/api/companies/${companyId}/join-requests/${join.id}/approve`;
+    expect((await request(app).post(url).send({})).status).toBe(500);
+    const [released] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
+    expect(released!.status).toBe("pending_approval");
+
+    let second: request.Response | undefined;
+    agentServiceMock.create.mockImplementationOnce(async () => {
+      second = await request(app).post(url).send({});
+      return { id: randomUUID() };
+    });
+    expect((await request(app).post(url).send({})).status).toBe(200);
+    expect(second!.status).toBe(409);
+    expect(agentServiceMock.create).toHaveBeenCalledTimes(2);
   });
 });
