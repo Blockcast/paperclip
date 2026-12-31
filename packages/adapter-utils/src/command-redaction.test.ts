@@ -415,3 +415,11 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     }
   });
 });
+
+describe("redactCommandText serialized value at end of string (BLO-69995)", () => {
+  it.each([`{"m":"password=hunter2"}`, `{"m":"Authorization: Bearer abc123def"}`])("keeps %s parseable", (input) => {
+    const out = redactCommandText(input);
+    expect(out).toContain(REDACTED_COMMAND_TEXT_VALUE);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+});

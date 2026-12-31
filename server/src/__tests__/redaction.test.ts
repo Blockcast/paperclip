@@ -134,6 +134,12 @@ describe("redaction", () => {
     }
   });
 
+  it("masks an unquoted value ending a serialized string and keeps it parseable (BLO-69995)", () => {
+    const out = sanitizeFeedbackText(`{"m":"password=hunter2"}`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain("hunter2");
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
   it("redacts jwt-looking values even when key name is not sensitive", () => {
     const input = {
       session: "aaa.bbb.ccc",
