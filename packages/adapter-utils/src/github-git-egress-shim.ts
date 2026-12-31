@@ -1851,8 +1851,9 @@ function parseTagObject(raw: string): { name: string | null; header: string; mes
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);
-  // `tag` and `tagger` are free text; object and type are a hash and a type name.
-  const freeText = header.split("\n").filter((line) => line.startsWith("tag ") || line.startsWith("tagger ")).join("\n");
+  // A deny-list, as for commit headers: only the `object <hex>` and `type <word>` lines are known
+  // inert, so `tag`, `tagger` and any other line of a hand-built object (`hash-object --literally`) is scanned.
+  const freeText = header.split("\n").filter((line) => !/^object [0-9a-f]+$/.test(line) && !/^type \w+$/.test(line)).join("\n");
   return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: freeText, message };
 }
 
@@ -1910,7 +1911,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     header: "commit header",
     content: "file content",
     "tag-message": "annotated tag message",
-    "tag-header": "annotated tag tagger line",
+    "tag-header": "annotated tag name/tagger line",
   } as const;
 
   // `subject` arrives scrubbed (see {@link GitPushFinding.subject}); re-applying
@@ -1969,7 +1970,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
   }
   if (tagFindings.some((finding) => finding.where === "tag-header")) {
     lines.push(
-      "A `tag-header` finding is in the tag's name or tagger line, which `git tag -f` keeps: fix `user.name`/`user.email` first so the recreated tag takes a clean tagger, and delete and recreate the tag if its name carries the material.",
+      "A `tag-header` finding is in the tag's name or tagger line (or another header line of a hand-built tag). `git tag -f -a` re-stamps the tagger from the current identity, so fix `user.name`/`user.email` first. If the name carries the material, the command above recreates the same name and is refused again: `git tag -d` the tag and create it under a clean name instead.",
     );
   }
   lines.push("");
