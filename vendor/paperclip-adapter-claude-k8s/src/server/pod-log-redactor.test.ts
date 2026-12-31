@@ -147,6 +147,10 @@ describe("pod-log-redactor: quoted values (BLO-70100)", () => {
     ["API_TOKEN='{}'", "API_TOKEN='***REDACTED***'"],
     ['--password "{}"', '--password "***REDACTED***"'],
     ['--secret ",,,"', '--secret "***REDACTED***"'],
+    ['PASSWORD=","', 'PASSWORD="***REDACTED***"'],
+    ['--token "]]"', '--token "***REDACTED***"'],
+    ["X_TOKEN='}'", "X_TOKEN='***REDACTED***'"],
+    ['\u001b[0m--token "synthetic two words"', '\u001b[0m--token "***REDACTED***"'],
   ])("keeps the exact shape of %s", (input, expected) => {
     expect(pod.redactText(input)).toBe(expected);
   });
@@ -185,6 +189,8 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
       [
         vendor("ghp", "_A1b2C3d4E5f6G7h8I9j0K1l2M3n4"),
         vendor("glpat", "-abcdEFGH1234ijklMNOPqr"),
+        vendor("glpat", "-abcdEFGH1234ijkl"),
+        vendor("rk_li", "ve_abcdEFGH1234ijklMNOP5678"),
         vendor("sk_li", "ve_abcdEFGH1234ijklMNOP5678"),
         vendor("pk_li", "ve_abcdEFGH1234ijklMNOP5678"),
         vendor("gs", "k_abcdEFGH1234ijklMNOP5678"),

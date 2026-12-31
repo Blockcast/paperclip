@@ -497,6 +497,8 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     // A chunk cut inside the value: no closing quote.
     [`--password "${parts.join(" ")}`, `--password "${REDACTED_COMMAND_TEXT_VALUE}`],
     [`PASSWORD='it"s ${parts[0]}`, `PASSWORD='${REDACTED_COMMAND_TEXT_VALUE}`],
+    // A terminal colour code directly before the option (BLO-70100).
+    [`\u001b[0m--token "${parts.join(" ")}"`, `\u001b[0m--token "${REDACTED_COMMAND_TEXT_VALUE}"`],
     // A JSON string's closing quote is not an opener: the structure after it stays.
     ['["TOKEN="]', '["TOKEN="]'],
     ['{"a":"run --token "}', '{"a":"run --token "}'],
@@ -514,6 +516,10 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     ["API_TOKEN='{}'", `API_TOKEN='${REDACTED_COMMAND_TEXT_VALUE}'`],
     ['--password "{}"', `--password "${REDACTED_COMMAND_TEXT_VALUE}"`],
     ['--secret ",,,"', `--secret "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    ['PASSWORD=","', `PASSWORD="${REDACTED_COMMAND_TEXT_VALUE}"`],
+    ['--token "]]"', `--token "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    ["X_TOKEN='}'", `X_TOKEN='${REDACTED_COMMAND_TEXT_VALUE}'`],
+    [String.raw`{"cmd":"PASSWORD=\",\""}`, String.raw`{"cmd":"PASSWORD=\"${REDACTED_COMMAND_TEXT_VALUE}\""}`],
   ])("masks a quoted secret made only of delimiters: %s", (input, expected) => {
     expect(redactCommandText(input)).toBe(expected);
   });
@@ -534,6 +540,8 @@ describe("redactCommandText prefixed vendor tokens (BLO-67685)", () => {
   const values = [
     ["ghp", "_A1b2C3d4E5f6G7h8I9j0K1l2M3n4"],
     ["glpat", "-abcdEFGH1234ijklMNOPqr"],
+    ["glpat", "-abcdEFGH1234ijkl"],
+    ["rk_li", "ve_abcdEFGH1234ijklMNOP5678"],
     ["sk_li", "ve_abcdEFGH1234ijklMNOP5678"],
     ["pk_li", "ve_abcdEFGH1234ijklMNOP5678"],
     ["gs", "k_abcdEFGH1234ijklMNOP5678"],
@@ -553,7 +561,7 @@ describe("redactCommandText prefixed vendor tokens (BLO-67685)", () => {
 
   it("masks a vendor token that is a segment of a dotted composite", () => {
     const sig = "c2lnbmF0dXJl";
-    for (const value of values.slice(2)) {
+    for (const value of values.slice(3)) {
       const out = redactCommandText(`eyJhbGciOiJIUzI1NiJ9.${value}.${sig}`);
       expect(out).not.toContain(sig);
       expect(out).not.toContain(value);
