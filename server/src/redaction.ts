@@ -149,7 +149,8 @@ function endsPrivateKeyBlock(block: string): boolean {
 const INLINE_KEY_BODY_RE = /(?:\s|\\[rn])[A-Za-z0-9+/=]{16}/;
 // The next line that holds more than escapes, tested for what the key rule would take after the header.
 const NEXT_LINE_RE = /[\s\0]*(?:\\+[rn][\s\0]*)*([^\r\n\0]*)/y;
-const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}(?:\.[A-Za-z0-9_-]|\s*(?:\\+[rn]\s*)*\\*(?:$|["'\x60}\])<>\[(…]|\.{3}|-----))|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
+// Up to three short pieces, as the key rule takes (command-redaction.ts COMMAND_PEM_CUT_KEY_RE).
+const KEY_CONTINUATION_RE = /^(?:[A-Za-z0-9+/]{16}|[A-Za-z0-9+/]+={0,2}(?:\s+[A-Za-z0-9+/]+={0,2}){0,2}(?:\.[A-Za-z0-9_-]|\s*(?:\\+[rn]\s*)*\\*(?:$|["'\x60}\])<>\[(…]|\.{3}|-----))|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):)/;
 const ENV_DUMP_SECRET_KEY_RE =
   // The lookahead keeps a line of many of these words linear (BLO-66856).
   /(?=[A-Za-z_][A-Za-z0-9_]*?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWD|PASSWORD|CREDENTIAL|JWT|PRIVATE_KEY|COOKIE|BASE_URL))[A-Za-z_][A-Za-z0-9_]*/i;
