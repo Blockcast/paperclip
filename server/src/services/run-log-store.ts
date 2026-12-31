@@ -523,7 +523,9 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const result = previous.then(() => write(handle, event, onWritten));
       // shortcut: a write stuck past the wait is left behind, so later appends and `finalize` still run.
       // If it never lands, records written meanwhile still count its lines in `at`, so a later
-      // reattach can write a stored line again.
+      // reattach can write a stored line again. The same holds if appendFile rejects after the whole
+      // line landed (its give-back of `added` then undercounts), and `torn` is only exact for
+      // writes that do not outlast the wait: a late failure adds a blank line, which readers skip.
       handle.queue = previous.then(
         () =>
           new Promise<void>((release) => {
