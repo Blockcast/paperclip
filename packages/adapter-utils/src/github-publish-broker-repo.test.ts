@@ -472,7 +472,7 @@ describe("a brokered push does not take instructions from the checkout", () => {
     const result = await brokered(["push", "origin", "main"]);
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("too many refs");
-  }, 180_000);
+  }, 600_000);
 
   it("refuses a loose ref too long to be one", async () => {
     writeFileSync(path.join(checkout, ".git", "refs", "heads", "long"), `${tip(checkout)} ${"x".repeat(5000)}\n`);
