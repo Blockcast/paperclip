@@ -494,6 +494,7 @@ describe("getRunLogStore base-path provenance", () => {
 // BLO-66516: a k8s reattach calls `begin` again for the same run.
 describe("createDurableRunLogStore reattach", () => {
   const ts = "2026-01-01T00:00:00.000Z";
+  const reattach = { ...begin, reattach: true };
   const chunksOf = async (logRef: string) =>
     (await fs.readFile(path.join(baseDir, logRef), "utf8"))
       .split("\n")
@@ -511,7 +512,7 @@ describe("createDurableRunLogStore reattach", () => {
 
   it("keeps the earlier transcript when the reattach is refused", async () => {
     const { store, logRef } = await firstAttempt();
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     await store.append(handle, { stream: "stderr", chunk: "[paperclip] Failed to create K8s Job\n", ts });
     expect(await chunksOf(logRef)).toEqual([
       "[paperclip] Created K8s Job\n",
@@ -521,9 +522,29 @@ describe("createDurableRunLogStore reattach", () => {
     ]);
   });
 
-  it("does not repeat the lines a successful reattach replays", async () => {
+  it("starts an empty file and skips no line when the run is not reattached", async () => {
     const { store, logRef } = await firstAttempt();
     const handle = await store.begin(begin);
+    for (const chunk of ["one\n", "same\n", "same\n"]) await store.append(handle, { stream: "stdout", chunk, ts });
+    expect(await chunksOf(logRef)).toEqual(["one\n", "same\n", "same\n"]);
+  });
+
+  it("holds nothing of a transcript of more than a million lines, and writes the replay again", async () => {
+    const store = createDurableRunLogStore({ basePath: baseDir });
+    const first = await store.begin(begin);
+    const chunk = "\n".repeat(1_000_000);
+    await store.append(first, { stream: "stdout", chunk, ts, seq: 1 });
+    expect((await store.begin(reattach)).persisted?.order).toHaveLength(1_000_000);
+    await store.append(first, { stream: "stdout", chunk: "last\n", ts, seq: 2 });
+    const handle = await store.begin(reattach);
+    expect(handle).toMatchObject({ lastSeq: 2, persisted: { order: [] } });
+    await store.append(handle, { stream: "stdout", chunk: "last\n", ts });
+    expect((await chunksOf(first.logRef)).slice(1)).toEqual(["last\n", "last\n"]);
+  }, 60_000);
+
+  it("does not repeat the lines a successful reattach replays", async () => {
+    const { store, logRef } = await firstAttempt();
+    const handle = await store.begin(reattach);
     // Status lines belong to this attempt even when they repeat an earlier one.
     await store.append(handle, { stream: "stdout", chunk: "[paperclip] Created K8s Job\n", ts });
     expect(await store.append(handle, { stream: "stdout", chunk: "one\n", ts })).toBe(0);
@@ -540,10 +561,10 @@ describe("createDurableRunLogStore reattach", () => {
 
   it("reports how far the kept file got", async () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
-    const first = await store.begin(begin);
+    const first = await store.begin(reattach);
     expect(first).toMatchObject({ lastSeq: 0, bytes: 0 });
     const bytes = await store.append(first, { stream: "stderr", chunk: "boom\n", ts, seq: 7 });
-    expect(await store.begin(begin)).toMatchObject({ lastSeq: 7, bytes });
+    expect(await store.begin(reattach)).toMatchObject({ lastSeq: 7, bytes });
   });
 
   it("keeps a new line that matches one the replay went past", async () => {
@@ -553,7 +574,7 @@ describe("createDurableRunLogStore reattach", () => {
       await store.append(first, { stream: "stdout", chunk, ts });
     }
     const { logRef } = first;
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     const written: string[] = [];
     // A partial replay: the first lines of the file are not re-sent.
     await store.append(handle, { stream: "stdout", chunk: "same\n", ts });
@@ -565,7 +586,7 @@ describe("createDurableRunLogStore reattach", () => {
   it("does not repeat the transcript on a second reattach when lines were stored differently", async () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
     const replay = async (...chunks: string[]) => {
-      const handle = await store.begin(begin);
+      const handle = await store.begin(reattach);
       for (const chunk of chunks) await store.append(handle, { stream: "stdout", chunk, ts });
       return handle.logRef;
     };
@@ -589,7 +610,7 @@ describe("createDurableRunLogStore reattach", () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
     const first = await store.begin(begin);
     await store.append(first, { stream: "stdout", chunk: "one\ndone\n", ts });
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     await store.append(handle, { stream: "stdout", chunk: "done\none\n", ts });
     expect(await chunksOf(handle.logRef)).toEqual(["one\ndone\n", "one\n"]);
   });
@@ -606,7 +627,7 @@ describe("createDurableRunLogStore reattach", () => {
       await store.append(first, { stream: "stdout", chunk: stored, ts });
       // The second reattach writes nothing more.
       for (let reattach = 0; reattach < 2; reattach++) {
-        const handle = await store.begin(run);
+        const handle = await store.begin({ ...run, reattach: true });
         for (const chunk of chunks) await store.append(handle, { stream: "stdout", chunk, ts });
         expect((await chunksOf(first.logRef)).join("")).toBe(stored + written);
       }
@@ -617,13 +638,13 @@ describe("createDurableRunLogStore reattach", () => {
     const store = createDurableRunLogStore({ basePath: baseDir });
     const first = await store.begin(begin);
     await store.append(first, { stream: "stdout", chunk: "one\nthree\n", ts });
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     await store.append(handle, { stream: "stdout", chunk: "one\n", ts });
     vi.spyOn(fs, "appendFile").mockRejectedValueOnce(new Error("ENOSPC"));
     await expect(store.append(handle, { stream: "stdout", chunk: "lost\n", ts })).rejects.toThrow("ENOSPC");
     await store.append(handle, { stream: "stdout", chunk: "two\n", ts });
     await store.append(handle, { stream: "stdout", chunk: "new\nthree\n", ts });
-    const again = await store.begin(begin);
+    const again = await store.begin(reattach);
     await store.append(again, { stream: "stdout", chunk: "one\ntwo\nnew\nthree\n", ts });
     expect(await chunksOf(handle.logRef)).toEqual(["one\nthree\n", "two\n", "new\n"]);
   });
@@ -661,7 +682,7 @@ describe("createDurableRunLogStore reattach", () => {
 
   it("keeps positions apart when a write the queue left behind lands first", async () => {
     const { store, logRef } = await firstAttempt();
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     const appendFile = fs.appendFile.bind(fs);
     let land!: () => void;
     const released = new Promise<void>((resolve) => (land = resolve));
@@ -681,14 +702,14 @@ describe("createDurableRunLogStore reattach", () => {
     } finally {
       vi.useRealTimers();
     }
-    const again = await store.begin(begin);
+    const again = await store.begin(reattach);
     await store.append(again, { stream: "stdout", chunk: "stuck\ntwo\none\n", ts });
     expect((await chunksOf(logRef)).slice(-2)).toEqual(["stuck\n", "two\n"]);
   });
 
   it("keeps positions in call order when a write the queue left behind lands last", async () => {
     const { store, logRef } = await firstAttempt();
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     const appendFile = fs.appendFile.bind(fs);
     let land!: () => void;
     const released = new Promise<void>((resolve) => (land = resolve));
@@ -705,7 +726,7 @@ describe("createDurableRunLogStore reattach", () => {
     } finally {
       vi.useRealTimers();
     }
-    const again = await store.begin(begin);
+    const again = await store.begin(reattach);
     await store.append(again, { stream: "stdout", chunk: "stuck\ntwo\none\n", ts });
     expect((await chunksOf(logRef)).slice(-2)).toEqual(["two\n", "stuck\n"]);
   });
@@ -714,7 +735,7 @@ describe("createDurableRunLogStore reattach", () => {
     const { store, logRef } = await firstAttempt();
     const file = path.join(baseDir, logRef);
     await fs.truncate(file, (await fs.stat(file)).size - 1);
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     await store.append(handle, { stream: "stdout", chunk: "one\nsame\nsame\n", ts });
     expect(await chunksOf(logRef)).toEqual(["[paperclip] Created K8s Job\n", "one\nsame\n", "same\n"]);
   });
@@ -722,7 +743,7 @@ describe("createDurableRunLogStore reattach", () => {
   it("starts a new record after one torn by a crash", async () => {
     const { store, logRef } = await firstAttempt();
     await fs.appendFile(path.join(baseDir, logRef), '{"ts":"torn');
-    const handle = await store.begin(begin);
+    const handle = await store.begin(reattach);
     await store.append(handle, { stream: "stdout", chunk: "two\n", ts });
     const records = (await fs.readFile(path.join(baseDir, logRef), "utf8")).split("\n");
     expect(JSON.parse(records.at(-2)!).chunk).toBe("two\n");

@@ -61,7 +61,10 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
     await tempDb?.cleanup();
   });
 
-  it("numbers past the kept file and does not publish replayed lines again", async () => {
+  it.each([
+    ["numbers past the kept file and does not publish replayed lines again", true],
+    ["empties the file and publishes every line of a run that is not reattached", false],
+  ])("%s", async (_, reattached) => {
     const heartbeat = heartbeatService(db);
     const companyId = randomUUID();
     const agentId = randomUUID();
@@ -69,7 +72,7 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
     await db.insert(companies).values({
       id: companyId,
       name: "Paperclip",
-      issuePrefix: "REATT",
+      issuePrefix: reattached ? "REATT" : "FRESH",
       requireBoardApprovalForNewAgents: false,
       defaultResponsibleUserId: "responsible-user",
     });
@@ -96,7 +99,7 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
       id: runId,
       companyId,
       agentId,
-      status: "queued",
+      status: reattached ? "running" : "queued",
       invocationSource: "on_demand",
       contextSnapshot: {},
       lastOutputSeq: 1,
@@ -107,16 +110,18 @@ const REPLAYED = `${"r".repeat(20_000)}\n`;
     });
 
     try {
-      await heartbeat.resumeQueuedRuns();
+      await heartbeat.__test_executeRunForTesting(runId, reattached ? { name: "agent-job", uid: "job-uid" } : undefined);
       const run = await waitForRunToFinish(heartbeat, runId, 60_000);
       expect([run?.status, run?.errorCode, run?.error]).toEqual(["succeeded", null, null]);
 
       const { content } = await store.read(earlier);
       const records = content.trim().split("\n").map((r) => JSON.parse(r) as { seq: number; chunk: string });
       expect(records.filter((r) => r.chunk === REPLAYED)).toHaveLength(1);
-      expect(records.slice(1).every((r) => r.seq > 40)).toBe(true);
       // The live view keeps only a chunk's tail, so match on content rather than the whole line.
-      expect(live.filter((event) => event.chunk.includes("rrrr"))).toEqual([]);
+      expect(live.some((event) => event.chunk.includes("rrrr"))).toBe(!reattached);
+      expect(records.some((r) => r.seq === 40)).toBe(reattached);
+      if (!reattached) return;
+      expect(records.slice(1).every((r) => r.seq > 40)).toBe(true);
       expect(live.find((event) => event.chunk === "fresh\n")?.seq).toBeGreaterThan(40);
       expect(midRunBytes).toBeGreaterThan(earlierBytes);
     } finally {

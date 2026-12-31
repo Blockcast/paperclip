@@ -41439,6 +41439,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         companyId: run.companyId,
         agentId: run.agentId,
         runId,
+        // Any other start is the row's first: a run that was queued again had stopped before this point.
+        reattach: reattachFrom !== null,
       });
       // A reattach keeps the file, and the row's counters can lag it (BLO-66516).
       outputSeq = Math.max(outputSeq, handle.lastSeq ?? 0);

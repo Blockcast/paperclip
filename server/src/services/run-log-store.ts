@@ -13,9 +13,9 @@ export interface RunLogHandle {
   logRef: string;
   /** Stdout lines earlier attempts persisted, not to be written twice. */
   persisted?: PersistedLines;
-  /** Highest `seq` already in the file, so a new attempt numbers past it. */
+  /** On a reattach: highest `seq` already in the file, so the new attempt numbers past it. */
   lastSeq?: number;
-  /** File size when the handle was opened. */
+  /** On a reattach: file size when the handle was opened. */
   bytes?: number;
   /** Settles when the appends made so far have run. */
   queue?: Promise<unknown>;
@@ -64,7 +64,8 @@ export interface RunLogFinalizeSummary {
 }
 
 export interface RunLogStore {
-  begin(input: { companyId: string; agentId: string; runId: string }): Promise<RunLogHandle>;
+  /** Empties a file that is already there. `reattach` keeps it, and `append` then skips the lines it holds. */
+  begin(input: { companyId: string; agentId: string; runId: string; reattach?: boolean }): Promise<RunLogHandle>;
   append(
     handle: RunLogHandle,
     event: { stream: "stdout" | "stderr" | "system"; chunk: string; ts: string; seq?: number },
@@ -187,6 +188,12 @@ function describeRunLogWriteFailure(
   return wrapped;
 }
 
+/**
+ * A reattach holds one hash per stored stdout line, not the text: some 200 bytes a line, so 200 MB at most.
+ * Past this many lines nothing is skipped, and the replay is written once more: a line twice, not a line lost.
+ */
+const MAX_PERSISTED_LINES = 1_000_000;
+
 // BLO-66516: a k8s reattach calls `begin` again for the same run, and the adapter then
 // re-sends the pod log from its first line. So the file is kept, and `append` skips each
 // stdout line already in it once. `[paperclip] ` lines are the new attempt's own status.
@@ -219,6 +226,7 @@ async function readPersisted(absPath: string) {
   let lastSeq = 0;
   let tail = "";
   const events: { seq: number; at?: number[]; keys: string[] }[] = [];
+  let lineCount = 0;
   const take = (record: string) => {
     let event: { stream?: string; chunk?: string; seq?: number; at?: number[] };
     try {
@@ -229,8 +237,10 @@ async function readPersisted(absPath: string) {
     if (typeof event.seq === "number") lastSeq = Math.max(lastSeq, event.seq);
     if (event.stream !== "stdout" || !event.chunk) return;
     // Status lines are never matched, so they take no position.
-    const keys = splitLines(event.chunk).filter((line) => !isStatusLine(line)).map(lineKey);
-    events.push({ seq: event.seq ?? lastSeq, at: event.at, keys });
+    const lines = splitLines(event.chunk).filter((line) => !isStatusLine(line));
+    lineCount += lines.length;
+    if (lineCount > MAX_PERSISTED_LINES) events.length = 0;
+    else events.push({ seq: event.seq ?? lastSeq, at: event.at, keys: lines.map(lineKey) });
   };
   // Split on "\n" only: `readline` also splits on U+2028, which JSON leaves unescaped.
   for await (const piece of createReadStream(absPath, "utf8")) {
@@ -472,10 +482,10 @@ export function createDurableRunLogStore(options: DurableRunLogStoreOptions): Ru
       const relPath = path.join(relDir, `${runId}.ndjson`);
       await ensureDir(relDir);
       const absPath = resolveWithin(basePath, relPath);
-      let earlier: Awaited<ReturnType<typeof readPersisted>>;
+      let earlier: Awaited<ReturnType<typeof readPersisted>> | undefined;
       try {
-        await fs.appendFile(absPath, "", "utf8");
-        earlier = await readPersisted(absPath);
+        await fs.writeFile(absPath, "", { encoding: "utf8", flag: input.reattach ? "a" : "w" });
+        if (input.reattach) earlier = await readPersisted(absPath);
       } catch (err) {
         // The other half of "open the log": the directory can be present and
         // traversable while the file itself is not creatable.
