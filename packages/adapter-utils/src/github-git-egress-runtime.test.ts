@@ -1923,7 +1923,9 @@ describe.skipIf(!SPAWNED_GIT)("pre-push hook bootstrap, spawned as git spawns it
       `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
       repo,
     );
-    expect(stderr).toBe("");
+    // The baked hooks dir does not exist outside the image, so the delegate-missing
+    // warning is expected here; anything else on stderr is a regression.
+    expect(stderr.replace(/^paperclip-github-egress: paperclip-delegate is missing.*\n/m, "").trim()).toBe("");
     expect(status).toBe(0);
   });
 });
