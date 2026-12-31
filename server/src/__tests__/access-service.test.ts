@@ -482,6 +482,55 @@ describeEmbeddedPostgres("access service", () => {
     expect(requests[0]!.status).toBe("pending_approval");
   });
 
+  it("reject route answers 409 and leaves a claimed or finalized approved join request unchanged", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const invite = await db
+      .insert(invites)
+      .values({
+        companyId: company.id,
+        inviteType: "company_join",
+        allowedJoinTypes: "human",
+        tokenHash: randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const joinRequest = await db
+      .insert(joinRequests)
+      .values({
+        inviteId: invite.id,
+        companyId: company.id,
+        requestType: "human",
+        requestIp: "127.0.0.1",
+        requestingUserId: `user-${randomUUID()}`,
+        status: "approved",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", source: "local_implicit", userId: "local-board" };
+      next();
+    });
+    app.use(
+      "/api",
+      accessRoutes(db, {
+        deploymentMode: "local_trusted",
+        deploymentExposure: "private",
+        bindHost: "127.0.0.1",
+        allowedHostnames: [],
+      }),
+    );
+    app.use(errorHandler);
+
+    const res = await request(app).post(`/api/companies/${company.id}/join-requests/${joinRequest.id}/reject`);
+
+    expect(res.status).toBe(409);
+    const after = await db.select().from(joinRequests).where(eq(joinRequests.id, joinRequest.id));
+    expect(after[0]).toMatchObject({ status: "approved", rejectedAt: null, rejectedByUserId: null });
+  });
+
   it("rejects combined access updates that would demote the last active owner", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const access = accessService(db);
