@@ -235,6 +235,8 @@ function maskNamedValues(text) {
           // pairs that name with a string's closing quote and would eat the comma: drop it. Not on the first
           // character alone, which would expose a quoted secret that starts with a delimiter.
           if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && covered[match.index]) continue;
+          // An unterminated quote whose rest is only structure is a string's closing quote, not an opener.
+          if ((rule === "cliq" || rule === "envq") && JSON_STRUCTURE.test(value) && text[start + value.length] !== text[start - 1]) continue;
           const span = add(start, value);
           if (span) found.push(span);
         }

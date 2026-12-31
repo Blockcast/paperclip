@@ -134,6 +134,16 @@ describe("pod-log-redactor: quoted values (BLO-70100)", () => {
   ])("masks the whole value in %s", (input) => {
     expect(pod.redactText(input)).not.toMatch(/synthetic|value/);
   });
+
+  it.each([
+    ['run --password "synthetic value"', 'run --password "***REDACTED***"'],
+    ['PASSWORD="synthetic value', 'PASSWORD="***REDACTED***'],
+    ['["TOKEN="]', '["TOKEN="]'],
+    ['{"a":"run --token "}', '{"a":"run --token "}'],
+    ['"TOKEN=",', '"TOKEN=",'],
+  ])("keeps the exact shape of %s", (input, expected) => {
+    expect(pod.redactText(input)).toBe(expected);
+  });
 });
 
 describe("pod-log-redactor: behavioural parity on raw text", () => {

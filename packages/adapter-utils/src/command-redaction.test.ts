@@ -429,6 +429,10 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     // A chunk cut inside the value: no closing quote.
     [`--password "${parts.join(" ")}`, `--password "${REDACTED_COMMAND_TEXT_VALUE}`],
     [`PASSWORD='it"s ${parts[0]}`, `PASSWORD='${REDACTED_COMMAND_TEXT_VALUE}`],
+    // A JSON string's closing quote is not an opener: the structure after it stays.
+    ['["TOKEN="]', '["TOKEN="]'],
+    ['{"a":"run --token "}', '{"a":"run --token "}'],
+    ['"TOKEN=",', '"TOKEN=",'],
   ];
   it.each(cases)("masks the whole value in %s", (input, expected) => {
     expect(redactCommandText(input)).toBe(expected);
