@@ -95,7 +95,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "dsn",
-    regex: new RegExp(String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})${DSN_SCHEME}[^\s<>'")]+`, "gi"),
+    regex: new RegExp(String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|${ANSI_TAIL})${DSN_SCHEME}[^\s<>'")]+`, "gi"),
     replacement: "[REDACTED_CONNECTION_STRING]",
   },
   {
@@ -105,7 +105,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "phone",
-    regex: /(?:(?<!\w)|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
+    regex: /(?:(?<!\w)|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z]))(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g,
     replacement: "[REDACTED_PHONE]",
   },
 ];

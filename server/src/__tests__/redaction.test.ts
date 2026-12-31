@@ -1945,6 +1945,14 @@ describe("feedback free-text rules after an ANSI colour code", () => {
     expect(out).not.toContain(secret);
     expect(out).toContain("[REDACTED_");
   });
+  it.each([
+    ["connection string", `postgres${":"}//u:pw@h/db`],
+    ["phone number", "+1 555 123 4567"],
+  ])("masks a %s right after the code", (_name, secret) => {
+    const out = sanitizeFeedbackText(`${esc}[31m${secret}${esc}[0m`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED_");
+  });
   it("masks a labelled value right after the code", () => {
     const value = "Zq9xLm3Vb7";
     const out = sanitizeFeedbackText(`${esc}[31mpassword=${value}`, createFeedbackRedactionState(), "f", 1000);
