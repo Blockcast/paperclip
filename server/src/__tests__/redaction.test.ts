@@ -1817,6 +1817,12 @@ describe("feedback email rule after a serialized escape (BLO-67904)", () => {
   });
 });
 
+it("masks the whole email after an escaped backslash that precedes n (BLO-67904)", () => {
+  // Serialized `C:\\users\\nick@...`: the `\\n` is a backslash then a letter, not a newline escape.
+  const out = sanitizeFeedbackText('"C:\\\\users\\\\nick@example.com"', createFeedbackRedactionState(), "f", 1000);
+  expect(out).toBe('"C:\\\\users\\\\[REDACTED_EMAIL]"');
+});
+
 describe("external object error messages (BLO-69438)", () => {
   it("masks header and colon forms, not only `key=value`", async () => {
     const { sanitizeErrorMessage } = await import("../services/external-objects.js");
