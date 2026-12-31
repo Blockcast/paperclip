@@ -37,13 +37,15 @@ change to open.
   for as long as both exist, which is how the staged rollout stays safe.
 - **`*.md` is excluded from the `COPY`.** Everything installed from here lands 0755, so
   a doc file added later would ship executable. Same rule as `../github-wrappers/`.
-- **Do not add a second hook here casually.** `core.hooksPath` is injected
-  for `push` and for `rebase`, `bisect`, `difftool` and `filter-branch`, and a hooks
-  directory holding only `pre-push` makes every *other* hook a repository defines
-  silently stop running under those. Every git process they start inherits the
-  setting too, including ones in unrelated scratch repositories, so tests that
-  install or configure hooks under `rebase -x` or `bisect run` can fail falsely.
-  Adding `pre-commit` here would change that blast radius.
+- **Every other client-side hook name is a stub that hands over to the repository** (BLO-69925).
+  The guard injects `core.hooksPath` on every git command, so that a `git push` started by a
+  program git runs (a `commit` editor, a filter, textconv, ssh) still reaches `pre-push`.
+  Each stub `exec`s `paperclip-delegate <hook>`, which runs the repository's own hook of that
+  name (its configured `core.hooksPath` outside the command-line scope, else
+  `<git-common-dir>/hooks`) and succeeds when there is none. `pre-push` hands over the same
+  way after the scan passes, from `runRepositoryPrePush` in the runtime, which re-feeds the
+  stdin git gave only once. A new client-side hook name needs a stub in this directory, or
+  repositories defining it stop running it.
 
 ## The runtime runs this copy
 

@@ -149,7 +149,7 @@
 // is worse than one whose limits are written down and tracked.
 
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, readdirSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -286,15 +286,12 @@ function prePushHookPresent(hooksDir: string): boolean {
 /**
  * Build the argv the real git is invoked with.
  *
- * `core.hooksPath` is injected only for a push and for the verbs that run a
- * caller's command (`runsCommands`). Setting it unconditionally
- * would shadow every OTHER hook a repository defines — pre-commit, commit-msg —
- * because a hooks directory holding only `pre-push` makes the rest silently stop
- * running. Scoping the injection keeps that blast radius off unrelated
- * workflows; the command-running verbs pay it, so the
- * repository's own hooks do not run under them. Every git process they start
- * inherits it too, including ones in unrelated repositories, so tests that
- * install or configure hooks in scratch repositories can fail there falsely.
+ * `core.hooksPath` is injected on every command (BLO-69925), so a `git push` run by
+ * a program git starts is checked too. The baked hooks directory holds a hook for
+ * each client-side hook name that hands over to the repository's own hook, so the
+ * repository's pre-commit and commit-msg still run. Every git process started
+ * inherits the setting, including ones in unrelated repositories, which reach their
+ * own hooks through the same handover.
  *
  * Placement is a security property, not a style choice. Git takes the LAST `-c`
  * given for a key, so injecting at the FRONT lets a caller-supplied
@@ -658,37 +655,30 @@ export function buildGitArgv(
   // git may run the verb itself, whatever the alias says.
   const typedCommit = classification.subcommand === "commit";
   if (typedCommit || (verb === "commit" && !classification.runsCommands)) {
-    if (!options.requiresSignoff?.()) return [...argv];
-    return typedCommit
-      ? withSignoff(argv, classification.subcommandIndex)
-      : withSignoff(expandedArgv, verbIndex);
+    const signed = !options.requiresSignoff?.()
+      ? [...argv]
+      : typedCommit
+        ? withSignoff(argv, classification.subcommandIndex)
+        : withSignoff(expandedArgv, verbIndex);
+    return withDelegatingHooks(signed, classification.subcommandIndex, options);
   }
 
-  // Ahead of the push checks: `rebase --no-verify` is legitimate. A missing hook
-  // only warns here, so an image without it still rebases. A `filter-branch`
-  // alias that reaches a push takes the push checks instead.
-  if (classification.runsCommands && !classification.isPush) {
+  // Every other verb that publishes nothing gets the hooks directory too (BLO-69925):
+  // git starts programs that config, attributes or the environment name (editors,
+  // filters, textconv, ssh), and a `git push` inside one would otherwise run from git's
+  // own exec-path with no wrapper. `core.hooksPath` is inherited by those children. The
+  // directory's other hooks hand over to the repository's own, so nothing stops running.
+  if (!classification.isPush) {
     const bypass = classification.aliasBypass;
     if (bypass?.reason === "hooks-path") {
       throw new GitEgressRuntimeError(
         `paperclip-github-egress: refusing to run the alias \`${bypass.alias}\` — it sets core.hooksPath or includes a config file that could (\`${bypass.expansion}\`), which would replace the hook that checks publishes made by the commands git runs here. Run the underlying command directly, or redefine the alias without it.`,
       );
     }
-    if (!(options.hookPresent ?? prePushHookPresent)(options.hooksDir)) {
-      console.error(
-        `paperclip-github-egress: warning — no executable pre-push hook at \`${path.join(options.hooksDir, "pre-push")}\`, so a publish from inside this command is not checked for credential-shaped material. This is a deployment fault; report it.`,
-      );
-    }
-    // The verbs that make commits: say that their hooks are not the repository's own here.
-    if (["bisect", "filter-branch", "rebase"].includes(verb ?? "")) {
-      console.error(
-        `paperclip-github-egress: note — the repository's own git hooks do not run under \`git ${verb}\` here, only the check of what is pushed. A commit made inside it gets no commit-msg or pre-commit hook.`,
-      );
-    }
-    return withGuardHooks(argv, classification.subcommandIndex, options.hooksDir);
+    // Help and version run no child, and have no subcommand to put the option before.
+    if (!classification.subcommand || HELP_OR_VERSION.has(classification.subcommand)) return [...argv];
+    return withDelegatingHooks([...argv], classification.subcommandIndex, options);
   }
-
-  if (!classification.isPush) return [...argv];
 
   if (classification.hasNoVerify) {
     throw new GitEgressRuntimeError(
@@ -738,6 +728,23 @@ export function buildGitArgv(
   }
 
   return withGuardHooks(argv, classification.subcommandIndex, options.hooksDir);
+}
+
+/**
+ * {@link withGuardHooks} for a command that is not a push. With no hook installed the
+ * directory would only switch the repository's own hooks off, so it is left out; a push
+ * refuses in that case, and the preflight reports the missing hook.
+ */
+const HELP_OR_VERSION: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
+
+function withDelegatingHooks(
+  argv: string[],
+  at: number,
+  options: { hooksDir: string; hookPresent?: (hooksDir: string) => boolean },
+): string[] {
+  return (options.hookPresent ?? prePushHookPresent)(options.hooksDir)
+    ? withGuardHooks(argv, at, options.hooksDir)
+    : argv;
 }
 
 /**
@@ -874,6 +881,23 @@ export async function runPrePushHook(options: {
 
   write(formatRefusal(findings));
   return 1;
+}
+
+/**
+ * After the scan passes, the repository's own pre-push hook, through the baked
+ * `paperclip-delegate` (it resolves the repository's hooks directory). Git gave the
+ * hook its stdin once and the scan has read it, so it is handed on from here.
+ */
+export function runRepositoryPrePush(input: string, args: string[], hooksDir = hooksDirectory()): number {
+  const delegate = path.join(hooksDir, "paperclip-delegate");
+  // Absent only where the hooks directory is not the baked one; the scan has passed.
+  if (!existsSync(delegate)) return 0;
+  const result = spawnSync(delegate, ["pre-push", ...args], {
+    input,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  // A hook that cannot be started must refuse, as an unknown verdict does.
+  return result.error ? 1 : (result.status ?? 1);
 }
 
 export function runGitEgressRuntime(options: {
@@ -1082,9 +1106,10 @@ const invokedAsPrePushHook = process.argv[2] === "--pre-push-hook";
 
 if (invokedAsPrePushHook) {
   void readStdin()
-    .then((input) =>
-      runPrePushHook({ input, runGit: makeGitReader(gitBinary()) }),
-    )
+    .then(async (input) => {
+      const exitCode = await runPrePushHook({ input, runGit: makeGitReader(gitBinary()) });
+      return exitCode === 0 ? runRepositoryPrePush(input, process.argv.slice(3)) : exitCode;
+    })
     .then((exitCode) => {
       process.exitCode = exitCode;
     })

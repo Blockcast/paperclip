@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs the repository's own hook of the name in $1, so that core.hooksPath can
+# point git at this directory for every command without the repository's hooks
+# (sign-off, pre-commit, commit-msg) stopping. BLO-69925.
+#
+# The guard's own `-c core.hooksPath` is scope "command"; whatever the repository
+# configured lives in another scope, so read that, not the effective value.
+name=$1
+shift
+dir=$(git config --type=path --show-scope --get-all core.hooksPath 2>/dev/null |
+  awk -F'\t' '$1 != "command" { v = $2 } END { print v }')
+[ -n "$dir" ] || dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/hooks
+hook=$dir/$name
+# A repository pointing core.hooksPath back at this directory must not loop.
+[ -x "$hook" ] && ! [ "$hook" -ef "$0" ] && ! [ "$hook" -ef "$(dirname "$0")/$name" ] || exit 0
+exec "$hook" "$@"
