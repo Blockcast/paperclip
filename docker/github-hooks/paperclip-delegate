@@ -9,7 +9,11 @@ name=$1
 shift
 dir=$(git config --type=path --show-scope --get-all core.hooksPath 2>/dev/null |
   awk -F'\t' '$1 != "command" { v = $2 } END { print v }')
-[ -n "$dir" ] || dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/hooks
+if [ -z "$dir" ]; then
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  [ -n "$common" ] || exit 0
+  dir=$common/hooks
+fi
 hook=$dir/$name
 # A repository pointing core.hooksPath back at this directory must not loop.
 [ -x "$hook" ] && ! [ "$hook" -ef "$0" ] && ! [ "$hook" -ef "$(dirname "$0")/$name" ] || exit 0

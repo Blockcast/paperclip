@@ -655,6 +655,13 @@ export function buildGitArgv(
   // git may run the verb itself, whatever the alias says.
   const typedCommit = classification.subcommand === "commit";
   if (typedCommit || (verb === "commit" && !classification.runsCommands)) {
+    // An alias's own `-c core.hooksPath` comes after the injected one and would win.
+    const aliasHooks = classification.aliasBypass;
+    if (!typedCommit && aliasHooks?.reason === "hooks-path") {
+      throw new GitEgressRuntimeError(
+        `paperclip-github-egress: refusing to run the alias \`${aliasHooks.alias}\` — it sets core.hooksPath or includes a config file that could (\`${aliasHooks.expansion}\`), which would replace the hook that checks publishes made by the commands git runs here. Run the underlying command directly, or redefine the alias without it.`,
+      );
+    }
     const signed = !options.requiresSignoff?.()
       ? [...argv]
       : typedCommit
@@ -890,8 +897,11 @@ export async function runPrePushHook(options: {
  */
 export function runRepositoryPrePush(input: string, args: string[], hooksDir = hooksDirectory()): number {
   const delegate = path.join(hooksDir, "paperclip-delegate");
-  // Absent only where the hooks directory is not the baked one; the scan has passed.
-  if (!existsSync(delegate)) return 0;
+  // Absent only where the hooks directory is not the baked one (an older image); the scan has passed.
+  if (!existsSync(delegate)) {
+    process.stderr.write("paperclip-github-egress: paperclip-delegate is missing; the repository's own pre-push hook was not run.\n");
+    return 0;
+  }
   const result = spawnSync(delegate, ["pre-push", ...args], {
     input,
     stdio: ["pipe", "inherit", "inherit"],

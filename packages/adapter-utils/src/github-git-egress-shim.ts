@@ -983,6 +983,7 @@ export function classifyGitInvocation(
   let runsCommands = false;
   // Tracked apart from `pendingBypass`, which keeps only the first reason.
   let aliasHooksPath: GitAliasBypass | null = null;
+  let reachesCommit = false;
   // The arguments git will hand that verb: an alias's own arguments come first,
   // then the caller's. Only `submodule` reads them, to admit `status` alone.
   let verbArgs: readonly string[] = rest;
@@ -1066,6 +1067,7 @@ export function classifyGitInvocation(
       // drift of exactly that kind.
       if (!expansion) {
         judgeVerb(name);
+        reachesCommit = name === "commit";
         // Git refuses an alias carrying any global but the few it tolerates ("alias changes
         // environment variables"); leave argv untouched so git refuses it instead of the wrapper running it.
         if (aliasGlobalsTolerated(aliasGlobals)) {
@@ -1185,7 +1187,7 @@ export function classifyGitInvocation(
     // An alias's hooks path also matters on a verb that runs commands: git
     // applies it after the injected one.
     aliasBypass:
-      runsCommands && aliasHooksPath
+      (runsCommands || reachesCommit) && aliasHooksPath
         ? aliasHooksPath
         : isPush ||
             aliasDepthExhausted ||
