@@ -618,6 +618,18 @@ describe("scrubGitHubCliInvocation", () => {
       expect(JSON.stringify(result.refusals)).not.toContain(VENDOR_TOKEN);
     });
 
+    it("names the vendor key, not the inexact number, for a NUL-split key beside a big number", () => {
+      const body = `{"n":12345678901234567890,"a":${JSON.stringify(`${VENDOR_TOKEN.slice(0, 6)}\0${VENDOR_TOKEN.slice(6)}`)}}`;
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
+      expect(io.written).toEqual([]);
+    });
+
     it("refuses a split private key whose header a NUL breaks", () => {
       const [header, ...lines] = SYNTHETIC_PEM.split("\n");
       const body = JSON.stringify({ a: `${header!.slice(0, 7)}\0${header!.slice(7)}`, lines });

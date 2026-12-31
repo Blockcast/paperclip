@@ -1444,7 +1444,9 @@ function splitRequestBody(body: string): {
   }
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey && contentFired.size === 0) return "split-key";
-  if (inexactNumber && (proseFired.size > 0 || uncommented !== json)) return "inexact-number";
+  // After the split-key refusal, which existing tests pin without classes.
+  for (const cls of nulFired) contentFired.add(cls);
+  if (inexactNumber && contentFired.size === 0 && (proseFired.size > 0 || uncommented !== json)) return "inexact-number";
 
   // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
   // it would act on another one.
@@ -1454,8 +1456,6 @@ function splitRequestBody(body: string): {
     for (const cls of scrubGitHubEgressNulText(value).classes) contentFired.add(cls);
     contentLocations.push(...locateContent(key, value));
   }
-
-  for (const cls of nulFired) contentFired.add(cls);
 
   return {
     // Never rescan the serialized document: one match could span fields and drop them.
