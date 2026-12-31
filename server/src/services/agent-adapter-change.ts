@@ -26,24 +26,31 @@ export async function cleanupAfterAdapterTypeChange(
       stateJson: {},
       lastRunStatus: null,
       lastError: null,
-      adapterType: input.to,
       updatedAt: new Date(),
     })
     .where(eq(agentRuntimeState.agentId, input.agentId));
 
-  if (!EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) return;
-  try {
-    await heartbeat.cancelExternalRuntimeReservationHoldersForAgent(
-      input.agentId,
-      `Cancelled because the agent's adapter type changed from ${input.from} to ${input.to}`,
-    );
-  } catch (error) {
-    // Non-fatal: the adapter change already committed; the reaper and alert expose stranded state.
-    logger.warn(
-      { err: error, agentId: input.agentId, from: input.from, to: input.to },
-      "adapter-type change: reservation-holder teardown failed",
-    );
+  if (EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) {
+    try {
+      await heartbeat.cancelExternalRuntimeReservationHoldersForAgent(
+        input.agentId,
+        `Cancelled because the agent's adapter type changed from ${input.from} to ${input.to}`,
+      );
+    } catch (error) {
+      // Non-fatal, but leave the marker (adapterType) on `from` so cleanupIfAdapterTypeChangeOwed retries the cancel.
+      logger.warn(
+        { err: error, agentId: input.agentId, from: input.from, to: input.to },
+        "adapter-type change: reservation-holder teardown failed",
+      );
+      return;
+    }
   }
+
+  // The marker moves last: it is what records that the cleanup above is no longer owed.
+  await db
+    .update(agentRuntimeState)
+    .set({ adapterType: input.to, updatedAt: new Date() })
+    .where(eq(agentRuntimeState.agentId, input.agentId));
 }
 
 /**
@@ -55,7 +62,7 @@ export async function cleanupAfterAdapterTypeChange(
 export async function cleanupIfAdapterTypeChangeOwed(
   db: Db,
   heartbeat: Parameters<typeof cleanupAfterAdapterTypeChange>[1],
-  input: { agentId: string; to: string; fromHint: string },
+  input: { agentId: string; companyId: string; to: string; fromHint: string },
 ) {
   const [row] = await db
     .select({ adapterType: agentRuntimeState.adapterType })
@@ -63,5 +70,12 @@ export async function cleanupIfAdapterTypeChangeOwed(
     .where(eq(agentRuntimeState.agentId, input.agentId));
   const from = row?.adapterType ?? input.fromHint;
   if (from === input.to) return;
+  // No runtime row: write the marker first, or a failed cleanup leaves nothing for the retry to see.
+  if (!row) {
+    await db
+      .insert(agentRuntimeState)
+      .values({ agentId: input.agentId, companyId: input.companyId, adapterType: from })
+      .onConflictDoNothing();
+  }
   await cleanupAfterAdapterTypeChange(db, heartbeat, { agentId: input.agentId, from, to: input.to });
 }

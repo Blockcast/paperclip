@@ -4616,11 +4616,18 @@ export function accessRoutes(
         }
         // Same cleanup as PATCH /agents/:id when the adapter type moves. Not gated on this request moving
         // it: an earlier attempt may have committed the update and failed here (the stored runtime state says).
-        await cleanupIfAdapterTypeChangeOwed(db, heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager }), {
-          agentId: updatedAgent.id,
-          to: updatedAgent.adapterType,
-          fromHint: existingAgent.adapterType
-        });
+        // Best-effort: the update is committed, and a throw here must not lose the one-time claimSecret.
+        // The runtime-state marker stays, so the next re-accept retries the cleanup.
+        try {
+          await cleanupIfAdapterTypeChangeOwed(db, heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager }), {
+            agentId: updatedAgent.id,
+            companyId,
+            to: updatedAgent.adapterType,
+            fromHint: existingAgent.adapterType
+          });
+        } catch (err) {
+          logger.warn({ err, agentId: updatedAgent.id, inviteId: invite.id }, "invite re-accept: owed adapter-change cleanup failed");
+        }
         await logActivity(db, {
           companyId,
           ...activityActor,
