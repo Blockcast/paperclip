@@ -1075,9 +1075,12 @@ describe("scanAnnotatedTags", () => {
         [`cat-file -t ${commitSha}`]: "commit\n",
       }),
     );
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.subject).not.toContain(token);
-    expect(findings[0]!.subject).toContain("redacted: vendor-key");
+    // The key in the tag name is also a `tag-header` finding now; both must be redacted.
+    expect(findings.map((f) => f.where).sort()).toEqual(["tag-header", "tag-message"]);
+    for (const f of findings) {
+      expect(f.subject).not.toContain(token);
+      expect(f.subject).toContain("redacted: vendor-key");
+    }
   });
 });
 
