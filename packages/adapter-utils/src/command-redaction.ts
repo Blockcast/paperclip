@@ -68,15 +68,16 @@ function replaceSpans(text: string, spans: [number, number][], mask: (length: nu
 // (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
 // hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
 const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
-// The quotes that close a string: every second one of its kind on a line, the kind being the quote and the
-// backslashes before it. Values hold no quote, so masking one moves nothing here.
+// The quotes that close a string: every second one of its kind on a line, the kind being the quote and an odd
+// run of backslashes before it (an even run is escaped backslashes before a plain quote).
 function closingQuotes(text: string) {
   const open = new Set<string>();
   const closing = new Set<number>();
   for (const { 0: quote, index } of text.matchAll(/\n|(?<!\\)\\*["']/g)) {
+    const kind = quote.length % 2 ? quote.slice(-1) : quote;
     if (quote === "\n") open.clear();
-    else if (open.delete(quote)) closing.add(index + quote.length - 1);
-    else open.add(quote);
+    else if (open.delete(kind)) closing.add(index + quote.length - 1);
+    else open.add(kind);
   }
   return closing;
 }
@@ -90,6 +91,9 @@ function maskNamedValues(text: string, redactedValue: string) {
     while (end > open.length && value[end - 1] === "\\") end--;
     if (end <= open.length) return undefined;
     const span: [number, number] = [start + open.length, start + end];
+    // JSON after the closing quote of a string that ends in the name: no value, and masking it eats the comma.
+    // After an opening quote the same signs are a secret.
+    if (JSON_STRUCTURE.test(text.slice(...span)) && (closing ??= closingQuotes(text)).has(span[0] - 1)) return undefined;
     spans.push(span);
     return span;
   };
@@ -104,28 +108,21 @@ function maskNamedValues(text: string, redactedValue: string) {
         for (const match of scan.matchAll(rule === "cliq" || rule === "envq" ? QUOTED_RULES[rule] : rules[rule])) {
           let start: number;
           let value: string;
-          let quoted: string | undefined;
           if (rule === "bearer") {
             start = match.index + match[1].length;
             value = match[0].slice(match[1].length);
           } else if (rule === "cli") {
             start = match.index + match[1].length;
             value = match[0].slice(match[1].length, match[0].length - match[4].length);
-            quoted = match[3] ? value : undefined;
           } else if (rule === "cliq" || rule === "envq") {
             // The opening quote follows the prefix; the value is whichever quote's group matched.
             start = match.index + match[1].length + 1;
             value = rule === "cliq" ? (match[3] ?? match[4]) : (match[2] ?? match[3]);
-            quoted = value;
           } else {
             // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
             start = match.index + match[1].length + (match[2]?.length ?? 0);
             value = match[3] ?? match[4];
-            quoted = match[2] ? match[3] : undefined;
           }
-          // Such a match pairs the name with a string's closing quote and would eat the comma: drop it. After an
-          // opening quote the same signs are a secret.
-          if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && (closing ??= closingQuotes(text)).has(start - 1)) continue;
           const span = add(start, value);
           if (span) found.push(span);
         }

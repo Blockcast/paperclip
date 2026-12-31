@@ -508,7 +508,15 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     expect(redactCommandText(input)).toBe(expected);
   });
 
-  it.each(['["TOKEN=","x"]', '["run --token ", "x"]', '["TOKEN=",{}]', '{"a":"TOKEN="}\n{"b":1}'])("keeps the JSON after a string as it is: %s", (input) => {
+  it.each([
+    '["TOKEN=","x"]',
+    '["run --token ", "x"]',
+    '["TOKEN=",{}]',
+    '{"a":"TOKEN="}\n{"b":1}',
+    JSON.stringify([JSON.stringify(["--token ", "x"])]),
+    JSON.stringify([JSON.stringify([JSON.stringify(["--token ", "x"])])]),
+    JSON.stringify({ p: "C:\\", k: "--token ", z: "x" }),
+  ])("keeps the JSON after a string as it is: %s", (input) => {
     expect(redactCommandText(input)).toBe(input);
   });
 
