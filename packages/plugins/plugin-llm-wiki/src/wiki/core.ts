@@ -618,12 +618,19 @@ export function hasCutDistillationKey(input: string): boolean {
     raw
       .replace(/(?<!\\)\\+[rn]/gi, "\n")
       .replace(/[\s>]+/g, (run) => (run.includes("\n") ? "\n" : run));
-  const plain = normalize(input);
-  const stripped = normalize(input.replace(DISTILLATION_ARMOR_HEADER_VALUE_RE, "$1").replaceAll("\\\\", "/"));
-  return [plain, stripped].some((text) =>
-    [DISTILLATION_DIFF_REMOVAL_MARK_RE, DISTILLATION_DIFF_ADDITION_MARK_RE].some((mark) =>
-      matchesCutDistillationKey(text.replace(mark, "$1")),
-    ),
+  // A text encoded twice spells its line breaks `\\n` and a literal backslash-n `\\\\n`: read one level down too.
+  const levels = input.includes("\\\\") ? [input, input.replaceAll("\\\\", "\\")] : [input];
+  const texts = levels.flatMap((raw) => [
+    normalize(raw),
+    normalize(raw.replace(DISTILLATION_ARMOR_HEADER_VALUE_RE, "$1").replaceAll("\\\\", "/")),
+  ]);
+  // A cut block may mix removed and added lines, so the marks are also stripped together.
+  return texts.some((text) =>
+    [
+      (t: string) => t.replace(DISTILLATION_DIFF_REMOVAL_MARK_RE, "$1"),
+      (t: string) => t.replace(DISTILLATION_DIFF_ADDITION_MARK_RE, "$1"),
+      (t: string) => t.replace(DISTILLATION_DIFF_REMOVAL_MARK_RE, "$1").replace(DISTILLATION_DIFF_ADDITION_MARK_RE, "$1"),
+    ].some((strip) => matchesCutDistillationKey(strip(text))),
   );
 }
 

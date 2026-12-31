@@ -2141,6 +2141,10 @@ Duplicate headings receive stable suffixes.
       `-${header}\n-Comment: C:\\keys\\new\n-\n-${material}`,
       `> ${header}\n> Comment: C:\\releases \n> \n> ${material}`,
       `{"out":"${header}\\nComment: C:\\\\keys\\\\new\\n\\n${material}`,
+      // A removed and an added line may sit together under the header, and the whole text may be encoded twice.
+      `${header}\n-Version: 1\n+Version: 2\n+${material}`,
+      `${header}\\n-Version: 1\\n+Version: 2\\n+${material}`,
+      JSON.stringify(JSON.stringify(`${header}\nComment: a\\nb\n${material}`)),
       // An indented diff line keeps its mark before the key material (BLO-69929).
       `${header}\n-    ${material}`,
       `${header}\n+\t${material}`,
