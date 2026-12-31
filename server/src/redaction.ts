@@ -196,7 +196,7 @@ const URI_SEPARATOR_HINT = "://";
 // Matching starts once per run of scheme characters; a `\b` start would rescan the run from every
 // boundary. The lookbehind still requires a scheme that starts at a `\b`. The password stops at a
 // `://` (a new URI), so repeated starts do not each rescan the 4096-char span.
-// Only a digit or `${VAR}` port is let through: `host:PORT/a@b` looks the same as a password with a slash.
+// Only an empty, digit or `${VAR}` port is let through: `host:PORT/a@b` looks the same as a password with a slash.
 // shortcut: a password that itself contains `://` is cut there and left unredacted; upgrade if seen.
 const URI_CREDENTIAL_RE = /(?<![a-z0-9+.-])([a-z0-9+.-]*:\/\/)(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):([^\s/@]+|(?!(?:\d*|\$\{\w+\})[/?#])(?:(?!:\/\/)[^\s@]){1,4096})@/gi;
 /**
