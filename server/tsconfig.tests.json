@@ -11,6 +11,7 @@
     "src/__tests__/accepted-interaction-outcome-sweep-postgres.test.ts",
     "src/__tests__/access-column-projections.test.ts",
     "src/__tests__/activity-log-lone-surrogate.test.ts",
+    "src/__tests__/agent-adapter-change.test.ts",
     "src/__tests__/agent-grants-routes.test.ts",
     "src/__tests__/agent-host-execution.test.ts",
     "src/__tests__/agent-model-registry-validation.test.ts",
