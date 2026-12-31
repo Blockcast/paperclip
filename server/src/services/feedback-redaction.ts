@@ -29,6 +29,7 @@ const SECRET_ASSIGNMENT_RE = new RegExp(
   String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(${SECRET_KEYS})\s*[:=]\s*((?:bearer\s+)*(?=[^\s,;])(?:"(?:[^"\\]|\\.){0,4096}"[^\s,;]*|\{(?=\s*(?:["']|\w+\s*:))(?:[^{}]|\{[^{}]*\}){0,4096}\}|\[(?=\s*(?:["'{\[\d]|\w+\s*[,\]]))(?:[^\[\]]|\[[^\[\]]*\]){0,4096}\]|(?:[^\s,;]*?${DSN_SCHEME}[^\s\/\\<>'"]*@)?[^\s,;]*))`,
   "gi",
 );
+const LABEL_RE = new RegExp(String.raw`(?:${SECRET_KEYS})\s*[:=]`, "i");
 const OPEN_LABEL_RE = new RegExp(String.raw`(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
 // An object's edge, a string with the colon that makes it a key, or a number.
 const JSON_TOKEN_RE = /[{}]|("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|-?\d[\d.eE+-]*/g;
@@ -254,8 +255,11 @@ function redactEmbeddedJson(line: string, state: FeedbackRedactionState, fieldPa
   for (const [start, end] of pairs) {
     if (start < Math.max(copiedTo, labelledTo)) continue;
     if (misses >= MAX_EMBEDDED_MISSES) break;
-    // A label right before it takes the fragment as its value, so the parts inside are not looked at on their own.
-    const labelled = OPEN_LABEL_RE.test(line.slice(copiedTo, start));
+    // A label right before it, or before the word that it is glued to (`password=Ab[1]cd`), takes the fragment as
+    // its value, so the parts inside are not looked at on their own.
+    let word = start;
+    while (word > copiedTo && !/[\s,;]/.test(line[word - 1]!)) word--;
+    const labelled = LABEL_RE.test(line.slice(word, start)) || OPEN_LABEL_RE.test(line.slice(copiedTo, word));
     if (labelled) labelledTo = end;
     const json = labelled ? null : redactJsonText(line.slice(start, end), state, fieldPath);
     if (json === null) {
