@@ -1608,6 +1608,7 @@ describe("redactSensitiveText env-dump lines around a cut key (BLO-66530)", () =
     [join, `${short}\\n-----END ${["PRIVATE", "KEY-----"].join(" ")}`, short],
     [join, `${tail}...[truncated]`, tail],
     [join, `${tail} ${tail}\n${tail}`, tail],
+    [join, `${short} Xx7Xx7...[truncated]`, short],
     [join, `\\n\n${tail}`, tail],
     [join, `\\r\\n\n\\n\n${tail}`, tail],
     [join, `${short}=.host.internal`, short],
