@@ -1623,7 +1623,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // The stored bytes, which no setting can re-decode, and the text `git log` on a
   // clone shows, decoded by the commit's `encoding` header. Either one can hide material.
   const object = readGit(runGit, ["cat-file", "commit", commit], commit);
-  const stored = parseTagObject(object).message;
+  const stored = parseGitObject(object).message;
   const decoded = readGit(runGit, ["log", "-1", "--encoding=UTF-8", "--format=%B", commit], commit);
   // NUL-aware like the `gh` and MCP doors: UTF-16 text decoded as UTF-8 hides from the detectors.
   const fired = [stored, decoded]
