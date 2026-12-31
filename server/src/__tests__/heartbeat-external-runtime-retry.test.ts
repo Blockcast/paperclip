@@ -476,6 +476,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       retried: false,
     },
     {
+      name: "the relaunch after a 504 Job create refuses with a code outside the pre-Job list",
+      attempts: [createFailed, { ...refused, errorCode: "skill_materialization_pending", errorMessage: "skill tree is refreshing" }],
+      retried: false,
+    },
+    {
       name: "the relaunch after a 504 Job create throws",
       attempts: [createFailed, { throws: "HTTP-Code: 503 Message: Service Unavailable" }],
       retried: false,

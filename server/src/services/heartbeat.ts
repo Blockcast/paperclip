@@ -2283,6 +2283,10 @@ function isK8sJobCreateCallFailure(result: { errorCode?: string | null; errorMes
   );
 }
 
+// BLO-68311: recorded on any failure after a create that may have landed, so no new run reaps its Job.
+const JOB_CREATE_MAY_HAVE_LANDED_PREFIX =
+  "An earlier Job create in this run may have landed, so it is not retried as a new run: ";
+
 export function shouldScheduleAutomaticRunRetry(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson" | "contextSnapshot">,
 ) {
@@ -42485,17 +42489,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             // BLO-68193: after a failed create, a relaunch's pre-Job refusal no longer proves there is
             // no Job, and a new run would delete that Job as stale. The upstream text is replaced
             // because it alone can tag the run for retry.
-            // BLO-68311: PVC setup and prompt staging refuse under the create call's own code.
-            if (
-              jobCreateFailed &&
-              adapterResult.errorCode &&
-              (K8S_PRE_JOB_REFUSAL_ERROR_CODES.has(adapterResult.errorCode) ||
-                (adapterResult.errorCode === "k8s_job_create_failed" && !isK8sJobCreateCallFailure(adapterResult)))
-            ) {
+            // BLO-68311: any other non-successful result (PVC setup, prompt staging, a pre-create
+            // refusal) is marked too; the original code stays in the message. A later launch or
+            // adoption clears the flag.
+            if (jobCreateFailed && !isSuccessfulAdapterResult(adapterResult) && !isK8sJobCreateCallFailure(adapterResult)) {
               adapterResult = {
                 ...adapterResult,
                 errorCode: "k8s_job_create_failed",
-                errorMessage: `An earlier Job create in this run may have landed, so ${adapterResult.errorCode} on relaunch is not retried as a new run (see the run log)`,
+                errorMessage: `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${adapterResult.errorCode ?? "failure"}: ${adapterResult.errorMessage ?? ""}`,
               };
             }
             // Adapter returned and reported no workspace-restore failure. Record
@@ -43576,9 +43577,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         await getCurrentUserRedactionOptions(),
       );
       // BLO-68311: a relaunch that throws needs the same marker as one that returns a refusal.
-      const message = jobCreateFailed
-        ? `An earlier Job create in this run may have landed, so it is not retried as a new run: ${failureMessage}`
-        : failureMessage;
+      const message = jobCreateFailed ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${failureMessage}` : failureMessage;
       const workspaceValidationFailure = isWorkspaceValidationFailure(err) ? err : null;
       const configurationIncompleteFailure = isConfigurationIncompleteFailure(err) ? err : null;
       const recordedResponsibleUserDenialCode =
@@ -43773,7 +43772,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
           // Setup code before adapter.execute threw (e.g. ensureRuntimeState, resolveWorkspaceForRun).
           // The inner catch did not fire, so we must record the failure here.
-          const message = redactCurrentUserText(
+          const setupFailureMessage = redactCurrentUserText(
             // BLO-19085: same db-write-failure shaping as the inner catch.
             isDbError(outerErr)
               ? describeDbError(outerErr, "run setup db write failed")
@@ -43782,6 +43781,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 : "Unknown setup failure",
             await getCurrentUserRedactionOptions(),
           );
+          // BLO-68311: same marker as the inner catch, so a handler that threw before its write cannot lose it.
+          const message = jobCreateFailed ? `${JOB_CREATE_MAY_HAVE_LANDED_PREFIX}${setupFailureMessage}` : setupFailureMessage;
           // A missing secret/env binding is a known pre-dispatch configuration gap,
           // not an opaque setup crash. Surface it with its own errorCode so the
           // recovery path routes it to a human owner instead of looping retries.
@@ -43796,6 +43797,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // non-retryable failures and escalate to `blocked` instead of
           // re-dispatching another doomed continuation. See BLO-1498.
           const setupErrorCode =
+            (jobCreateFailed ? "k8s_job_create_failed" : null) ??
             workspaceValidationSetupFailure?.code ??
             configurationIncompleteSetupFailure?.code ??
             recordedResponsibleUserDenialCode ??
