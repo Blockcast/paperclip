@@ -272,6 +272,24 @@ describe("workspace restore merge", () => {
     expect(await readdir(rootDir)).toEqual([]);
   });
 
+  it("takes the lock of a target whose folder name is 250 bytes long, and two restorers contend on it", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "t".repeat(250));
+    let inner = false;
+    let second: Promise<void> = Promise.resolve();
+    await withDirectoryMergeLock(targetDir, async () => {
+      second = withDirectoryMergeLock(targetDir, async () => {
+        inner = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(inner).toBe(false);
+    });
+    await second;
+    expect(inner).toBe(true);
+    expect(await readdir(rootDir)).toEqual([]);
+  });
+
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
     "replaces a %s the host put where the run changed a directory, without writing through it (history error: %s)",
     async (kind, historyError) => {
