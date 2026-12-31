@@ -272,14 +272,26 @@ describe("workspace restore merge", () => {
     expect(await readdir(rootDir)).toEqual([]);
   });
 
-  it("takes the lock of a target whose folder name is 250 bytes long, under one name per target", async () => {
+  it.each([
+    ["232 bytes keeps the plain lock name", "t".repeat(232), true],
+    ["233 bytes is hashed", "t".repeat(233), false],
+    ["231 bytes of 3-byte characters keeps the plain lock name", "€".repeat(77), true],
+    ["234 bytes of 3-byte characters is hashed", "€".repeat(78), false],
+  ] as const)("lock of a target folder name of %s", async (_label, base, plain) => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
     cleanupDirs.push(rootDir);
-    const targetDir = path.join(rootDir, "t".repeat(250));
+    const targetDir = path.join(rootDir, base);
+    expect(restoreLockPath(targetDir) === `${targetDir}.paperclip-restore.lock`).toBe(plain);
     await expect(withDirectoryMergeLock(targetDir, async () => "ran")).resolves.toBe("ran");
     expect(await readdir(rootDir)).toEqual([]);
-    expect(restoreLockPath(targetDir)).toBe(restoreLockPath(targetDir));
-    expect(restoreLockPath(targetDir)).not.toBe(restoreLockPath(path.join(rootDir, "u".repeat(250))));
+  });
+
+  it("names the lock of a 250-byte target folder per target", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const lockOf = (c: string) => restoreLockPath(path.join(rootDir, c.repeat(250)));
+    expect(lockOf("t")).toBe(lockOf("t"));
+    expect(lockOf("t")).not.toBe(lockOf("u"));
   });
 
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(

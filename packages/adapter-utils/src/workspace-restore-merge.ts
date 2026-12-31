@@ -242,11 +242,11 @@ async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise
   };
 }
 
-// A basename of ~233 bytes plus the lock suffix passes the 255-byte NAME_MAX: past 200, name the lock by a hash of the
-// basename, so it is still the same name for every restorer of that target.
+// The lock name is the basename plus a 23-byte suffix and NAME_MAX is 255: only a basename past 232 bytes fails, so only
+// those get a hash of the basename (same name for every restorer of that target); shorter ones keep the old lock path.
 export function restoreLockPath(targetDir: string): string {
   const base = path.basename(targetDir);
-  if (Buffer.byteLength(base) <= 200) return `${targetDir}.paperclip-restore.lock`;
+  if (Buffer.byteLength(base) <= 232) return `${targetDir}.paperclip-restore.lock`;
   const hash = createHash("sha256").update(base).digest("hex").slice(0, 32);
   return path.join(path.dirname(targetDir), `.paperclip-restore-${hash}.lock`);
 }
