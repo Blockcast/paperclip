@@ -1811,7 +1811,12 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, target, header, message } = parseGitObject(raw);
+    const { name: headerName, target, header, message } = parseGitObject(raw);
+    // The tag being pushed is the ref's tag, not the header name: `git tag new old`
+    // pushes `refs/tags/new` pointing at an object headed `old`. The remedy recreates a
+    // LOCAL tag, so prefer the local ref, then the remote one. Deeper chain objects have no ref of their own.
+    const pushedRef = depth === 0 ? [update.localRef, update.remoteRef].find((ref) => ref.startsWith("refs/tags/")) : undefined;
+    const name = pushedRef ? pushedRef.slice("refs/tags/".length) : headerName;
     const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
 
     // The header is published with the object like a commit's author line; it is a deny-list (only `object`/`type` are skipped), so `tag`, `tagger` and any other line are scanned.
