@@ -47,11 +47,6 @@ function vendorKey(): string {
   return `${["gh", "p"].join("")}_${"Ab3".repeat(9)}`;
 }
 
-/** A raw commit object, as `cat-file commit` prints it. */
-function commitObject(message: string): string {
-  return `tree ${"c".repeat(40)}\nauthor T <t@example.invalid> 1700000000 +0000\n\n${message}`;
-}
-
 /** A git reader backed by a fixed map, so no repository is needed. */
 function fakeGit(responses: Record<string, string | null>): GitReader {
   return (args: string[]) => {
@@ -1105,7 +1100,7 @@ describe("scanAnnotatedTags", () => {
     // commit subject.
     const token = vendorKey();
     const findings = scanAnnotatedTags(
-      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      { localRef: `refs/tags/rel-${token}`, localSha: tagSha, remoteRef: `refs/tags/rel-${token}`, remoteSha: zero },
       fakeGit({
         [`cat-file -t ${tagSha}`]: "tag\n",
         [`cat-file tag ${tagSha}`]: tagObject(`Release\n\n${environmentDump()}\n`, `rel-${token}`),
