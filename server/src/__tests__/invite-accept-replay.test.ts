@@ -610,17 +610,18 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     await replayedConfig({});
     expect(cleanupMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
       agentId: "agent-1",
+      companyId: "company-1",
       to: "openclaw_gateway",
       fromHint: "process",
     });
   });
 
-  it("surfaces a cleanup failure without logging the replay, so the next re-accept retries it", async () => {
+  it("keeps the re-accept (and its claimSecret) when the owed cleanup throws; the marker makes the next one retry", async () => {
     mockLiveAgent({}, "process");
     cleanupMock.mockRejectedValueOnce(new Error("db blip"));
     const { app } = createReplayApp(ANONYMOUS);
-    expect((await replay(app, { claimSecret: CLAIM_SECRET })).status).toBe(500);
-    expect(logActivityMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "agent.updated_from_join_replay" }));
+    expect((await replay(app, { claimSecret: CLAIM_SECRET })).status).toBe(202);
+    expect(logActivityMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "agent.updated_from_join_replay" }));
     mockLiveAgent({});
     await replayedConfig({});
     expect(cleanupMock).toHaveBeenCalledTimes(2);
