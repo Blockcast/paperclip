@@ -682,7 +682,6 @@ describe("addedLinesFromPatch", () => {
   });
 });
 
-const commitObject = (message: string) => `tree 0\n\n${message}`;
 
 describe("scanCommit", () => {
   const sha = "abcdef0123456789abcdef0123456789abcdef01";

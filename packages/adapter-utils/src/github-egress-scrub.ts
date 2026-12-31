@@ -3058,7 +3058,7 @@ function hasNulBoundedVendorKey(text: string): boolean {
           ? undefined
           : words[word];
     VENDOR_KEY_AT_RE.lastIndex = start;
-    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, cut));
+    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, Math.min(cut ?? Infinity, start + 4096))); // shortcut: a key longer than 4096 characters is not seen, bounds the lookahead per NUL
     if (match && hasRightEdge(match[0], start)) return true;
   }
   return false;

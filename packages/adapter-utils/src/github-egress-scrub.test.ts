@@ -728,6 +728,13 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressNulText(`x\0${"ab_".repeat(2_000_000)}\0`).redacted).toBe(false);
     });
 
+    it("bounds the key lookahead across many NUL-separated pieces", () => {
+      const piece = `_${["gh", "p_"].join("")}${"a_".repeat(100)}`;
+      const start = Date.now();
+      scrubGitHubEgressNulText(Array.from({ length: 3000 }, () => piece).join("\0"));
+      expect(Date.now() - start).toBeLessThan(5000);
+    });
+
     // Only `sk-` and `AKIA` end at a second NUL; a random piece is not a word.
     it.each([
       ["a GitHub token after a word", `word\0${fine[0].slice(0, 10)}\0Ab3Ab3\0Ab3Ab3\0Ab3Ab3Ab3`],
