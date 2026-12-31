@@ -230,6 +230,14 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     expect(pod.redactText(quoted)).not.toContain(secret);
   });
 
+  it("masks quoted values through the env, escaped and bearer rules (BLO-70147)", () => {
+    const secret = "abcTokenXyz123456";
+    for (const line of [`TOKEN="${secret}" end`, `TOKEN=\\"${secret}\\" end`, `--api-token \\"${secret}\\" end`, `Authorization: Bearer ${secret}`]) {
+      expect(pod.redactText(line)).not.toContain(secret);
+      expect(pod.redactText(line)).toBe(redactCommandText(line));
+    }
+  });
+
   // A regex that repeats a group per character overflows its stack at about 9M characters.
   it.each(["token=", "--token ", "Authorization: Bearer "])("redacts a very long value after %s (BLO-65644)", (prefix) => {
     for (const value of ["a".repeat(12_000_000), "a-".repeat(6_000_000)]) {

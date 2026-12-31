@@ -409,6 +409,14 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     expect(redactCommandText(`run --api-token "${value}" end`)).toBe(`run --api-token "${masked}" end`);
   });
 
+  it("masks quoted values through the env, escaped and bearer rules (BLO-70147)", () => {
+    const secret = "abcTokenXyz123456";
+    expect(redactCommandText(`TOKEN="${secret}" end`)).toBe(`TOKEN="${masked}" end`);
+    expect(redactCommandText(`TOKEN=\\"${secret}\\" end`)).not.toContain(secret);
+    expect(redactCommandText(`--api-token \\"${secret}\\" end`)).not.toContain(secret);
+    expect(redactCommandText(`Authorization: Bearer ${secret}`)).not.toContain(secret);
+  });
+
   it("still masks a quoted secret that only looks like an assignment", () => {
     expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
   });
