@@ -1340,6 +1340,12 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         interactionKind: "request_confirmation",
         interactionStatus: "accepted",
       };
+      const revisionId = randomUUID();
+      const planReviewInteraction = {
+        id: acceptance.interactionId,
+        status: "accepted",
+        acceptedTargetRevision: { type: "issue_document", issueId: deferredIssueId, key: "plan", revisionId },
+      };
       // The claim's completion can see the deferral before the run drops it, and then queues one more wake.
       const rewake = () =>
         heartbeat.wakeup(agentId, {
@@ -1354,7 +1360,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
             source: "issue.accepted_plan_decomposition",
             forceFreshSession: true,
             workspaceRefreshReason: "accepted_plan_confirmation",
-            rewokenPlanRevisionId: randomUUID(),
+            rewokenPlanRevisionId: revisionId,
           },
         });
       const finish = adapterExecute.getMockImplementation()!;
@@ -1369,7 +1375,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         triggerDetail: "system",
         reason: "issue_commented",
         payload: { ...acceptance, mutation: "interaction" },
-        contextSnapshot: { ...acceptance, taskId: deferredIssueId, wakeReason: "issue_commented" },
+        contextSnapshot: { ...acceptance, planReviewInteraction, taskId: deferredIssueId, wakeReason: "issue_commented" },
       });
       await vi.waitFor(async () => {
         expect((await heartbeat.getRun(run!.id))?.status).toBe("succeeded");
@@ -1613,7 +1619,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     const claimIssueId = randomUUID();
     const issueId = randomUUID();
     const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9701" }]);
-    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const revisionId = await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
     const [card] = await db
       .select()
       .from(issueThreadInteractions)
@@ -1710,15 +1716,39 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     // A later run found the claim done and handled the acceptance itself: no wake, unless that run failed.
     const takenBackId = randomUUID();
     const ofTakenBack = eq(heartbeatRuns.id, takenBackId);
+    const takenBack = { acceptedPlanTakenBackByRunId: takenBackId, acceptedPlanTakenBackRevisionId: revisionId };
     await db.insert(heartbeatRuns).values({
       id: takenBackId,
       companyId,
       agentId,
       status: "succeeded",
       startedAt: new Date(Date.now() + 60_000),
-      contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: takenBackId },
+      contextSnapshot: { issueId, ...takenBack },
     });
     expect(await waiting()).toEqual([]);
+    // A later run that was cancelled does not undo that.
+    const cancelledId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: cancelledId,
+      companyId,
+      agentId,
+      status: "cancelled",
+      startedAt: new Date(Date.now() + 120_000),
+      contextSnapshot: {
+        issueId,
+        acceptedPlanTakenBackByRunId: cancelledId,
+        acceptedPlanTakenBackRevisionId: revisionId,
+      },
+    });
+    expect(await waiting()).toEqual([]);
+    await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, cancelledId));
+    // An earlier revision that a run took back says nothing about this one.
+    await db
+      .update(heartbeatRuns)
+      .set({ contextSnapshot: { issueId, ...takenBack, acceptedPlanTakenBackRevisionId: randomUUID() } })
+      .where(ofTakenBack);
+    expect(await waiting()).toEqual([card!.id]);
+    await db.update(heartbeatRuns).set({ contextSnapshot: { issueId, ...takenBack } }).where(ofTakenBack);
     await db.update(heartbeatRuns).set({ status: "failed" }).where(ofTakenBack);
     expect(await waiting()).toEqual([card!.id]);
     // It was queued again after it took the acceptance back, and deferred it on its second start.
@@ -1728,7 +1758,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         status: "succeeded",
         contextSnapshot: {
           issueId,
-          acceptedPlanTakenBackByRunId: takenBackId,
+          ...takenBack,
           acceptedPlanWakeRouting: { runId: takenBackId, otherActiveClaimIssueId: claimIssueId },
         },
       })
@@ -1736,7 +1766,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(await waiting()).toEqual([card!.id]);
     await db
       .update(heartbeatRuns)
-      .set({ contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: takenBackId } })
+      .set({ contextSnapshot: { issueId, ...takenBack } })
       .where(ofTakenBack);
     // The deferral started after that run, so it is owed its wake.
     await db.update(heartbeatRuns).set({ status: "succeeded", startedAt: new Date(Date.now() - 60_000) }).where(ofTakenBack);
@@ -1775,9 +1805,10 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     ["runs a retry of the run that decomposed the plan", "owner", "succeeded"],
     // An older pod's merge keeps the marker but overwrites `source` with the other wake's.
     ["keeps a run whose marker survived a merge with another wake", null, "succeeded", "issue.assigned"],
-    ["cancels a re-woken acceptance that the deferred run handled itself", null, "cancelled", undefined, true],
-    ["runs a follow-up of the run that took the acceptance back", "owner", "succeeded", undefined, true],
-  ])("%s", async (_name, retryOf, status, source = "issue.accepted_plan_decomposition", takenBack = false) => {
+    ["cancels a re-woken acceptance that the deferred run handled itself", null, "cancelled", undefined, "this revision"],
+    ["runs a follow-up of the run that took the acceptance back", "owner", "succeeded", undefined, "this revision"],
+    ["runs a re-woken acceptance when the deferred run handled an earlier revision", null, "succeeded", undefined, "an earlier one"],
+  ])("%s", async (_name, retryOf, status, source = "issue.accepted_plan_decomposition", takenBack = "") => {
     const issueId = randomUUID();
     const { companyId, agentId } = await seedPlanningAgent([{ id: issueId, identifier: "PAP-9801" }]);
     const revisionId = await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
@@ -1797,8 +1828,26 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     if (takenBack) {
       await db
         .update(heartbeatRuns)
-        .set({ status: "succeeded", contextSnapshot: { issueId, acceptedPlanTakenBackByRunId: ownerRunId } })
+        .set({
+          status: "succeeded",
+          startedAt: new Date(Date.now() - 60_000),
+          contextSnapshot: {
+            issueId,
+            acceptedPlanTakenBackByRunId: ownerRunId,
+            acceptedPlanTakenBackRevisionId: takenBack === "this revision" ? revisionId : randomUUID(),
+          },
+        })
         .where(eq(heartbeatRuns.id, ownerRunId));
+      // The run that deferred this revision was sent back to the queue, and cancelled before it started again.
+      const deferredId = await earlierRun();
+      await db
+        .update(heartbeatRuns)
+        .set({
+          status: "cancelled",
+          startedAt: null,
+          contextSnapshot: { issueId, acceptedPlanWakeRouting: { runId: deferredId, otherActiveClaimIssueId: randomUUID() } },
+        })
+        .where(eq(heartbeatRuns.id, deferredId));
     } else {
       await db.insert(issuePlanDecompositions).values({
         companyId,

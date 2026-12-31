@@ -11503,13 +11503,17 @@ export function issueService(db: Db) {
       };
     },
 
-    // The run that deferred the issue's accepted plan and then, with the other claim done, handled it itself.
+    // The run that deferred this accepted revision of the plan and then, with the other claim done, handled it itself.
     // Null when a later run deferred again, or when that run failed: then a wake is still owed.
-    findRunThatTookPlanAcceptanceBack: async (input: { companyId: string; agentId: string; issueId: string }) => {
+    findRunThatTookPlanAcceptanceBack: async (input: {
+      companyId: string;
+      agentId: string;
+      issueId: string;
+      revisionId: string;
+    }) => {
       const [latest] = await db
         .select({
           id: heartbeatRuns.id,
-          status: heartbeatRuns.status,
           // A run that is queued again keeps its record, and can defer the next time it starts: then it defers.
           deferred: sql<boolean>`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId' is not distinct from ${heartbeatRuns.id}::text`,
         })
@@ -11518,15 +11522,20 @@ export function issueService(db: Db) {
           eq(heartbeatRuns.companyId, input.companyId),
           eq(heartbeatRuns.agentId, input.agentId),
           eq(heartbeatRuns.contextIssueId, input.issueId),
+          // A run that failed or was cancelled says nothing about the ones before it.
+          inArray(heartbeatRuns.status, ["running", "succeeded"]),
           // Its own mark, not one a retry copied from the run before it.
-          sql`${heartbeatRuns.id}::text in (
-            ${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId',
-            ${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId'
-          )`,
+          or(
+            and(
+              sql`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId' = ${heartbeatRuns.id}::text`,
+              sql`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackRevisionId' = ${input.revisionId}`,
+            ),
+            sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId' = ${heartbeatRuns.id}::text`,
+          ),
         ))
         .orderBy(sql`${heartbeatRuns.startedAt} desc nulls last`)
         .limit(1);
-      return latest && !latest.deferred && ["running", "succeeded"].includes(latest.status) ? latest.id : null;
+      return latest && !latest.deferred ? latest.id : null;
     },
 
     // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
@@ -11589,6 +11598,7 @@ export function issueService(db: Db) {
             companyId: claim.companyId,
             agentId: assigneeAgentId,
             issueId: issue.id,
+            revisionId: target.revisionId,
           }),
           db
             .select({ id: issuePlanDecompositions.id })

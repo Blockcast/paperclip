@@ -28769,7 +28769,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // this run cannot start before that one is over.
       const takenBackBy = decomposed
         ? null
-        : await issuesSvc.findRunThatTookPlanAcceptanceBack({ companyId: run.companyId, agentId: run.agentId, issueId });
+        : await issuesSvc.findRunThatTookPlanAcceptanceBack({
+            companyId: run.companyId,
+            agentId: run.agentId,
+            issueId,
+            revisionId: rewokenPlanRevisionId,
+          });
       const handledByRunId = decomposed ? decomposed.ownerRunId : takenBackBy;
       // A retry of the run that decomposed still has that run's later work to do.
       let lineageRunId: string | null = decomposed || takenBackBy ? run.id : null;
@@ -39467,7 +39472,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       delete context.acceptedPlanWakeRouting;
       // In the row too: this run handles the acceptance itself. The completed claim may have seen the
       // deferral already, so its re-wake looks for this record before it starts.
-      const takenBack = acceptedPlanContinuationWake ? { acceptedPlanTakenBackByRunId: run.id } : {};
+      // For the revision its wake named only: one accepted since is owed its own. With none named, the re-wake runs.
+      const acceptedTarget = parseObject(parseObject(context.planReviewInteraction).acceptedTargetRevision);
+      const takenBack = acceptedPlanContinuationWake
+        ? {
+            acceptedPlanTakenBackByRunId: run.id,
+            acceptedPlanTakenBackRevisionId: readNonEmptyString(acceptedTarget.revisionId),
+          }
+        : {};
       Object.assign(context, takenBack);
       await db
         .update(heartbeatRuns)
