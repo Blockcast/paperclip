@@ -246,7 +246,13 @@ export async function withDirectoryMergeLock<T>(
   targetDir: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const releaseLock = await acquireDirectoryMergeLock(`${targetDir}.paperclip-restore.lock`);
+  const base = path.basename(targetDir);
+  const lockName = `${base}.paperclip-restore.lock`;
+  // A name over the 255-byte limit hits ENAMETOOLONG; the hash keeps it the same for every restorer of this target.
+  const safeName = Buffer.byteLength(lockName) <= 255
+    ? lockName
+    : `.paperclip-restore.${createHash("sha256").update(base).digest("hex")}.lock`;
+  const releaseLock = await acquireDirectoryMergeLock(path.join(path.dirname(targetDir), safeName));
   try {
     return await fn();
   } finally {
