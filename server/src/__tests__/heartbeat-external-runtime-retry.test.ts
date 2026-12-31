@@ -459,6 +459,34 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       retried: false,
     },
     {
+      name: "the relaunch after a 504 Job create fails at prompt staging",
+      attempts: [createFailed, {
+        ...refused,
+        errorCode: "k8s_job_create_failed",
+        errorMessage: "Failed to prepare the runtime prompt download",
+      }],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create fails at agent DB PVC setup",
+      attempts: [createFailed, {
+        ...refused,
+        errorCode: "k8s_job_create_failed",
+        errorMessage: "HTTP-Code: 503 Message: Service Unavailable",
+      }],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create refuses with a code outside the pre-Job list",
+      attempts: [createFailed, { ...refused, errorCode: "skill_materialization_pending", errorMessage: "skill tree is refreshing" }],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create throws",
+      attempts: [createFailed, { throws: "HTTP-Code: 503 Message: Service Unavailable" }],
+      retried: false,
+    },
+    {
       name: "the failure was before the create call",
       attempts: [{ ...createFailed, errorMessage: "HTTP-Code: 504 Message: Gateway Timeout" }, guardUnreachable],
       retried: true,
@@ -509,6 +537,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
 
     mockAdapterExecute.mockImplementation(async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
       const attempt = attempts[mockAdapterExecute.mock.calls.length - 1]!;
+      if ("throws" in attempt) throw new Error(attempt.throws);
       if ("launches" in attempt) {
         await ctx.onMeta?.({ adapterType: "claude_k8s", command: "kubectl job/agent-claude-relaunched" });
         await ctx.onExternalRuntimeLaunched?.({ jobName: "agent-claude-relaunched", jobUid: "job-uid-relaunched" });
@@ -528,6 +557,8 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(run.errorCode).toBe(retried ? guardUnreachable.errorCode : "k8s_job_create_failed");
     // Judged as an issue run, the kind whose pre-Job refusals are otherwise retried.
     expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(retried);
+    // The stranded-issue sweep asks this before queueing a continuation run.
+    if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
   }, 120_000);
 
   it.each([
