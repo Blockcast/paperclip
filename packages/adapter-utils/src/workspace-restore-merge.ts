@@ -242,11 +242,20 @@ async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise
   };
 }
 
+// Names over 200 bytes (NAME_MAX is 255) are replaced by their hash, so the lock stays deterministic per
+// target and short names keep the legacy path that older servers still contend on.
+export function restoreLockDir(targetDir: string): string {
+  const base = path.basename(targetDir);
+  if (Buffer.byteLength(base) <= 200) return `${targetDir}.paperclip-restore.lock`;
+  const hashed = createHash("sha256").update(base).digest("hex");
+  return path.join(path.dirname(targetDir), `.${hashed}.paperclip-restore.lock`);
+}
+
 export async function withDirectoryMergeLock<T>(
   targetDir: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const releaseLock = await acquireDirectoryMergeLock(`${targetDir}.paperclip-restore.lock`);
+  const releaseLock = await acquireDirectoryMergeLock(restoreLockDir(targetDir));
   try {
     return await fn();
   } finally {

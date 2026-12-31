@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { captureDirectorySnapshot, mergeDirectoryWithBaseline, withDirectoryMergeLock } from "./workspace-restore-merge.js";
+import { captureDirectorySnapshot, mergeDirectoryWithBaseline, withDirectoryMergeLock, restoreLockDir } from "./workspace-restore-merge.js";
 
 const hostId = () => createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
 
@@ -185,6 +185,19 @@ describe("workspace restore merge", () => {
     expect(ran).toBe(false);
     release();
     await waiter;
+    expect(ran).toBe(true);
+  });
+
+  it("takes a lock for a 250-byte target basename, on the same lock name every time", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "t".repeat(250));
+    expect(restoreLockDir(targetDir)).toBe(restoreLockDir(targetDir));
+    expect(path.basename(restoreLockDir(targetDir)).length).toBeLessThan(255);
+    let ran = false;
+    await withDirectoryMergeLock(targetDir, async () => {
+      ran = true;
+    });
     expect(ran).toBe(true);
   });
 
