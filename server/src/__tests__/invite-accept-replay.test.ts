@@ -30,6 +30,7 @@ const agentServiceMock = vi.hoisted(() => ({
   update: vi.fn(),
   list: vi.fn(),
   create: vi.fn(),
+  remove: vi.fn(),
 }));
 const cleanupMock = vi.hoisted(() => vi.fn());
 const logActivityMock = vi.hoisted(() => vi.fn());
@@ -908,5 +909,6 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     const [after] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
     expect(after!.status).toBe("approved");
     expect(after!.createdAgentId).not.toBe(staleAgentId);
+    expect(agentServiceMock.remove).toHaveBeenCalledWith(staleAgentId);
   });
 });
