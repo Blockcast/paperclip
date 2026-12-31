@@ -51,6 +51,7 @@ export async function cleanupAfterAdapterTypeChange(
       logger.warn(
         { err: error, agentId: input.agentId, from: input.from, to: input.to },
         "adapter-type change: reservation-holder teardown failed",
+      );
       // The cancel was triggered by the caller's external `from` while the marker is not external: record that
       // type, or the retry would read the non-external marker, skip the cancel and strand the holder.
       if (!EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) {
