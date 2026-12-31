@@ -19,8 +19,9 @@ type RedactionPattern = {
   replacement: PatternReplacement;
 };
 
+// The value stops at a quote so a serialized value ending the string keeps its closing quote (BLO-69995).
 const SECRET_ASSIGNMENT_RE =
-  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*([^\s,;]+)/gi;
+  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*(["']?)[^\s,;"'`]+\2/gi;
 
 // A `kept` group marks text a rule consumes only so it is not scanned again. It is put back as it was.
 const unlessKept = (replacement: string) => (match: string, kept?: string) =>

@@ -128,6 +128,9 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
   // rules fall behind JWT, or if the OpenAI rule rises above it.
   const JWT_FIXTURE = ["eyJhbGciOiJI", "eyJzdWIiOiIx", "c2lnbmF0dXJl"].join(".");
   const corpus: string[] = [
+    // BLO-69995: a value ending a serialized string keeps its closing quote/brace.
+    `{"m":"password=hunter2"}`,
+    `{"m":"Authorization: Bearer abc123def"}`,
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [

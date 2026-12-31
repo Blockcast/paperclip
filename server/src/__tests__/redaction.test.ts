@@ -16,6 +16,17 @@ import {
 import { projectApprovalPayloadForRead } from "../agent-redaction.js";
 
 describe("redaction", () => {
+  // BLO-69995: an unquoted value ending a serialized string must not eat the closing quote/brace.
+  it.each([`{"m":"password=hunter2"}`, `["secret=abc123"]`])(
+    "masks a value ending a serialized string and keeps it parseable: %s",
+    (input) => {
+      const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+      expect(out).toContain("REDACTED");
+      expect(out).not.toMatch(/hunter2|abc123/);
+      expect(() => JSON.parse(out)).not.toThrow();
+    },
+  );
+
   it("redacts sensitive keys and nested secret values", () => {
     const input = {
       apiKey: "abc123",
