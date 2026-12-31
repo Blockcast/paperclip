@@ -1862,6 +1862,13 @@ describe("external object error messages (BLO-69438)", () => {
     expect(out.startsWith("worker INFO ")).toBe(true);
     expect(out.endsWith(" done")).toBe(true);
   });
+
+  it("stays fast on a long line of nested brackets that is not JSON", () => {
+    const line = `${"[".repeat(50_000)}x${"]".repeat(50_000)}`;
+    const start = Date.now();
+    sanitizeFeedbackText(line, createFeedbackRedactionState(), "f", 1000);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
 });
 
 describe("feedback jwt rule gaps (BLO-70136)", () => {
