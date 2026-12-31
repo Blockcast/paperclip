@@ -19,7 +19,7 @@ function fakeDb(runtimeAdapterType: string | null, opts: { updatedRows?: number;
       from: (t: unknown) => ({
         where: async () => {
           const type = t === agents ? opts.agentAdapterType : runtimeAdapterType;
-          return type ? [{ adapterType: type }] : [];
+          return type ? [{ adapterType: type, companyId: "c" }] : [];
         },
       }),
     }),
@@ -98,6 +98,13 @@ describe("cleanupIfAdapterTypeChangeOwed", () => {
     await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "http" });
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ adapterType: "claude_k8s" }));
     expect(set).not.toHaveBeenCalledWith(expect.objectContaining({ adapterType: "http" }));
+  });
+
+  it("writes the marker row when the cancel fails and there is no runtime row (PATCH path), so the retry still sees the change", async () => {
+    const { db, values } = fakeDb(null, { agentAdapterType: "http" });
+    const cancel = vi.fn().mockRejectedValueOnce(new Error("boom"));
+    await cleanupAfterAdapterTypeChange(db, { cancelExternalRuntimeReservationHoldersForAgent: cancel }, { agentId: "a", from: "claude_k8s", to: "http" });
+    expect(values).toHaveBeenCalledWith({ agentId: "a", companyId: "c", adapterType: "claude_k8s" });
   });
 
   it("uses a revert reason when the cancel is owed for a change back to the same adapter", async () => {
