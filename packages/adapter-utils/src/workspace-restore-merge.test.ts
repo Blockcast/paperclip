@@ -125,6 +125,28 @@ describe("workspace restore merge", () => {
     expect(await readdir(rootDir)).toEqual([]);
   });
 
+  it("waits for a holder that runs as another user", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.1.peer"), "");
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    let ran = false;
+    const waiter = withDirectoryMergeLock(targetDir, async () => {
+      ran = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(ran).toBe(false);
+    expect(await readdir(lockDir)).toEqual(["owner.1.peer"]);
+    await rm(lockDir, { recursive: true });
+    await waiter;
+    kill.mockRestore();
+  });
+
   it("removes the staged lock folder of a killed process, and no other", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
     cleanupDirs.push(rootDir);
