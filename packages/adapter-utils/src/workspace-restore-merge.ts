@@ -154,8 +154,9 @@ async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolea
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // The process is there, but belongs to another user.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
