@@ -111,14 +111,14 @@ const UNQUOTED_VALUE = "(?!" + KEY_HEADER + ")(?:" + VALUE_CHAR + "+?(?=" + KEY_
 function secretNameRules(value, quoteSlashes) {
   return {
     cli: new RegExp(
-      "((?:(?<![A-Za-z0-9_-])|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\\B|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}))-))\\2" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + value + "(\\3)",
+      "((?:(?<![A-Za-z0-9_-])|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}|\\[[0-9;:]*m))(?=([A-Za-z0-9_-]*?(?:\\B|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}|\\[[0-9;:]*m))-))\\2" + SECRET_NAME_PATTERN + "(?:\\s+|=)([\"']?))" + value + "(\\3)",
       "gi",
     ),
     env: new RegExp(
       "((?<![A-Za-z0-9_-])" + SECRET_NAME_PATTERN + "\\s*=\\s*)(?:(" + quoteSlashes + "[\"'])([^\"'\\x60\\r\\n]*)\\2|(" + value + "))",
       "gi",
     ),
-    bearer: new RegExp("((?<=\\b|\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4})Authorization\\s*:\\s*Bearer\\s+)" + value, "gi"),
+    bearer: new RegExp("((?<=\\b|\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}|\\[[0-9;:]*m)Authorization\\s*:\\s*Bearer\\s+)" + value, "gi"),
   };
 }
 // Both sets are needed: an escaped-opener value can swallow the next name, which the plain set still sees.
@@ -127,18 +127,19 @@ const ESCAPED_RULES = secretNameRules(
   NOT_A_NEXT_SECRET + "(?:" + ESCAPED_OPENER + ")?" + UNQUOTED_VALUE,
   "\\\\{0,63}",
 );
-const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]{12,}\b/g;
-const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
-const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
-const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
-const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})AIza[0-9A-Za-z_-]{20,}/g;
-const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})xox[baprs]-[A-Za-z0-9-]{10,}/g;
+const COMMAND_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)sk-[A-Za-z0-9_-]{12,}\b/g;
+const COMMAND_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)github_pat_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g;
+const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)AIza[0-9A-Za-z_-]{20,}/g;
+const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)xox[baprs]-[A-Za-z0-9-]{10,}/g;
+const COMMAND_PREFIXED_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m)(?:glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|(?:sk_live_|pk_live_|gsk_)[A-Za-z0-9]{16,})/g;
 const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 const COMMAND_PEM_CUT_KEY_RE =
   /(?:^-{0,4}|-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):(?:(?<=\n[ \t]*[A-Za-z-]+:)[^\r\n]*(?![^\r\n])|[^\r\n\\]*(?:(?:\\+(?![rn\\])|\\{2,}[rn](?!\s*(?:\\+[rn]|(?:Version|Comment|MessageID|Hash|Charset|Proc-Type|DEK-Info):|")))[^\r\n\\]*)*))*(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*[A-Za-z0-9+/=]{16,})*(?:(?:(?=\s|\\+[rn])\s*(?:\\+[rn]\s*)*(?:[A-Za-z0-9+/=]{1,15}|-{1,5}(?:E(?:N(?:D(?: [A-Z0-9]+)* ?-{0,5})?)?)?)){1,3}(?:\s*(?:\\+[rn]\s*)*\\*$|(?=\s*(?:\\+[rn]\s*)*\\*(?:["'\x60}\])<>\[(…]|\.{3}))|(?=\.[A-Za-z0-9_-])))?(?:(?![A-Za-z0-9_-]*-----)[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*?(?=-----|[^A-Za-z0-9_.-]|$))?/g;
 const COMMAND_JWT_RE =
-  /(?:(?<![A-Za-z0-9_-]|\\(?=[bfnrt]|u[0-9a-fA-F]{4}))(-*)\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
+  /(?:(?<![A-Za-z0-9_-]|\\(?=[bfnrt]|u[0-9a-fA-F]{4}))(-*)\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:]*m))[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*/g;
 const COMMAND_EMPTY_KEY_JWE_RE =
   /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]*\.)*?[A-Za-z0-9_-]{8,}\.\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{22,}(?:\.+[A-Za-z0-9_-]+)*/g;
 
@@ -146,6 +147,7 @@ const COMMAND_SECRET_HINTS = [
   "api", "key", "token", "auth", "bearer", "secret", "pass", "credential",
   "jwt", "private", "cookie", "connectionstring", "sk-", "ghp_", "gho_",
   "ghu_", "ghs_", "ghr_", "akia", "asia", "aiza", "xox", "github_pat_",
+  "glpat-", "sk_live_", "pk_live_", "gsk_",
 ];
 
 function maybeContainsSecretText(text) {
@@ -240,6 +242,7 @@ export function redactText(text) {
     .replace(COMMAND_PEM_PRIVATE_KEY_RE, function (block, rest) {
       return rest === undefined ? REDACTED : block.replace(COMMAND_PEM_CUT_KEY_RE, REDACTED);
     })
+    .replace(COMMAND_PREFIXED_TOKEN_RE, REDACTED)
     // In serialized JSON the match can start on the letter of an escape; keep the escape.
     .replace(COMMAND_EMPTY_KEY_JWE_RE, function (match, offset, input) {
       const escape = input[offset - 1] === "\\" ? /^(?:[bfnrt]|u[0-9a-fA-F]{4})/.exec(match) : null;

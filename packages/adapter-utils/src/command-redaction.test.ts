@@ -427,3 +427,26 @@ describe("redactCommandText serialized value at end of string (BLO-69995)", () =
     expect(() => JSON.parse(out)).not.toThrow();
   });
 });
+
+describe("redactCommandText prefixed vendor tokens (BLO-67685)", () => {
+  // Built at runtime so no literal credential shape sits in the source.
+  const values = [
+    ["ghp", "_A1b2C3d4E5f6G7h8I9j0K1l2M3n4"],
+    ["glpat", "-abcdEFGH1234ijklMNOPqr"],
+    ["sk_li", "ve_abcdEFGH1234ijklMNOP5678"],
+    ["pk_li", "ve_abcdEFGH1234ijklMNOP5678"],
+    ["gs", "k_abcdEFGH1234ijklMNOP5678"],
+  ].map(([a, b]) => a + b);
+  const leads = ["x ", "\u001b[32m", "\\u001b[32m", "\u001b[1;32m"];
+
+  it.each(values.flatMap((value) => leads.map((lead) => [lead, value] as const)))(
+    "masks the value after lead %j, raw and serialized",
+    (lead, value) => {
+      expect(redactCommandText(lead + value)).not.toContain(value);
+      const line = JSON.stringify({ text: lead + value });
+      const out = redactCommandText(line);
+      expect(out).not.toContain(value);
+      expect(JSON.parse(out)).toHaveProperty("text");
+    },
+  );
+});
