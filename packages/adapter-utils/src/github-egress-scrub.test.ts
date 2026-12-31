@@ -3971,7 +3971,7 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     }
   });
 
-  it.each([",", ")", ";", "\""])("redacts a suffix whose `=` pad is followed by %s", (tail) => {
+  it.each([",", ")", ";", "\"", ".", "-", "/", "'"])("redacts a suffix whose `=` pad is followed by %s", (tail) => {
     const result = scrubGitHubEgressText(`companyId=${uuid}:${opaque}=${tail}`);
     expect(result.classes).toEqual(["high-entropy-assignment"]);
     expect(result.text).not.toContain(opaque);
