@@ -1852,6 +1852,16 @@ describe("external object error messages (BLO-69438)", () => {
     const { sanitizeErrorMessage } = await import("../services/external-objects.js");
     expect(sanitizeErrorMessage("Missing key:\nrepo not found")).toBe("Missing key:\nrepo not found");
   });
+
+  it("masks a secret in JSON embedded in a non-JSON log line and keeps the fragment parseable", () => {
+    const line = 'worker INFO {"m":"password=hunter2","n":1} done';
+    const out = sanitizeFeedbackText(line, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain("hunter2");
+    const fragment = out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
+    expect(JSON.parse(fragment).n).toBe(1);
+    expect(out.startsWith("worker INFO ")).toBe(true);
+    expect(out.endsWith(" done")).toBe(true);
+  });
 });
 
 describe("feedback jwt rule gaps (BLO-70136)", () => {
