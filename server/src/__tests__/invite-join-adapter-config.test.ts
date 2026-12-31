@@ -104,6 +104,7 @@ async function approve(adapterType: string | null, agentDefaultsPayload: Record<
     agentName: "Joiner",
     adapterType,
     agentDefaultsPayload,
+    updatedAt: new Date(),
   };
   const { app } = createApp([[joinRequest], [invite]], BOARD);
   const res = await request(app).post("/api/companies/company-1/join-requests/join-1/approve");
