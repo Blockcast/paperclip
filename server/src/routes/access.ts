@@ -828,8 +828,7 @@ function applyJoinReplayToAgentConfig(input: {
     const rotates = Object.entries(sentHeaders).some(gatewayCredentialFilter(proxied));
     // A live top-level token outranks every header, so a rotated header token would never run.
     if (rotates) {
-      delete next.authToken;
-      delete next.token;
+      for (const key of ["authToken", "token", "password", "deviceToken"]) delete next[key];
     }
     const isReplaced = gatewayCredentialFilter(proxied, base);
     const kept = Object.entries(base).filter(
