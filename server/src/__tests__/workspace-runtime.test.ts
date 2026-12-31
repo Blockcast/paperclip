@@ -6337,6 +6337,48 @@ describe("realizeExecutionWorkspace", () => {
       }
     }, 120_000);
 
+    it("leaves the repair marker of another run that recorded the same list", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
+      const marker = path.join(repoRoot, ".git/paperclip-submodule-repair");
+      const shimPath = path.join(await makeTempDir("paperclip-submodule-owner-shim-"), "git");
+      await fs.writeFile(
+        shimPath,
+        [
+          "#!/bin/sh",
+          `case "$*" in *"submodule update"*) printf vendor/zlib > ${JSON.stringify(marker)} ;; esac`,
+          `exec ${JSON.stringify((await resolveServerGitInvocation([], process.cwd())).command)} "$@"`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.chmod(shimPath, 0o755);
+      process.env.PAPERCLIP_SERVER_GIT = shimPath;
+      try {
+        await realizeSubmodules(repoRoot);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      await expect(fs.readFile(marker, "utf8")).resolves.toBe("vendor/zlib");
+    }, 120_000);
+
+    it("keeps a detached commit of a submodule that has its own .git directory", async () => {
+      const zlib = await zlibFixture();
+      const repoRoot = await superprojectPinning({ "vendor/a": zlib });
+      const submodule = path.join(repoRoot, "vendor/a");
+      await runGit(repoRoot, ["clone", "-q", zlib.repo, "vendor/a"]);
+      await runGit(submodule, ["checkout", "-q", "--detach", zlib.pin]);
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      await runGit(submodule, [...identity, "commit", "-q", "--allow-empty", "-m", "local"]);
+      const commit = await readGit(submodule, ["rev-parse", "HEAD"]);
+      await fs.writeFile(path.join(repoRoot, ".git/paperclip-submodule-repair"), "vendor/a", "utf8");
+
+      await realizeSubmodules(repoRoot).catch(() => undefined);
+
+      await expect(savedRefs(submodule, commit)).resolves.toBe(`refs/paperclip/repair-saved/${commit}`);
+    }, 120_000);
+
     it("leaves a repair marker that another run rewrote while this one was repairing", async () => {
       const zlib = await zlibFixture();
       const repoRoot = await superprojectPinning({ "vendor/zlib": zlib });
