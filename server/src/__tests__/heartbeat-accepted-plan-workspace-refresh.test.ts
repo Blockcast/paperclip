@@ -1741,6 +1741,12 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       },
     });
     expect(await waiting()).toEqual([]);
+    // Unless it had deferred the acceptance again before it was cancelled.
+    await db
+      .update(heartbeatRuns)
+      .set({ contextSnapshot: { issueId, acceptedPlanWakeRouting: { runId: cancelledId, otherActiveClaimIssueId: claimIssueId } } })
+      .where(eq(heartbeatRuns.id, cancelledId));
+    expect(await waiting()).toEqual([card!.id]);
     await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, cancelledId));
     // An earlier revision that a run took back says nothing about this one.
     await db
