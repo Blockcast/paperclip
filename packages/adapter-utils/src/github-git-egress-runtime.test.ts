@@ -16,6 +16,7 @@ import {
   gitBinary,
   hooksDirectory,
   makeGitReader,
+  readerEnv,
   readStdin,
   repoGatesOnDco,
   type HookStdin,
@@ -1502,6 +1503,15 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(errors.join("\n")).not.toContain("Xq7mZp2Lw9");
   });
 
+  it("reads the repository named by the hook's GIT_DIR when there is no cwd", async () => {
+    const fixture = repo();
+    const head = fixture.commit("a", "a\n");
+    const run = makeGitReader("git", undefined, path.join(fixture.dir, ".git"));
+    expect(run(["rev-parse", head])?.trim()).toBe(head);
+    expect(makeGitReader("git", "/", undefined)(["rev-parse", head])).toBeNull();
+  });
+
+
   it("scans a path a .gitattributes entry marks -diff", async () => {
     // The wider hole, and it needs no binary content: `-diff` makes git print
     // the same `Binary files ... differ` summary for plain ASCII. `*` applies
@@ -2761,3 +2771,18 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     }
   });
 });
+
+describe("readerEnv", () => {
+  it("drops agent-set GIT_* variables and pins grafts off", () => {
+    const env = readerEnv({
+      PATH: "/bin",
+      GIT_DIR: "/evil",
+      GIT_OBJECT_DIRECTORY: "/evil",
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: "/evil",
+      GIT_GRAFT_FILE: "/evil",
+      SECRET: "x",
+    });
+    expect(env).toEqual({ PATH: "/bin", GIT_GRAFT_FILE: "/dev/null" });
+  });
+});
+
