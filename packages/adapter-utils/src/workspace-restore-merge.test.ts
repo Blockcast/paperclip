@@ -147,6 +147,65 @@ describe("workspace restore merge", () => {
     kill.mockRestore();
   });
 
+  it("takes at once a lock with this pid from another process start", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, `owner.${process.pid}.old.killed-server.${os.hostname()}`), "");
+    const began = Date.now();
+    await withDirectoryMergeLock(targetDir, async () => undefined);
+    expect(Date.now() - began).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ["this process start", () => `owner.${process.pid}.x.START.${os.hostname()}`],
+    ["an earlier version", () => `owner.${process.pid}.x`],
+    ["another host", () => `owner.${process.pid}.x.other-start.other-host`],
+  ])("still waits for a lock with this pid from %s", async (_, name) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    // This process's own start id is only visible in the name of a lock it really takes.
+    let file = name();
+    let outer: Promise<void> | undefined;
+    if (file.includes(".START.")) {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const taken = new Promise<void>((resolve) => {
+        outer = withDirectoryMergeLock(targetDir, async () => {
+          file = (await readdir(lockDir))[0]!;
+          resolve();
+          await held;
+        });
+      });
+      await taken;
+      let ran = false;
+      const waiter = withDirectoryMergeLock(targetDir, async () => {
+        ran = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(ran).toBe(false);
+      release();
+      await outer;
+      await waiter;
+      expect(ran).toBe(true);
+      return;
+    }
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, file), "");
+    let ran = false;
+    const waiter = withDirectoryMergeLock(targetDir, async () => {
+      ran = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(ran).toBe(false);
+    await rm(lockDir, { recursive: true });
+    await waiter;
+  });
+
   it("removes the staged lock folder of a killed process, and no other", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
     cleanupDirs.push(rootDir);
