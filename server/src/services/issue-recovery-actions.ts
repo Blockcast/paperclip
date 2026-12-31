@@ -873,7 +873,13 @@ export function issueRecoveryActionService(db: DbOrTransaction) {
           cause: input.cause,
           fingerprint: input.fingerprint,
           evidence: withRecoveryHandoffGrantAnchorEvidence(
-            withSourceScopedWakeHorizonEvidence(input.evidence ?? existing.evidence, wakeHorizonAt),
+            withSourceScopedWakeHorizonEvidence(
+              // The Job holders are the stranded recovery's memory; another kind's evidence must not drop them.
+              input.evidence && isRecord(existing.evidence) && "jobHolderAgentIds" in existing.evidence
+                ? { jobHolderAgentIds: existing.evidence.jobHolderAgentIds, ...input.evidence }
+                : input.evidence ?? existing.evidence,
+              wakeHorizonAt,
+            ),
             handoffGrantAnchor,
           ),
           nextAction: input.nextAction,
