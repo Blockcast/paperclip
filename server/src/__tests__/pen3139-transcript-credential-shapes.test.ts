@@ -383,7 +383,8 @@ describe("BLO-67473: feedback export", () => {
     for (const text of ["CORP\\bsmith@corp.com", JSON.stringify({ user: "CORP\\bsmith@corp.com" })]) {
       expect(sanitize(text)).not.toContain("smith");
     }
-    expect(sanitize("CORP\\u1234smith@corp.com")).not.toContain("1234");
+    // `\\u1234` reads as a JSON escape and stays whole; the address after it is masked (BLO-70127).
+    expect(sanitize("CORP\\u1234smith@corp.com")).toBe("CORP\\u1234[REDACTED_EMAIL]");
   });
 
   it("long inputs", () => {
