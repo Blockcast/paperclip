@@ -139,8 +139,13 @@ async function isLockDirYoung(lockDir: string): Promise<boolean> {
   return stat === null || Date.now() - stat.mtimeMs < OWNER_WRITE_GRACE_MS;
 }
 
+// New at every process start: a restarted server in a container often gets the same pid as the killed one.
+const PROCESS_START_ID = randomUUID();
+
 async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolean> {
-  let pid: unknown = Number(ownerFile.split(".")[1]);
+  // owner.<pid>.<uuid>.<startId>.<host>. Names from earlier versions stop after the pid, or the uuid.
+  const [, pidText, , startId, ...host] = ownerFile.split(".");
+  let pid: unknown = Number(pidText);
   if (ownerFile === "owner.json") {
     // Written by an earlier version, which kept the pid inside the file.
     const raw = await fs.readFile(path.join(lockDir, ownerFile), "utf8").catch(() => "");
@@ -151,6 +156,9 @@ async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolea
     }
   }
   if (typeof pid !== "number" || !Number.isFinite(pid) || pid <= 0) return isLockDirYoung(lockDir);
+  // Same pid, other start: the holder was a killed earlier process. Only on the same host, as a pid from
+  // another host (shared volume) says nothing about our own pid space.
+  if (pid === process.pid && startId && startId !== PROCESS_START_ID && host.join(".") === os.hostname()) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -209,7 +217,7 @@ async function removeStagedLocksOfDeadProcesses(lockDir: string): Promise<void> 
 
 async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise<void>> {
   const deadline = Date.now() + 30_000;
-  const ownerFile = `owner.${process.pid}.${randomUUID()}`;
+  const ownerFile = `owner.${process.pid}.${randomUUID()}.${PROCESS_START_ID}.${os.hostname()}`;
   while (!(await tryTakeLock(lockDir, ownerFile))) {
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for workspace restore lock at ${lockDir}`);
