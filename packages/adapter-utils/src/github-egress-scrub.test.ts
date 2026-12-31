@@ -707,6 +707,7 @@ describe("scrubGitHubEgressText", () => {
     it.each([
       ["straight after the shortest key", `word\0${ocean[0]}${ocean[1]}\0abcxyz`],
       ["inside a longer key", `word\0${ocean[0]}${ocean[1]}\0${"c3".repeat(8)}`],
+      ["a lone word-shaped piece inside a split key", `word\0${["gh", "p_"].join("")}Ab3Ab3\0kqz\0${"Ab3".repeat(6)}`],
       ["after a key that follows a clean match", `${aws[0]}${aws[1]}MORE ${aws[0]}\0${aws[1]}\0zzzz`],
     ])("takes a NUL %s as its right edge", (_name, text) => {
       expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");

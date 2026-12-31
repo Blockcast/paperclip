@@ -2859,9 +2859,9 @@ const TABLE_WORD_RE =
 
 /** A key split by NULs and set off from a word by another: deleting NULs loses that edge,
  *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
- *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), a later
- *  string that is a word ends it.
- *  shortcut: a split key with a word-shaped piece passes, and a table with no such string is joined. */
+ *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), two later
+ *  strings in a row that are words end it.
+ *  shortcut: a split key with two adjacent word-shaped pieces passes, and a table with no such string is joined. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
   // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
@@ -2878,10 +2878,12 @@ function hasNulBoundedVendorKey(text: string): boolean {
     return nulAt.subarray(key.startsWith("dop_v1_") ? start + 39 : end, end + 1).includes(1);
   };
   // The length bound comes first: the word pattern overflows the regex stack on megabytes.
-  const words = nuls.filter((at, n) => {
+  const isWord = Array.from(nuls, (at, n) => {
     const end = nuls[n + 1] ?? joined.length;
     return end - at <= 128 && TABLE_WORD_RE.test(joined.slice(at, end));
   });
+  // Two words in a row end a key: one word-shaped piece alone can sit inside a split key.
+  const words = nuls.filter((_, n) => isWord[n] && isWord[n + 1]);
   let word = 0; // the first word after the NUL tried
   let next = 0; // the first NUL inside the match
   for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
