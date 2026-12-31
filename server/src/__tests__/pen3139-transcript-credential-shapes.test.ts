@@ -371,12 +371,12 @@ describe("BLO-67473: feedback export", () => {
     ]) {
       expect(sanitize(text)).not.toContain(body);
     }
-    // Text without a secret stays as written; a duplicated key is not all scanned, so it is not.
+    // Text without a secret stays as written.
     const plain = `{"a": 1,  "b c": [1, "x  \\" y"]}\n`;
     expect(sanitize(plain)).toBe(plain);
-    expect(sanitize(`{"a": "ghp_${body}",  "a": 1}`)).toBe(`{"a":1}`);
+    expect(sanitize(`{"a": "ghp_${body}",  "a": 1}`)).toBe(`{"a": "[REDACTED_GITHUB_TOKEN]",  "a": 1}`);
     // A bare JSON string takes the text rules, and must still parse after them.
-    expect(JSON.parse(sanitize(`"got\\naaa.bbb.ccc"`))).toBe("got[REDACTED_JWT]");
+    expect(JSON.parse(sanitize(`"got\\naaa.bbb.ccc"`))).toBe("got\n[REDACTED_JWT]");
   });
 
   it("placeholder boundaries", () => {
@@ -397,6 +397,19 @@ describe("BLO-67473: feedback export", () => {
     expect(sanitize(`{"a":${earlier},"a":1}`)).not.toContain(body);
   });
 
+  it("clean JSON text", () => {
+    const clean = String.raw`{"n": 0.12345670, "e": 1e5, "f": 1.0, "s": "caf\u00e9 \/", "10": 1, "2": 2, "a": 1, "a": 2}`;
+    expect(sanitize(clean)).toBe(clean);
+    expect(sanitize(`${clean}\n${clean}`)).toBe(`${clean}\n${clean}`);
+    // Next to a masked value too, also when it is written with an escape.
+    const secret = `"\\u0067hp_${body}"`;
+    expect(sanitize(`{"x": ${secret}, "y": ${clean}}`)).toBe(`{"x": "[REDACTED_GITHUB_TOKEN]", "y": ${clean}}`);
+  });
+
+  it("numbers are read as written", () => {
+    expect(sanitize(`{"at": 4155550123000000000000000}`)).toBe(`{"at": "[REDACTED_PHONE]"}`);
+  });
+
   it("lines after a colon", () => {
     const line = JSON.stringify({ text: `password: ${body}` });
     const [, second] = sanitize(`Output:\n${line}`).split("\n");
@@ -407,6 +420,10 @@ describe("BLO-67473: feedback export", () => {
   it("object keys", () => {
     const out = JSON.parse(sanitize(JSON.stringify({ "src/a.test.ts": 1, "src/b.test.ts": 2 })));
     expect(Object.values(out)).toEqual([1, 2]);
+    // Two keys that mask to one name both keep their value, per object.
+    expect(sanitize(`{"a@corp.com": 1, "[REDACTED_EMAIL]": 2, "b@corp.com": 3, "o": {"a@corp.com": 4}}`)).toBe(
+      `{"[REDACTED_EMAIL]": 1, "[REDACTED_EMAIL]_2": 2, "[REDACTED_EMAIL]_3": 3, "o": {"[REDACTED_EMAIL]": 4}}`,
+    );
   });
 
   it("nested input", () => {

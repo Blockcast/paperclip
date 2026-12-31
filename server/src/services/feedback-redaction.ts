@@ -29,7 +29,8 @@ const SECRET_ASSIGNMENT_RE = new RegExp(
   "gi",
 );
 const OPEN_LABEL_RE = new RegExp(String.raw`(?:(?:${SECRET_KEYS})\s*[:=]|bearer)\s*$`, "i");
-const MAX_JSON_DEPTH = 100;
+// An object's edge, a string with the colon that makes it a key, or a number.
+const JSON_TOKEN_RE = /[{}]|("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|-?\d[\d.eE+-]*/g;
 // The letters of a serialized escape such as `\n`: a backslash not itself escaped comes right before.
 const ESCAPE_LETTERS_RE = /(?<=(?<!\\)(?:\\\\)*\\)(?:[bfnrt]|u[0-9a-fA-F]{4})/y;
 // Longer than any secret label with its `:` or `=`.
@@ -182,48 +183,40 @@ function applyPatterns(
   return replaceSpans(input, spans, (span) => span.text);
 }
 
-function redactJsonValue(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === "string") return redact(value);
-  if (typeof value === "number") {
-    const redacted = redact(String(value));
-    return redacted === String(value) ? value : redacted;
-  }
-  if (Array.isArray(value)) return value.map((entry) => redactJsonValue(entry, redact));
-  if (!isPlainRecord(value)) return value;
-  const output: Record<string, unknown> = {};
-  const suffixes = new Map<string, number>();
-  for (const [key, entry] of Object.entries(value)) {
-    const name = redact(key);
-    let unique = name;
-    let suffix = suffixes.get(name) ?? 2;
-    while (Object.hasOwn(output, unique)) unique = `${name}_${suffix++}`;
-    suffixes.set(name, suffix);
-    assignRecordKey(output, unique, redactJsonValue(entry, redact));
-  }
-  return output;
+type RedactedKeys = { names: Map<string, string>; suffixes: Map<string, number> };
+
+/** Two keys that redact to one name stay apart; a key that is repeated in the input stays repeated. */
+function redactJsonKey(key: string, { names, suffixes }: RedactedKeys, redact: (text: string) => string): string {
+  const known = names.get(key);
+  if (known !== undefined) return known;
+  const name = redact(key);
+  let unique = name;
+  let suffix = suffixes.get(name) ?? 2;
+  while (suffixes.has(unique)) unique = `${name}_${suffix++}`;
+  suffixes.set(unique, 2).set(name, suffix);
+  names.set(key, unique);
+  return unique;
 }
 
-function isTooDeep(value: unknown, depth = 0): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  return depth >= MAX_JSON_DEPTH || Object.values(value).some((entry) => isTooDeep(entry, depth + 1));
-}
-
-/** Returns null when `text` is not a JSON object or array, or is too deeply nested to walk. */
+/** Returns null when `text` is not a JSON object or array. */
 function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: string): string | null {
   if (!/^\s*[[{]/.test(text)) return null;
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    JSON.parse(text);
   } catch {
     return null;
   }
-  if (isTooDeep(parsed)) return null;
-  const output = redactJsonValue(parsed, (value) => redactText(value, state, fieldPath));
-  // As written only when nothing was redacted and the parse lost nothing: it keeps the last of
-  // duplicated keys, so `text` may not all have been scanned.
-  if (JSON.stringify(output) === text.replace(/("[^"\\]*(?:\\.[^"\\]*)*")|\s+/g, "$1")) return text;
-  const indent = text.trim().includes("\n") ? 2 : 0;
-  return JSON.stringify(output, null, indent) + text.slice(text.trimEnd().length);
+  const redact = (value: string) => redactText(value, state, fieldPath);
+  const objects: RedactedKeys[] = [];
+  // Token by token: a parse would rewrite clean numbers and escapes, and hide all but the last of repeated keys.
+  return text.replace(JSON_TOKEN_RE, (token: string, literal: string | undefined, colon = "") => {
+    if (token === "{") objects.push({ names: new Map(), suffixes: new Map() });
+    if (token === "}") objects.pop();
+    if (token === "{" || token === "}") return token;
+    const value: string = literal === undefined ? token : JSON.parse(literal);
+    const redacted = colon ? redactJsonKey(value, objects.at(-1)!, redact) : redact(value);
+    return redacted === value ? token : JSON.stringify(redacted) + colon;
+  });
 }
 
 // JSON is redacted value by value, so a match cannot take the closing quotes and braces with it.
