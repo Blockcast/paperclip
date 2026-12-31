@@ -415,6 +415,13 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     }
   });
 
+  it("stays linear on many quoted structure-only values (BLO-70125)", () => {
+    const input = `--${["api", "token"].join("-")} "{}" `.repeat(20_000);
+    const started = performance.now();
+    redactCommandText(input);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("keeps a JSON array valid when a string ends in a secret name and the next string follows (BLO-70125)", () => {
     const name = ["api", "token"].join("-");
     for (const input of [

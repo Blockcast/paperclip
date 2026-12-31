@@ -58,14 +58,40 @@ const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
 // True when the quote at `q`, written with `slashes` backslashes, is the closing quote of a string that an
 // earlier quote of the same kind and escaping opened: an odd number of them lie before it.
 function closesString(text: string, q: number, slashes: number) {
-  let count = 0;
-  for (let i = 0; i < q; i++) {
-    if (text[i] !== text[q]) continue;
-    let run = 0;
-    while (i - run > 0 && text[i - run - 1] === "\\") run++;
-    if (run === slashes) count++;
+  return quoteIndex(text).closes(q, slashes);
+}
+// Quote positions by (quote char, backslash-run length), built once per text so each lookup is a binary search.
+let indexed: { text: string; closes: (q: number, slashes: number) => boolean } | undefined;
+function quoteIndex(text: string) {
+  if (indexed?.text === text) return indexed;
+  const byKey = new Map<string, number[]>();
+  let run = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\") run++;
+    else {
+      if (c === '"' || c === "'") {
+        const key = c + run;
+        const list = byKey.get(key);
+        if (list) list.push(i);
+        else byKey.set(key, [i]);
+      }
+      run = 0;
+    }
   }
-  return count % 2 === 1;
+  const closes = (q: number, slashes: number) => {
+    const list = byKey.get(text[q] + slashes);
+    if (!list) return false;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid] < q) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo % 2 === 1;
+  };
+  return (indexed = { text, closes });
 }
 function maskNamedValues(text: string, redactedValue: string) {
   const spans: [number, number][] = [];
