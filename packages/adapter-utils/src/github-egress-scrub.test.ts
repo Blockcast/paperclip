@@ -728,6 +728,11 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressNulText(`x\0${"ab_".repeat(2_000_000)}\0`).redacted).toBe(false);
     });
 
+    it("catches a short split key followed by a run longer than the lookahead cap", () => {
+      const key = `gh\0p_${"aB3".repeat(12)}`;
+      expect(scrubGitHubEgressNulText(`word\0${key}\0${"x9Q".repeat(1400)}.`).classes).toContain("vendor-key");
+    });
+
     it("bounds the key lookahead across many NUL-separated pieces", () => {
       const piece = `_${["gh", "p_"].join("")}${"a_".repeat(100)}`;
       const start = Date.now();
