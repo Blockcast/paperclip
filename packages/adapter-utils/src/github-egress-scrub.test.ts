@@ -768,6 +768,169 @@ describe("scrubGitHubEgressText", () => {
     });
 
     it.each([
+      ["double", ['CCC="first', "second words", 'third"']],
+      ["single", ["CCC='first", "second words", "third'"]],
+      ["escaped double", ['CCC="first \\"', "second words", 'third"']],
+    ])("counts a %s-quoted value that spans lines as one assignment", (_name, spanning) => {
+      const dump = ["AAA=1", "BBB=2", ...spanning, "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("does not let an unclosed quote join or hide assignments", () => {
+      const run = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=short`);
+      const apart = [...run.slice(0, 2), 'OPEN="left', "echo done", ...run.slice(2, 4)].join("\n");
+
+      expect(scrubGitHubEgressText(apart).redacted).toBe(false);
+      expect(scrubGitHubEgressText(['OPEN="left', "echo done", ...run].join("\n")).text).toBe(
+        `OPEN="left\necho done\n${redactionMarker("environment-dump")}`,
+      );
+    });
+
+    it.each([
+      ["has assignment-like lines and nothing after it", ['KEY="l1', "EEE=2", 'secret words"']],
+      ["closes before `;`", ['KEY="l1', 'secret words";']],
+      ["closes before a line continuation", ['KEY="l1', 'secret words" \\']],
+      ["closes before a comment", ["KEY='l1", "secret words' # note"]],
+    ])("redacts to the end of a quoted value that %s", (_name, spanning) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", ...spanning].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it.each([
+      ["`&&` and a command", '" && ./deploy'],
+      ["`>>`", '" >> out.txt'],
+      ["a numbered redirect", '" 2>&1'],
+      ["a pipe", '" | cat'],
+      ["`)`", '")'],
+      ["a comma", '",'],
+      ["a path", '" ./cmd'],
+      ["another assignment", '" NEXT=2'],
+    ])("redacts to the end of a quoted value that closes before %s", (_name, closing) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", 'KEY="l1', `secret words${closing}`].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("reads `'\\''` as part of a single-quoted value", () => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", "KEY='it", "'\\''s secret words'"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it.each([
+      ["another assignment", 'first" NEXT="more'],
+      ["an export", 'first" && export NEXT="more'],
+    ])("follows a value opened by %s on the closing line", (_name, closing) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", 'KEY="l1', closing, 'secret words"'].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("reads `'\"'\"'` as part of a single-quoted value", () => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", "KEY='it", "'\"'\"'s secret words'"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it.each([
+      ["a `'\\''` right after `=`", ["KEY='sh -c X='\\''y'\\''", "secret words'"]],
+      ["a closing quote before a command", ['KEY="l1', 'secret words" npm start']],
+      ["a closing quote before `}`", ['KEY="l1', 'secret words"}']],
+      ["a closing quote before `]`", ['KEY="l1', 'secret words"]']],
+      ["a second value after one that does not close", ['KEY="$HOME"/bin TOKEN="l1', 'secret words"']],
+    ])("still reads a multi-line value with %s", (_name, lines) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", ...lines].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("counts a value that runs past assignments to open another on its closing line", () => {
+      const dump = ["AAA=1", "BBB=2", 'KEY="l1', 'secret words"; OTHER="', "CCC=3", "DDD=4", '"'].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("scans many chained and failed openers without slowing down", () => {
+      const chained = 'A01="\n'.concat('B02="; C03="\n'.repeat(100_000));
+      const oneLine = `D04=${'x="y" z="y"/ '.repeat(200_000)}`;
+
+      expect(scrubGitHubEgressText(`${chained}\n${oneLine}`).classes).toContain("environment-dump");
+    }, 30_000);
+
+    it("redacts a value that a stray quote would otherwise pair past", () => {
+      const text = ['XXX="oops', "AAA=1", "BBB=2", "CCC=3", 'YYY="', 'secret words"'].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("redacts a quoted value inside a longer pairing that crosses unchanged lines", () => {
+      const added = ["AAA=1", 'XXX="start', "YYY='", "secret words", "'", "DDD=4", "EEE=5", "FFF=6", "~", 'end"'];
+
+      expect(scrubGitHubEgressText(added.join("\n")).text).not.toContain("secret words");
+    });
+
+    it("still sees a quoted value dump next to a huge unclosed quote", () => {
+      const huge = `BIG="${"\n".repeat(16 << 20)}`;
+      const dump = ["AAA=1", "BBB=2", 'CCC="first', 'second"', "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(`${huge}\nplain prose\n${dump}`).text.endsWith(
+        `plain prose\n${redactionMarker("environment-dump")}`,
+      )).toBe(true);
+    }, 60_000);
+
+    it("keeps the plain line run that a stray quote would swallow", () => {
+      const text = ['XXX="oops', "AAA=1", "BBB=2", "CCC=3", 'YYY="', "tail"].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(`${redactionMarker("environment-dump")}\ntail`);
+    });
+
+    it("does not close an unclosed quote on a later apostrophe in prose", () => {
+      const text = ["AA1=1", "AA2=2", "MSG='oops", "some prose", "this doesn't work", "AA3=3", "AA4=4"].join("\n");
+
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    });
+
+    // Pins a known limit (see the `shortcut:` at ENV_AFTER_QUOTE_RE): a word-final apostrophe followed by a
+    // space is indistinguishable from `secret words' npm start`, so a stray opener can pair with it. Fails closed.
+    it("lets a stray single quote close on a word-final apostrophe in prose", () => {
+      const text = ["AA1=1", "AA2=2", "MSG='oops", "some prose", "the users' data", "AA3=3", "AA4=4"].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("reads a quoted value across lines when a NUL sits elsewhere in the text", () => {
+      const dump = ["AAA=1", "BBB=2", 'CCC="first', "second words", 'third"', "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(`bin\0ary\n${dump}`).text).toBe(`bin\0ary\n${redactionMarker("environment-dump")}`);
+    });
+
+    it.each([
+      ["one 16 MB value", `AAA="${"\n".repeat(16 << 20)}"`],
+      ["many large values", `AAA="${"\n".repeat(9999)}"\n`.repeat(1600)],
+    ])("still redacts a plain dump next to %s", (_name, huge) => {
+      const dump = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=short`).join("\n");
+
+      const { text } = scrubGitHubEgressText(`${huge}\nplain prose\n${dump}`);
+
+      expect(text.endsWith(`plain prose\n${redactionMarker("environment-dump")}`)).toBe(true);
+    }, 60_000);
+
+    it.each(['"', "'"])("does not carry a %s-quoted value across a hunk break", (quote) => {
+      const text = ["AAA=1", "BBB=2", `CCC=${quote}first`, "@@", `second${quote}`, "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    });
+
+    it("keeps a NUL run that leads into a quoted value", () => {
+      const nulRun = ["x", "AAA=1", "BBB=2", "CCC=3", "DDD=4"].join("\0");
+      const quoted = ['EEE="first', 'second"', "FFF=6", "GGG=7", "HHH=8", "III=9"].join("\n");
+
+      expect(scrubGitHubEgressText(`${nulRun}\n${quoted}`).text).not.toContain("AAA=1");
+    });
+
+    it.each([
       ["inside each value", "ab\0cd", "\n"],
       ["in a comment between entries", "short", "\n# a\0b\n"],
     ])("still sees a newline dump with a NUL %s", (_name, value, between) => {

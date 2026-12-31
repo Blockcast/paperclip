@@ -663,6 +663,23 @@ describe("addedLinesFromPatch", () => {
     expect(scan(split).classes).toEqual([]);
     expect(scan(oneBlock).classes).toEqual(["environment-dump"]);
   });
+
+  it("joins a quoted value across an unchanged line in one hunk, not across hunks", () => {
+    const patch = (inside: string) => [
+      "@@ -1 +1,7 @@",
+      "+AAA=1",
+      "+BBB=2",
+      '+CCC="first',
+      inside,
+      '+third"',
+      "+DDD=4",
+      "+EEE=5",
+    ];
+    const scan = (lines: string[]) => scrubGitHubEgressText(addedLinesFromPatch(lines.join("\n"))).classes;
+
+    expect(scan(patch(" second words"))).toEqual(["environment-dump"]);
+    expect(scan(patch("@@ -9 +9 @@"))).toEqual([]);
+  });
 });
 
 const commitObject = (message: string) => `tree 0\n\n${message}`;
@@ -1324,7 +1341,7 @@ describe("merge commits (BLO-46233)", () => {
       "+++starts-with-plus",
     ].join("\n");
     // The two one-parent lines are not scanned, but they are code in the result.
-    expect(addedLinesFromPatch(patch)).toBe("@@\nin-the-resolution\n+starts-with-plus");
+    expect(addedLinesFromPatch(patch)).toBe("~\nin-the-resolution\n+starts-with-plus");
   });
 
   /**
@@ -1472,7 +1489,7 @@ describe("merge commits (BLO-46233)", () => {
 
   it("splits at a very long unchanged gap", () => {
     const patch = ["@@@ -1 -1 +1 @@@", ...Array<string>(200_000).fill(" +# c"), "++added"].join("\n");
-    expect(addedLinesFromPatch(patch)).toBe("@@\nadded");
+    expect(addedLinesFromPatch(patch)).toBe("~\nadded");
   });
 
   it("counts a blank context line printed empty (diff.suppressBlankEmpty)", () => {

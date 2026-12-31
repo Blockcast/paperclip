@@ -278,7 +278,8 @@ const environmentDump = (line: string, inert: string, end: string) =>
     "gm",
   );
 
-// Newline runs go first and unchanged, so reading NULs as line ends only ever adds matches.
+// Each reads the original text and their matches are redacted together, so reading quoted values or
+// NULs only ever adds to what the plain line rule masks.
 const ENVIRONMENT_DUMP_RES = [
   environmentDump(ENV_ASSIGNMENT_LINE, ENV_INERT_LINE, String.raw`\r?\n`),
   new RegExp(
@@ -287,6 +288,137 @@ const ENVIRONMENT_DUMP_RES = [
   ),
   environmentDump(ENV_NUL_ASSIGNMENT_LINE, ENV_NUL_INERT_LINE, String.raw`(?:\r?\n|\0)`),
 ];
+
+const ENV_ASSIGNMENT_START_RE = /^[ \t]*[A-Z][A-Z0-9_]{2,}=/gm;
+const ENV_NEWLINE_RE = /[\r\n]/g;
+const ENV_LINE_BREAK_RE = /\r?\n/y;
+const ENV_INERT_LINE_BREAK_RE = /[ \t]*(?:#[^\r\n]*)?\r?\n/y;
+// What can close a quoted value, or a bare `@@`, which the push door puts between hunks and no value crosses.
+const ENV_DOUBLE_QUOTE_END_RE = /\\[^\n]|\n@@\r?$|"/gm;
+const ENV_SINGLE_QUOTE_END_RE = /\n@@\r?$|'(?:\\''|"'"')?/gm;
+const ENV_VALUE_OR_NEWLINE_RE = /=(?=["'])|[\r\n]/g;
+// The closing quote must end the value, so an apostrophe inside a word does not close it.
+// shortcut: a quote followed by a space closes, so a word-final apostrophe in prose (`users' data`) can pair
+// with a stray `NAME='` and redact the stretch. `secret words" npm start` is the same shape and must close, so no
+// syntactic rule separates them; it fails closed (over-redacts, never leaks). Revisit if prose false positives are reported.
+const ENV_AFTER_QUOTE_RE = /(?=[ \t]|[;&|),<>}\]]|\d[<>]|\\?\r?$)/my;
+
+/** Index of the quote closing the value that opens at `open`, or -1. */
+function closingQuote(text: string, open: number): number {
+  const re = text[open] === '"' ? ENV_DOUBLE_QUOTE_END_RE : text[open] === "'" ? ENV_SINGLE_QUOTE_END_RE : null;
+  if (!re) return -1;
+  re.lastIndex = open + 1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[0].startsWith("\n")) return -1;
+    if (m[0].startsWith("\\")) continue;
+    if (m[0].length > 1) continue; // `'\''` and `'"'"'` are a quote inside a single-quoted value.
+    ENV_AFTER_QUOTE_RE.lastIndex = m.index + 1;
+    return ENV_AFTER_QUOTE_RE.test(text) ? m.index : -1;
+  }
+  return -1;
+}
+
+/** One way to read an assignment: its own line, or through a line that closes a quoted value. */
+type EnvReading = {
+  at: number;
+  end: number;
+  /** The reading through the next closing line, shared by every assignment whose values chain there. */
+  next: EnvReading | null;
+  follow: EnvReading | null;
+  /** The longest run ending just before this reading's assignment. */
+  before: number;
+  /** `reach[n]`: how far this and the `next` readings get inside a run of more than n assignments. */
+  reach: number[];
+};
+
+/**
+ * The run rule over quoted values. An assignment reads as its own line or, when it opens a quote,
+ * also as everything up to each line that closes it or a value opened after it. A span is returned
+ * for each run of ENVIRONMENT_DUMP_MIN_RUN assignments under any mix of readings, so a stray quote
+ * cannot hide one. A scanner rather than a regex: backtracking over large values overflows V8's stack.
+ */
+function quotedEnvironmentDumpSpans(text: string): [number, number][] {
+  const starts = Array.from(text.matchAll(ENV_ASSIGNMENT_START_RE), (m) => m.index!);
+  const indexAt = new Map(starts.map((start, i) => [start, i]));
+  const reading = (at: number, end: number, next: EnvReading | null): EnvReading =>
+    ({ at, end, next, follow: null, before: 0, reach: [] });
+  // Remembered, so that many values closing on one long line do not each rescan it.
+  let lineFrom = 0;
+  let lineTo = -1;
+  const lineEnd = (from: number) => {
+    if (from < lineFrom || from > lineTo) {
+      ENV_NEWLINE_RE.lastIndex = lineFrom = from;
+      lineTo = ENV_NEWLINE_RE.exec(text)?.index ?? text.length;
+    }
+    return lineTo;
+  };
+  const nextValue = (from: number) => {
+    ENV_VALUE_OR_NEWLINE_RE.lastIndex = from;
+    const m = ENV_VALUE_OR_NEWLINE_RE.exec(text);
+    return m?.[0] === "=" ? m.index : -1;
+  };
+  // The quoted readings from each value opener on, so a chain is walked once.
+  const chains = new Map<number, EnvReading | null>();
+  const links: EnvReading[] = [];
+  // Values opening later on a line that closes one count too, as does one after an opener that fails.
+  const quotedReadings = (start: number) => {
+    const walked: [number, number][] = [];
+    let chain: EnvReading | null = null;
+    for (let at = nextValue(start); at >= 0; ) {
+      const known = chains.get(at);
+      if (known !== undefined) {
+        chain = known;
+        break;
+      }
+      const close = closingQuote(text, at + 1);
+      walked.push([at, close < 0 ? -1 : lineEnd(close)]);
+      at = nextValue((close < 0 ? at : close) + 1);
+    }
+    for (let i = walked.length - 1; i >= 0; i--) {
+      const [at, end] = walked[i]!;
+      if (end >= 0 && end !== chain?.end) links.push((chain = reading(at, end, chain)));
+      chains.set(at, chain);
+    }
+    return chain;
+  };
+  // The assignment that can follow a value ending at `end`, past a few inert lines, or -1.
+  const follower = (end: number) => {
+    ENV_LINE_BREAK_RE.lastIndex = end;
+    if (!ENV_LINE_BREAK_RE.test(text)) return -1;
+    let at = ENV_LINE_BREAK_RE.lastIndex;
+    for (let inert = 0; inert <= ENVIRONMENT_DUMP_MAX_INERT_GAP; inert++) {
+      const next = indexAt.get(at);
+      if (next !== undefined) return next;
+      ENV_INERT_LINE_BREAK_RE.lastIndex = at;
+      if (!ENV_INERT_LINE_BREAK_RE.test(text)) break;
+      at = ENV_INERT_LINE_BREAK_RE.lastIndex;
+    }
+    return -1;
+  };
+  const own = starts.map((start) => reading(start, lineEnd(start), null));
+  for (const assignment of own) assignment.next = quotedReadings(assignment.at);
+  // Every `next` and `follow` sits later in the text, so position order settles both passes.
+  const readings = own.concat(links).sort((a, b) => a.at - b.at);
+  for (const r of readings) {
+    r.follow = own[follower(r.end)] ?? null;
+    if (r.next) r.next.before = Math.max(r.next.before, r.before);
+    if (r.follow) r.follow.before = Math.max(r.follow.before, r.before + 1);
+  }
+  for (let i = readings.length - 1; i >= 0; i--) {
+    const r = readings[i]!;
+    // The longest run that begins with this reading.
+    let length = 1;
+    while (length < ENVIRONMENT_DUMP_MIN_RUN && (r.follow?.reach[length - 1] ?? -1) >= 0) length++;
+    const to = r.follow?.at ?? r.end;
+    r.reach = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, n) =>
+      Math.max(r.next?.reach[n] ?? -1, n < length ? to : -1),
+    );
+  }
+  return own.flatMap(({ at, before, reach }): [number, number][] => {
+    const end = reach[Math.max(1, ENVIRONMENT_DUMP_MIN_RUN - before) - 1]!;
+    return end >= 0 ? [[at, end]] : [];
+  });
+}
 
 // PEN-6123: this rule admits NO value-shape exemption, and the attempt to give
 // it one is recorded here so it is not retried from scratch.
@@ -2700,12 +2832,28 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // private key while showing no marker for it, and a reviewer greps for the
   // class in vain. The invariant is: every class reported in `classes` has a
   // visible marker in `text`.
-  for (const re of ENVIRONMENT_DUMP_RES) {
-    text = text.replace(re, (match) => {
-      const nested = [...new Set(match.match(NESTED_MARKER_RE) ?? [])];
-      fired.add("environment-dump");
-      return [redactionMarker("environment-dump"), ...nested].join(" ");
-    });
+  const spans = [
+    ...ENVIRONMENT_DUMP_RES.flatMap((re) =>
+      Array.from(text.matchAll(re), (m): [number, number] => [m.index!, m.index! + m[0].length]),
+    ),
+    ...quotedEnvironmentDumpSpans(text),
+  ].sort((a, b) => a[0] - b[0]);
+  if (spans.length > 0) {
+    fired.add("environment-dump");
+    const runs = [spans[0]!];
+    for (const [start, end] of spans) {
+      const last = runs[runs.length - 1]!;
+      if (start <= last[1]) last[1] = Math.max(last[1], end);
+      else runs.push([start, end]);
+    }
+    let out = "";
+    let done = 0;
+    for (const [start, end] of runs) {
+      const nested = [...new Set(text.slice(start, end).match(NESTED_MARKER_RE) ?? [])];
+      out += text.slice(done, start) + [redactionMarker("environment-dump"), ...nested].join(" ");
+      done = end;
+    }
+    text = out + text.slice(done);
   }
 
 
