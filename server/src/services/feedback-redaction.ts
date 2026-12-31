@@ -213,7 +213,10 @@ function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: 
     if (token === "{") objects.push({ names: new Map(), suffixes: new Map() });
     if (token === "}") objects.pop();
     if (token === "{" || token === "}") return token;
-    const value: string = literal === undefined ? token : JSON.parse(literal);
+    let value = token;
+    if (literal !== undefined) value = JSON.parse(literal);
+    // An exponent hides the digits of a phone number, as in `4.155550123E9`.
+    else if (/e/i.test(token)) value = String(Number(token));
     const redacted = colon ? redactJsonKey(value, objects.at(-1)!, redact) : redact(value);
     return redacted === value ? token : JSON.stringify(redacted) + colon;
   });
