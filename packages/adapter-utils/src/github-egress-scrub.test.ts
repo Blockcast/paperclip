@@ -3957,6 +3957,12 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     expect(result.text).not.toContain(opaque);
   });
 
+  it.each([":", "@", "$"])("does not let a suffix swallow a dotted next assignment name (joined by %s)", (sep) => {
+    const second = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
+    const result = scrubGitHubEgressText(`FOO=aaaaaaaaaaaaaaaa${sep}spring.datasource.password=${second}`);
+    expect(result.text).not.toContain(second);
+  });
+
   it.each([":", "@"])("does not let a suffix swallow the next assignment name (joined by %s)", (sep) => {
     const second = ["qZrTnBvK", "pLmWxYcD", "fGhJkSaE"].join("");
     const result = scrubGitHubEgressText(`FOO=aaaaaaaaaaaaaaaa${sep}SECRET_TOKEN_VALUE_NAME=${second}`);
