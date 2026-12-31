@@ -42712,11 +42712,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       let silentFailureMessage: string | null = null;
       const latestRun = await getRun(run.id);
       const stageExitCancellationRequested = isPersistedPipelineStageExitRun(latestRun);
+      // The code and message of this verdict keep a new run from deleting the Job, so no classifier below may replace them.
+      const jobMayExist = isK8sJobCreateThatMayHaveLanded(adapterResult.errorCode, adapterResult.errorMessage);
       if (stageExitCancellationRequested) {
         outcome = "cancelled";
       } else if (isHeartbeatRunTerminalStatus(latestRun?.status)) {
         outcome = latestRun.status;
-      } else if (isConfirmedAdapterTimeout(adapterResult)) {
+      } else if (!jobMayExist && isConfirmedAdapterTimeout(adapterResult)) {
         outcome = "timed_out";
       } else if (isSuccessfulAdapterResult(adapterResult)) {
         if (adapterResult.silentFailure) {
@@ -42730,7 +42732,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
       let rateLimitExhaustedOverride = false;
       let providerThrottledNoProgressOverride = false;
-      const looksRateLimited = isRateLimitExhausted(adapterResult.resultJson, {
+      const looksRateLimited = !jobMayExist && isRateLimitExhausted(adapterResult.resultJson, {
         errorMessage: adapterResult.errorMessage,
       });
       const openCodeProviderCapacityFailure = isOpenCodeK8sProviderCapacityFailure(agent.adapterType, outcome, adapterResult);
@@ -42746,7 +42748,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         isK8sAdapter(agent.adapterType) &&
         isRetryableK8sCcrotateThrottleResult(adapterResult) &&
         // "gateway timeout" relaunches under this run id, but must not queue a new run.
-        !isK8sJobCreateThatMayHaveLanded(adapterResult.errorCode, adapterResult.errorMessage)
+        !jobMayExist
       ) {
         providerThrottledNoProgressOverride = true;
       } else if (outcome === "succeeded" && looksRateLimited) {
@@ -42778,6 +42780,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // self-heal retry.
       const gatewayAllocationFault =
         outcome === "failed" &&
+        !jobMayExist &&
         !rateLimitExhaustedOverride &&
         !providerThrottledNoProgressOverride &&
         !adapterResult.errorFamily &&
