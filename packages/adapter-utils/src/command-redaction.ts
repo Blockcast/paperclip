@@ -30,6 +30,17 @@ const secretNameRules = (value: string, quoteSlashes: string) => ({
     String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(${quoteSlashes}["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${value}))`,
     "gi",
   ),
+  // A value in plain quotes holds anything but its own quote, up to the closing quote or the end of the
+  // line, so a space, the other quote or a chunk cut inside the value is all masked. One class per quote:
+  // a group repeated per character would overflow the regex stack on a long value.
+  cliq: new RegExp(
+    String.raw`((?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\B|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}))-))\2${SECRET_NAME_PATTERN}(?:\s+|=))(?:"([^"\r\n]+)|'([^'\r\n]+))`,
+    "gi",
+  ),
+  envq: new RegExp(
+    String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:"([^"\r\n]+)|'([^'\r\n]+))`,
+    "gi",
+  ),
   bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
 });
 // Both sets are needed: an escaped-opener value can swallow the next name, which the plain set still sees.
@@ -73,7 +84,7 @@ function maskNamedValues(text: string, redactedValue: string) {
   for (const rules of /\\["']/.test(text) ? [PLAIN_RULES, ESCAPED_RULES] : [PLAIN_RULES]) {
     for (const sequential of [false, true]) {
       let scan = text;
-      for (const rule of ["bearer", "cli", "env"] as const) {
+      for (const rule of ["bearer", "cli", "env", "cliq", "envq"] as const) {
         const found: [number, number][] = [];
         for (const match of scan.matchAll(rules[rule])) {
           let start: number;
@@ -86,6 +97,11 @@ function maskNamedValues(text: string, redactedValue: string) {
             start = match.index + match[1].length;
             value = match[0].slice(match[1].length, match[0].length - match[4].length);
             quoted = match[3] ? value : undefined;
+          } else if (rule === "cliq" || rule === "envq") {
+            // The opening quote follows the prefix; the value is whichever quote's group matched.
+            start = match.index + match[1].length + 1;
+            value = rule === "cliq" ? (match[3] ?? match[4]) : (match[2] ?? match[3]);
+            quoted = value;
           } else {
             // Group 2 is the opening quote of a quoted value (group 3); group 4 is an unquoted one.
             start = match.index + match[1].length + (match[2]?.length ?? 0);

@@ -124,6 +124,18 @@ describe("pod-log-redactor: parity with command-redaction", () => {
   });
 });
 
+describe("pod-log-redactor: quoted values (BLO-70100)", () => {
+  it.each([
+    'run --password "synthetic value"',
+    "run --password 'synthetic \"value\"'",
+    'PASSWORD="it\'s-synthetic"',
+    "PASSWORD='synthetic \"value\" x'",
+    'PASSWORD="synthetic value',
+  ])("masks the whole value in %s", (input) => {
+    expect(pod.redactText(input)).not.toMatch(/synthetic|value/);
+  });
+});
+
 describe("pod-log-redactor: behavioural parity on raw text", () => {
   // Shared corpus, run through BOTH implementations. This is what catches a
   // reorder — the regexes can all be present and still leak if the two GitHub
@@ -201,6 +213,11 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     'run --token \\"--password=" synthetic-second"',
     'run --token \\"--password \\"synthetic-second\\"',
     'run --token \\"abcTokenXyz=}\\"',
+    // Quoted values with a space or the other quote, or cut short (BLO-70100).
+    'run --password "synthetic value"',
+    "run --password 'synthetic \"value\"'",
+    'PASSWORD="it\'s-synthetic"',
+    'PASSWORD="synthetic value',
   ];
 
   it.each([
