@@ -47,6 +47,11 @@ function vendorKey(): string {
   return `${["gh", "p"].join("")}_${"Ab3".repeat(9)}`;
 }
 
+/** A raw commit object, as `cat-file commit` prints it. */
+function commitObject(message: string): string {
+  return `tree ${"c".repeat(40)}\nauthor T <t@example.invalid> 1700000000 +0000\n\n${message}`;
+}
+
 /** A git reader backed by a fixed map, so no repository is needed. */
 function fakeGit(responses: Record<string, string | null>): GitReader {
   return (args: string[]) => {
@@ -837,6 +842,18 @@ describe("scanAnnotatedTags", () => {
       message,
     ].join("\n");
   }
+
+  it("reads a NUL-split key in a tag message", () => {
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: tagObject(`${vendorKey().slice(0, 12)}\0${vendorKey().slice(12)}\n`),
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((finding) => finding.classes)).toEqual([["vendor-key"]]);
+  });
 
   it("finds credential-shaped material in a tag object's own message", () => {
     const findings = scanAnnotatedTags(
@@ -1679,6 +1696,66 @@ describe("merge commits (BLO-46233)", () => {
 
   // `--cc` ignores `--text`: these files print `Binary files differ` with no
   // `+` lines, so without the `-m` fallback the merge reads as clean.
+  // `git log` stops a message at its first NUL, which `commit-tree` refuses but `hash-object` writes.
+  it("reads a commit message past a NUL", () => {
+    withMergedBranch((git, dir) => {
+      const tree = git("rev-parse", "HEAD^{tree}").trim();
+      const parent = git("rev-parse", "HEAD").trim();
+      writeFileSync(
+        join(dir, "raw"),
+        `tree ${tree}\nparent ${parent}\nauthor T <t@example.invalid> 1700000000 +0000\n` +
+          `committer T <t@example.invalid> 1700000000 +0000\n\nwip\n\0${vendorKey()}\n`,
+      );
+      const sha = git("hash-object", "-t", "commit", "-w", "--literally", "raw").trim();
+      const reader: GitReader = (args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv }).stdout;
+      expect(scanCommit(sha, reader).map(({ where, classes }) => ({ where, classes }))).toEqual([
+        { where: "message", classes: ["vendor-key"] },
+      ]);
+    });
+  }, 60_000);
+
+  // Real git: a NUL in the subject, and an `encoding` header only `git log` converts (`+AGc-` is UTF-7 for `g`).
+  // git converts the whole object, so a `+0000` timezone would stop the conversion.
+  for (const [label, header, subject] of [
+    ["a NUL in the subject", "", () => `${vendorKey().slice(0, 12)}\0${vendorKey().slice(12)}`],
+    ["a message in another encoding", "encoding UTF-7\n", () => `+AGc-${vendorKey().slice(1)}`],
+    ["another encoding with a NUL in the body", "encoding UTF-7\n", () => `+AGc-${vendorKey().slice(1)}\n\n\0`],
+  ] as const) {
+    it(`refuses ${label} without reprinting it`, () => {
+      withMergedBranch((git, dir) => {
+        const tree = git("rev-parse", "HEAD^{tree}").trim();
+        writeFileSync(
+          join(dir, "raw"),
+          `tree ${tree}\nauthor T <t@example.invalid> 1700000000 -0000\n` +
+            `committer T <t@example.invalid> 1700000000 -0000\n${header}\nwip ${subject()}\n`,
+        );
+        const sha = git("hash-object", "-t", "commit", "-w", "--literally", "raw").trim();
+        const reader: GitReader = (args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv }).stdout;
+        const [finding] = scanCommit(sha, reader);
+        expect(finding?.classes).toEqual(["vendor-key"]);
+        expect(finding!.subject).not.toContain(vendorKey().slice(1, 12));
+      });
+    }, 60_000);
+  }
+
+  // Real git: the scan has to survive how git cuts a UTF-16 file into patch lines.
+  for (const [label, bytes] of [
+    ["a UTF-16 file", () => Buffer.from(`\ufeffnote\n${vendorKey()}\n`, "utf16le")],
+    ["a key split by a NUL", () => `${vendorKey().slice(0, 12)}\0${vendorKey().slice(12)}\n`],
+  ] as const) {
+    it(`refuses ${label}`, () => {
+      withMergedBranch((git, dir) => {
+        writeFileSync(join(dir, "z"), bytes());
+        git("add", "z");
+        git("commit", "-qm", "add z");
+        const findings = scanTopicPush(git, dir);
+        expect(findings.map(({ where, classes }) => ({ where, classes }))).toEqual([
+          { where: "content", classes: ["vendor-key"] },
+        ]);
+      });
+    }, 60_000);
+  }
+
   for (const [label, attributes, prefix] of [
     ["a `-diff` attribute", "z -diff\n", ""],
     ["a NUL byte", null, "\0"],
