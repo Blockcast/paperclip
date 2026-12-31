@@ -1625,7 +1625,7 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     expect(code).toBe(1);
     const report = errors.join("\n");
     const remedy = report.split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
-    expect(remedy).toContain("git tag -f -a <tag> -m");
+    expect(remedy).toContain("git tag -f -a <tag> <commit> -m");
     expect(remedy).not.toContain("touch-pwned");
   });
 
@@ -1639,8 +1639,8 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     execFileSync("git", ["-C", repo, "commit", "-qm", "a completely clean commit"]);
     const commit = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     for (const [name, expected] of [
-      ["v1.2.3", "git tag -f -a v1.2.3 -m"],
-      ["-d", "git tag -f -a <tag> -m"],
+      ["v1.2.3", "git tag -f -a v1.2.3 <commit> -m"],
+      ["-d", "git tag -f -a <tag> <commit> -m"],
     ] as const) {
       // `git tag` refuses a leading `-`, but the `tag` header of a tag object is author-controlled.
       const body = `object ${commit}\ntype commit\ntag ${name}\ntagger T <t@example.invalid> 1700000000 +0000\n\nRelease\n${vendorKey()}\n`;
