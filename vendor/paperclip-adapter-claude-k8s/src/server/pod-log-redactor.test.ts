@@ -622,3 +622,33 @@ describe("pod-log-redactor: shell wiring", () => {
     expect(POD_LOG_REDACTOR_FILENAME).toMatch(/^paperclip-pod-log-redactor\.[0-9a-f]{12}\.mjs$/);
   });
 });
+
+describe("cut private key whose body lines are stripped or prefixed", () => {
+  const begin = `-----BEGIN ${"PRIVATE"} KEY-----`;
+  const lines = ["A1".repeat(32), "Q2".repeat(32), "c2hvcnQ="];
+  // [name, prefix on each body line, header-to-body separator]; the glued shape has newlines stripped.
+  const shapes: Array<[string, string, string]> = [
+    ["glued", "", ""],
+    ["removed diff lines", "-", "NL"],
+    ["quoted lines", "> ", "NL"],
+    ["nested quoted lines", "> > ", "NL"],
+    ["added diff lines", "+", "NL"],
+  ];
+  it.each(shapes.flatMap(([n, p, s]) => ["\n", "\\n", "\\\\n"].map((nl) => [n, p, s, nl] as const)))(
+    "masks every body line: %s, newline %j",
+    (_name, prefix, sep, nl) => {
+      const body = lines.map((l) => prefix + l).join(sep ? nl : "");
+      const input = `${prefix}${begin}${sep ? nl : ""}${body}`;
+      const out = pod.redactText(input);
+      for (const l of lines) expect(out).not.toContain(l);
+    },
+  );
+
+  it.each(["-", " ", "\\", "- ", "> ", "\\n-"])("stays linear on a long run of %j", (unit) => {
+    for (const input of [begin + unit.repeat(200_000), `${begin}\n${lines[0]}\n${unit.repeat(200_000)}`]) {
+      const started = performance.now();
+      pod.redactText(input);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
+});
