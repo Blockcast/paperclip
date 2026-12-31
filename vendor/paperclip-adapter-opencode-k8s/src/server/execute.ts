@@ -2061,9 +2061,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           await cleanupPreparedSecrets();
         })
         .catch(async (lateErr) => {
-          // A 4xx means no Job was stored, except a 408 (a proxy may have forwarded the request) and a 409 (a Job may hold the name and mount these Secrets).
-          const { code } = (lateErr ?? {}) as { code?: unknown };
-          const rejected = typeof code === "number" && code >= 400 && code < 500 && code !== 408 && code !== 409;
+          // Only these come from the apiserver itself and mean that it stored no Job. After a 409 a Job holds the name and may mount these Secrets; anything else (408, 499, 5xx) may come from a proxy that passed the request on.
+          const { code } = (lateErr ?? {}) as { code?: number };
+          const rejected = [400, 401, 403, 404, 413, 422, 429].includes(code ?? 0);
           console.warn(
             `[paperclip] Timed-out create of Job ${namespace}/${jobName} failed late${rejected ? "" : ", so the Job may still exist"}: ${lateErr}`,
           );

@@ -1654,6 +1654,7 @@ describe("execute — per-run Secret lifecycle", () => {
     ["HTTP 504", 504, false],
     ["HTTP 408", 408, false],
     ["HTTP 409", 409, false],
+    ["HTTP 499", 499, false],
     ["HTTP 403", 403, true],
     ["HTTP 422", 422, true],
   ])("logs a timed-out Job create that fails late with %s, and deletes the Secrets only if no Job was stored", async (_what, code, rejected) => {
