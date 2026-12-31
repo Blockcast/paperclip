@@ -14,7 +14,7 @@
 
 import { describe, expect, it, beforeAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, chmodSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, type Transform } from "node:stream";
@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { redactCommandText } from "@paperclipai/adapter-utils/command-redaction";
 
+import { parseClaudeStreamJson } from "./parse.js";
 import {
   POD_LOG_REDACTOR_SCRIPT,
   POD_LOG_REDACTOR_FILENAME,
@@ -45,6 +46,7 @@ function normaliseBacktick(source: string): string {
 type PodRedactor = {
   redactText(text: string): string;
   redactLine(line: string): string;
+  safeRedactLine(line: string): string;
   createRedactTransform(): Transform;
 };
 
@@ -393,6 +395,51 @@ describe("pod-log-redactor: stream transform", () => {
     const line = `GITHUB_TOKEN=${value} ${".".repeat(6_000_000)}`;
     expect(() => pod.redactLine(line)).toThrow(RangeError);
     expect(pod.safeRedactLine(line)).not.toContain(value);
+  });
+
+  it("withholds only the text a rule throws on, so the run's result is still read", () => {
+    const value = "abcdefgh1234";
+    const named = `GITHUB_TOKEN=${value}`;
+    const depth = 20_000;
+    const event = {
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      session_id: "550e8400-e29b-41d4-a716-446655440000",
+      total_cost_usd: 1.25,
+      usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
+      api_error_status: null,
+      result: `${named} ${".".repeat(6_000_000)}`,
+      errors: [named],
+    };
+    const deep = `${"[".repeat(depth)}${JSON.stringify(named)}${"]".repeat(depth)}`;
+    const line = `${JSON.stringify(event).slice(0, -1)},"permission_denials":${deep}}`;
+
+    const out = pod.safeRedactLine(line);
+    expect(out).not.toContain(value);
+    const { usage, costUsd, sessionId, resultJson } = parseClaudeStreamJson(out);
+    expect({ costUsd, sessionId }).toEqual({ costUsd: 1.25, sessionId: event.session_id });
+    expect(usage).toEqual({ inputTokens: 10, outputTokens: 20, cachedInputTokens: 30, cacheCreationInputTokens: 40 });
+    expect(resultJson).toMatchObject({
+      subtype: "success",
+      is_error: false,
+      api_error_status: null,
+      result: "***REDACTED*** (withheld: redaction failed)",
+      errors: ["GITHUB_TOKEN=***REDACTED***"],
+    });
+  });
+
+  it("runs when its folder is reached through a symlink", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "pod-log-redactor-link-"));
+    try {
+      mkdirSync(path.join(root, "real dir"));
+      writeFileSync(path.join(root, "real dir", POD_LOG_REDACTOR_FILENAME), POD_LOG_REDACTOR_SCRIPT, "utf8");
+      symlinkSync(path.join(root, "real dir"), path.join(root, "link"));
+      const script = path.join(root, "link", POD_LOG_REDACTOR_FILENAME);
+      expect(execFileSync(process.execPath, [script], { input: "one\ntwo", encoding: "utf8" })).toBe("one\ntwo");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("redacts a credential split across chunk boundaries and flushes the tail", async () => {

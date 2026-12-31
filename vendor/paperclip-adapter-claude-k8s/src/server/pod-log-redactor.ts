@@ -65,9 +65,11 @@ import { createHash } from "node:crypto";
  *
  * ## Failure posture
  *
- * Fail CLOSED per line. A line the redactor throws on has had nothing masked, so
- * it is replaced by a placeholder and is lost from the pod log, even if it was a
- * result event. Crashing instead would take the run down via `set -o pipefail`.
+ * Fail CLOSED per string. A string the rules throw on has had nothing masked, so
+ * it is replaced by a placeholder. The rest of a JSON line stays, because the
+ * server reads the run's outcome, usage and session id from the result event. A
+ * line that is not JSON is withheld whole. Crashing instead would take the run
+ * down via `set -o pipefail`.
  * The shell fragment still degrades to a plain `cat` when the script is not on
  * disk, so a failed install cannot wedge the fleet.
  */
@@ -81,10 +83,15 @@ export const POD_LOG_REDACTOR_SCRIPT = String.raw`#!/usr/bin/env node
 //
 // No backticks and no template literals below: the whole file is carried inside
 // a String.raw template on the server side. \x60 is a backtick.
+import { realpathSync } from "node:fs";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 
 const REDACTED = "***REDACTED***";
+const WITHHELD = REDACTED + " (withheld: redaction failed)";
+// Far below the depth at which this walk or JSON.stringify overflows the stack.
+const MAX_JSON_DEPTH = 1000;
 
 const SECRET_NAME_PATTERN =
   "(?=[A-Za-z0-9_-]*?(?:api[-_]?key|(?:access[-_]?|auth[-_]?)?token|token|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring))[A-Za-z0-9_-]+";
@@ -242,15 +249,25 @@ export function redactText(text) {
     .replace(COMMAND_OPENAI_KEY_RE, REDACTED);
 }
 
+// A rule can throw (V8 regex stack on a multi-MB text) and has then masked nothing.
+function redactOrWithhold(text) {
+  try {
+    return redactText(text);
+  } catch (_e) {
+    return WITHHELD;
+  }
+}
+
 /** Redact every string reachable in a parsed JSON value. */
-function redactJsonValue(value) {
-  if (typeof value === "string") return redactText(value);
+function redactJsonValue(value, depth) {
+  if (typeof value === "string") return redactOrWithhold(value);
+  if (value && typeof value === "object" && depth >= MAX_JSON_DEPTH) return WITHHELD;
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) value[i] = redactJsonValue(value[i]);
+    for (let i = 0; i < value.length; i++) value[i] = redactJsonValue(value[i], depth + 1);
     return value;
   }
   if (value && typeof value === "object") {
-    for (const k of Object.keys(value)) value[k] = redactJsonValue(value[k]);
+    for (const k of Object.keys(value)) value[k] = redactJsonValue(value[k], depth + 1);
     return value;
   }
   return value;
@@ -258,26 +275,24 @@ function redactJsonValue(value) {
 
 export function redactLine(line) {
   if (line === "") return line;
+  // Only re-serialise what parses as a JSON object/array. Anything else is
+  // prose and takes the raw path, where byte parity with redactCommandText()
+  // holds.
+  let parsed;
   try {
-    // Only re-serialise what parses as a JSON object/array. Anything else is
-    // prose and takes the raw path, where byte parity with redactCommandText()
-    // holds.
-    const parsed = JSON.parse(line);
-    if (parsed !== null && typeof parsed === "object") {
-      return JSON.stringify(redactJsonValue(parsed));
-    }
+    parsed = JSON.parse(line);
   } catch (_e) { /* not JSON — fall through to raw */ }
+  if (parsed && typeof parsed === "object") return JSON.stringify(redactJsonValue(parsed, 0));
   return redactText(line);
 }
 
-// Fail CLOSED per line: a rule that throws (V8 regex stack on a multi-MB line)
-// has masked nothing, so withhold the line. Do not die: set -o pipefail would
+// Fail CLOSED on a line that is not JSON. Do not die: set -o pipefail would
 // fail the whole run.
 export function safeRedactLine(line) {
   try {
     return redactLine(line);
   } catch (_e) {
-    return REDACTED + " (log line withheld: redaction failed)";
+    return WITHHELD;
   }
 }
 
@@ -302,7 +317,8 @@ export function createRedactTransform() {
   });
 }
 
-if (process.argv[1] && import.meta.url === new URL("file://" + process.argv[1]).href) {
+// Real paths: the config folder can be a symlink, and a filter that does not start writes an empty log.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   process.stdin.setEncoding("utf8");
   // EPIPE is the NORMAL shutdown here: the fail-fast awk downstream exits 1 on a
   // terminal rate-limit event, which unwinds the pipe back through tee to us.
