@@ -4843,6 +4843,28 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     expect(enqueueWakeup).not.toHaveBeenCalled();
   });
 
+  it("keeps the remembered Job holders when an escalation of another kind takes over the action", async () => {
+    const { companyId, managerId, coderId, sourceIssue } = await seedCompany();
+    const upsert = (kind: "stranded_assigned_issue" | "pr_review_non_convergence", evidence: Record<string, unknown>) =>
+      issueRecoveryActionService(db).upsertSourceScoped({
+        companyId,
+        sourceIssueId: sourceIssue.id,
+        kind,
+        ownerType: "agent",
+        ownerAgentId: managerId,
+        cause: kind,
+        fingerprint: `${kind}:${sourceIssue.id}`,
+        evidence,
+        nextAction: "Check it.",
+      });
+    // An emptied list is a memory too: a hand-back removed the holder.
+    for (const jobHolderAgentIds of [[coderId], []]) {
+      await upsert("stranded_assigned_issue", { jobHolderAgentIds });
+      const action = await upsert("pr_review_non_convergence", { prNumber: 1 });
+      expect(action.evidence).toMatchObject({ jobHolderAgentIds, prNumber: 1 });
+    }
+  });
+
   it("reuses the same source-scoped action when latest run IDs change while the cause stays the same", async () => {
     const { companyId, managerId, coderId, sourceIssue } = await seedCompany();
     // A DELIVERED wake returns the queued run. Null models one of `enqueueWakeup`'s
