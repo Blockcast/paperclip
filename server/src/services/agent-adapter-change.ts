@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentRuntimeState } from "@paperclipai/db";
-import { EXTERNAL_LIFECYCLE_ADAPTER_TYPES } from "@paperclipai/shared";
+import { EXTERNAL_LIFECYCLE_ADAPTER_TYPES } from "@paperclipai/shared/validators/agent";
 import { logger } from "../middleware/logger.js";
 
 const EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET = new Set<string>(EXTERNAL_LIFECYCLE_ADAPTER_TYPES);
