@@ -11484,6 +11484,35 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(run?.errorCode).toBe("process_lost");
   });
 
+  it("reaper deletes a live Job by run id when its create was never acknowledged", async () => {
+    const stale = new Date(Date.now() - 6 * 60 * 1000);
+    const { companyId, agentId, runId } = await seedRunFixture({
+      adapterType: "opencode_k8s",
+      runStatus: "failed",
+      includeIssue: false,
+      runErrorCode: "k8s_job_create_failed",
+      lastOutputAt: stale,
+    });
+    const expectedJobName = "agent-opencode-late-job";
+    await seedPrelaunchReservation({
+      companyId,
+      agentId,
+      runId,
+      state: "launching",
+      isolationMode: "shared",
+      expectedJobName,
+      reservedAt: stale,
+    });
+    mockListAgentJobRunStatuses.mockResolvedValueOnce(
+      new Map([
+        [runId, { phase: "active", reason: null, message: null, name: expectedJobName, uid: "late-uid" }],
+      ]),
+    );
+
+    expect((await heartbeat.reapOrphanedRuns()).runIds).toEqual([runId]);
+    expect(mockDeleteAgentJobsByRunId).toHaveBeenCalledWith(runId);
+  });
+
   it("cancelRun does not cascade Job deletion for local adapters", async () => {
     const { runId } = await seedRunFixture({
       adapterType: "codex_local",

@@ -2036,6 +2036,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } catch (err) {
     const { timedOut } = err as { timedOut?: boolean };
     // This run gives up the mutex now, so a Job that lands late would run beside its successor.
+    // If no answer ever comes, cleanupTerminalExternalLifecycleJobs (server/src/services/heartbeat.ts) reaps the Job by run-id label.
     if (timedOut) {
       void jobCreate
         ?.then(async (late) => {
