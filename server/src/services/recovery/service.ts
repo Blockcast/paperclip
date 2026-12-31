@@ -6525,10 +6525,12 @@ export function recoveryService(
     const existingAction = await actionSvc.getActiveForIssue(input.issue.companyId, input.issue.id);
     // Remembered until the action is resolved, or someone else hands the issue back to that agent.
     const jobHolders = new Set(readJobHolderAgentIds(existingAction?.evidence));
+    const holdersKnown = Array.isArray(parseObject(existingAction?.evidence).jobHolderAgentIds);
     // Every recent run whose create may have landed, not only the latest: a later run does not clear its Job.
-    // Only on the first escalation: afterwards the evidence is the memory, so a hand-back stays removed.
+    // Only until the evidence holds the list (an older action has none): from then on it is the memory, so a
+    // hand-back stays removed, unless the latest run is that agent's own create that may have landed.
     // shortcut: 24h lookback stands in for the Job's lifetime; raise it if Jobs outlive a day.
-    const createFailedRuns = existingAction ? [] : await dbOrTx
+    const createFailedRuns = holdersKnown ? [] : await dbOrTx
       .select({ agentId: heartbeatRuns.agentId, errorCode: heartbeatRuns.errorCode, error: heartbeatRuns.error })
       .from(heartbeatRuns)
       .where(
@@ -6634,7 +6636,7 @@ export function recoveryService(
         }),
         failureSummary: summarizeRunFailureForIssueComment(input.latestRun)?.trim() ?? null,
         routingFallbackReason: routing.routingFallbackReason,
-        ...(jobHolderAgentIds.length > 0 ? { jobHolderAgentIds } : {}),
+        jobHolderAgentIds,
       },
       nextAction: recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON
         ? "Choose and record a valid issue disposition without copying transcript content."
