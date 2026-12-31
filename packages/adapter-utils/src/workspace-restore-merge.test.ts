@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { captureDirectorySnapshot, mergeDirectoryWithBaseline, withDirectoryMergeLock } from "./workspace-restore-merge.js";
+import { captureDirectorySnapshot, mergeDirectoryWithBaseline, restoreLockPath, withDirectoryMergeLock } from "./workspace-restore-merge.js";
 
 const hostId = () => createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
 
@@ -270,6 +270,16 @@ describe("workspace restore merge", () => {
     const targetDir = path.join(rootDir, "t".repeat(200));
     await expect(withDirectoryMergeLock(targetDir, async () => "ran")).resolves.toBe("ran");
     expect(await readdir(rootDir)).toEqual([]);
+  });
+
+  it("takes the lock of a target whose folder name is 250 bytes long, under one name per target", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "t".repeat(250));
+    await expect(withDirectoryMergeLock(targetDir, async () => "ran")).resolves.toBe("ran");
+    expect(await readdir(rootDir)).toEqual([]);
+    expect(restoreLockPath(targetDir)).toBe(restoreLockPath(targetDir));
+    expect(restoreLockPath(targetDir)).not.toBe(restoreLockPath(path.join(rootDir, "u".repeat(250))));
   });
 
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
