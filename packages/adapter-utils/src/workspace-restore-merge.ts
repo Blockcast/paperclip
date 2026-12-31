@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import os from "node:os";
@@ -160,6 +160,61 @@ async function isHolderAlive(lockDir: string): Promise<boolean> {
   }
 }
 
+// Breaking is check-then-act, so breakers take a mutex and re-check inside it: otherwise a slow
+// waiter can rm the fresh lock a faster waiter just created after breaking the same dead one.
+// The mutex is published by renaming a pre-filled dir into place, so it is never empty (a rename cannot
+// replace it) and carries a token; the holder re-verifies the token before rm so a mutex a peer wrongly
+// claimed can never let two breakers act. shortcut: a crashed breaker's mutex is reclaimed by age (10s)
+// and leaves a `.break.<pid>.<uuid>` dir behind; upgrade if breaks get slow or leftovers pile up.
+async function breakStaleLock(lockDir: string): Promise<void> {
+  const breakDir = `${lockDir}.break`;
+  const token = randomUUID();
+  const tmp = `${breakDir}.${process.pid}.${token}`;
+  const owns = () => fs.readFile(path.join(breakDir, "token"), "utf8").then((t) => t === token, () => false);
+  await fs.mkdir(tmp);
+  await fs.writeFile(path.join(tmp, "token"), token, "utf8");
+  try {
+    await fs.rename(tmp, breakDir);
+  } catch (error) {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    const stale = (st: { mtimeMs: number } | null) => st !== null && Date.now() - st.mtimeMs > 10_000;
+    if (stale(await fs.stat(breakDir).catch(() => null))) {
+      // rename is atomic: only one waiter claims the dir. Re-check what we claimed, since a peer may
+      // have replaced the stale mutex between our stat and rename; if so, put the live one back (this
+      // fails harmlessly if a new mutex exists, and its holder's token check then refuses to break).
+      const claimed = `${breakDir}.${process.pid}.${randomUUID()}`;
+      if (await fs.rename(breakDir, claimed).then(() => true, () => false)) {
+        if (!stale(await fs.stat(claimed).catch(() => null))) {
+          await fs.rename(claimed, breakDir).catch(() => undefined);
+        }
+        await fs.rm(claimed, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return;
+  }
+  try {
+    // Identity-checked break: pin the dir's inode BEFORE judging it dead, rename it away (atomic), and
+    // only delete it if the renamed dir is that same inode. If a fresh lock slipped in, put it back.
+    const judged = await fs.lstat(lockDir).catch(() => null);
+    if ((await owns()) && !(await isHolderAlive(lockDir))) {
+      const grave = `${lockDir}.dead.${process.pid}.${token}`;
+      if (judged && (await fs.rename(lockDir, grave).then(() => true, () => false))) {
+        const got = await fs.lstat(grave).catch(() => null);
+        if (got && got.ino === judged.ino && got.dev === judged.dev) {
+          await fs.rm(grave, { recursive: true, force: true }).catch(() => undefined);
+        } else {
+          await fs.rename(grave, lockDir).catch(() => undefined);
+        }
+      }
+    }
+  } finally {
+    if (await owns()) await fs.rm(breakDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise<void>> {
   const deadline = Date.now() + 30_000;
   while (true) {
@@ -180,7 +235,7 @@ async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise
       // the lockDir would otherwise persist forever and stall restores. Mirror
       // the materializePaperclipSkillCopy lock pattern — remove and retry.
       if (!(await isHolderAlive(lockDir))) {
-        await fs.rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+        await breakStaleLock(lockDir);
         continue;
       }
       if (Date.now() >= deadline) {
