@@ -8801,6 +8801,7 @@ export function recoveryService(
       const sourceAssignee = fresh.assigneeAgentId ? await getAgent(fresh.assigneeAgentId, tx) : null;
       // The caller's comment may report a retry that never ran and says nothing about the Job.
       const jobCreateMarker = `Job create of run \`${latestRunForReceipt?.id}\``;
+      const defaultedComment = input.comment ?? "Automatic stranded-work recovery needs manual attention.";
       const comment = createMayHaveLanded
         ? `Paperclip queued no follow-up run: the Kubernetes ${jobCreateMarker} ` +
           "failed, but the Job may exist. " +
@@ -8808,8 +8809,8 @@ export function recoveryService(
           "Check the Job before resuming or reassigning this issue." +
           (summarizeRunFailureForIssueComment(latestRunForReceipt) ?? "")
         : jobMayExist
-          ? `${input.comment}\n\nAn earlier Kubernetes Job create by an agent on this issue may have left a Job. Check it before resuming or reassigning this issue.`
-          : input.comment;
+          ? `${defaultedComment}\n\nAn earlier Kubernetes Job create by an agent on this issue may have left a Job. Check it before resuming or reassigning this issue.`
+          : defaultedComment;
       let notice: SuccessfulRunHandoffNotice | null = null;
       // The handoff notice says nothing about the Job, so the Job warning replaces it.
       if (!jobMayExist && recoveryCause === SUCCESSFUL_RUN_MISSING_STATE_REASON && input.successfulRunHandoffEvidence) {
@@ -8923,7 +8924,7 @@ export function recoveryService(
           } else {
             await issuesSvc.addComment(
               fresh.id,
-              `${comment ?? "Automatic stranded-work recovery needs manual attention."}${recoveryLine}`,
+              `${comment}${recoveryLine}`,
               {},
               { authorType: "system" },
               tx,

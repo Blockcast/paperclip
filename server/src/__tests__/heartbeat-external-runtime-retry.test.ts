@@ -3943,5 +3943,8 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     await escalate(managerId, "k8s_job_create_failed", jobMayExistMessage);
     await escalate(ceoId, "process_lost", "boom");
     expect((await readIssue()).assigneeAgentId).toBe(ceoId);
+    // No caller here passes a comment, so each posted text starts with the default sentence.
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.map((comment) => comment.body).join("\n")).not.toContain("undefined");
   }, 120_000);
 });
