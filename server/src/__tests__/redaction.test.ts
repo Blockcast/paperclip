@@ -37,6 +37,29 @@ describe("redaction", () => {
     },
   );
 
+  it("masks a quoted value holding an escaped inner quote", () => {
+    const out = sanitizeFeedbackText(`password="a\\"def"`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toMatch(/def/);
+  });
+
+  it.each([`password=" hunter2"`, `password='  hunter2'`])("masks a quoted value that starts with a space or holds an escaped quote: %s", (input) => {
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toMatch(/hunter2|def/);
+    const j = JSON.stringify({ a: input, b: "y" });
+    const outJ = sanitizeFeedbackText(j, createFeedbackRedactionState(), "f", 1000);
+    expect(outJ).not.toMatch(/hunter2|def/);
+    expect(() => JSON.parse(outJ)).not.toThrow();
+  });
+
+  it.each([{ a: 'say "password=" now', b: "y" }, { s: 'password: "', x: "y" }])(
+    "keeps a serialized escaped quote after a keyword parseable: %j",
+    (obj) => {
+      const input = JSON.stringify(obj);
+      const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+      expect(() => JSON.parse(out)).not.toThrow();
+    },
+  );
+
   it("keeps punctuation after a closing quote", () => {
     const out = sanitizeFeedbackText(`'secret=abc'.`, createFeedbackRedactionState(), "f", 1000);
     expect(out).toBe(`'secret=[REDACTED]'.`);
