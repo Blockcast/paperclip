@@ -717,7 +717,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
       .send({
         requestType: "agent",
         adapterType: "openclaw_gateway",
-        agentDefaultsPayload: { url: "wss://other.example" },
+        agentDefaultsPayload: { url: "wss://other.example", headers: { "x-openclaw-token": "board-token-1234567890" } },
       });
 
     expect(res.status).toBe(409);
