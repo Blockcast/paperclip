@@ -223,6 +223,18 @@ describe("redactCommandText private keys", () => {
 });
 
 describe("redactCommandText serialized input (BLO-67473)", () => {
+  it("masks a value before an escaped quote and keeps the line parseable", () => {
+    // Built at runtime so no credential literal sits in the source.
+    const value = ["abc", "123", "def", "456"].join("");
+    const inners = [`-H "Authorization: Bearer ${value}"`, `curl --token ${value}"`];
+    for (const inner of inners) {
+      for (const line of [JSON.stringify({ a: inner }), JSON.stringify(JSON.stringify({ a: inner }))]) {
+        const out = redactCommandText(line);
+        expect(out).not.toContain(value);
+        expect(() => JSON.parse(out)).not.toThrow();
+      }
+    }
+  });
   // Assembled so no literal here has a credential shape.
   const body = "NOTAREAL0123456789abcdefghijklmn";
   const values = [

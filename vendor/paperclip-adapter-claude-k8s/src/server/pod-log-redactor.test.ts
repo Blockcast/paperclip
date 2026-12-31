@@ -125,6 +125,18 @@ describe("pod-log-redactor: parity with command-redaction", () => {
 });
 
 describe("pod-log-redactor: quoted values (BLO-70100)", () => {
+  it("masks a value before an escaped quote and keeps the line parseable", () => {
+    // Built at runtime so no credential literal sits in the source.
+    const value = ["abc", "123", "def", "456"].join("");
+    const inners = [`-H "Authorization: Bearer ${value}"`, `curl --token ${value}"`];
+    for (const inner of inners) {
+      for (const line of [JSON.stringify({ a: inner }), JSON.stringify(JSON.stringify({ a: inner }))]) {
+        const out = pod.redactText(line);
+        expect(out).not.toContain(value);
+        expect(() => JSON.parse(out)).not.toThrow();
+      }
+    }
+  });
   it.each([
     'run --password "synthetic value"',
     "run --password 'synthetic \"value\"'",
