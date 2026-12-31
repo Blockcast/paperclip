@@ -1859,7 +1859,8 @@ describe("feedback jwt rule gaps (BLO-70136)", () => {
   it("masks the whole of a five-part dotted token", () => {
     expect(run("got aaa.bbb.ccc.ddd.eee end")).toBe("got [REDACTED_JWT] end");
   });
-  it("masks a hyphenated word after an escaped backslash followed by a letter", () => {
-    expect(run("C:\\\\nick-abc")).toBe("C:\\\\[REDACTED_JWT]");
+  it("masks a whole token after an escaped backslash, where the first letter is not an escape", () => {
+    expect(run("C:\\\\nick.abc.def")).toBe("C:\\\\[REDACTED_JWT]");
+    expect(run("C:\\\\nick@example.com")).toBe("C:\\\\[REDACTED_EMAIL]");
   });
 });
