@@ -74,7 +74,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
     // When no token starts a run, the second branch takes the whole run, so it is not retried from
     // every hyphen in it (BLO-66950). A run with no hyphen is only tried once. `email` does the same.
     // A run right after a serialized escape (`\n`) starts after the escape letter, so the escape stays parseable (BLO-69438).
-    regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
+    regex: /(?:\b(?<!\\(?=[nrtbf]|u[0-9a-fA-F]{4}))|(?<=\\[nrtbf]|\\u[0-9a-fA-F]{4}))(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*(?<kept>))/g,
     replacement: unlessKept("[REDACTED_JWT]"),
   },
   {
@@ -84,7 +84,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    regex: /\b(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    // Starts after a serialized escape (`\n`, `\u000a`), not inside it, so no lone backslash is left (BLO-70127).
+    regex: /(?:\b(?<!\\(?=[nrtbf]|u[0-9a-f]{4}))|(?<=\\[nrtbf]|\\u[0-9a-f]{4}))(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
     replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {
