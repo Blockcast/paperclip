@@ -406,8 +406,10 @@ describe("BLO-67473: feedback export", () => {
     expect(sanitize(`{"x": ${secret}, "y": ${clean}}`)).toBe(`{"x": "[REDACTED_GITHUB_TOKEN]", "y": ${clean}}`);
   });
 
-  it("numbers are read as written", () => {
-    expect(sanitize(`{"at": 4155550123000000000000000}`)).toBe(`{"at": "[REDACTED_PHONE]"}`);
+  it("numbers are read as written, but without an exponent", () => {
+    for (const number of ["4155550123000000000000000", "4.155550123E9"]) {
+      expect(sanitize(`{"at": ${number}}`)).toBe(`{"at": "[REDACTED_PHONE]"}`);
+    }
   });
 
   it("lines after a colon", () => {
