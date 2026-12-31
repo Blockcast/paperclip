@@ -440,6 +440,11 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     expect(redactCommandText(input)).toBe(input);
   });
 
+  it("skips a structure-only env match whose opener follows an even backslash run (BLO-70125)", () => {
+    const input = String.raw`["x", "API_TOKEN=\\", \\"y"]`;
+    expect(redactCommandText(input)).toBe(input);
+  });
+
   it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
     expect(redactCommandText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
     expect(redactCommandText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);

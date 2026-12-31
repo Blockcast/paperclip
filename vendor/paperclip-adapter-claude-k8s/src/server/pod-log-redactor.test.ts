@@ -378,6 +378,11 @@ describe("pod-log-redactor: no composite token segment reaches the pod log", () 
     expect(pod.redactText(input)).toBe(input);
   });
 
+  it("skips a structure-only env match whose opener follows an even backslash run (BLO-70125)", () => {
+    const input = String.raw`["x", "API_TOKEN=\\", \\"y"]`;
+    expect(pod.redactText(input)).toBe(input);
+  });
+
   it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
     expect(pod.redactText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
     expect(pod.redactText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);

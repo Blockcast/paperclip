@@ -80,7 +80,7 @@ function quoteIndex(text: string) {
     }
   }
   const closes = (q: number, slashes: number) => {
-    const list = byKey.get(text[q] + slashes);
+    const list = byKey.get(text[q] + (slashes % 2 ? slashes : 0));
     if (!list) return false;
     let lo = 0;
     let hi = list.length;
