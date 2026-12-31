@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agentRuntimeState } from "@paperclipai/db";
+import { agents, agentRuntimeState } from "@paperclipai/db";
 import { EXTERNAL_LIFECYCLE_ADAPTER_TYPES } from "@paperclipai/shared/validators/agent";
 import { logger } from "../middleware/logger.js";
 
@@ -42,24 +42,43 @@ export async function cleanupAfterAdapterTypeChange(
     try {
       await heartbeat.cancelExternalRuntimeReservationHoldersForAgent(
         input.agentId,
-        `Cancelled because the agent's adapter type changed from ${input.from} to ${input.to}`,
+        input.from === input.to
+          ? `Cancelled because the agent's adapter type was reverted to ${input.to} before an earlier cleanup finished`
+          : `Cancelled because the agent's adapter type changed from ${input.from} to ${input.to}`,
       );
     } catch (error) {
       // Non-fatal, but leave the marker (adapterType) on `from` so cleanupIfAdapterTypeChangeOwed retries the cancel.
       logger.warn(
         { err: error, agentId: input.agentId, from: input.from, to: input.to },
         "adapter-type change: reservation-holder teardown failed",
-      );
+      // The cancel was triggered by the caller's external `from` while the marker is not external: record that
+      // type, or the retry would read the non-external marker, skip the cancel and strand the holder.
+      if (!EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) {
+        await db
+          .update(agentRuntimeState)
+          .set({ adapterType: callerInput.from, updatedAt: new Date() })
+          .where(and(eq(agentRuntimeState.agentId, input.agentId), eq(agentRuntimeState.adapterType, input.from)));
+      }
       return;
     }
   }
 
   // The marker moves last: it is what records that the cleanup above is no longer owed.
-  await db
+  const moved = await db
     .update(agentRuntimeState)
     .set({ adapterType: input.to, updatedAt: new Date() })
     // Guarded on `from`: a slow A->B cleanup must not overwrite a concurrent B->C change.
-    .where(and(eq(agentRuntimeState.agentId, input.agentId), eq(agentRuntimeState.adapterType, input.from)));
+    .where(and(eq(agentRuntimeState.agentId, input.agentId), eq(agentRuntimeState.adapterType, input.from)))
+    .returning({ agentId: agentRuntimeState.agentId });
+  if (moved.length > 0) return;
+  // Zero rows: a concurrent change moved the marker. If the agent is on `to` the marker must still end there
+  // (this cleanup already ran), otherwise the other change owns it. Not atomic with the read; the next PATCH re-checks.
+  const [agent] = await db.select({ adapterType: agents.adapterType }).from(agents).where(eq(agents.id, input.agentId));
+  if (agent?.adapterType !== input.to) return;
+  await db
+    .update(agentRuntimeState)
+    .set({ adapterType: input.to, updatedAt: new Date() })
+    .where(and(eq(agentRuntimeState.agentId, input.agentId), ne(agentRuntimeState.adapterType, input.to)));
 }
 
 /**
