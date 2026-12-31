@@ -1805,7 +1805,7 @@ export function scanAnnotatedTags(
     const { name, header, message } = parseTagObject(raw);
     const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
 
-    // The tagger line is published with the object like a commit's author line.
+    // The tag and tagger lines are published with the object like a commit's author line.
     const headerScrub = scrubGitHubEgressNulText(header);
     if (headerScrub.redacted) {
       findings.push({ commit: sha, shortCommit, subject, where: "tag-header", classes: headerScrub.classes });
@@ -1843,16 +1843,17 @@ export function scanAnnotatedTags(
  * The object is a header block (`object`, `type`, `tag`, `tagger`) terminated by
  * ONE blank line, then the free-form message. Splitting on the first blank line
  * rather than counting headers keeps this correct if git ever adds a header, and
- * keeps header text out of the scanned body — a `tagger` line carries an email
- * address, which should not be reported as a finding.
+ * keeps header text out of the scanned body. The `tag` and `tagger` lines are
+ * returned separately for scanning: both are published with the object, and
+ * `tag <name>` is free text in a hand-built tag object.
  */
 function parseTagObject(raw: string): { name: string | null; header: string; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);
-  // Only the tagger line is free text; object/type/tag are hash, type and name.
-  const tagger = header.split("\n").filter((line) => line.startsWith("tagger ")).join("\n");
-  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: tagger, message };
+  // `tag` and `tagger` are free text; object and type are a hash and a type name.
+  const freeText = header.split("\n").filter((line) => line.startsWith("tag ") || line.startsWith("tagger ")).join("\n");
+  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: freeText, message };
 }
 
 export function scanPrePushUpdates(
@@ -1964,6 +1965,11 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     const tagRemedyName = names[0] !== undefined && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(names[0]) ? names[0] : "<tag>";
     lines.push(
       `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
+    );
+  }
+  if (tagFindings.some((finding) => finding.where === "tag-header")) {
+    lines.push(
+      "A `tag-header` finding is in the tag's name or tagger line, which `git tag -f` keeps: fix `user.name`/`user.email` first so the recreated tag takes a clean tagger, and delete and recreate the tag if its name carries the material.",
     );
   }
   lines.push("");
