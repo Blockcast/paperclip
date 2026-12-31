@@ -1888,9 +1888,17 @@ describe("secret assignment with a quoted or JSON value (BLO-70182)", () => {
     'password: {"a":"hunter2"}',
     'password: "hunter2 two"',
     'secret: ["hunter2", "x"]',
+    'password: {"a":{"b":"x"},"c":"hunter2"}',
+    'secret: [["a"],"hunter2"]',
+    'password: "hunter2"def',
   ])("masks the whole value of %s", (input) => {
     const output = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
     expect(output).not.toContain("hunter2");
     expect(output).toBe(`${input.split(":")[0]}=[REDACTED]`);
+  });
+
+  it("swallows only one line of an unclosed-looking brace or bracket", () => {
+    const output = sanitizeFeedbackText("auth: [see docs\nnext line safe]", createFeedbackRedactionState(), "f", 1000);
+    expect(output).toContain("next line safe]");
   });
 });
