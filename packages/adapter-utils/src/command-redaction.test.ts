@@ -441,6 +441,14 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     ["glued removed lines", "-", ""],
     ["glued quoted lines", "> ", ""],
     ["glued quoted lines, no space", ">", ""],
+    ["comment lines", "# ", "NL"],
+    ["slash comment lines", "// ", "NL"],
+    ["block comment lines", "* ", "NL"],
+    ["pipe lines", "| ", "NL"],
+    ["shell prompt lines", "$ ", "NL"],
+    ["numbered lines", "12: ", "NL"],
+    ["cat -n lines", "     7\t", "NL"],
+    ["glued comment lines", "# ", ""],
   ];
   it.each(shapes.flatMap(([n, p, s]) => ["\n", "\\n", "\\\\n"].map((nl) => [n, p, s, nl] as const)))(
     "masks every body line: %s, newline %j",
@@ -452,7 +460,7 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
     },
   );
 
-  it.each(["-", " ", "\\", "- ", "> ", "\\n-", "+", "+ ", ">"])("stays linear on a long run of %j", (unit) => {
+  it.each(["-", " ", "\\", "- ", "> ", "\\n-", "+", "+ ", ">", "# ", "// ", "/", "* ", "| ", "$ ", "12: ", "1\t"])("stays linear on a long run of %j", (unit) => {
     for (const input of [begin + unit.repeat(200_000), `${begin}\n${lines[0]}\n${unit.repeat(200_000)}`]) {
       const started = performance.now();
       redactCommandText(input);
@@ -461,7 +469,7 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
   });
 
   it("stays linear on a prefix run that ends in a non-key character", () => {
-    for (const unit of ["+ ", "> ", "- "]) {
+    for (const unit of ["+ ", "> ", "- ", "# ", "// ", "* ", "| ", "$ ", "12: "]) {
       const started = performance.now();
       redactCommandText(`${begin}\n${unit.repeat(50_000)}!`);
       expect(performance.now() - started).toBeLessThan(2_000);
