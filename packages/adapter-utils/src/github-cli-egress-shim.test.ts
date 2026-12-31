@@ -853,7 +853,7 @@ describe("scrubGitHubCliInvocation", () => {
 
   // BLO-69626: `gh` also fills in `{owner}`/`{repo}`, so as the final segment they can name a label or variable collection.
   describe("a final owner or repo placeholder", () => {
-    it.each(["repos/o/r/{repo}", "repos/o/{repo}", "repos/o/r/:repo", "repos/o/r/{owner}/"])("refuses a credential sent to %s", (endpoint) => {
+    it.each(["repos/o/r/{repo}", "repos/o/{repo}", "repos/o/r/:repo", "repos/o/r/{owner}/", "repos/o/r/{repo}/.", "repos/o/r/{repo}/./", "repos/o/r/{repo}//", "repos/o/r/{owner}/variables", "repos/{owner}/{repo}/{repo}"])("refuses a credential sent to %s", (endpoint) => {
       const result = scrubGitHubCliInvocation(["api", endpoint, "-f", `name=${redactable}`], makeIo());
 
       expect(result.refusals).toHaveLength(1);
