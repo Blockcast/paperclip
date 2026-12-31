@@ -892,6 +892,32 @@ describe("scanAnnotatedTags", () => {
     expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
   });
 
+  it("scans a hand-built type line that is not a git object type", () => {
+    const raw = tagObject("clean").replace(/^type .*$/m, `type ${vendorKey()}`);
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: raw,
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
+  });
+
+  it("scans a header continuation line with its leading space stripped", () => {
+    const raw = tagObject("clean").replace(/^tagger /m, `foo x\n ${"-".repeat(5)}BEGIN RSA PRIVATE KEY${"-".repeat(5)}\ntagger `);
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: raw,
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
+  });
+
   it("tells the author to fix the tagger identity when a tag-header is refused", () => {
     const text = formatRefusal([
       { commit: tagSha, shortCommit: tagSha.slice(0, 12), subject: "tag v1", where: "tag-header", classes: ["environment-dump"] },
