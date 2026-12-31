@@ -2861,9 +2861,11 @@ const TABLE_WORD_RE =
 
 /** A key split by NULs and set off from a word by another: deleting NULs loses that edge,
  *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
- *  strings can spell, a second NUL inside ends it. A key split into three or more pieces after a word is not seen whole (BLO-70119: widening it joins locale tables like `sk-SK\0sl-SI\0sq-AL`). For the others but `dop_v1_` (hex), two later
- *  strings in a row that are words end it.
+ *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), two later
+ *  strings in a row that are words end it. A NUL that starts a key is never skipped as UTF-16 padding
+ *  (BLO-70119: `x\0g\0hp_...`).
  *  shortcut: a split key with two adjacent word-shaped pieces passes, and a table with no such string is joined.
+ *  shortcut: a `sk-`/`AKIA` key split into three or more pieces after a word is not seen whole (BLO-70119: widening it joins locale tables like `sk-SK\0sl-SI\0sq-AL`).
  *  A piece under 3 characters, an empty piece (NUL run) or a lone word at the end breaks adjacency, so a `ghp_`-style
  *  constant before such a table is refused whole (fail closed); upgrade if that shows up in real binaries. */
 function hasNulBoundedVendorKey(text: string): boolean {
