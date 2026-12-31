@@ -18,7 +18,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { readFileSync } from "node:fs";
 
@@ -235,4 +238,21 @@ test("the job outlasts every retry, so an unreadable run still reaches the alert
   const worstCaseMs = ATTEMPTS * ATTEMPT_TIMEOUT_MS + (ATTEMPTS - 1) * RETRY_DELAY_MS;
   assert.ok(worstCaseMs > 20 * 60_000, "retries no longer ride out a 20-minute Loki backlog");
   assert.ok(timeoutMs - worstCaseMs >= 5 * 60_000, "no headroom for checkout and the alert push");
+});
+
+test("the check runs through a symlink or a relative path, and takes only a whole number of minutes", () => {
+  const script = fileURLToPath(new URL("./check-git-egress-residual-triggers.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "residual-triggers-"));
+  try {
+    const link = path.join(dir, "check.mjs");
+    fs.symlinkSync(script, link);
+    for (const [entry, minutes] of [[link, "0"], [path.relative(dir, script), "0"], [script, "0.5"]]) {
+      const env = { ...process.env, LOKI_URL: "not a url", WINDOW_MINUTES: minutes };
+      const run = spawnSync(process.execPath, [entry], { cwd: dir, env, encoding: "utf8" });
+      assert.equal(run.status, UNREADABLE, `${entry} ${minutes}: ${run.stderr}`);
+      assert.match(run.stderr, /positive whole number/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

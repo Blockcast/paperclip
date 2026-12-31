@@ -60,6 +60,9 @@
 //   * It observes RENDERS, not the mount a running pod actually got. Those agree
 //     by construction today because one variable decides both.
 
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 // loki:3100 is denied to arc-runners since the loki-deny policy (BLO-68295); loki-read is the read-only route.
 const DEFAULT_LOKI_URL = "http://loki-read.monitoring.svc.cluster.local:3100";
 // Must exceed the longest gap between two good reads, not the hourly cadence:
@@ -195,9 +198,10 @@ async function main() {
   const lokiUrl = (process.env.LOKI_URL || DEFAULT_LOKI_URL).replace(/\/+$/, "");
   const windowMinutes = Number(process.env.WINDOW_MINUTES || DEFAULT_WINDOW_MINUTES);
   // An unparseable window would silently become a NaN range that Loki answers
-  // with an empty result — i.e. a confident false clear. Refuse instead.
-  if (!Number.isFinite(windowMinutes) || windowMinutes <= 0) {
-    console.error(`::error::WINDOW_MINUTES must be a positive number, got ${process.env.WINDOW_MINUTES}`);
+  // with an empty result — i.e. a confident false clear. A fraction makes a start
+  // time that is not a whole number. Refuse instead.
+  if (!Number.isSafeInteger(windowMinutes) || windowMinutes <= 0) {
+    console.error(`::error::WINDOW_MINUTES must be a positive whole number, got ${process.env.WINDOW_MINUTES}`);
     process.exit(UNREADABLE);
   }
 
@@ -227,6 +231,6 @@ async function main() {
   process.exit(occurrences.length === 0 ? CLEAR : FIRED);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   await main();
 }
