@@ -402,6 +402,13 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     },
   );
 
+  it("keeps a double-serialized argv parseable and a terminated quoted secret masked (BLO-70147)", () => {
+    const line = JSON.stringify([JSON.stringify(["--api-token ", "x"])]);
+    expect(redactCommandText(line)).toBe(line);
+    expect(redactCommandText(JSON.stringify(["--api-token ", "x"]))).toBe(JSON.stringify(["--api-token ", "x"]));
+    expect(redactCommandText(`run --api-token "${value}" end`)).toBe(`run --api-token "${masked}" end`);
+  });
+
   it("still masks a quoted secret that only looks like an assignment", () => {
     expect(redactCommandText(`TOKEN=${one}"abcTokenXyz==`)).toBe(`TOKEN=${one}"${masked}`);
   });

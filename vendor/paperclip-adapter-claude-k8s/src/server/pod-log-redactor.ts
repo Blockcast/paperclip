@@ -176,10 +176,9 @@ function replaceSpans(text, spans, mask) {
 // no rule can remove a name another rule needs, and once with earlier rules' values overwritten by asterisks
 // (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
 // hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
-const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
+const JSON_STRUCTURE = /^[\s,:[\]{}\\"']*$/;
 function maskNamedValues(text) {
   const spans = [];
-  const covered = new Uint8Array(text.length);
   // Backslashes around an unquoted value escape the quotes there, so they stay.
   const add = function (start, value) {
     const opening = /^\\+["']/.exec(value);
@@ -189,7 +188,6 @@ function maskNamedValues(text) {
     if (end <= open.length) return undefined;
     const span = [start + open.length, start + end];
     spans.push(span);
-    covered.fill(1, ...span);
     return span;
   };
   // Without an escaped quote the two sets match the same text.
@@ -215,10 +213,10 @@ function maskNamedValues(text) {
             value = match[3] ?? match[4];
             quoted = match[2] ? match[3] : undefined;
           }
-          // A quoted match whose name sits inside a value already found, and whose text is only JSON structure,
+          // A quoted match whose text is only JSON structure (a name ending a string, so the quote is its closer),
           // pairs that name with a string's closing quote and would eat the comma: drop it. Not on the first
           // character alone, which would expose a quoted secret that starts with a delimiter.
-          if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && covered[match.index]) continue;
+          if (JSON_STRUCTURE.test(quoted ?? (/^\\+["']/.test(value) ? value : "x"))) continue;
           const span = add(start, value);
           if (span) found.push(span);
         }
