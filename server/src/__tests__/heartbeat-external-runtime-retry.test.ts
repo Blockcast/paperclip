@@ -5,6 +5,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  agentWakeupRequests,
   agents,
   companies,
   createDb,
@@ -3790,6 +3791,70 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(issue.assigneeAgentId).toBe(hasManager ? managerId : agentId);
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments.map((comment) => comment.body).join("\n")).toContain("Check the Job before resuming");
+  }, 120_000);
+
+  it("delivers a wake that waited behind a run whose Job may exist (BLO-68311)", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const issueId = randomUUID();
+    const wakeId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Waiting Wake Co",
+      issuePrefix: "WWC",
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Claude K8s",
+      role: "engineer",
+      status: "active",
+      adapterType: "claude_k8s",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { enabled: true, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Failed create",
+      status: "in_review",
+      assigneeAgentId: agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      status: "queued",
+      contextSnapshot: { issueId },
+    });
+    await db.insert(agentWakeupRequests).values({
+      id: wakeId,
+      companyId,
+      agentId,
+      source: "automation",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      payload: { issueId },
+    });
+    mockAdapterExecute
+      .mockResolvedValueOnce({ ...refused, errorCode: "k8s_job_create_failed", errorMessage: jobMayExistMessage })
+      .mockResolvedValue({ exitCode: 0, signal: null, timedOut: false, resultJson: { subtype: "success" }, summary: "ok" });
+
+    await heartbeat.__test_executeRunForTesting(runId);
+
+    // No automatic retry, but a waiting wake is new input: posted a second later it would start a run too.
+    const wake = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId)).then((rows) => rows[0]!);
+    expect(wake.status).not.toBe("deferred_issue_execution");
+    const others = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId)))
+      .filter((run) => run.id !== runId);
+    expect(others.map((run) => run.wakeupRequestId)).toEqual([wakeId]);
   }, 120_000);
 
   it.each([
