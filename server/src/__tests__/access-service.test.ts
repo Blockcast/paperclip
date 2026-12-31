@@ -482,7 +482,7 @@ describeEmbeddedPostgres("access service", () => {
     expect(requests[0]!.status).toBe("pending_approval");
   });
 
-  it("reject route answers 409 and leaves a claimed or finalized approved join request unchanged", async () => {
+  it("reject route read-time check answers 409 and leaves an already-approved join request unchanged (the UPDATE status guard for a concurrent approve is not exercised here)", async () => {
     const { company } = await createCompanyWithOwner(db);
     const invite = await db
       .insert(invites)
