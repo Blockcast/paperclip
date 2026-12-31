@@ -1967,7 +1967,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     // so only a name made of shell-inert characters, and not starting with `-` (git would read it as an option), is printed verbatim.
     const tagRemedyName = names[0] !== undefined && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(names[0]) ? names[0] : "<tag>";
     lines.push(
-      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} <commit the tag pointed at> -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
+      `To fix the annotated tag${tagFindings.length === 1 ? "" : "s"}: the message lives in the tag object, not in any commit, so \`--amend\` and \`rebase\` cannot reach it. Recreate with \`git tag -f -a ${tagRemedyName} <commit> -m '<clean message>'\`${names.length > 0 ? "" : " for each tag above"}.`,
     );
   }
   if (tagFindings.some((finding) => finding.where === "tag-header")) {
