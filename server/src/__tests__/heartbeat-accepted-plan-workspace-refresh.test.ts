@@ -39,7 +39,7 @@ import { cleanupHeartbeatTestState } from "./helpers/cleanup-heartbeat-test-stat
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
-import { issueRoutes } from "../routes/issues.ts";
+import { issueRoutes, wakePlanAcceptancesDeferredByStaleClaims } from "../routes/issues.ts";
 import { errorHandler } from "../middleware/index.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1614,6 +1614,158 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     })));
     return { companyId, agentId };
   }
+
+  // A claim on `claimIssueId` left in flight by `ownerRunStatus`, untouched for `idleMs`.
+  async function seedStuckClaim(args: {
+    companyId: string;
+    agentId: string;
+    claimIssueId: string;
+    ownerRunStatus: string;
+    idleMs: number;
+  }) {
+    const revisionId = await seedAcceptedPlanAcceptance({
+      companyId: args.companyId,
+      issueId: args.claimIssueId,
+      ownerAgentId: args.agentId,
+    });
+    const [ownerRun] = await db
+      .insert(heartbeatRuns)
+      .values({ companyId: args.companyId, agentId: args.agentId, status: args.ownerRunStatus, startedAt: new Date() })
+      .returning();
+    const [claim] = await db
+      .insert(issuePlanDecompositions)
+      .values({
+        companyId: args.companyId,
+        sourceIssueId: args.claimIssueId,
+        acceptedPlanRevisionId: revisionId,
+        status: "in_flight",
+        requestFingerprint: "stuck",
+        ownerAgentId: args.agentId,
+        ownerRunId: ownerRun!.id,
+        updatedAt: new Date(Date.now() - args.idleMs),
+      })
+      .returning();
+    return claim!;
+  }
+
+  it("sweeps only the claims that nothing is finishing, and wakes what they deferred once", async () => {
+    const claimIssueId = randomUUID();
+    const issueId = randomUUID();
+    const { companyId, agentId } = await seedPlanningAgent([
+      { id: claimIssueId, identifier: "PAP-9801" },
+      { id: issueId, identifier: "PAP-9802" },
+    ]);
+    const hour = 60 * 60 * 1000;
+    const claim = await seedStuckClaim({ companyId, agentId, claimIssueId, ownerRunStatus: "failed", idleMs: hour });
+    const stale = async () =>
+      (await issueService(db).listStalePlanDecompositionClaims()).filter((row) => row.companyId === companyId);
+    expect((await stale()).map((row) => row.id)).toEqual([claim.id]);
+
+    // The owner run is alive, or the claim moved a moment ago: still a live claim.
+    await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, claim.ownerRunId!));
+    expect(await stale()).toEqual([]);
+    await db.update(heartbeatRuns).set({ status: "failed" }).where(eq(heartbeatRuns.id, claim.ownerRunId!));
+    await db.update(issuePlanDecompositions).set({ updatedAt: new Date() }).where(eq(issuePlanDecompositions.id, claim.id));
+    expect(await stale()).toEqual([]);
+    await db.update(issuePlanDecompositions).set({ updatedAt: new Date(Date.now() - hour) }).where(eq(issuePlanDecompositions.id, claim.id));
+    expect((await stale()).map((row) => row.id)).toEqual([claim.id]);
+
+    // A plan this claim deferred before its owner run failed.
+    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const deferredRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredRunId,
+      companyId,
+      agentId,
+      status: "succeeded",
+      startedAt: new Date(),
+      contextSnapshot: {
+        issueId,
+        acceptedPlanWakeRouting: { runId: deferredRunId, otherActiveClaimIssueId: claimIssueId },
+      },
+    });
+    const wakeup = vi.fn(async () => null);
+    const heartbeat = { wakeup } as any;
+    expect(await wakePlanAcceptancesDeferredByStaleClaims(db, heartbeat)).toBeGreaterThanOrEqual(1);
+    expect(wakeup).toHaveBeenCalledWith(agentId, expect.objectContaining({
+      payload: expect.objectContaining({ deferredPlanDecompositionId: claim.id }),
+    }));
+
+    // The wake is on record, so the next sweep wakes nothing for it.
+    const [recorded] = wakeup.mock.calls as unknown as Array<[string, { payload: Record<string, unknown> }]>;
+    await db.insert(agentWakeupRequests).values({
+      companyId,
+      agentId,
+      source: "automation",
+      status: "completed",
+      payload: { deferredPlanAcceptanceId: recorded![1].payload.deferredPlanAcceptanceId },
+    });
+    wakeup.mockClear();
+    await wakePlanAcceptancesDeferredByStaleClaims(db, heartbeat);
+    expect(wakeup).not.toHaveBeenCalledWith(agentId, expect.objectContaining({
+      payload: expect.objectContaining({ deferredPlanDecompositionId: claim.id }),
+    }));
+  }, 60_000);
+
+  it("does not defer a plan behind a claim whose owner run is over, but still does behind a live one", async () => {
+    const claimIssueId = randomUUID();
+    const issueId = randomUUID();
+    const { companyId, agentId } = await seedPlanningAgent([
+      { id: claimIssueId, identifier: "PAP-9811" },
+      { id: issueId, identifier: "PAP-9812" },
+    ]);
+    const claim = await seedStuckClaim({
+      companyId,
+      agentId,
+      claimIssueId,
+      ownerRunStatus: "failed",
+      idleMs: 60 * 60 * 1000,
+    });
+    await seedAcceptedPlanAcceptance({ companyId, issueId, ownerAgentId: agentId });
+    const [card] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, issueId));
+    const heartbeat = createHeartbeat({ penstockAvailabilityGate: allowPenstockGate });
+    const wake = async () => {
+      const acceptance = {
+        issueId,
+        interactionId: card!.id,
+        interactionKind: "request_confirmation",
+        interactionStatus: "accepted",
+      };
+      return heartbeat.wakeup(agentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_commented",
+        payload: { ...acceptance, mutation: "interaction" },
+        contextSnapshot: {
+          ...acceptance,
+          taskId: issueId,
+          wakeReason: "issue_commented",
+          workspaceRefreshReason: "accepted_plan_confirmation",
+        },
+      });
+    };
+    const contexts = () =>
+      adapterExecute.mock.calls.map(([input]) => input.context).filter((context) => context.interactionId === card!.id);
+
+    const first = await wake();
+    await vi.waitFor(async () => {
+      expect((await heartbeat.getRun(first!.id))?.status).toBe("succeeded");
+    }, { timeout: 60_000 });
+    expect(contexts()).toHaveLength(1);
+    expect(contexts()[0]!.acceptedPlanWakeRouting).toBeUndefined();
+
+    // Same claim, owner run alive: the next acceptance is deferred as before.
+    await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, claim.ownerRunId!));
+    await vi.waitFor(async () => {
+      const [row] = await db.select({ lock: issues.executionRunId }).from(issues).where(eq(issues.id, issueId));
+      expect(row?.lock).toBeNull();
+    }, { timeout: 60_000 });
+    const second = await wake();
+    await vi.waitFor(async () => {
+      expect((await heartbeat.getRun(second!.id))?.status).toBe("succeeded");
+    }, { timeout: 60_000 });
+    expect(contexts().at(-1)!.acceptedPlanWakeRouting).toMatchObject({ otherActiveClaimIssueId: claimIssueId });
+  }, 180_000);
 
   it("lists only the deferred plan acceptances that are still waiting", async () => {
     const claimIssueId = randomUUID();

@@ -151,6 +151,7 @@ import { initTelemetry, getTelemetryClient } from "./telemetry.js";
 import { conflict } from "./errors.js";
 import { githubReviewerAppSlug } from "./services/github-app-auth.js";
 import { reconcileContendedPrReviewerWakes } from "./routes/github-webhook.js";
+import { wakePlanAcceptancesDeferredByStaleClaims } from "./routes/issues.js";
 import { closeServerBounded, coordinateHeartbeatSchedulerShutdown, HEARTBEAT_SCHEDULER_IDLE_WAIT_TIMEOUT_MS } from "./shutdown.js";
 import type {
   InstanceDatabaseBackupRunResult,
@@ -1408,6 +1409,8 @@ export async function startServer(): Promise<StartedServer> {
   const PRODUCTIVITY_SWEEP_MIN_INTERVAL_MS = 5 * 60_000;
   let productivitySweepInFlight = false;
   let productivitySweepStartedAt = 0;
+  let stalePlanClaimSweepInFlight = false;
+  let stalePlanClaimSweepStartedAt = 0;
   // PEN-5346: the same latch, for the cancelled-monitor handoff pass. Unlike
   // its sibling `reconcileUndeliverableIssueMonitors` — which only CASes
   // columns and is safe to overlap — this pass CREATES ROWS and ENQUEUES
@@ -2750,6 +2753,19 @@ export async function startServer(): Promise<StartedServer> {
             }));
 
           if (heartbeatSchedulerStopped) return;
+
+          if (!stalePlanClaimSweepInFlight && Date.now() - stalePlanClaimSweepStartedAt >= PRODUCTIVITY_SWEEP_MIN_INTERVAL_MS) {
+            stalePlanClaimSweepInFlight = true;
+            stalePlanClaimSweepStartedAt = Date.now();
+            trackHeartbeatSchedulerWork(wakePlanAcceptancesDeferredByStaleClaims(db as any, heartbeat)
+              .then((woken) => {
+                if (woken > 0) logger.warn({ woken }, "woke plan acceptances deferred by stale decomposition claims");
+              })
+              .catch((err) => logger.error({ err }, "stale plan claim sweep failed"))
+              .finally(() => {
+                stalePlanClaimSweepInFlight = false;
+              }));
+          }
 
           // Single-flighted like the chain below, and rate-limited: a tick is far
           // more often than the queue needs covering.
