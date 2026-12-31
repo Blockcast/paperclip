@@ -479,8 +479,9 @@ const ENVIRONMENT_DUMP_RES = [
 // The optional 4th group is a `$`/`:`/`@` suffix, so an exempt prefix cannot shield what follows it.
 // The lookahead drops the suffix when it is really the NAME of a following assignment (`a=<v>:NAME=<v2>`), so that one is still matched.
 // Only a NAME-shaped tail (after up to 64 suffix chars, e.g. `spring.datasource.`) then `=` and a 16+ char value (what ASSIGNMENT_RE can bind) counts: a trailing pad (`...=,` `...=.` `...="`) is part of the suffix.
-// It comes before the run, which it reads once: after it, each shorter run would be tried and read again.
-const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})([$:@](?![A-Za-z0-9+/_.\-]{0,64}(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]{2,}=["']?[A-Za-z0-9+/=_.\-]{16})[A-Za-z0-9+/_.\-]{16,})?/g;
+// BLO-70140: before such a dotted name the run up to its first `.` is still judged on its own, so `:<opaque>.abc=<v>` cannot hide the opaque part. The run may hold `-` and the name may have several dotted segments.
+// The lookahead comes before the run, which it reads once: after it, each shorter run would be tried and read again.
+const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})([$:@](?:(?![A-Za-z0-9+/_.\-]{0,64}(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]{2,}=["']?[A-Za-z0-9+/=_.\-]{16})[A-Za-z0-9+/_.\-]{16,}|[A-Za-z0-9+/_\-]{16,}(?=(?:\.[A-Za-z0-9_\-]+)+=[^=\s])))?/g;
 
 // PEN-3907: a cryptographic content digest bound to a name that says so.
 //
