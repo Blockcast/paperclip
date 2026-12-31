@@ -17,8 +17,15 @@ const EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET = new Set<string>(EXTERNAL_LIFECYCLE_A
 export async function cleanupAfterAdapterTypeChange(
   db: Db,
   heartbeat: { cancelExternalRuntimeReservationHoldersForAgent: (agentId: string, reason: string) => Promise<unknown> },
-  input: { agentId: string; from: string; to: string },
+  callerInput: { agentId: string; from: string; to: string },
 ) {
+  // The marker, not the caller's `from`, names the adapter whose cleanup is still owed: after a failed
+  // A->B cancel the marker stays A, so a later B->C PATCH must clean up (and guard on) A, not B.
+  const [marker] = await db
+    .select({ adapterType: agentRuntimeState.adapterType })
+    .from(agentRuntimeState)
+    .where(eq(agentRuntimeState.agentId, callerInput.agentId));
+  const input = { ...callerInput, from: marker?.adapterType ?? callerInput.from };
   await db
     .update(agentRuntimeState)
     .set({
