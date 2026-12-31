@@ -1,5 +1,5 @@
 import { promises as fsPromises } from "node:fs";
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,134 @@ describe("workspace restore merge", () => {
       if (!dir) continue;
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it("lets exactly one of many waiters break a dead lock", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    let holders = 0;
+    let maxHolders = 0;
+    await Promise.all(
+      Array.from({ length: 8 }, () =>
+        withDirectoryMergeLock(targetDir, async () => {
+          maxHolders = Math.max(maxHolders, ++holders);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          holders--;
+        }),
+      ),
+    );
+    expect(maxHolders).toBe(1);
+  });
+
+  it("reclaims a crashed breaker's stale mutex with one holder at a time", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    await mkdir(`${lockDir}.break`);
+    const old = new Date(Date.now() - 60_000);
+    await utimes(`${lockDir}.break`, old, old);
+    let holders = 0;
+    let maxHolders = 0;
+    await Promise.all(
+      Array.from({ length: 8 }, () =>
+        withDirectoryMergeLock(targetDir, async () => {
+          maxHolders = Math.max(maxHolders, ++holders);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          holders--;
+        }),
+      ),
+    );
+    expect(maxHolders).toBe(1);
+  });
+
+  it("does not break a dead lock while a fresh break mutex is held", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    await mkdir(`${lockDir}.break`);
+    await writeFile(path.join(`${lockDir}.break`, "token"), "peer");
+    const run = withDirectoryMergeLock(targetDir, async () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await readFile(path.join(lockDir, "owner.json"), "utf8")).toContain("pid");
+    expect(await readFile(path.join(`${lockDir}.break`, "token"), "utf8")).toBe("peer");
+    await rm(`${lockDir}.break`, { recursive: true });
+    await run;
+  });
+
+  it("puts a live mutex back when a peer replaced the stale one before it was claimed", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    await mkdir(`${lockDir}.break`);
+    await writeFile(path.join(`${lockDir}.break`, "token"), "peer");
+    // First stat of the mutex reports it stale; the real dir is fresh (a peer just replaced it).
+    const realStat = fsPromises.stat.bind(fsPromises);
+    let lied = false;
+    const spy = vi.spyOn(fsPromises, "stat").mockImplementation((async (p: string) => {
+      const st = await realStat(p);
+      if (!lied && p === `${lockDir}.break`) {
+        lied = true;
+        return { ...st, mtimeMs: 0 };
+      }
+      return st;
+    }) as typeof fsPromises.stat);
+    const run = withDirectoryMergeLock(targetDir, async () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    spy.mockRestore();
+    expect(lied).toBe(true);
+    expect(await readFile(path.join(`${lockDir}.break`, "token"), "utf8")).toBe("peer");
+    expect(await readFile(path.join(lockDir, "owner.json"), "utf8")).toContain("pid");
+    await rm(`${lockDir}.break`, { recursive: true });
+    await run;
+  });
+
+  it("puts a lock back when the dir it renamed away is not the one it judged dead", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const lockDir = `${targetDir}.paperclip-restore.lock`;
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, "owner.json"), `${JSON.stringify({ pid: 2 ** 22 + 12345 })}\n`);
+    // The pinned identity differs from what gets renamed: as if a fresh lock replaced the dead one.
+    const realLstat = fsPromises.lstat.bind(fsPromises);
+    let lied = false;
+    const spy = vi.spyOn(fsPromises, "lstat").mockImplementation((async (p: string) => {
+      const st = await realLstat(p);
+      if (!lied && p === lockDir) {
+        lied = true;
+        return { ...st, ino: st.ino + 1 };
+      }
+      return st;
+    }) as typeof fsPromises.lstat);
+    const realRename = fsPromises.rename.bind(fsPromises);
+    const putBacks: string[] = [];
+    const renameSpy = vi.spyOn(fsPromises, "rename").mockImplementation((async (from: string, to: string) => {
+      if (to === lockDir) putBacks.push(from);
+      return realRename(from, to);
+    }) as typeof fsPromises.rename);
+    let holders = 0;
+    await withDirectoryMergeLock(targetDir, async () => {
+      holders++;
+    });
+    spy.mockRestore();
+    renameSpy.mockRestore();
+    expect(lied).toBe(true);
+    expect(holders).toBe(1);
+    expect(putBacks).toHaveLength(1);
+    expect((await readdir(rootDir)).filter((n) => n.includes(".dead."))).toEqual([]);
   });
 
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
