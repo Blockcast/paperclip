@@ -1783,6 +1783,19 @@ describe("sanitizeFeedbackText cost on long hyphenated runs (BLO-66950)", () => 
   ])("redacts %j as before", (input, expected) => {
     expect(sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1_000)).toBe(expected);
   });
+
+  // The rule starts after the escape, not inside it, so no lone backslash is left (BLO-70127).
+  const jwt = ["a", "b", "c"].map((c) => c.repeat(10)).join(".");
+  it.each([
+    ["\\u000a", "foo@bar.com", "[REDACTED_EMAIL]"],
+    ["\\u0041", "foo@bar.com", "[REDACTED_EMAIL]"],
+    ["\\n", "foo@bar.com", "[REDACTED_EMAIL]"],
+    ["\\u000a", jwt, "[REDACTED_JWT]"],
+  ])("keeps the escape %j whole before %s", (escape, secret, marker) => {
+    const output = sanitizeFeedbackText(`{"t":"${escape}${secret}"}`, createFeedbackRedactionState(), "f", 1_000);
+    expect(output).toBe(`{"t":"${escape}${marker}"}`);
+    expect(() => JSON.parse(output)).not.toThrow();
+  });
 });
 
 describe("redactEventPayload cost on a long key (BLO-68274)", () => {
