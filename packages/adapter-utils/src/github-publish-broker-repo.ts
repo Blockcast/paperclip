@@ -87,7 +87,7 @@ function follow<T>(
   // Link targets count too: the kernel has no total, and walking a long one stalls the broker.
   let length = from ? from.length + 1 : 0;
   const count = (text: string) => {
-    if ((length += text.length) >= MAX_PATH_LENGTH) throw refuseCheckout(`${what} has too long a path`);
+    if ((length += Buffer.byteLength(text)) >= MAX_PATH_LENGTH) throw refuseCheckout(`${what} has too long a path`);
   };
   const outside = () => refuseCheckout(`${what} is outside the shared workspace`);
   count(file);
@@ -342,7 +342,7 @@ function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; co
       }
     }
     if (gitDir) {
-      const common = readContained(path.join(gitDir, "commondir"), roots)?.trim();
+      const common = trimRefEnd(readContained(path.join(gitDir, "commondir"), roots) ?? "");
       return { gitDir, commonDir: common ? realDir(gitDir, common, roots) : gitDir };
     }
     if (dir === path.dirname(dir)) break;
@@ -483,6 +483,8 @@ export function createBrokerGitDir(options: {
       gitDir,
       cleanup,
       changes() {
+        // Its own allowance: the push has succeeded, so setup spending the setup's must not lose the changes.
+        lookupsLeft = DEFAULT_LOOKUP_BUDGET;
         const after = readRefs(gitDir, [gitDir], MAX_OWN_REF_ENTRIES);
         const names = new Set([...refs.keys(), ...after.keys()]);
         const changedRefs = [...names]
