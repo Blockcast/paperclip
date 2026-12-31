@@ -37,7 +37,8 @@ export async function cleanupAfterAdapterTypeChange(
     })
     .where(eq(agentRuntimeState.agentId, input.agentId));
 
-  if (EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from)) {
+  // Either side counts: the marker can lag the agent's real adapter (e.g. a config-revision rollback skips this cleanup).
+  if (EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(input.from) || EXTERNAL_LIFECYCLE_ADAPTER_TYPE_SET.has(callerInput.from)) {
     try {
       await heartbeat.cancelExternalRuntimeReservationHoldersForAgent(
         input.agentId,
