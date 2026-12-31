@@ -506,12 +506,20 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     expect(redactCommandText(input)).toBe(expected);
   });
 
-  it.each(['["TOKEN=","x"]', '["run --token ", "x"]'])("keeps an array of strings as it is: %s", (input) => {
+  it.each(['["TOKEN=","x"]', '["run --token ", "x"]', '["TOKEN=",{}]', '{"a":"TOKEN="}\n{"b":1}'])("keeps the JSON after a string as it is: %s", (input) => {
     expect(redactCommandText(input)).toBe(input);
   });
 
+  it.each([
+    ["API_TOKEN='{}'", `API_TOKEN='${REDACTED_COMMAND_TEXT_VALUE}'`],
+    ['--password "{}"', `--password "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    ['--secret ",,,"', `--secret "${REDACTED_COMMAND_TEXT_VALUE}"`],
+  ])("masks a quoted secret made only of delimiters: %s", (input, expected) => {
+    expect(redactCommandText(input)).toBe(expected);
+  });
+
   it("stays linear on long quote, space and backslash runs", () => {
-    for (const run of ["'\"", " ", "\\"]) {
+    for (const run of ["'\"", " ", "\\", ","]) {
       for (const head of ['PASSWORD="', '--password "']) {
         const started = performance.now();
         redactCommandText(head + run.repeat(300_000));
