@@ -1650,7 +1650,7 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     });
     expect(code).toBe(1);
     const remedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
-    expect(remedy).toContain("git tag -f -a new -m");
+    expect(remedy).toContain("git tag -f -a new <commit> -m");
     expect(remedy).not.toContain("-a old");
 
     // `git push origin refs/tags/new:refs/tags/release-1`: the local tag to recreate is `new`.
@@ -1662,7 +1662,7 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     });
     expect(renamed).toBe(1);
     const renamedRemedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
-    expect(renamedRemedy).toContain("git tag -f -a new -m");
+    expect(renamedRemedy).toContain("git tag -f -a new <commit> -m");
     expect(renamedRemedy).not.toContain("release-1");
   });
 
