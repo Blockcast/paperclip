@@ -2036,7 +2036,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   } catch (err) {
     const { timedOut } = err as { timedOut?: boolean };
     // This run gives up the mutex now, so a Job that lands late would run beside its successor.
-    // If no answer ever comes, cleanupTerminalExternalLifecycleJobs (server/src/services/heartbeat.ts) reaps the Job by run-id label.
+    // If no answer ever comes, cleanupTerminalExternalLifecycleJobs (server/src/services/heartbeat.ts) reaps the Job by run-id label, but only in the server's own namespace.
     if (timedOut) {
       void jobCreate
         ?.then(async (late) => {
@@ -2061,9 +2061,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           await cleanupPreparedSecrets();
         })
         .catch(async (lateErr) => {
-          // A 4xx is the final answer, so no Job can land any more; but a 409 says a Job has the name, and may mount these Secrets.
+          // A 4xx means no Job was stored, except a 408 (a proxy may have forwarded the request) and a 409 (a Job may hold the name and mount these Secrets).
           const { code } = (lateErr ?? {}) as { code?: unknown };
-          const rejected = typeof code === "number" && code >= 400 && code < 500 && code !== 409;
+          const rejected = typeof code === "number" && code >= 400 && code < 500 && code !== 408 && code !== 409;
           console.warn(
             `[paperclip] Timed-out create of Job ${namespace}/${jobName} failed late${rejected ? "" : ", so the Job may still exist"}: ${lateErr}`,
           );
