@@ -11510,7 +11510,8 @@ export function issueService(db: Db) {
         .select({
           id: heartbeatRuns.id,
           status: heartbeatRuns.status,
-          tookBack: sql<boolean>`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId' is not distinct from ${heartbeatRuns.id}::text`,
+          // A run that is queued again keeps its record, and can defer the next time it starts: then it defers.
+          deferred: sql<boolean>`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId' is not distinct from ${heartbeatRuns.id}::text`,
         })
         .from(heartbeatRuns)
         .where(and(
@@ -11525,7 +11526,7 @@ export function issueService(db: Db) {
         ))
         .orderBy(sql`${heartbeatRuns.startedAt} desc nulls last`)
         .limit(1);
-      return latest?.tookBack && ["running", "succeeded"].includes(latest.status) ? latest.id : null;
+      return latest && !latest.deferred && ["running", "succeeded"].includes(latest.status) ? latest.id : null;
     },
 
     // Accepted plans a run deferred because its agent held `claim`, still waiting to be decomposed.
