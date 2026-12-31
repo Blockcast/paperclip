@@ -3851,7 +3851,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     expect(comments.filter((comment) => comment.body.includes(runId))).toHaveLength(1);
   }, 120_000);
 
-  it.each(["active", "paused"])("keeps later escalations off the agent holding the Job until it is handed the issue back: agents %s", async (agentStatus) => {
+  it.each(["active", "paused", "only the holder active"])("keeps later escalations off the agent holding the Job until it is handed the issue back: agents %s", async (agentStatus) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const managerId = randomUUID();
@@ -3872,7 +3872,7 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
         companyId,
         name: role!,
         role: role!,
-        status: agentStatus,
+        status: agentStatus === "only the holder active" ? (id === agentId ? "active" : "paused") : agentStatus,
         adapterType: "claude_k8s",
         adapterConfig: {},
         runtimeConfig: {},
@@ -3919,6 +3919,16 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       contextSnapshot: { issueId },
     });
     await escalate(agentId, "process_lost", "boom");
+    if (agentStatus === "only the holder active") {
+      // No one else can own it, and a quota retry of the holder would delete its Job: a person decides.
+      await escalate(agentId, "provider_quota", "quota");
+      expect(await readIssue()).toMatchObject({ status: "blocked", assigneeAgentId: agentId });
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.status, "scheduled_retry"))).toEqual([]);
+      const [action] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId));
+      expect(action).toMatchObject({ ownerType: "board", returnOwnerAgentId: null, wakePolicy: { type: "board_escalation" }, monitorPolicy: null });
+      expect(action!.nextAction).not.toContain("Wait for provider quota");
+      return;
+    }
     if (agentStatus === "paused") {
       // No one can own recovery, so the row stays on the holder and must not become dispatchable.
       await escalate(managerId, "process_lost", "boom");

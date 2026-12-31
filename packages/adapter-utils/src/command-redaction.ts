@@ -69,17 +69,25 @@ function replaceSpans(text: string, spans: [number, number][], mask: (length: nu
 // hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
 const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
 // The quotes that close a string: every second one of its kind on a line, the kind being the quote and an odd
-// run of backslashes before it (an even run is escaped backslashes before a plain quote).
-// shortcut: a stray quote earlier on the line turns the pairs around; it only decides about JSON signs, so no
+// run of backslashes before it (an even run is escaped backslashes before a plain quote). An odd count holds a
+// stray quote, so no pair of that kind on the line is sure, and the value is masked.
+// shortcut: two stray quotes on a line still turn the pairs around; it only decides about JSON signs, so no
 // real secret hangs on it. Read the JSON properly if the signs ever matter.
 function closingQuotes(text: string) {
-  const open = new Set<string>();
   const closing = new Set<number>();
-  for (const { 0: quote, index } of text.matchAll(/\n|(?<!\\)\\*["']/g)) {
-    const kind = quote.length % 2 ? quote.slice(-1) : quote;
-    if (quote === "\n") open.clear();
-    else if (open.delete(kind)) closing.add(index + quote.length - 1);
-    else open.add(kind);
+  let lineStart = 0;
+  for (const line of text.split("\n")) {
+    const quotes = new Map<string, number[]>();
+    for (const { 0: quote, index } of line.matchAll(/(?<!\\)\\*["']/g)) {
+      const kind = quote.length % 2 ? quote.slice(-1) : quote;
+      const places = quotes.get(kind) ?? [];
+      quotes.set(kind, places);
+      places.push(lineStart + index + quote.length - 1);
+    }
+    for (const places of quotes.values()) {
+      if (places.length % 2 === 0) places.forEach((place, i) => i % 2 && closing.add(place));
+    }
+    lineStart += line.length + 1;
   }
   return closing;
 }

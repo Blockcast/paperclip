@@ -523,6 +523,8 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
   it.each([
     ["API_TOKEN='{}'", `API_TOKEN='${REDACTED_COMMAND_TEXT_VALUE}'`],
     ['--password "{}"', `--password "${REDACTED_COMMAND_TEXT_VALUE}"`],
+    // A stray quote before it: no pair on the line is sure.
+    ['say "hi --token "}"', `say "hi --token "${REDACTED_COMMAND_TEXT_VALUE}"`],
     ['--secret ",,,"', `--secret "${REDACTED_COMMAND_TEXT_VALUE}"`],
     ['PASSWORD=","', `PASSWORD="${REDACTED_COMMAND_TEXT_VALUE}"`],
     ['--token "]]"', `--token "${REDACTED_COMMAND_TEXT_VALUE}"`],

@@ -17,4 +17,12 @@ describe("distillation redaction", () => {
       expect(redactDistillationSensitiveText(`token ${token} end`)).toBe("token ***REDACTED*** end");
     }
   });
+
+  it("masks a prefixed token, also right after a colour code", () => {
+    const body = "Synthetic0Token0Body00";
+    for (const token of ["glpat-", "sk_live_", "rk_live_", "gsk_", "sk-", "ghp_"].map((prefix) => prefix + body)) {
+      expect(redactDistillationSensitiveText(`got ${token} end`)).toBe("got ***REDACTED*** end");
+      expect(redactDistillationSensitiveText(`\x1b[31m${token}\x1b[0m`)).toBe("\x1b[31m***REDACTED***\x1b[0m");
+    }
+  });
 });
