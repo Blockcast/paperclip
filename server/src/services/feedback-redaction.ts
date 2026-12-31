@@ -84,8 +84,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    // Starts after a serialized escape (`\n`, `\u000a`), not inside it, so no lone backslash is left (BLO-70127).
-    regex: /(?:\b(?<!\\(?=[nrtbf]|u[0-9a-f]{4}))|(?<=\\[nrtbf]|\\u[0-9a-f]{4}))(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    // Starts after a serialized escape (`\n`, `\u000a`), not inside it, so no lone backslash is left (BLO-70127). Case-sensitive: `\F` is a literal backslash, not an escape.
+    regex: /(?:\b(?<!\\(?=[nrtbf]|u[0-9a-fA-F]{4}))|(?<=\\[nrtbf]|\\u[0-9a-fA-F]{4}))(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|[A-Za-z0-9_]*[.%+-][A-Za-z0-9._%+-]*(?<kept>))/g,
     replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {
