@@ -2861,7 +2861,9 @@ const TABLE_WORD_RE =
  *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
  *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), two later
  *  strings in a row that are words end it.
- *  shortcut: a split key with two adjacent word-shaped pieces passes, and a table with no such string is joined. */
+ *  shortcut: a split key with two adjacent word-shaped pieces passes, and a table with no such string is joined.
+ *  A piece under 3 characters, an empty piece (NUL run) or a lone word at the end breaks adjacency, so a `ghp_`-style
+ *  constant before such a table is refused whole (fail closed); upgrade if that shows up in real binaries. */
 function hasNulBoundedVendorKey(text: string): boolean {
   const joined = text.replaceAll("\0", "");
   // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
