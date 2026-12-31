@@ -68,7 +68,7 @@ import {
 import { originAndPathForLog } from "../middleware/http-log-policy.js";
 import { logger } from "../middleware/logger.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
-import { cleanupAfterAdapterTypeChange } from "../services/agent-adapter-change.js";
+import { cleanupIfAdapterTypeChangeOwed } from "../services/agent-adapter-change.js";
 import { validate } from "../middleware/validate.js";
 import { collectReachableInterfaceHosts } from "../runtime-api.js";
 import {
@@ -4606,20 +4606,21 @@ export function accessRoutes(
           recordRevision: {
             createdByAgentId: req.actor.type === "agent" ? req.actor.agentId ?? null : null,
             createdByUserId: req.actor.type === "agent" ? null : req.actor.userId ?? null,
+            // An unauthenticated re-accept (claimSecret holder = the joined agent) has no user/agent id by
+            // design; `source: "invite_reaccept"` is the actor marker, and the join request id is in the log below.
             source: "invite_reaccept"
           }
         });
         if (!updatedAgent) {
           throw conflict("Approved join request agent not found");
         }
-        // Same cleanup as PATCH /agents/:id when the adapter type moves.
-        if (existingAgent.adapterType !== updatedAgent.adapterType) {
-          await cleanupAfterAdapterTypeChange(db, heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager }), {
-            agentId: updatedAgent.id,
-            from: existingAgent.adapterType,
-            to: updatedAgent.adapterType
-          });
-        }
+        // Same cleanup as PATCH /agents/:id when the adapter type moves. Not gated on this request moving
+        // it: an earlier attempt may have committed the update and failed here (the stored runtime state says).
+        await cleanupIfAdapterTypeChangeOwed(db, heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager }), {
+          agentId: updatedAgent.id,
+          to: updatedAgent.adapterType,
+          fromHint: existingAgent.adapterType
+        });
         await logActivity(db, {
           companyId,
           ...activityActor,

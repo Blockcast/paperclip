@@ -45,7 +45,7 @@ vi.mock("../services/index.js", () => ({
   notifyHireApproved: vi.fn(async () => undefined),
 }));
 vi.mock("../services/agent-adapter-change.js", () => ({
-  cleanupAfterAdapterTypeChange: cleanupMock,
+  cleanupIfAdapterTypeChangeOwed: cleanupMock,
 }));
 
 describe("canReplayOpenClawGatewayInviteAccept", () => {
@@ -605,16 +605,34 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     expect(agentServiceMock.update.mock.calls[0]![2].recordRevision).toMatchObject({ source: "invite_reaccept" });
   });
 
-  it("runs the adapter-change cleanup only when the adapter type moved", async () => {
-    mockLiveAgent(live);
-    await replayedConfig({});
-    expect(cleanupMock).not.toHaveBeenCalled();
+  it("asks for the adapter-change cleanup on every rewrite, with the previous type as a hint", async () => {
     mockLiveAgent({}, "process");
     await replayedConfig({});
     expect(cleanupMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
       agentId: "agent-1",
-      from: "process",
       to: "openclaw_gateway",
+      fromHint: "process",
+    });
+  });
+
+  it("surfaces a cleanup failure without logging the replay, so the next re-accept retries it", async () => {
+    mockLiveAgent({}, "process");
+    cleanupMock.mockRejectedValueOnce(new Error("db blip"));
+    const { app } = createReplayApp(ANONYMOUS);
+    expect((await replay(app, { claimSecret: CLAIM_SECRET })).status).toBe(500);
+    expect(logActivityMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "agent.updated_from_join_replay" }));
+    mockLiveAgent({});
+    await replayedConfig({});
+    expect(cleanupMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("records the claimSecret re-accept revision with the source marker and no user or agent", async () => {
+    mockLiveAgent(live);
+    await replayedConfig({});
+    expect(agentServiceMock.update.mock.calls[0]![2].recordRevision).toEqual({
+      createdByAgentId: null,
+      createdByUserId: null,
+      source: "invite_reaccept",
     });
   });
 
