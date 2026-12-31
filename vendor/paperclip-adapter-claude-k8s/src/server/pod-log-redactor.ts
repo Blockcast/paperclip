@@ -194,6 +194,8 @@ function replaceSpans(text, spans, mask) {
 const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
 // The quotes that close a string: every second one of its kind on a line, the kind being the quote and an odd
 // run of backslashes before it (an even run is escaped backslashes before a plain quote).
+// shortcut: a stray quote earlier on the line turns the pairs around; it only decides about JSON signs, so no
+// real secret hangs on it. Read the JSON properly if the signs ever matter.
 function closingQuotes(text) {
   const open = new Set();
   const closing = new Set();
