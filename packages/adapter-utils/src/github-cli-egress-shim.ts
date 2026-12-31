@@ -319,8 +319,10 @@ const LABEL_MUTATION = /(create|update)Label(?:[\s,]|#[^\n\r]*[\n\r])*\(/;
 const VARIABLE_ENDPOINT = /(?:^|\/)(?:actions|agents|environments\/[^/]*)\/variables(?:[/?#]|$)/i;
 const VARIABLE_NAME = /^(?:.*\/)?(?:actions|agents|environments\/[^/]*)\/variables\/([^/]+)/i;
 const BRANCH_PLACEHOLDER = /\{branch\}|:branch\b/;
-// `gh` also fills `{owner}`/`{repo}` in, from the checkout's names; as the last segment one can be `labels` or `variables`.
-const FINAL_REPO_PLACEHOLDER = /\/(?:\{(?:owner|repo)\}|:(?:owner|repo)\b)\/?$/;
+// `gh` also fills `{owner}`/`{repo}` in, from the checkout's names, so one can supply a `labels` or `variables` segment.
+// Only the leading `repos/{owner}/{repo}` is exempt; anything left that holds one is a stored-value endpoint.
+const OWNER_REPO_PLACEHOLDER = /\{(?:owner|repo)\}|:(?:owner|repo)\b/;
+const REPO_PREFIX = /^\/?repos\/(?:\{owner\}|:owner)\/(?:\{repo\}|:repo)(?=\/|$)/;
 // The path as the server resolves it: percent-decoded once, dot segments applied, query dropped.
 function canonicalApiPath(path: string): string {
   const raw = path.split(/[?#]/)[0];
@@ -902,7 +904,7 @@ export function scrubGitHubCliInvocation(
     // `gh` fills in `{branch}` or `:branch` after this check, so a placeholder anywhere in the path can supply a `labels` or `variables` segment.
     endpoints.some((path) => {
       const bare = path.split(/[?#]/)[0];
-      return (BRANCH_PLACEHOLDER.test(bare) || FINAL_REPO_PLACEHOLDER.test(bare)) && !CONTENTS_ENDPOINT.test(path);
+      return (BRANCH_PLACEHOLDER.test(bare) || OWNER_REPO_PLACEHOLDER.test(bare.replace(REPO_PREFIX, ""))) && !CONTENTS_ENDPOINT.test(path);
     });
   let variableNames: VariableNames | undefined;
   if (variablePath !== undefined) {
