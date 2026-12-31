@@ -370,7 +370,7 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       expect.objectContaining({
         adapterConfig: expect.objectContaining({ url: "wss://other.example/" }),
       }),
-      { unchangedSince: expect.objectContaining({ id: "agent-1" }) },
+      expect.objectContaining({ unchangedSince: expect.objectContaining({ id: "agent-1" }) }),
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
   });
@@ -827,6 +827,9 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     agentServiceMock.list.mockResolvedValue([{ id: randomUUID(), role: "ceo", reportsTo: null, name: "CEO", status: "idle" }]);
     return { app, companyId, token, join: join!, saved };
   }
+  // join_requests.created_agent_id is a foreign key, so the mocked create must hand back a real row.
+  const realAgent = async (companyId: string) =>
+    (await db.insert(agents).values({ companyId, name: `Agent ${randomUUID()}` }).returning())[0]!;
   const reaccept = (app: express.Express, token: string) =>
     request(app)
       .post(`/api/invites/${token}/accept`)
@@ -843,7 +846,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     let overlapped: request.Response | undefined;
     agentServiceMock.create.mockImplementation(async (_company: string, input: { adapterConfig: unknown }) => {
       overlapped = await reaccept(app, token);
-      return { id: randomUUID(), adapterConfig: input.adapterConfig };
+      return { ...(await realAgent(companyId)), adapterConfig: input.adapterConfig };
     });
     const res = await request(app).post(`/api/companies/${companyId}/join-requests/${join.id}/approve`).send({});
     expect(res.status).toBe(200);
@@ -865,7 +868,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
     let second: request.Response | undefined;
     agentServiceMock.create.mockImplementationOnce(async () => {
       second = await request(app).post(url).send({});
-      return { id: randomUUID() };
+      return realAgent(companyId);
     });
     expect((await request(app).post(url).send({})).status).toBe(200);
     expect(second!.status).toBe(409);
@@ -898,7 +901,7 @@ describeEmbeddedPostgres("a board re-accept when the join changes after the perm
       agentServiceMock.create.mockImplementationOnce(async () => {
         const [claimedByB] = await db.select().from(joinRequests).where(eq(joinRequests.id, join.id));
         expect(claimedByB!.status).toBe("approved");
-        return { id: randomUUID() };
+        return realAgent(companyId);
       });
       second = await request(app).post(url).send({});
       return { id: staleAgentId };
