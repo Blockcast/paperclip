@@ -866,6 +866,26 @@ describe("scanAnnotatedTags", () => {
     expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
   });
 
+  it("finds credential-shaped material in a hand-built tag object's tag line", () => {
+    const raw = tagObject("clean").replace(/^tag .*$/m, `tag ${vendorKey()}`);
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: raw,
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
+  });
+
+  it("tells the author to fix the tagger identity when a tag-header is refused", () => {
+    const text = formatRefusal([
+      { commit: tagSha, shortCommit: tagSha.slice(0, 12), subject: "tag v1", where: "tag-header", classes: ["environment-dump"] },
+    ]);
+    expect(text).toContain("user.name");
+  });
+
   it("finds UTF-16 text in a tag object's message", () => {
     const wide = [...`key ${vendorKey()}`].map((c) => `${c}\0`).join("");
     const findings = scanAnnotatedTags(
