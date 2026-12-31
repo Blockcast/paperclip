@@ -1,15 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { cleanupIfAdapterTypeChangeOwed } from "../services/agent-adapter-change.js";
 
 function fakeDb(runtimeAdapterType: string | null) {
-  const set = vi.fn(() => ({ where: vi.fn(async () => undefined) }));
+  const wheres: unknown[] = [];
+  const set = vi.fn(() => ({ where: vi.fn(async (w: unknown) => void wheres.push(w)) }));
   const values = vi.fn(() => ({ onConflictDoNothing: vi.fn(async () => undefined) }));
   const db = {
     insert: () => ({ values }),
     select: () => ({ from: () => ({ where: async () => (runtimeAdapterType ? [{ adapterType: runtimeAdapterType }] : []) }) }),
     update: () => ({ set }),
   };
-  return { db: db as never, set, values };
+  return { db: db as never, set, values, wheres };
 }
 const heartbeat = () => ({ cancelExternalRuntimeReservationHoldersForAgent: vi.fn(async () => undefined) });
 
@@ -49,5 +51,12 @@ describe("cleanupIfAdapterTypeChangeOwed", () => {
     const { db, values } = fakeDb(null);
     await cleanupIfAdapterTypeChangeOwed(db, heartbeat(), { agentId: "a", companyId: "c", to: "openclaw_gateway", fromHint: "process" });
     expect(values).toHaveBeenCalledWith({ agentId: "a", companyId: "c", adapterType: "process" });
+  });
+
+  it("guards the marker write on the old adapter, so a stale cleanup cannot overwrite a concurrent change", async () => {
+    const { db, wheres } = fakeDb("claude_k8s");
+    await cleanupIfAdapterTypeChangeOwed(db, heartbeat(), { agentId: "a", companyId: "c", to: "process", fromHint: "claude_k8s" });
+    const marker = new PgDialect().sqlToQuery(wheres[wheres.length - 1] as never);
+    expect(marker.params).toEqual(["a", "claude_k8s"]);
   });
 });
