@@ -459,5 +459,6 @@ describe("cut private key whose body lines are stripped or prefixed", () => {
   it("masks the bodies of two cut keys in a row", () => {
     const out = redactCommandText(`${begin}\n${lines[0]}\n${begin}\n${lines[1]}\n- ok`);
     for (const l of lines.slice(0, 2)) expect(out).not.toContain(l);
+    expect(out).not.toContain("- ok"); // the trailing bullet is masked by the tail alternative
   });
 });
