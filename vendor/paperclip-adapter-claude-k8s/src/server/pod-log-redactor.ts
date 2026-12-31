@@ -189,7 +189,9 @@ function replaceSpans(text, spans, mask) {
 // no rule can remove a name another rule needs, and once with earlier rules' values overwritten by asterisks
 // (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
 // hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
-const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
+// JSON after a string's closing quote. It never starts with an opener or holds two separators in a row, so a
+// quoted secret like {} or ,,, is not taken for it.
+const JSON_STRUCTURE = /^(?!\s*[[{]|[^]*[,:]\s*[,:])[\s,:[\]{}]*$/;
 function maskNamedValues(text) {
   const spans = [];
   // Backslashes around an unquoted value escape the quotes there, so they stay.
@@ -233,9 +235,7 @@ function maskNamedValues(text) {
             value = match[3] ?? match[4];
             quoted = match[2] ? match[3] : undefined;
           }
-          // A quoted match of nothing but JSON structure pairs the name with a string's closing quote and would
-          // eat the comma: drop it. Not on the first character alone, which would expose a quoted secret that
-          // starts with a delimiter.
+          // Such a match pairs the name with a string's closing quote and would eat the comma: drop it.
           if (quoted !== undefined && JSON_STRUCTURE.test(quoted)) continue;
           const span = add(start, value);
           if (span) found.push(span);
