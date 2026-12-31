@@ -2849,13 +2849,13 @@ export function queueResolvedInteractionContinuationWakeup(input: {
   if (
     input.interaction.continuationPolicy !== "wake_assignee"
     && input.interaction.continuationPolicy !== "wake_assignee_on_accept"
-  ) return;
+  ) return false;
   if (
     input.interaction.continuationPolicy === "wake_assignee_on_accept"
     && input.interaction.status !== "accepted"
-  ) return;
-  if (input.interaction.status === "expired") return;
-  if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status)) return;
+  ) return false;
+  if (input.interaction.status === "expired") return false;
+  if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status)) return false;
 
   const forceFreshSession = input.forceFreshSession === true;
   const workspaceRefreshReason = readNonEmptyString(input.workspaceRefreshReason);
@@ -2934,6 +2934,7 @@ export function queueResolvedInteractionContinuationWakeup(input: {
     interactionId: input.interaction.id,
     agentId: input.issue.assigneeAgentId,
   }, "failed to wake assignee on issue interaction resolution"));
+  return true;
 }
 
 // Wakes the plan acceptances deferred by claims that nothing is finishing; a wake already on record is not repeated.
@@ -2947,7 +2948,7 @@ export async function wakePlanAcceptancesDeferredByStaleClaims(
     const deferred = await svc.listPlanAcceptancesDeferredBy(claim);
     for (const { issue, interaction } of deferred) {
       const planTarget = readPlanConfirmationTargetForIssue(interaction.payload, issue.id);
-      queueResolvedInteractionContinuationWakeup({
+      if (queueResolvedInteractionContinuationWakeup({
         heartbeat,
         issue,
         interaction,
@@ -2956,8 +2957,7 @@ export async function wakePlanAcceptancesDeferredByStaleClaims(
         deferredByDecompositionId: claim.id,
         forceFreshSession: planTarget !== null,
         workspaceRefreshReason: planTarget ? "accepted_plan_confirmation" : null,
-      });
-      woken += 1;
+      })) woken += 1;
     }
   }
   return woken;

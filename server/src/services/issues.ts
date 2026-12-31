@@ -7243,6 +7243,8 @@ function alertmanagerAggregateCreationFingerprint(
 
 // An in-flight claim that has not moved for this long, and whose owner run is over, stops deferring plans.
 export const PLAN_CLAIM_STALE_MS = 30 * 60 * 1000;
+// shortcut: claims older than this are not swept again (their deferred plans were woken long ago), raise if the server can be down longer.
+export const PLAN_CLAIM_SWEEP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES = ["queued", "running", "scheduled_retry"] as const;
 
 export function issueService(db: Db) {
@@ -11556,6 +11558,7 @@ export function issueService(db: Db) {
         .where(and(
           eq(issuePlanDecompositions.status, "in_flight"),
           lt(issuePlanDecompositions.updatedAt, new Date(now.getTime() - PLAN_CLAIM_STALE_MS)),
+          gt(issuePlanDecompositions.updatedAt, new Date(now.getTime() - PLAN_CLAIM_SWEEP_MAX_AGE_MS)),
           or(
             isNull(heartbeatRuns.status),
             notInArray(heartbeatRuns.status, [...PLAN_CLAIM_LIVE_OWNER_RUN_STATUSES]),
