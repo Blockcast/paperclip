@@ -133,40 +133,38 @@ export async function readLocalGitHead(
 export async function readGitWorkspaceSnapshot(localDir: string): Promise<GitWorkspaceSnapshot | null> {
   const head = await readLocalGitHead(localDir);
   if (!head) return null;
-  {
-    const [overlayDiffResult, untrackedResult, deletedResult, ignoredResult] = await Promise.all([
-      runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB", "HEAD", "--"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: GIT_LISTING_MAX_BUFFER,
-      }),
-      runLocalGit(localDir, ["ls-files", "--others", "--exclude-standard", "-z"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: GIT_LISTING_MAX_BUFFER,
-      }),
-      runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=D", "HEAD", "--"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: GIT_LISTING_MAX_BUFFER,
-      }),
-      runLocalGit(localDir, ["status", "--ignored", "--porcelain=v1", "-z", "--untracked-files=normal"], {
-        timeout: GIT_READ_TIMEOUT_MS,
-        maxBuffer: GIT_LISTING_MAX_BUFFER,
-      }),
-    ]);
+  const [overlayDiffResult, untrackedResult, deletedResult, ignoredResult] = await Promise.all([
+    runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB", "HEAD", "--"], {
+      timeout: GIT_READ_TIMEOUT_MS,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    }),
+    runLocalGit(localDir, ["ls-files", "--others", "--exclude-standard", "-z"], {
+      timeout: GIT_READ_TIMEOUT_MS,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    }),
+    runLocalGit(localDir, ["diff", "--name-only", "-z", "--diff-filter=D", "HEAD", "--"], {
+      timeout: GIT_READ_TIMEOUT_MS,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    }),
+    runLocalGit(localDir, ["status", "--ignored", "--porcelain=v1", "-z", "--untracked-files=normal"], {
+      timeout: GIT_READ_TIMEOUT_MS,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    }),
+  ]);
 
-    const splitNul = (value: string) => value.split("\0").map((entry) => entry.trim()).filter(Boolean);
-    return {
-      ...head,
-      overlayPaths: [...new Set([...splitNul(overlayDiffResult.stdout), ...splitNul(untrackedResult.stdout)])]
-        .sort((left, right) => left.localeCompare(right)),
-      deletedPaths: [...new Set(splitNul(deletedResult.stdout))]
-        .sort((left, right) => left.localeCompare(right)),
-      ignoredPaths: splitNul(ignoredResult.stdout)
-        .filter((entry) => entry.startsWith("!! "))
-        .map((entry) => entry.slice(3).replace(/\/+$/, ""))
-        .filter(Boolean)
-        .sort((left, right) => left.localeCompare(right)),
-    };
-  }
+  const splitNul = (value: string) => value.split("\0").map((entry) => entry.trim()).filter(Boolean);
+  return {
+    ...head,
+    overlayPaths: [...new Set([...splitNul(overlayDiffResult.stdout), ...splitNul(untrackedResult.stdout)])]
+      .sort((left, right) => left.localeCompare(right)),
+    deletedPaths: [...new Set(splitNul(deletedResult.stdout))]
+      .sort((left, right) => left.localeCompare(right)),
+    ignoredPaths: splitNul(ignoredResult.stdout)
+      .filter((entry) => entry.startsWith("!! "))
+      .map((entry) => entry.slice(3).replace(/\/+$/, ""))
+      .filter(Boolean)
+      .sort((left, right) => left.localeCompare(right)),
+  };
 }
 
 // Only what history integration needs, so a failing status or diff does not block it.
