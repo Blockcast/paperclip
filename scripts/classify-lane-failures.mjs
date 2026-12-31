@@ -179,7 +179,7 @@ const RUNNER_POSTAMBLE_STEP_NAMES = new Set(["stop containers", "complete job"])
 // failure is NOT excusable, because it is where GitHub resolves remote action
 // references — and those are diff-controlled. `pr.yml` carries eight distinct
 // ones at this commit (`actions/checkout@v6`, `actions/setup-node@v6`,
-// `actions/setup-python@v5`, `actions/cache@v4`, `actions/upload-artifact@v4`
+// `actions/setup-python@v5`, `actions/cache@v6`, `actions/upload-artifact@v4`
 // and `@v7`, `actions/download-artifact@v4`, `azure/setup-helm@v4` — a count
 // that will rot, so re-grep rather than trusting it), so a PR that bumps one to
 // a ref that does not exist fails in setup for a reason entirely its own.
