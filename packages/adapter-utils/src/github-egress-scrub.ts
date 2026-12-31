@@ -461,8 +461,9 @@ const ENVIRONMENT_DUMP_RES = [
 // bare tuple element, `private-key` on a PEM) firing alongside.
 // The optional 4th group is a `$`/`:`/`@` suffix, so an exempt prefix cannot shield what follows it.
 // The lookahead drops the suffix when it is really the NAME of a following assignment (`a=<v>:NAME=<v2>`), so that one is still matched.
+// BLO-70140: a dotted name (`:spring.datasource.password=<v>`) is read as a name, but the run before its last `.` is still judged on its own, so `:<opaque>.abc=<v>` cannot hide the opaque part. The run may hold `-` and the name may have several dotted segments.
 // It comes before the run, which it reads once: after it, each shorter run would be tried and read again.
-const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})([$:@](?![A-Za-z0-9+/_.\-]*=[^=\s])[A-Za-z0-9+/_.\-]{16,})?/g;
+const ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_]{2,})=(["']?)([A-Za-z0-9+/=_.\-]{16,})([$:@](?:(?![A-Za-z0-9+/_.\-]*=[^=\s])[A-Za-z0-9+/_.\-]{16,}|[A-Za-z0-9+/_\-]{16,}(?=(?:\.[A-Za-z0-9_\-]+)+=[^=\s])))?/g;
 
 // PEN-3907: a cryptographic content digest bound to a name that says so.
 //

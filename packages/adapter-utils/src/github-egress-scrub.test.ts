@@ -3989,4 +3989,26 @@ describe("BLO-69509: an exempt assignment value does not shield a suffix after `
     const line = `companyId=${uuid}`;
     expect(scrubGitHubEgressText(line).text).toBe(line);
   });
+  it("BLO-70140: judges an opaque token that sits before a dotted next-assignment name", () => {
+    const result = scrubGitHubEgressText(`FOO=aaaaaaaaaaaaaaaa:${opaque}.abc=0123456789abcdef`);
+    expect(result.classes).toEqual(["high-entropy-assignment"]);
+    expect(result.text).not.toContain(opaque);
+  });
+
+  it.each([
+    ["multi-segment dotted name", `${opaque}.spring.datasource.password`],
+    ["dashed dotted name", `${opaque}.my-key`],
+    ["digit-leading dotted name", `${opaque}.0`],
+    ["digit-led alnum dotted name", `${opaque}.1abc`],
+    ["dash-and-underscore run", "Abcdefgh-ijklmnop_qrstuvwx0123456789ABCDEFGH.abc"],
+  ])("BLO-70140: judges the opaque run before a %s", (_label, run) => {
+    const result = scrubGitHubEgressText(`FOO=aaaaaaaaaaaaaaaa:${run}=0123456789abcdef`);
+    expect(result.classes).toEqual(["high-entropy-assignment"]);
+    expect(result.text).not.toContain(run.split(".")[0]);
+  });
+
+  it.each(["NAME", "spring.datasource.password", "max_connection_pool_size.password"])("BLO-70140: keeps `:%s=<v>` a name", (name) => {
+    const line = `FOO=aaaaaaaaaaaaaaaa:${name}=0123456789abcdef`;
+    expect(scrubGitHubEgressText(line).text).toBe(line);
+  });
 });
