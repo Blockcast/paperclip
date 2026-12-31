@@ -125,6 +125,21 @@ describe("workspace restore merge", () => {
     expect(await readdir(rootDir)).toEqual([]);
   });
 
+  it("removes the staged lock folder of a killed process, and no other", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const staged = (holder: string) => `target.paperclip-restore.lock.owner.${holder}`;
+    const kept = [staged(`${process.pid}.alive`), staged(`${deadPid}.young`), `other.paperclip-restore.lock.owner.${deadPid}.old`];
+    const old = new Date(Date.now() - 60_000);
+    for (const name of [staged(`${deadPid}.killed`), ...kept]) {
+      await mkdir(path.join(rootDir, name));
+      if (!name.endsWith("young")) await utimes(path.join(rootDir, name), old, old);
+    }
+    await withDirectoryMergeLock(targetDir, async () => undefined);
+    expect((await readdir(rootDir)).sort()).toEqual(kept.sort());
+  });
+
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
     "replaces a %s the host put where the run changed a directory, without writing through it (history error: %s)",
     async (kind, historyError) => {

@@ -193,6 +193,19 @@ async function tryTakeLock(lockDir: string, ownerFile: string): Promise<boolean>
   return await fs.rename(path.join(lockDir, holder), path.join(lockDir, ownerFile)).then(() => true, lost);
 }
 
+// A kill between `mkdir(staged)` and its cleanup leaves the staged folder next to the lock.
+async function removeStagedLocksOfDeadProcesses(lockDir: string): Promise<void> {
+  const parent = path.dirname(lockDir);
+  const prefix = `${path.basename(lockDir)}.`;
+  for (const name of await fs.readdir(parent).catch(() => [])) {
+    if (!name.startsWith(`${prefix}owner.`)) continue;
+    const staged = path.join(parent, name);
+    // The age covers a process on another host, whose pid means nothing here.
+    if ((await isLockDirYoung(staged)) || (await isHolderAlive(staged, name.slice(prefix.length)))) continue;
+    await fs.rm(staged, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise<void>> {
   const deadline = Date.now() + 30_000;
   const ownerFile = `owner.${process.pid}.${randomUUID()}`;
@@ -202,6 +215,7 @@ async function acquireDirectoryMergeLock(lockDir: string): Promise<() => Promise
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  await removeStagedLocksOfDeadProcesses(lockDir);
   return async () => {
     // Only this holder's file, then the folder if that left it empty: never the next holder's lock.
     await fs.rm(path.join(lockDir, ownerFile), { force: true }).catch(() => undefined);
