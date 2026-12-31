@@ -171,7 +171,7 @@ async function createApp() {
     })),
     update: vi.fn(() => ({
       set: vi.fn(() => ({
-        where: vi.fn(async () => []),
+        where: vi.fn(() => Object.assign(Promise.resolve([]), { returning: async () => [{ agentId: "agent-1" }] })),
       })),
     })),
   };
