@@ -180,6 +180,16 @@ describe("pod-log-redactor: behavioural parity on raw text", () => {
     // BLO-69995: a value ending a serialized string keeps its closing quote/brace.
     `{"m":"password=hunter2"}`,
     `{"m":"Authorization: Bearer abc123def"}`,
+    // Built at runtime from parts; a prefix directly before each value (BLO-67685).
+    ...["\u001b[32m", "\\u001b[32m", "x "].flatMap((lead) =>
+      [
+        vendor("ghp", "_A1b2C3d4E5f6G7h8I9j0K1l2M3n4"),
+        vendor("glpat", "-abcdEFGH1234ijklMNOPqr"),
+        vendor("sk_li", "ve_abcdEFGH1234ijklMNOP5678"),
+        vendor("pk_li", "ve_abcdEFGH1234ijklMNOP5678"),
+        vendor("gs", "k_abcdEFGH1234ijklMNOP5678"),
+      ].map((value) => lead + value),
+    ),
     ...[2, 3, 4, 5, 6].map((n) => composite(n)),
     ...[3, 4, 5].map((n) => composite(n, true)),
     ...[2, 3, 5].flatMap((n) => [
