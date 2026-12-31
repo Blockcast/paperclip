@@ -1345,6 +1345,15 @@ export class GitEgressScanError extends Error {
     this.name = "GitEgressScanError";
   }
 
+  static tagWithoutTarget(sha: string): GitEgressScanError {
+    return new GitEgressScanError(
+      ["cat-file", "tag", sha],
+      sha,
+      `annotated tag ${sha.slice(0, 12)} has no readable \`object\` header line, so what it points at cannot be scanned; ` +
+        "recreate the tag with `git tag -f -a`.",
+    );
+  }
+
   /**
    * The annotated-tag peel budget ran out with another tag object still in
    * front of the scanner, so the rest of the chain would be published
@@ -1829,7 +1838,11 @@ export function scanAnnotatedTags(
 
     // Follow `object` to whatever this tag points at; a commit ends the walk on
     // the next iteration's type check.
-    if (!target || target === sha) break;
+    // No target means the rest of the chain cannot be read, so it would be
+    // published unscanned. git rejects such a tag on write (mktag/fsck) but
+    // `hash-object --literally` can forge one. Refuse.
+    if (!target) throw GitEgressScanError.tagWithoutTarget(sha);
+    if (target === sha) break;
     sha = target;
   }
 
