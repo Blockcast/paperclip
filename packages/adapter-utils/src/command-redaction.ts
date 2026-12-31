@@ -30,6 +30,9 @@ const secretNameRules = (value: string, quoteSlashes: string) => ({
     String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:(${quoteSlashes}["'])([^"'` + "`" + String.raw`\r\n]*)\2|(${value}))`,
     "gi",
   ),
+  bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
+});
+const QUOTED_RULES = {
   // A value in plain quotes holds anything but its own quote, up to the closing quote or the end of the
   // line, so a space, the other quote or a chunk cut inside the value is all masked. One class per quote:
   // a group repeated per character would overflow the regex stack on a long value.
@@ -41,8 +44,7 @@ const secretNameRules = (value: string, quoteSlashes: string) => ({
     String.raw`((?<![A-Za-z0-9_-])${SECRET_NAME_PATTERN}\s*=\s*)(?:"([^"\r\n]+)|'([^'\r\n]+))`,
     "gi",
   ),
-  bearer: new RegExp(String.raw`((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)${value}`, "gi"),
-});
+};
 // Both sets are needed: an escaped-opener value can swallow the next name, which the plain set still sees.
 const PLAIN_RULES = secretNameRules(UNQUOTED_VALUE, "");
 const ESCAPED_RULES = secretNameRules(
@@ -85,8 +87,10 @@ function maskNamedValues(text: string, redactedValue: string) {
     for (const sequential of [false, true]) {
       let scan = text;
       for (const rule of ["bearer", "cli", "env", "cliq", "envq"] as const) {
+        // They read no escaped quote, so the second set would only repeat the first.
+        if (rules === ESCAPED_RULES && (rule === "cliq" || rule === "envq")) continue;
         const found: [number, number][] = [];
-        for (const match of scan.matchAll(rules[rule])) {
+        for (const match of scan.matchAll(rule === "cliq" || rule === "envq" ? QUOTED_RULES[rule] : rules[rule])) {
           let start: number;
           let value: string;
           let quoted: string | undefined;
