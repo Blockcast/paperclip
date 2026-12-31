@@ -383,6 +383,18 @@ describeEmbeddedPostgres("access service", () => {
     expect(await readState(member)).toEqual({ status: "archived", grants: [] });
   });
 
+  it("setPrincipalGrants writes no grants for a member archived meanwhile", async () => {
+    const { company } = await createCompanyWithOwner(db);
+    const member = await createMember(company.id);
+
+    const { pending } = await duringUncommitted(archiveWrite(member.id), () =>
+      accessService(db).setPrincipalGrants(company.id, "user", member.principalId, [{ permissionKey: "tasks:assign" }], null),
+    );
+
+    await expect(pending).rejects.toThrow("Archived members cannot be granted permissions");
+    expect(await readState(member)).toEqual({ status: "archived", grants: [] });
+  });
+
   it("company access removes a member using a single pool connection", async () => {
     const { company, owner } = await createCompanyWithOwner(db);
     const userId = `removed-${randomUUID()}`;
