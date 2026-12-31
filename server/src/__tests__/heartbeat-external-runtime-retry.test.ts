@@ -438,6 +438,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     errorMessage: "Failed to create Kubernetes Job: HTTP-Code: 504 Message: Gateway Timeout",
     resultJson: { retry_after_seconds: 1 },
   };
+  const createRefused = (reason: string) => ({
+    ...createFailed,
+    errorMessage: `Failed to create Kubernetes Job: ${reason}`,
+    errorFamily: "rate_limit_exhausted" as const, // makes the server relaunch in this run
+  });
   const guardUnreachable = {
     ...refused,
     errorCode: "k8s_concurrency_guard_unreachable",
@@ -508,6 +513,42 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       retried: false,
     },
     {
+      name: "the relaunch after a 504 Job create is refused by the API at its own create",
+      attempts: [createFailed, { ...createRefused("HTTP-Code: 403\nMessage: Forbidden"), errorFamily: undefined, resultJson: undefined }],
+      retried: false,
+    },
+    {
+      name: "a proxy cut the Job create off (408) and the relaunch cannot list Jobs",
+      attempts: [createRefused("HTTP-Code: 408\nMessage: Request Timeout"), guardUnreachable],
+      retried: false,
+    },
+    {
+      name: "the connection was lost during the Job create and the relaunch cannot list Jobs",
+      attempts: [createRefused("request to https://kube.example/apis failed, reason: read ECONNRESET"), guardUnreachable],
+      retried: false,
+    },
+    ...[
+      "HTTP-Code: 403\nMessage: Forbidden\nBody: exceeded quota",
+      "HTTP-Code: 409\nMessage: Conflict",
+      "HTTP-Code: 422\nMessage: Unprocessable Entity",
+      "HTTP-Code: 429\nMessage: Too Many Requests",
+      'HTTP-Code: 500\nMessage: Internal Server Error\nBody: "failed calling webhook \\"policy.example\\""',
+      "request to https://kube.example/apis failed, reason: connect ECONNREFUSED 127.0.0.1:6443",
+    ].map((reason) => ({
+      name: `the Job create was refused (${reason.replace(/\n/g, " ")}) and the relaunch cannot list Jobs`,
+      attempts: [createRefused(reason), guardUnreachable],
+      retried: true,
+    })),
+    {
+      name: "the Job create was refused and the relaunch throws",
+      attempts: [
+        createRefused("HTTP-Code: 403\nMessage: Forbidden"),
+        { throws: "HTTP-Code: 503 Message: Service Unavailable" },
+      ],
+      retried: false,
+      errorCode: "adapter_failed",
+    },
+    {
       name: "the failure was before the create call",
       attempts: [{ ...createFailed, errorMessage: "HTTP-Code: 504 Message: Gateway Timeout" }, guardUnreachable],
       retried: true,
@@ -523,7 +564,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       }, guardUnreachable],
       retried: true,
     },
-  ])("retries as a new run=$retried when $name (BLO-68193)", async ({ attempts, retried }) => {
+  ])("retries as a new run=$retried when $name (BLO-68193)", async ({
+    attempts,
+    retried,
+    errorCode = retried ? guardUnreachable.errorCode : "k8s_job_create_failed",
+  }) => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const runId = randomUUID();
@@ -575,11 +620,11 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       .then((rows) => rows[0]!);
     expect(mockAdapterExecute).toHaveBeenCalledTimes(attempts.length);
     expect(run.status).toBe("failed");
-    expect(run.errorCode).toBe(retried ? guardUnreachable.errorCode : "k8s_job_create_failed");
+    expect(run.errorCode).toBe(errorCode);
     // Judged as an issue run, the kind whose pre-Job refusals are otherwise retried.
     expect(shouldScheduleAutomaticRunRetry({ ...run, contextSnapshot: { issueId: randomUUID() } })).toBe(retried);
     // The stranded-issue sweep asks this before queueing a continuation run.
-    if (!retried) expect(classifyContinuationFailure(run).kind).toBe("non_retryable");
+    expect(classifyContinuationFailure(run).kind === "non_retryable").toBe(errorCode === "k8s_job_create_failed");
   }, 120_000);
 
   it.each([
