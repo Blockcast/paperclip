@@ -1675,6 +1675,11 @@ async function resolveBaseRefSha(repoRoot: string, baseRef: string): Promise<str
 }
 
 const recoveredFromKey = (branchName: string) => `branch.${branchName}.paperclipRecoveredFrom`;
+const recoveryWarningStart = (branchName: string) => `Execution workspace branch "${branchName}" had no local copy`;
+
+export function promptHasRecoveryWarning(prompt: string | undefined, branchName: string) {
+  return prompt?.includes(recoveryWarningStart(branchName)) === true;
+}
 
 // Read-only: an agent has not seen the warning yet, so only `clearRecoveryRecord` drops the record.
 async function readRecoveryWarnings(repoRoot: string, branchName: string, baseRef: string): Promise<string[]> {
@@ -1683,11 +1688,11 @@ async function readRecoveryWarnings(repoRoot: string, branchName: string, baseRe
   if (!recoveredFrom) return [];
   // The tracking ref can outlive a branch already merged and deleted on the remote.
   return [
-    `Execution workspace branch "${branchName}" had no local copy, so it was created from ${recoveredFrom}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
+    `${recoveryWarningStart(branchName)}, so it was created from ${recoveredFrom}, not from ${baseRef}. Check that the branch was not already merged or deleted on the remote before building on it.`,
   ];
 }
 
-// Called once a run has succeeded, so a run that failed before the agent read the warning leaves it for the next.
+// Called once a run whose prompt had the warning has succeeded; any other run leaves it for the next.
 export async function clearRecoveryRecord(cwd: string, branchName: string) {
   await runGit(["config", "--unset", recoveredFromKey(branchName)], cwd).catch(() => null);
 }
