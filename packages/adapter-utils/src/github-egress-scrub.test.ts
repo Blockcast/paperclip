@@ -681,6 +681,12 @@ describe("scrubGitHubEgressText", () => {
       expect(scrubGitHubEgressNulText(` ${head}\0${rest}\0zzzz`).classes).toContain("vendor-key");
     });
 
+    // BLO-70119: Ally's two Missed Earlier items on #4152.
+    it("catches a key whose only edge is a NUL that looks like UTF-16 padding", () => {
+      const body = "aB3dE6gH9jK2" + "mN5pQ8sT1vW4";
+      expect(scrubGitHubEgressNulText(`x\0g\0h` + `p_${body}`).classes).toContain("vendor-key");
+    });
+
     it("lifts the word edge only where a NUL stood", () => {
       expect(scrubGitHubEgressNulText(`\0word${fine[0]}${fine[1]}`).redacted).toBe(false);
     });
