@@ -251,8 +251,10 @@ describe("workspace restore merge", () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
     cleanupDirs.push(rootDir);
     const targetDir = path.join(rootDir, "target");
-    const staged = (holder: string) => `target.paperclip-restore.lock.owner.${holder}`;
-    const kept = [staged(`${process.pid}.alive`), staged(`${deadPid}.young`), `other.paperclip-restore.lock.owner.${deadPid}.old`];
+    const prefix = (base: string) =>
+      `.paperclip-restore-staged.${createHash("sha256").update(`${base}.paperclip-restore.lock`).digest("hex").slice(0, 16)}.`;
+    const staged = (holder: string, base = "target") => `${prefix(base)}owner.${holder}`;
+    const kept = [staged(`${process.pid}.alive`), staged(`${deadPid}.young`), staged(`${deadPid}.old`, "other")];
     const old = new Date(Date.now() - 60_000);
     for (const name of [staged(`${deadPid}.killed`), ...kept]) {
       await mkdir(path.join(rootDir, name));
@@ -260,6 +262,14 @@ describe("workspace restore merge", () => {
     }
     await withDirectoryMergeLock(targetDir, async () => undefined);
     expect((await readdir(rootDir)).sort()).toEqual(kept.sort());
+  });
+
+  it("takes the lock of a target whose folder name is 200 characters long", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "t".repeat(200));
+    await expect(withDirectoryMergeLock(targetDir, async () => "ran")).resolves.toBe("ran");
+    expect(await readdir(rootDir)).toEqual([]);
   });
 
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(

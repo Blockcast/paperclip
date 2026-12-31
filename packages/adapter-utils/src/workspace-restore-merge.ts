@@ -147,6 +147,11 @@ const PROCESS_START_ID: string = ((globalThis as Record<symbol, unknown>)[START_
 // A short, dot-free stand-in for the hostname, which can be 253 bytes: the owner file name has a 255-byte limit.
 const hostId = () => createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
 
+// The staged folder's name must not carry the target's basename: with the owner file (~100 bytes) it passes the
+// 255-byte name limit for a basename over ~130 bytes. shortcut: staged folders left by earlier versions are not swept.
+const stagedPrefix = (lockDir: string) =>
+  `.paperclip-restore-staged.${createHash("sha256").update(path.basename(lockDir)).digest("hex").slice(0, 16)}.`;
+
 async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolean> {
   // owner.<pid>.<uuid>.<startId>.<hostId>. Names from earlier versions stop after the pid, or the uuid.
   const [, pidText, , startId, host] = ownerFile.split(".");
@@ -188,7 +193,7 @@ async function tryTakeLock(lockDir: string, ownerFile: string): Promise<boolean>
   });
   if (names === null) {
     // Filled before it is put in place, so the folder never stands there without its owner.
-    const staged = `${lockDir}.${ownerFile}`;
+    const staged = path.join(path.dirname(lockDir), `${stagedPrefix(lockDir)}${ownerFile}`);
     await fs.mkdir(staged);
     try {
       await fs.writeFile(path.join(staged, ownerFile), "", "utf8");
@@ -210,7 +215,7 @@ async function tryTakeLock(lockDir: string, ownerFile: string): Promise<boolean>
 // A kill between `mkdir(staged)` and its cleanup leaves the staged folder next to the lock.
 async function removeStagedLocksOfDeadProcesses(lockDir: string): Promise<void> {
   const parent = path.dirname(lockDir);
-  const prefix = `${path.basename(lockDir)}.`;
+  const prefix = stagedPrefix(lockDir);
   for (const name of await fs.readdir(parent).catch(() => [])) {
     if (!name.startsWith(`${prefix}owner.`)) continue;
     const staged = path.join(parent, name);
