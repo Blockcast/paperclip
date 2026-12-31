@@ -6841,6 +6841,23 @@ export function recoveryService(
     const existingAction = await actionSvc.getActiveForIssue(input.issue.companyId, input.issue.id);
     // Remembered until the action is resolved, or someone else hands the issue back to that agent.
     const jobHolders = new Set(readJobHolderAgentIds(existingAction?.evidence));
+    // Every recent run whose create may have landed, not only the latest: a later run does not clear its Job.
+    // Only on the first escalation: afterwards the evidence is the memory, so a hand-back stays removed.
+    // shortcut: 24h lookback stands in for the Job's lifetime; raise it if Jobs outlive a day.
+    const createFailedRuns = existingAction ? [] : await dbOrTx
+      .select({ agentId: heartbeatRuns.agentId, errorCode: heartbeatRuns.errorCode, error: heartbeatRuns.error })
+      .from(heartbeatRuns)
+      .where(
+        and(
+          eq(heartbeatRuns.companyId, input.issue.companyId),
+          sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${input.issue.id}`,
+          eq(heartbeatRuns.errorCode, "k8s_job_create_failed"),
+          gte(heartbeatRuns.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
+        ),
+      );
+    for (const run of createFailedRuns) {
+      if (isK8sJobCreateThatMayHaveLanded(run.errorCode, run.error)) jobHolders.add(run.agentId);
+    }
     const { assigneeAgentId } = input.issue;
     if (assigneeAgentId && existingAction?.ownerAgentId != null && existingAction.ownerAgentId !== assigneeAgentId) {
       jobHolders.delete(assigneeAgentId);
