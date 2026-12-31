@@ -771,13 +771,33 @@ const READ_CONFIG = [
   "log.showRoot=true",
 ].flatMap((assignment) => ["-c", assignment]);
 
-export function makeGitReader(gitPath: string, cwd?: string): GitReader {
+/**
+ * Environment for the reader: an allowlist, so no agent-set `GIT_*` variable
+ * (GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_CONFIG_*,
+ * GIT_NAMESPACE, ...) can change which objects `log`/`show` read. Grafts rewrite
+ * parents the way replace refs do, and push sends the originals, so pin them off.
+ */
+export function readerEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(PATH|HOME|USERPROFILE|TMPDIR|TEMP|TMP|SYSTEMROOT|LANG|LC_[A-Z_]+)$/.test(key)) env[key] = value;
+  }
+  env.GIT_GRAFT_FILE = "/dev/null";
+  return env;
+}
+
+/**
+ * `gitDir` is the hook's own `GIT_DIR` (set for `git --git-dir=X push`), made absolute and
+ * passed as an argument: `push` reads that repository, so the scan must too, and the env
+ * allowlist above still keeps every other `GIT_*` variable out.
+ */
+export function makeGitReader(gitPath: string, cwd?: string, gitDir?: string): GitReader {
+  const dirArgs = gitDir ? [`--git-dir=${path.resolve(cwd ?? process.cwd(), gitDir)}`] : [];
   return (args: string[]) => {
     // Push sends the original objects, so never read their replacements.
-    const result = spawnSync(gitPath, ["--no-replace-objects", ...READ_CONFIG, ...args], {
+    const result = spawnSync(gitPath, [...dirArgs, "--no-replace-objects", ...READ_CONFIG, ...args], {
       cwd,
-      // Grafts rewrite parents the way replace refs do, and push sends the originals.
-      env: { ...process.env, GIT_GRAFT_FILE: "/dev/null" },
+      env: readerEnv(process.env),
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -1117,7 +1137,7 @@ const invokedAsPrePushHook = process.argv[2] === "--pre-push-hook";
 if (invokedAsPrePushHook) {
   void readStdin()
     .then(async (input) => {
-      const exitCode = await runPrePushHook({ input, runGit: makeGitReader(gitBinary()) });
+      const exitCode = await runPrePushHook({ input, runGit: makeGitReader(gitBinary(), undefined, process.env.GIT_DIR) });
       return exitCode === 0 ? runRepositoryPrePush(input, process.argv.slice(3)) : exitCode;
     })
     .then((exitCode) => {
