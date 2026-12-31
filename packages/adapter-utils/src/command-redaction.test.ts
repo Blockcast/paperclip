@@ -414,4 +414,22 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
       expect(performance.now() - started).toBeLessThan(2_000);
     }
   });
+
+  it("keeps a JSON array valid when a string ends in a secret name and the next string follows (BLO-70125)", () => {
+    const name = ["api", "token"].join("-");
+    for (const input of [
+      JSON.stringify([`--${name} `, "x"]),
+      JSON.stringify([`${name.toUpperCase().replace("-", "_")}=`, "x"]),
+      JSON.stringify({ a: `--${name} `, b: "x" }),
+    ]) {
+      const out = redactCommandText(input);
+      expect(() => JSON.parse(out)).not.toThrow();
+      expect(out).toBe(input);
+    }
+  });
+
+  it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
+    expect(redactCommandText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
+    expect(redactCommandText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);
+  });
 });

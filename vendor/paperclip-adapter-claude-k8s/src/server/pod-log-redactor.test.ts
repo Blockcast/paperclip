@@ -360,6 +360,24 @@ describe("pod-log-redactor: no composite token segment reaches the pod log", () 
     expect(parsed.b).toContain("-----END PRIVATE KEY-----");
   });
 
+  it("keeps a JSON array valid when a string ends in a secret name and the next string follows (BLO-70125)", () => {
+    const name = ["api", "token"].join("-");
+    for (const input of [
+      JSON.stringify([`--${name} `, "x"]),
+      JSON.stringify([`${name.toUpperCase().replace("-", "_")}=`, "x"]),
+      JSON.stringify({ a: `--${name} `, b: "x" }),
+    ]) {
+      const out = pod.redactText(input);
+      expect(() => JSON.parse(out)).not.toThrow();
+      expect(out).toBe(input);
+    }
+  });
+
+  it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
+    expect(pod.redactText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
+    expect(pod.redactText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);
+  });
+
   it("does not disturb the terminal rate-limit event the awk filter keys on", () => {
     // failFastFilter greps the raw line for these two strings. If redaction
     // rewrote them the pod would hang on a terminal quota event again.
