@@ -6324,9 +6324,11 @@ export function recoveryService(
       const retryAgentId = await resolveInvokableRecoveryAgentId(input.issue, originalAgentId, dbOrTx);
       // A holder's quota retry would wake it, and its next run deletes the Job.
       if (!retryAgentId || input.jobHolderAgentIds.includes(retryAgentId)) {
+        const ownerAgentId = await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds);
         return {
-          ownerAgentId: await resolveStrandedIssueRecoveryOwnerAgentId(input.issue, null, dbOrTx, input.jobHolderAgentIds),
-          returnOwnerAgentId: originalAgentId,
+          ownerAgentId,
+          // With no owner, the return agent gets the quota retry, so a holder must not be named here.
+          returnOwnerAgentId: ownerAgentId === null && retryAgentId !== null ? null : originalAgentId,
           routingFallbackReason: retryAgentId
             ? "The quota-retry agent may hold a Kubernetes Job, so quota recovery fell through to the manager ladder."
             : "The original assignee is not invokable; quota recovery fell through to the manager ladder.",
@@ -6610,11 +6612,12 @@ export function recoveryService(
       return { action: existingAction, hasNewActivitySinceLastAttempt, unchangedWithoutWakeBudget: true };
     }
 
+    const waitsForQuota = recoveryCause === "provider_quota" && !ownerAgentId && routing.returnOwnerAgentId !== null;
     const action = await actionSvc.upsertSourceScoped({
       companyId: input.issue.companyId,
       sourceIssueId: input.issue.id,
       kind: strandedRecoveryActionKind(recoveryCause),
-      ownerType: recoveryCause === "provider_quota" && !ownerAgentId ? "system" : ownerAgentId ? "agent" : "board",
+      ownerType: waitsForQuota ? "system" : ownerAgentId ? "agent" : "board",
       ownerAgentId,
       previousOwnerAgentId: input.issue.assigneeAgentId,
       returnOwnerAgentId: routing.returnOwnerAgentId,
@@ -6642,7 +6645,7 @@ export function recoveryService(
         ? "Choose and record a valid issue disposition without copying transcript content."
         : recoveryCause === "process_lost"
           ? "Retry the original assignee from durable progress without redoing completed steps."
-        : recoveryCause === "provider_quota"
+        : recoveryCause === "provider_quota" && (waitsForQuota || ownerAgentId)
           ? "Wait for provider quota recovery, then retry the original assignee; do not wake a takeover owner."
         : recoveryCause === "codex_output_inactivity_monitor"
           ? "Retry the same agent from durable progress after the output-inactivity termination."
@@ -6662,7 +6665,7 @@ export function recoveryService(
             + buildManualResolutionGuidance(input.issue.id)
         : "Restore a live execution path, fix the runtime/adapter failure, or "
           + buildManualResolutionGuidance(input.issue.id),
-      wakePolicy: recoveryCause === "provider_quota" && !ownerAgentId
+      wakePolicy: waitsForQuota
         ? {
           type: "monitor_only",
           reason: recoveryCause,
@@ -6683,7 +6686,7 @@ export function recoveryService(
           type: "board_escalation",
           reason: "no_invokable_recovery_owner",
         },
-      monitorPolicy: recoveryCause === "provider_quota" && !ownerAgentId
+      monitorPolicy: waitsForQuota
         ? { type: "wait_recovery", retryAgentId: routing.returnOwnerAgentId }
         : null,
       // Only the wake-owner shape gets creation-time bounds. The monitor-only and

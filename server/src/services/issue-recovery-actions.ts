@@ -869,7 +869,9 @@ export function issueRecoveryActionService(db: DbOrTransaction) {
           ownerAgentId: input.ownerAgentId ?? null,
           ownerUserId: input.ownerUserId ?? null,
           previousOwnerAgentId: nextPreviousOwnerAgentId,
-          returnOwnerAgentId: input.returnOwnerAgentId ?? existing.returnOwnerAgentId,
+          // An ownerless quota wait retries this agent, so the one named before must not come back.
+          returnOwnerAgentId: input.returnOwnerAgentId ??
+            (input.cause === "provider_quota" && !input.ownerAgentId ? null : existing.returnOwnerAgentId),
           cause: input.cause,
           fingerprint: input.fingerprint,
           evidence: withRecoveryHandoffGrantAnchorEvidence(

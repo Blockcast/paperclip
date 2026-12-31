@@ -147,6 +147,8 @@ describe("pod-log-redactor: quoted values (BLO-70100)", () => {
     ...[JSON.stringify([JSON.stringify(["--token ", "x"])]), JSON.stringify({ p: "C:\\", k: "--token ", z: "x" })].map((line) => [line, line]),
     ["API_TOKEN='{}'", "API_TOKEN='***REDACTED***'"],
     ['--password "{}"', '--password "***REDACTED***"'],
+    // A stray quote before it: no pair on the line is sure.
+    ['say "hi --token "}"', 'say "hi --token "***REDACTED***"'],
     ['--secret ",,,"', '--secret "***REDACTED***"'],
     ['PASSWORD=","', 'PASSWORD="***REDACTED***"'],
     ['--token "]]"', '--token "***REDACTED***"'],

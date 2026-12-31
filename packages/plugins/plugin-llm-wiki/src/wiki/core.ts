@@ -573,8 +573,11 @@ const DISTILLATION_ENV_SECRET_ASSIGNMENT_RE =
   // The lookahead finds the word once and the name is then taken whole, so many words are not rescanned.
   /(\b(?=[A-Za-z0-9_]*?(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTHORIZATION|JWT))[A-Za-z0-9_]+\s*=\s*)[^\s"'`]+/gi;
 const DISTILLATION_AUTHORIZATION_BEARER_RE = /((?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})Authorization\s*:\s*Bearer\s+)[^\s"'`]+/gi;
-const DISTILLATION_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-[A-Za-z0-9_-]{12,}\b/g;
-const DISTILLATION_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}\b/g;
+const DISTILLATION_OPENAI_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])sk-[A-Za-z0-9_-]{12,}\b/g;
+const DISTILLATION_GITHUB_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])gh[pousr]_[A-Za-z0-9_]{20,}\b/g;
+// Copy of adapter-utils' COMMAND_PREFIXED_TOKEN_RE.
+const DISTILLATION_PREFIXED_TOKEN_RE =
+  /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])(?:glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*|(?:[prs]k_live_|gsk_)[A-Za-z0-9]{16,}(?:\.[A-Za-z0-9_-]+)*)/g;
 // When no token starts a run, the capture takes the whole run, so it is not retried from every hyphen in it.
 const DISTILLATION_JWT_RE =
   /\b(?:[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})*\b|[A-Za-z0-9_]*-[A-Za-z0-9_-]*())/g;
@@ -655,6 +658,7 @@ export function redactDistillationSensitiveText(input: string): string {
     .replace(DISTILLATION_CONNECTION_STRING_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_OPENAI_KEY_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_GITHUB_TOKEN_RE, DISTILLATION_REDACTED_VALUE)
+    .replace(DISTILLATION_PREFIXED_TOKEN_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_EMPTY_KEY_JWE_RE, DISTILLATION_REDACTED_VALUE)
     .replace(DISTILLATION_JWT_RE, (match, kept?: string) =>
       kept === undefined ? DISTILLATION_REDACTED_VALUE : match,
