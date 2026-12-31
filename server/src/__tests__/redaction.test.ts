@@ -60,6 +60,11 @@ describe("redaction", () => {
     },
   );
 
+  it.each([`password="'abc"`, `password='"abc'`])("masks a quoted value that starts with a quote: %s", (input) => {
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toMatch(/abc/);
+  });
+
   it("keeps punctuation after a closing quote", () => {
     const out = sanitizeFeedbackText(`'secret=abc'.`, createFeedbackRedactionState(), "f", 1000);
     expect(out).toBe(`'secret=[REDACTED]'.`);
