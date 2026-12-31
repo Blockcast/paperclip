@@ -31,6 +31,8 @@ import {
   projectWorkspaces,
   workspaceOperations,
 } from "@paperclipai/db";
+import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -1301,7 +1303,7 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     ).resolves.toBe("blocked");
   });
 
-  it("repeats the recovered-from-remote warning until a run succeeds (BLO-68690)", async () => {
+  it("repeats the recovered-from-remote warning until a run with it in the prompt succeeds (BLO-68690)", async () => {
     const repoRoot = await createGitRepo();
     tempRoots.push(repoRoot);
     // "finalize" is the call site with no pre-made local branch or worktree.
@@ -1309,13 +1311,15 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     await runGit(repoRoot, ["remote", "add", "fork", repoRoot]);
     await runGit(repoRoot, ["update-ref", `refs/remotes/fork/${seeded.expectedBranch}`, "HEAD"]);
     const delivered: boolean[] = [];
-    let failLaunch = true;
+    let attempt = 0;
     adapterExecute.mockImplementation((async (input: unknown) => {
-      delivered.push(JSON.stringify(asRecord(asRecord(input).context).paperclipWake).includes("had no local copy"));
-      if (failLaunch) {
-        failLaunch = false;
-        throw new Error("adapter launch failed");
-      }
+      const { context, onMeta } = input as AdapterExecutionContext;
+      const prompt = renderPaperclipWakePrompt(context.paperclipWake);
+      delivered.push(prompt.includes("had no local copy"));
+      attempt += 1;
+      // Run 1 fails with the warning in its prompt; run 2 succeeds, but its adapter reports no prompt.
+      await onMeta?.({ adapterType: "test", command: "test", ...(attempt === 2 ? {} : { prompt }) });
+      if (attempt === 1) throw new Error("adapter launch failed");
       return {
         exitCode: 0,
         signal: null,
@@ -1331,7 +1335,11 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
 
     // The server queues the retry itself, then a handoff run after the first success.
     await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(3), { timeout: 45_000 });
-    expect(delivered).toEqual([true, true, false]);
+    expect(delivered.slice(0, 3)).toEqual([true, true, true]);
+    await vi.waitFor(
+      () => expect(runGit(repoRoot, ["config", "--get", `branch.${seeded.expectedBranch}.paperclipRecoveredFrom`])).rejects.toThrow(),
+      { timeout: 45_000 },
+    );
   }, 90_000);
 
   it("keeps the recovered-from-remote warning when a succeeded run is overridden to failed (BLO-68690)", async () => {
@@ -1343,7 +1351,10 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     const delivered: boolean[] = [];
     let emptyResult = true;
     adapterExecute.mockImplementation((async (input: unknown) => {
-      delivered.push(JSON.stringify(asRecord(asRecord(input).context).paperclipWake).includes("had no local copy"));
+      const { context, onMeta } = input as AdapterExecutionContext;
+      const prompt = renderPaperclipWakePrompt(context.paperclipWake);
+      delivered.push(prompt.includes("had no local copy"));
+      await onMeta?.({ adapterType: "test", command: "test", prompt });
       const resultJson = emptyResult ? {} : { subtype: "success" };
       emptyResult = false;
       return { exitCode: 0, signal: null, timedOut: false, resultJson, summary: "ok", provider: "test", model: "test-model" };

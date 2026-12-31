@@ -347,6 +347,7 @@ import {
   cleanupExecutionWorkspaceArtifacts,
   ensureGitWorktreeBranchCoherent,
   clearRecoveryRecord,
+  promptHasRecoveryWarning,
   ensurePersistedExecutionWorkspaceAvailable,
   ensureRuntimeServicesForRun,
   formatManagedGitWorktreeBranchInspection,
@@ -41656,7 +41657,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           );
         }
       }
+      // Set once the adapter reports a prompt that has the warning. One that reports no prompt gets it again next run.
+      let warnedRecoveryBranch: string | null = null;
       const onAdapterMeta = async (meta: AdapterInvocationMeta) => {
+        const { branchName } = executionWorkspace;
+        if (branchName && promptHasRecoveryWarning(meta.prompt, branchName)) warnedRecoveryBranch = branchName;
         if (meta.env && secretKeys.size > 0) {
           for (const key of secretKeys) {
             if (key in meta.env) meta.env[key] = "***REDACTED***";
@@ -43343,8 +43348,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const terminalDecision = persistedRunTerminalDecision(finalizedRun, persistedDecision.outcome);
       outcome = terminalDecision.outcome;
       // Clear only on the settled outcome: the overrides above can still fail a "succeeded" run.
-      if (outcome === "succeeded" && executionWorkspace.branchName) {
-        await clearRecoveryRecord(executionWorkspace.cwd, executionWorkspace.branchName);
+      if (outcome === "succeeded" && warnedRecoveryBranch) {
+        await clearRecoveryRecord(executionWorkspace.cwd, warnedRecoveryBranch);
       }
       await setWakeupStatus(run.wakeupRequestId, terminalDecision.wakeupStatus, {
         finishedAt: new Date(),
