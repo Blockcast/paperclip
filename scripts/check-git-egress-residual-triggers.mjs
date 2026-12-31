@@ -198,7 +198,7 @@ async function main() {
   const lokiUrl = (process.env.LOKI_URL || DEFAULT_LOKI_URL).replace(/\/+$/, "");
   const windowMinutes = Number(process.env.WINDOW_MINUTES || DEFAULT_WINDOW_MINUTES);
   // An unparseable window would silently become a NaN range that Loki answers
-  // with an empty result — i.e. a confident false clear. A fraction makes a start
+  // with an empty result — i.e. a confident false clear. A fraction can make a start
   // time that is not a whole number. Refuse instead.
   if (!Number.isSafeInteger(windowMinutes) || windowMinutes <= 0) {
     console.error(`::error::WINDOW_MINUTES must be a positive whole number, got ${process.env.WINDOW_MINUTES}`);
