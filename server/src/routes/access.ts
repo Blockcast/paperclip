@@ -4547,7 +4547,7 @@ export function accessRoutes(
         const updatedAgent = await agents.update(created.createdAgentId, {
           adapterType,
           adapterConfig: nextAdapterConfig
-        });
+        }, { unchangedSince: existingAgent }); // an edit saved after the read above is refused (409), not overwritten
         if (!updatedAgent) {
           throw conflict("Approved join request agent not found");
         }
