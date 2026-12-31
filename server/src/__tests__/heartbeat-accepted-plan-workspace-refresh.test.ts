@@ -1552,7 +1552,9 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
       .from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, issueId));
     // The run's `interactionId` was overwritten by a later answer.
+    const deferredRunId = randomUUID();
     await db.insert(heartbeatRuns).values({
+      id: deferredRunId,
       companyId,
       agentId,
       status: "succeeded",
@@ -1561,7 +1563,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
         issueId,
         interactionId: randomUUID(),
         interactionKind: "ask_user_questions",
-        acceptedPlanWakeRouting: { otherActiveClaimIssueId: claimIssueId },
+        acceptedPlanWakeRouting: { runId: deferredRunId, otherActiveClaimIssueId: claimIssueId },
       },
     });
     const waiting = async () =>
@@ -1595,15 +1597,33 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     expect(await waiting()).toEqual([card!.id]);
     await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, companyId));
     expect(await waiting()).toEqual([]);
-    // Deferred again after that wake (here behind a later claim): it is owed its own wake.
-    const [deferredAgain] = await db
+    // A retry starts with a copy of the deferral. The copy is not a deferral of its own.
+    const [retryCopy] = await db
       .insert(heartbeatRuns)
       .values({
         companyId,
         agentId,
+        status: "running",
+        startedAt: new Date(Date.now() + 60_000),
+        contextSnapshot: { issueId, acceptedPlanWakeRouting: { runId: deferredRunId, otherActiveClaimIssueId: claimIssueId } },
+      })
+      .returning();
+    expect(await waiting()).toEqual([]);
+    await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, retryCopy!.id));
+    // Deferred again after that wake (here behind a later claim): it is owed its own wake.
+    const deferredAgainId = randomUUID();
+    const [deferredAgain] = await db
+      .insert(heartbeatRuns)
+      .values({
+        id: deferredAgainId,
+        companyId,
+        agentId,
         status: "succeeded",
         startedAt: new Date(Date.now() + 60_000),
-        contextSnapshot: { issueId, acceptedPlanWakeRouting: { otherActiveClaimIssueId: claimIssueId } },
+        contextSnapshot: {
+          issueId,
+          acceptedPlanWakeRouting: { runId: deferredAgainId, otherActiveClaimIssueId: claimIssueId },
+        },
       })
       .returning();
     expect(await waiting()).toEqual([card!.id]);

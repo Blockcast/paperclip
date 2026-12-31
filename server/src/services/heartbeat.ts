@@ -39419,6 +39419,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       context.forceFreshSession = true;
       const acceptedPlanWakeRouting = {
         reason: "other_issue_claim_in_flight",
+        // A retry copies this context; the id keeps the copy from counting as the retry's own deferral.
+        runId: run.id,
         otherActiveClaimIssueId: acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId,
         otherActiveClaimIdentifier: acceptedPlanWakeRoutingDecision.otherActiveClaimIdentifier,
         otherActiveClaimTitle: acceptedPlanWakeRoutingDecision.otherActiveClaimTitle,
@@ -39437,7 +39439,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       if (current?.otherActiveClaimIssueId === acceptedPlanWakeRoutingDecision.otherActiveClaimIssueId) break;
       acceptedPlanWakeRoutingDecision = current;
     }
-    if (!acceptedPlanWakeRoutingDecision) delete context.acceptedPlanWakeRouting;
+    if (!acceptedPlanWakeRoutingDecision && context.acceptedPlanWakeRouting !== undefined) {
+      delete context.acceptedPlanWakeRouting;
+      // In the row too: this run handles the acceptance itself, so a replay must not wake it again.
+      await db
+        .update(heartbeatRuns)
+        .set({ contextSnapshot: sql`${heartbeatRuns.contextSnapshot} - 'acceptedPlanWakeRouting'`, updatedAt: new Date() })
+        .where(eq(heartbeatRuns.id, run.id));
+    }
     const routineEnvContext = await getRoutineEnvForExecutionIssue(agent.companyId, issueContext);
     const responsibleUserId = await resolveResponsibleUserIdForRun({
       run,

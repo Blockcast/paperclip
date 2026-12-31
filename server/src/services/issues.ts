@@ -11522,6 +11522,7 @@ export function issueService(db: Db) {
           // A run can start shortly before the claim it then defers to; the margin also covers clock skew.
           gte(heartbeatRuns.startedAt, new Date(claim.createdAt.getTime() - 60 * 60 * 1000)),
           sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'otherActiveClaimIssueId' = ${claim.sourceIssueId}`,
+          sql`${heartbeatRuns.contextSnapshot} -> 'acceptedPlanWakeRouting' ->> 'runId' = ${heartbeatRuns.id}::text`,
         ));
       const issueIds = [...new Set(deferredRuns.map((run) => run.issueId))]
         .filter((id): id is string => id !== null && isUuidLike(id));
