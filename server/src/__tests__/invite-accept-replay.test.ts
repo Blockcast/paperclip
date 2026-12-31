@@ -572,6 +572,14 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
     expect(await replayedConfig({})).toMatchObject({ timeoutSec: 1200 });
   });
 
+  it("writes the live config only if it is still the one it was built from", async () => {
+    mockLiveAgent(live);
+    await replayedConfig({});
+    expect(agentServiceMock.update.mock.calls[0]![2]).toEqual({
+      unchangedSince: expect.objectContaining({ adapterType: "openclaw_gateway", adapterConfig: live }),
+    });
+  });
+
   it("keeps a proxy Bearer added while the re-accept runs", async () => {
     mockLiveAgent({ ...live, headers: proxied });
     agentServiceMock.getById.mockResolvedValueOnce({

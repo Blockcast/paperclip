@@ -4578,10 +4578,12 @@ export function accessRoutes(
                 ),
                 ...(joinDefaults.normalized ?? {})
               };
-        const updatedAgent = await agents.update(created.createdAgentId, {
-          adapterType,
-          adapterConfig: nextAdapterConfig
-        });
+        // Refuse under the row lock if an operator edit landed after the read above.
+        const updatedAgent = await agents.update(
+          created.createdAgentId,
+          { adapterType, adapterConfig: nextAdapterConfig },
+          { unchangedSince: existingAgent }
+        );
         if (!updatedAgent) {
           throw conflict("Approved join request agent not found");
         }
