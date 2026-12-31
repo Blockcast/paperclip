@@ -163,8 +163,9 @@ async function isHolderAlive(lockDir: string, ownerFile: string): Promise<boolea
 // stays in place, exactly one waiter wins, and the rename fails if the lock has changed hands since it was read.
 async function tryTakeLock(lockDir: string, ownerFile: string): Promise<boolean> {
   const lost = (error: NodeJS.ErrnoException) => {
-    // EPERM and EACCES: how Windows refuses a rename onto an existing folder.
-    if (["ENOENT", "EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code ?? "")) return false;
+    if (["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error.code ?? "")) return false;
+    // How Windows refuses a rename onto an existing folder. Elsewhere it is a real permission error.
+    if (process.platform === "win32" && ["EPERM", "EACCES"].includes(error.code ?? "")) return false;
     throw error;
   };
   const names = await fs.readdir(lockDir).catch((error: NodeJS.ErrnoException) => {
