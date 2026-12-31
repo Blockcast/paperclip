@@ -1,13 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  runRepositoryPrePush,
   BAKED_HOOKS_DIR,
   buildGitArgv,
   DEFAULT_GIT_BINARY,
@@ -87,6 +88,13 @@ const REAL_GIT =
 const SPAWNED_GIT =
   spawnSync(DEFAULT_GIT_BINARY, ["--version"], { encoding: "utf8" }).status === 0;
 
+/** `buildGitArgv` with the guard's own hooks path taken back out, for tests about everything else. */
+function unguarded(argv: string[], options: Parameters<typeof buildGitArgv>[1]): string[] {
+  const out = buildGitArgv(argv, options);
+  const at = out.findIndex((token, i) => token === "-c" && out[i + 1] === `core.hooksPath=${HOOKS}`);
+  return at < 0 ? out : [...out.slice(0, at), ...out.slice(at + 2)];
+}
+
 describe("buildGitArgv", () => {
   it("points a push at the hooks directory that holds the guard", () => {
     expect(buildGitArgv(["push", "origin", "main"], { ...PRESENT })).toEqual([
@@ -111,7 +119,7 @@ describe("buildGitArgv", () => {
     // must not be set globally. `commit` is excluded from this list on purpose
     // — it takes `--signoff`, below — and NOT because the hooks path reaches it.
     for (const argv of [["status"], ["fetch", "origin"], ["shortlog", "-s"]]) {
-      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+      expect(unguarded(argv, { ...PRESENT })).toEqual(argv);
     }
   });
 
@@ -121,7 +129,7 @@ describe("buildGitArgv", () => {
     // branch is force-pushed. `--signoff` takes the committer identity, which
     // the run's GIT_COMMITTER_* overlay already pins to the same values git
     // stamps on the commit, so the match the gate wants is structural.
-    expect(buildGitArgv(["commit", "-m", "x"], { ...PRESENT, ...DCO })).toEqual([
+    expect(unguarded(["commit", "-m", "x"], { ...PRESENT, ...DCO })).toEqual([
       "commit",
       "--signoff",
       "-m",
@@ -132,9 +140,9 @@ describe("buildGitArgv", () => {
   it("leaves a commit unsigned in a repository with no DCO gate", () => {
     // BLO-40682: global injection certified the DCO on a fork of a third-party
     // upstream. Absent or false `requiresSignoff` must leave argv untouched.
-    expect(buildGitArgv(["commit", "-m", "x"], { ...PRESENT })).toEqual(["commit", "-m", "x"]);
+    expect(unguarded(["commit", "-m", "x"], { ...PRESENT })).toEqual(["commit", "-m", "x"]);
     expect(
-      buildGitArgv(["commit", "-m", "x"], { ...PRESENT, requiresSignoff: () => false }),
+      unguarded(["commit", "-m", "x"], { ...PRESENT, requiresSignoff: () => false }),
     ).toEqual(["commit", "-m", "x"]);
   });
 
@@ -144,7 +152,7 @@ describe("buildGitArgv", () => {
     // first among the caller's arguments means an explicit `--no-signoff` later
     // in argv still wins, and that it cannot land after a `--` and be read as a
     // pathspec.
-    const argv = buildGitArgv(["-C", "/repo", "commit", "--amend", "--", "file"], {
+    const argv = unguarded(["-C", "/repo", "commit", "--amend", "--", "file"], {
       ...PRESENT,
       ...DCO,
     });
@@ -160,18 +168,18 @@ describe("buildGitArgv", () => {
   ])("signs off a commit reached through `alias.%s=%s`, expanded as git would", (name, expansion, expected) => {
     const resolveAlias = (asked: string) => (asked === name ? expansion : null);
     const argv = ["-C", "/repo", name, "-m", "x"];
-    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias })).toEqual(["-C", "/repo", ...expected]);
-    expect(buildGitArgv(argv, { ...PRESENT, resolveAlias })).toEqual(argv);
+    expect(unguarded(argv, { ...PRESENT, ...DCO, resolveAlias })).toEqual(["-C", "/repo", ...expected]);
+    expect(unguarded(argv, { ...PRESENT, resolveAlias })).toEqual(argv);
   });
 
   it("splits an alias like git: NBSP is a word character, a trailing backslash is refused", () => {
     const argv = ["cm", "x"];
     const only = (expansion: string) => (name: string) => (name === "cm" ? expansion : null);
-    const nbsp = buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\u00a0b") });
+    const nbsp = unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\u00a0b") });
     expect(nbsp).toEqual(["commit", "--signoff", "-m", "a\u00a0b", "x"]);
     // \v and \f are not git whitespace: "commit\v-m" is one unknown verb, not commit plus a flag.
-    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit\v-m") })).toThrow(GitEgressRuntimeError);
-    expect(() => buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\\") })).toThrow(
+    expect(() => unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit\v-m") })).toThrow(GitEgressRuntimeError);
+    expect(() => unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only("commit -m a\\") })).toThrow(
       GitEgressRuntimeError,
     );
   });
@@ -179,12 +187,12 @@ describe("buildGitArgv", () => {
   it("leaves an alias that changes the repository to git, which rejects it", () => {
     const argv = ["cm", "x"];
     const only = (expansion: string) => (name: string) => (name === "cm" ? expansion : null);
-    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("-C /other commit") })).toEqual(argv);
+    expect(unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only("-C /other commit") })).toEqual(argv);
     for (const globals of ["--no-replace-objects", "--no-pager"]) {
-      expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only(`${globals} commit`) })).toEqual(argv);
+      expect(unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only(`${globals} commit`) })).toEqual(argv);
     }
     // -c and its value are tolerated by git, so the hoist still applies.
-    expect(buildGitArgv(argv, { ...PRESENT, ...DCO, resolveAlias: only("-c a.b=c commit") })).toEqual([
+    expect(unguarded(argv, { ...PRESENT, ...DCO, resolveAlias: only("-c a.b=c commit") })).toEqual([
       "-c", "a.b=c", "commit", "--signoff", "x",
     ]);
   });
@@ -355,8 +363,8 @@ describe("buildGitArgv", () => {
   it("ignores a subsection alias named after a builtin, as git does, but not on a deprecated one", () => {
     const resolveAlias = (name: string) => (name.endsWith(".command") ? "push" : null);
     const options = { ...PRESENT, resolveAlias, gitCommandKind: () => "builtin" as const };
-    expect(buildGitArgv(["status"], options)).toEqual(["status"]);
-    expect(() => buildGitArgv(["whatchanged"], options)).toThrow(/subsection spelling/);
+    expect(unguarded(["status"], options)).toEqual(["status"]);
+    expect(() => unguarded(["whatchanged"], options)).toThrow(/subsection spelling/);
   });
 
   // `whatchanged` is allowlisted, but deprecated, so git lets an alias override it.
@@ -378,7 +386,7 @@ describe("buildGitArgv", () => {
 
   it("leaves a command-line alias to a non-push alone", () => {
     const argv = ["-c", "alias.st=status --short", "st"];
-    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+    expect(unguarded(argv, { ...PRESENT })).toEqual(argv);
   });
 
   it.each([
@@ -387,8 +395,7 @@ describe("buildGitArgv", () => {
     ["submodule -y", "submodule", "status"],
   ])("passes git under the self-naming alias `%s` (BLO-68680)", (expansion, ...command) => {
     const alias = ["-c", `alias.${command[0]}=${expansion}`];
-    const hooks = command[0] === "mergetool" ? ["-c", `core.hooksPath=${HOOKS}`] : [];
-    expect(buildGitArgv([...alias, ...command], { ...PRESENT })).toEqual([...alias, ...hooks, ...command]);
+    expect(unguarded([...alias, ...command], { ...PRESENT })).toEqual([...alias, ...command]);
   });
 });
 
@@ -707,14 +714,14 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
       buildGitArgv([...argv, "-c", `alias.a4=${SEND_PACK}`, "a1"], { ...PRESENT }),
     ).toThrow(/refusing to run `git send-pack`/);
     const harmless = [...argv, "-c", "alias.a4=status", "a1"];
-    expect(buildGitArgv(harmless, { ...PRESENT })).toEqual(harmless);
+    expect(unguarded(harmless, { ...PRESENT })).toEqual(harmless);
   });
 
   it("does not read an alias over a git command, unless git lets that command be aliased", () => {
     const gitCommandKind = (name: string) =>
       ["status", "whatchanged"].includes(name) ? ("builtin" as const) : null;
     const argv = ["-c", "alias.status=status -sb", "status"];
-    expect(buildGitArgv(argv, { ...PRESENT, gitCommandKind })).toEqual(argv);
+    expect(unguarded(argv, { ...PRESENT, gitCommandKind })).toEqual(argv);
     expect(
       buildGitArgv(["-c", "alias.whatchanged=push", "whatchanged"], { ...PRESENT, gitCommandKind }),
     ).toContain(`core.hooksPath=${HOOKS}`);
@@ -780,12 +787,12 @@ describe("publishing verbs other than `push` (PEN-3156)", () => {
       ["stash", "pop"],
       ["bundle", "create", "/tmp/b", "HEAD"],
     ]) {
-      expect(buildGitArgv(argv, { ...PRESENT }), argv.join(" ")).toEqual(argv);
+      expect(unguarded(argv, { ...PRESENT }), argv.join(" ")).toEqual(argv);
     }
     // `commit` belongs to the same control — it must not be refused — but it is
     // the one allowlisted verb this wrapper rewrites, so it is asserted apart
     // from the identity loop rather than dropped from the coverage.
-    expect(buildGitArgv(["commit", "-m", "x"], { ...PRESENT, ...DCO })).toEqual([
+    expect(unguarded(["commit", "-m", "x"], { ...PRESENT, ...DCO })).toEqual([
       "commit",
       "--signoff",
       "-m",
@@ -829,18 +836,18 @@ describe("`git submodule` (BLO-41987)", () => {
 
   it("passes the server's exact `submodule status --recursive` through untouched", () => {
     const argv = ["submodule", "status", "--recursive"];
-    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+    expect(unguarded(argv, { ...PRESENT })).toEqual(argv);
   });
 
   it("passes `status` after a leading `--quiet`, and through an alias", () => {
-    expect(buildGitArgv(["submodule", "--quiet", "status"], { ...PRESENT })).toEqual([
+    expect(unguarded(["submodule", "--quiet", "status"], { ...PRESENT })).toEqual([
       "submodule",
       "--quiet",
       "status",
     ]);
     const viaAlias = ["ss", "--recursive"];
     expect(
-      buildGitArgv(viaAlias, {
+      unguarded(viaAlias, {
         ...PRESENT,
         resolveAlias: (name) => (name === "ss" ? "submodule status" : null),
       }),
@@ -942,7 +949,7 @@ describe("shell aliases", () => {
     // kept without a push refuses early. A plain non-push alias must not.
     const argv = ["st", "--short"];
     expect(
-      buildGitArgv(argv, {
+      unguarded(argv, {
         ...PRESENT,
         resolveAlias: (name) => (name === "st" ? "status --short" : null),
       }),
@@ -967,7 +974,7 @@ describe("shell aliases", () => {
   });
 
   it("leaves ordinary non-shell aliases alone", () => {
-    const argv = buildGitArgv(["lg"], {
+    const argv = unguarded(["lg"], {
       ...PRESENT,
       resolveAlias: (name) => (name === "lg" ? "shortlog -s" : null),
     });
@@ -2014,12 +2021,12 @@ describe("buildGitArgv worktree prune refusal (BLO-51647)", () => {
 
   it("passes an aliased prune dry run through as typed", () => {
     const argv = ["-c", "alias.wp=worktree prune", "wp", "-n"];
-    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(["-c", "alias.wp=worktree prune", "-c", `core.hooksPath=${HOOKS}`, "wp", "-n"]);
   });
 
   it("passes a dry run and every other worktree verb through untouched", () => {
     for (const argv of [["worktree", "prune", "-n"], ["worktree", "prune", "--dry-run", "-v"], ["worktree", "prune", "--no-dry-run", "-n"], ["worktree", "list"], ["worktree", "remove", "/x"]]) {
-      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(["-c", `core.hooksPath=${HOOKS}`, ...argv]);
     }
   });
 });
@@ -2436,7 +2443,7 @@ describe("buildGitArgv force-push refusal (PEN-4869)", () => {
       ["branch", "origin", "+main"],
       ["checkout", "-f"],
     ]) {
-      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
+      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(["-c", `core.hooksPath=${HOOKS}`, ...argv]);
     }
   });
 
@@ -2719,10 +2726,20 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     expect(() => buildGitArgv(["filter-branch"], aliased({ "filter-branch": expansion }))).toThrow(refusal);
   });
 
-  it("keeps the signoff and repository hooks on `commit` despite a dead alias", () => {
+  it("keeps the signoff and the guard hooks on `commit` despite a dead alias (BLO-69925)", () => {
     const argv = buildGitArgv(["commit", "-m", "m"], { ...aliased({ commit: "rebase" }), requiresSignoff: () => true });
-    expect(argv).toContain("--signoff");
-    expect(argv.join(" ")).not.toContain("core.hooksPath");
+    expect(argv).toEqual(["-c", `core.hooksPath=${HOOKS}`, "commit", "--signoff", "-m", "m"]);
+  });
+
+  it.each([["commit", "-m", "m"], ["status"], ["add", "-A"], ["stash", "show", "-p"], ["whatchanged"]])(
+    "puts the guard hooks on every verb, `%s` included, so a push from a child is checked (BLO-69925)",
+    (...argv) => {
+      expect(buildGitArgv(argv, { ...PRESENT })).toEqual(["-c", `core.hooksPath=${HOOKS}`, ...argv]);
+    },
+  );
+
+  it.each([["--version"], ["-h"], []])("leaves %j alone: it starts no child", (...argv) => {
+    expect(buildGitArgv(argv, { ...PRESENT })).toEqual(argv);
   });
 
   it("keeps the guard hooks on `filter-branch` although an alias of that name says `commit`", () => {
@@ -2740,24 +2757,45 @@ describe("verbs that run commands carry the publish guard (BLO-68704)", () => {
     expect(() => buildGitArgv(["a1"], aliased(aliases))).toThrow(/send-pack/);
   });
 
-  it.each([[["rebase", "main"], 1], [["log", "-1"], 0]])("says that repository hooks do not run under %j: %i time(s)", (argv, times) => {
-    const note = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("leaves the hooks path out, and still runs, when the hook is missing", () => {
+    const argv = ["rebase", "main"];
+    expect(buildGitArgv(argv, { hooksDir: HOOKS, hookPresent: () => false })).toEqual(argv);
+  });
+});
+
+describe("the repository's own hooks under the guard (BLO-69925)", () => {
+  const hooksSource = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docker/github-hooks");
+
+  it("hands a pre-push to the repository's hook with the stdin git gave", () => {
+    const hooks = mkdtempSync(path.join(tmpdir(), "hooks-"));
+    copyFileSync(path.join(hooksSource, "paperclip-delegate"), path.join(hooks, "paperclip-delegate"));
+    chmodSync(path.join(hooks, "paperclip-delegate"), 0o755);
+    const repo = mkdtempSync(path.join(tmpdir(), "repo-"));
+    spawnSync("git", ["init", "-q", repo]);
+    const out = path.join(repo, "seen");
+    writeFileSync(path.join(repo, ".git/hooks/pre-push"), `#!/bin/sh\necho "$1 $(cat)" > ${out}\nexit 3\n`, { mode: 0o755 });
+    const cwd = process.cwd();
+    process.chdir(repo);
     try {
-      buildGitArgv(argv, { ...PRESENT });
-      expect(note.mock.calls.filter(([text]) => String(text).includes("own git hooks do not run under"))).toHaveLength(times);
+      expect(runRepositoryPrePush("refs/heads/a sha refs/heads/a sha\n", ["origin", "u"], hooks)).toBe(3);
     } finally {
-      note.mockRestore();
+      process.chdir(cwd);
     }
+    expect(readFileSync(out, "utf8")).toBe("origin refs/heads/a sha refs/heads/a sha\n");
   });
 
-  it("warns, and still runs, when the hook is missing", () => {
-    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("passes when the repository has no such hook", () => {
+    const hooks = mkdtempSync(path.join(tmpdir(), "hooks-"));
+    copyFileSync(path.join(hooksSource, "paperclip-delegate"), path.join(hooks, "paperclip-delegate"));
+    chmodSync(path.join(hooks, "paperclip-delegate"), 0o755);
+    const repo = mkdtempSync(path.join(tmpdir(), "repo-"));
+    spawnSync("git", ["init", "-q", repo]);
+    const cwd = process.cwd();
+    process.chdir(repo);
     try {
-      const argv = ["rebase", "main"];
-      expect(buildGitArgv(argv, { hooksDir: HOOKS, hookPresent: () => false })).toContain("rebase");
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no executable pre-push hook"));
+      expect(runRepositoryPrePush("", ["origin", "u"], hooks)).toBe(0);
     } finally {
-      warn.mockRestore();
+      process.chdir(cwd);
     }
   });
 });

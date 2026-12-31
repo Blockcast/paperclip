@@ -184,16 +184,12 @@ const NON_PUBLISHING_GIT_VERBS: ReadonlySet<string> = new Set([
 
 /**
  * Allowlisted verbs that run a caller's command, or the diff or merge program git
- * config names (`diff.external`, `mergetool.<name>.cmd`). Git puts its exec-path
- * ahead of PATH for it, so a `git` inside skips this wrapper. The guard's `-c
- * core.hooksPath` is inherited by child git processes, so injecting it keeps the
- * pre-push hook on. Matched by verb, not by `-x`/`run`/`--ext-diff` flags, so todo
- * `exec` lines and `rebase --continue` are covered without copying git's option parser.
- *
- * shortcut: not covered are programs only config, attributes or the environment
- * name for other verbs (editors, filters, textconv, ssh commands), nor a child that
- * passes its own core.hooksPath or --no-verify. Whoever writes those can also run
- * /usr/bin/git. BLO-69925 is to send every child through the guard instead.
+ * config names. Only used to decide which alias names git leaves alone and whether an
+ * alias that sets `core.hooksPath` is refused: since BLO-69925 the guard's `-c
+ * core.hooksPath` goes on every command, so no verb list decides where it applies.
+ * Programs only config, attributes or the environment name are covered the same way,
+ * except a child that passes its own core.hooksPath or --no-verify. Whoever writes
+ * those can also run /usr/bin/git, so this is a guard against accidents.
  */
 const COMMAND_RUNNING_GIT_VERBS: ReadonlySet<string> = new Set([
   "bisect", "diff", "diff-files", "diff-index", "diff-tree", "difftool", "filter-branch",
