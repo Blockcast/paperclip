@@ -1792,9 +1792,18 @@ describe("sanitizeFeedbackText cost on long hyphenated runs (BLO-66950)", () => 
     ["\\n", "foo@bar.com", "[REDACTED_EMAIL]"],
     ["\\u000a", jwt, "[REDACTED_JWT]"],
   ])("keeps the escape %j whole before %s", (escape, secret, marker) => {
-    const output = sanitizeFeedbackText(`{"t":"${escape}${secret}"}`, createFeedbackRedactionState(), "f", 1_000);
-    expect(output).toBe(`{"t":"${escape}${marker}"}`);
-    expect(() => JSON.parse(output)).not.toThrow();
+    // Plain text, not a JSON document: a JSON document is decoded value by value and never reaches this shape.
+    const output = sanitizeFeedbackText(`t:${escape}${secret}`, createFeedbackRedactionState(), "f", 1_000);
+    expect(output).toBe(`t:${escape}${marker}`);
+  });
+
+  // `\F`, `\B`, `\T` are literal backslashes (Windows paths), not escapes: the whole local part is masked.
+  it.each([
+    ["CORP\\Fred@corp.com", "CORP\\[REDACTED_EMAIL]"],
+    ["DOMAIN\\Bob@corp.com", "DOMAIN\\[REDACTED_EMAIL]"],
+    ["C:\\Temp\\Test@x.com", "C:\\Temp\\[REDACTED_EMAIL]"],
+  ])("masks the whole local part of %j", (input, expected) => {
+    expect(sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1_000)).toBe(expected);
   });
 });
 
