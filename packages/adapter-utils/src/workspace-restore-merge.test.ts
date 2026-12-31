@@ -1,11 +1,14 @@
 import { promises as fsPromises } from "node:fs";
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline, withDirectoryMergeLock } from "./workspace-restore-merge.js";
+
+const hostId = () => createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
 
 describe("workspace restore merge", () => {
   const cleanupDirs: string[] = [];
@@ -153,14 +156,52 @@ describe("workspace restore merge", () => {
     const targetDir = path.join(rootDir, "target");
     const lockDir = `${targetDir}.paperclip-restore.lock`;
     await mkdir(lockDir);
-    await writeFile(path.join(lockDir, `owner.${process.pid}.old.killed-server.${os.hostname()}`), "");
+    await writeFile(path.join(lockDir, `owner.${process.pid}.old.killed-server.${hostId()}`), "");
     const began = Date.now();
     await withDirectoryMergeLock(targetDir, async () => undefined);
     expect(Date.now() - began).toBeLessThan(2_000);
   });
 
+  it("waits for a lock held by another copy of the module in this process", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    vi.resetModules();
+    const other = await import("./workspace-restore-merge.js");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const taken = new Promise<void>((resolve) => {
+      void other.withDirectoryMergeLock(targetDir, async () => {
+        resolve();
+        await held;
+      });
+    });
+    await taken;
+    let ran = false;
+    const waiter = withDirectoryMergeLock(targetDir, async () => {
+      ran = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(ran).toBe(false);
+    release();
+    await waiter;
+    expect(ran).toBe(true);
+  });
+
+  it("takes a lock when the hostname is 253 characters long", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const host = vi.spyOn(os, "hostname").mockReturnValue(Array(8).fill("a".repeat(31)).join("."));
+    let ran = false;
+    await withDirectoryMergeLock(path.join(rootDir, "target"), async () => {
+      ran = true;
+    });
+    host.mockRestore();
+    expect(ran).toBe(true);
+  });
+
   it.each([
-    ["this process start", () => `owner.${process.pid}.x.START.${os.hostname()}`],
+    ["this process start", () => `owner.${process.pid}.x.START.${hostId()}`],
     ["an earlier version", () => `owner.${process.pid}.x`],
     ["another host", () => `owner.${process.pid}.x.other-start.other-host`],
   ])("still waits for a lock with this pid from %s", async (_, name) => {
