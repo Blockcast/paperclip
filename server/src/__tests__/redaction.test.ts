@@ -1825,3 +1825,16 @@ describe("external object error messages (BLO-69438)", () => {
     expect(sanitizeErrorMessage("Missing key:\nrepo not found")).toBe("Missing key:\nrepo not found");
   });
 });
+
+describe("secret assignment with a quoted or JSON value (BLO-70182)", () => {
+  it.each([
+    'password: {"a": "hunter2"}',
+    'password: {"a":"hunter2"}',
+    'password: "hunter2 two"',
+    'secret: ["hunter2", "x"]',
+  ])("masks the whole value of %s", (input) => {
+    const output = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(output).not.toContain("hunter2");
+    expect(output).toBe(`${input.split(":")[0]}=[REDACTED]`);
+  });
+});
