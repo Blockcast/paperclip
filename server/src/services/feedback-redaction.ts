@@ -222,6 +222,8 @@ function redactJsonText(text: string, state: FeedbackRedactionState, fieldPath: 
   });
 }
 
+const MAX_EMBEDDED_MISSES = 100;
+
 /** JSON objects and arrays inside a line that is not JSON, as [start, end) spans with the redacted text. */
 function redactEmbeddedJson(line: string, state: FeedbackRedactionState, fieldPath: string): string | null {
   // shortcut: brackets are matched without regard to strings, so a bracket inside a string value leaves
@@ -241,11 +243,17 @@ function redactEmbeddedJson(line: string, state: FeedbackRedactionState, fieldPa
   pairs.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const output: string[] = [];
   let copiedTo = 0;
+  // Each failed attempt slices and parses up to the whole line; the cap keeps `[[[[x]]]]` linear.
+  let misses = 0;
   for (const [start, end] of pairs) {
-    // A label right before it takes the fragment as its value, which the plain rules mask whole.
-    if (start < copiedTo || OPEN_LABEL_RE.test(line.slice(copiedTo, start))) continue;
-    const json = redactJsonText(line.slice(start, end), state, fieldPath);
-    if (json === null) continue;
+    if (start < copiedTo) continue;
+    if (misses >= MAX_EMBEDDED_MISSES) break;
+    // A label right before it takes the fragment as its value, but only up to the next space, comma or semicolon.
+    const json = OPEN_LABEL_RE.test(line.slice(copiedTo, start)) ? null : redactJsonText(line.slice(start, end), state, fieldPath);
+    if (json === null) {
+      misses++;
+      continue;
+    }
     output.push(applyPatterns(line.slice(copiedTo, start), FREE_TEXT_PATTERNS, state, fieldPath), json);
     copiedTo = end;
   }
