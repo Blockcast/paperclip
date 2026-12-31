@@ -373,6 +373,11 @@ describe("pod-log-redactor: no composite token segment reaches the pod log", () 
     }
   });
 
+  it("keeps a JSON string ending in a backslash pair from hiding its closing quote (BLO-70125)", () => {
+    const input = JSON.stringify({ p: "C:\\", k: `--${["api", "token"].join("-")} `, z: "x" });
+    expect(pod.redactText(input)).toBe(input);
+  });
+
   it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
     expect(pod.redactText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
     expect(pod.redactText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);

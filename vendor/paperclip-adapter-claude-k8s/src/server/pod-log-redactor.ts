@@ -193,7 +193,7 @@ function quoteIndex(text) {
     if (c === "\\") run++;
     else {
       if (c === '"' || c === "'") {
-        const key = c + run;
+        const key = c + (run % 2 ? run : 0); // an even run is escaped backslashes before an unescaped quote
         const list = byKey.get(key);
         if (list) list.push(i);
         else byKey.set(key, [i]);

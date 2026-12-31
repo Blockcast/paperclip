@@ -435,6 +435,11 @@ describe("redactCommandText on serialized quoted values (BLO-67097)", () => {
     }
   });
 
+  it("keeps a JSON string ending in a backslash pair from hiding its closing quote (BLO-70125)", () => {
+    const input = JSON.stringify({ p: "C:\\", k: `--${["api", "token"].join("-")} `, z: "x" });
+    expect(redactCommandText(input)).toBe(input);
+  });
+
   it("still masks a terminated quoted secret made only of braces (BLO-70125)", () => {
     expect(redactCommandText(`--api-token "{}" next`)).toBe(`--api-token "***REDACTED***" next`);
     expect(redactCommandText(`API_TOKEN="{}"`)).toBe(`API_TOKEN="***REDACTED***"`);
