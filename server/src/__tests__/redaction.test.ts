@@ -1806,6 +1806,17 @@ describe("feedback redaction right after a serialized escape (BLO-69438)", () =>
   });
 });
 
+describe("feedback email rule after a serialized escape (BLO-67904)", () => {
+  it.each(["\\n", "\\r", "\\t"])("masks an email after %s and keeps the JSON parseable", (esc) => {
+    for (const email of ["bob@example.com", "bob.smith@example.com"]) {
+      // The whole input is one serialized string, as a log line or an error message is.
+      const out = sanitizeFeedbackText(`"x${esc}${email} y"`, createFeedbackRedactionState(), "f", 1000);
+      expect(out).toBe(`"x${esc}[REDACTED_EMAIL] y"`);
+      expect(() => JSON.parse(out)).not.toThrow();
+    }
+  });
+});
+
 describe("external object error messages (BLO-69438)", () => {
   it("masks header and colon forms, not only `key=value`", async () => {
     const { sanitizeErrorMessage } = await import("../services/external-objects.js");

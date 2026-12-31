@@ -84,7 +84,8 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "email",
-    regex: /\b(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
+    // Not on the letter of a serialized escape (`\n`), which would leave `\[REDACTED_EMAIL]` (BLO-67904).
+    regex: /(?:\b(?<!\\(?=[nrtbf]))|(?<=\\[nrtbf]))(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|[A-Z0-9_]*[.%+-][A-Z0-9._%+-]*(?<kept>))/gi,
     replacement: unlessKept("[REDACTED_EMAIL]"),
   },
   {

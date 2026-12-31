@@ -10,4 +10,11 @@ describe("distillation redaction", () => {
       expect(redactDistillationSensitiveText(`got ${token}. done`)).toBe("got ***REDACTED***. done");
     }
   });
+
+  it("masks a token of any number of parts, with a key beside it (BLO-67904)", () => {
+    for (const parts of [3, 4, 5, 6]) {
+      const token = Array.from({ length: parts }, (_, i) => `synthpart${i}`).join(".");
+      expect(redactDistillationSensitiveText(`token ${token} end`)).toBe("token ***REDACTED*** end");
+    }
+  });
 });
