@@ -22,8 +22,10 @@ type RedactionPattern = {
 
 const SECRET_KEYS =
   "api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring";
-// Where a label may start: a word start, or right after a serialized escape such as `\n`.
-const LABEL_START = String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})`;
+// The tail of an ANSI colour code (`\x1b[31m`): a key glued to it has no word boundary before it.
+const ANSI_TAIL = String.raw`\[[0-9;:?]*[A-Za-z]`;
+// Where a label may start: a word start, or right after a serialized escape such as `\n` or an ANSI code.
+const LABEL_START = String.raw`(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|${ANSI_TAIL})`;
 const DSN_SCHEME = String.raw`(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|kafka|nats|mssql):\/\/`;
 // A connection string's user info may hold `,` or `;`, so a value takes it through the `@`. A quoted string or a
 // `{...}` / `[...]` value that opens on a quote, brace or bracket (nested one level deeper, may span lines) is taken whole, so a space or comma inside it does not end the match.
@@ -47,7 +49,7 @@ const unlessKept = (replacement: string) => (match: string, kept?: string) =>
 // Where a token or an email may start: after a serialized escape (`\n`, `\u000a`), not inside it, so the escape
 // stays parseable (BLO-69438). Only an odd backslash run is an escape: in `\\nick` the `n` is a letter
 // (BLO-70136). Case-sensitive: `\F` is a literal backslash (BLO-70127).
-const RUN_START = String.raw`(?:\b(?<!(?<!\\)(?:\\\\)*\\(?=[nrtbf]|u[0-9a-fA-F]{4}))|(?<=(?<!\\)(?:\\\\)*\\(?:[nrtbf]|u[0-9a-fA-F]{4})))`;
+const RUN_START = String.raw`(?:\b(?<!(?<!\\)(?:\\\\)*\\(?=[nrtbf]|u[0-9a-fA-F]{4}))|(?<=(?<!\\)(?:\\\\)*\\(?:[nrtbf]|u[0-9a-fA-F]{4}))|(?<=${ANSI_TAIL}))`;
 
 const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
@@ -69,7 +71,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "github_token",
-    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])gh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*\b/g,
     replacement: "[REDACTED_GITHUB_TOKEN]",
   },
   {
@@ -80,7 +82,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   },
   {
     kind: "provider_api_key",
-    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})sk-(?:ant-)?[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+)*\b/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])sk-(?:ant-)?[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+)*\b/g,
     replacement: "[REDACTED_API_KEY]",
   },
   { kind: "jwt", regex: COMMAND_EMPTY_KEY_JWE_RE, replacement: "[REDACTED_JWT]" },

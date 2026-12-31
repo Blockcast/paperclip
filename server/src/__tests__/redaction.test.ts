@@ -1932,3 +1932,22 @@ describe("secret assignment with a quoted or JSON value (BLO-70182)", () => {
     expect(output).toContain("next line safe]");
   });
 });
+
+describe("feedback free-text rules after an ANSI colour code", () => {
+  const esc = String.fromCharCode(27);
+  const jwt = ["eyJhbGciOiJI", "eyJzdWIiOiJ4", "c2lnbmF0dXJl"].join(".");
+  it.each([
+    ["gh-prefixed token", `gh${"p"}_${"A1b2".repeat(6)}`],
+    ["sk-prefixed key", `sk-${"A1b2".repeat(5)}`],
+    ["three-part token", jwt],
+  ])("masks a %s right after the code", (_name, secret) => {
+    const out = sanitizeFeedbackText(`${esc}[31m${secret}${esc}[0m`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED_");
+  });
+  it("masks a labelled value right after the code", () => {
+    const value = "Zq9xLm3Vb7";
+    const out = sanitizeFeedbackText(`${esc}[31mpassword=${value}`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).not.toContain(value);
+  });
+});
