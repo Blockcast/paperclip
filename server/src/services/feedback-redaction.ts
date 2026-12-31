@@ -75,7 +75,7 @@ const FREE_TEXT_PATTERNS: RedactionPattern[] = [
   {
     kind: "provider_api_key",
     // GitLab PAT and Stripe/Groq-style keys, as COMMAND_PREFIXED_TOKEN_RE does for run logs.
-    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4})(?:glpat-[A-Za-z0-9_-]{16,}|[prs]k_live_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,})(?:\.[A-Za-z0-9_-]+)*/g,
+    regex: /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])(?:glpat-[A-Za-z0-9_-]{16,}|[prs]k_live_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,})(?:\.[A-Za-z0-9_-]+)*/g,
     replacement: "[REDACTED_API_KEY]",
   },
   {
