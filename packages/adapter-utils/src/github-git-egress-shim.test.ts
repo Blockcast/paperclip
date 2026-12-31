@@ -871,6 +871,19 @@ describe("scanAnnotatedTags", () => {
     expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
   });
 
+  it("finds credential-shaped material in any other header line of a hand-built tag object", () => {
+    const raw = tagObject("clean").replace(/^tagger /m, `foo ${vendorKey()}\ntagger `);
+    const findings = scanAnnotatedTags(
+      { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
+      fakeGit({
+        [`cat-file -t ${tagSha}`]: "tag\n",
+        [`cat-file tag ${tagSha}`]: raw,
+        [`cat-file -t ${commitSha}`]: "commit\n",
+      }),
+    );
+    expect(findings.map((f) => f.where)).toEqual(["tag-header"]);
+  });
+
   it("tells the author to fix the tagger identity when a tag-header is refused", () => {
     const text = formatRefusal([
       { commit: tagSha, shortCommit: tagSha.slice(0, 12), subject: "tag v1", where: "tag-header", classes: ["environment-dump"] },
