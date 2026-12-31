@@ -1802,7 +1802,7 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, header, message } = parseTagObject(raw);
+    const { name, target, header, message } = parseTagObject(raw);
     const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
 
     // The header is published with the object like a commit's author line; it is a deny-list (only `object`/`type` are skipped), so `tag`, `tagger` and any other line are scanned.
@@ -1829,7 +1829,6 @@ export function scanAnnotatedTags(
 
     // Follow `object` to whatever this tag points at; a commit ends the walk on
     // the next iteration's type check.
-    const target = /^object ([0-9a-f]{40,64})$/m.exec(raw)?.[1];
     if (!target || target === sha) break;
     sha = target;
   }
@@ -1847,7 +1846,7 @@ export function scanAnnotatedTags(
  * a deny-list: only the `object` and `type` lines are skipped; `tag`, `tagger` and any
  * other line are scanned, since a hand-built tag object can carry free text in any of them.
  */
-function parseTagObject(raw: string): { name: string | null; header: string; message: string } {
+function parseTagObject(raw: string): { name: string | null; target: string | undefined; header: string; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);
@@ -1856,7 +1855,9 @@ function parseTagObject(raw: string): { name: string | null; header: string; mes
   const freeText = header.split("\n").filter((line) => !/^object [0-9a-f]{40,64}$/.test(line) && !/^type (commit|tree|blob|tag)$/.test(line))
     .map((line) => line.replace(/^ /, "")) // continuation line: strip the space so line-anchored detectors apply
     .join("\n");
-  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: freeText, message };
+  // Header only: an `object <hex>` line in the free-form message must not redirect the walk.
+  const target = /^object ([0-9a-f]{40,64})$/m.exec(header)?.[1];
+  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, target, header: freeText, message };
 }
 
 export function scanPrePushUpdates(
