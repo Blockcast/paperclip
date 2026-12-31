@@ -102,6 +102,29 @@ describe("workspace restore merge", () => {
     expect(await readdir(rootDir)).toEqual([]);
   });
 
+  it.each([
+    ["linux", "EACCES", "throws"],
+    ["linux", "EPERM", "throws"],
+    ["win32", "EPERM", "waits"],
+  ])("on %s a %s from taking the lock %s", async (platform, code, outcome) => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-restore-lock-"));
+    cleanupDirs.push(rootDir);
+    const targetDir = path.join(rootDir, "target");
+    const refusal = Object.assign(new Error(`${code}: operation not permitted`), { code });
+    const rename = vi.spyOn(fsPromises, "rename").mockRejectedValueOnce(refusal);
+    const realPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      const run = withDirectoryMergeLock(targetDir, async () => "ran");
+      await (outcome === "throws" ? expect(run).rejects.toBe(refusal) : expect(run).resolves.toBe("ran"));
+      expect(rename).toHaveBeenCalledTimes(outcome === "throws" ? 1 : 2);
+    } finally {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+      rename.mockRestore();
+    }
+    expect(await readdir(rootDir)).toEqual([]);
+  });
+
   it.each([["symlink", false], ["file", false], ["file", true]] as const)(
     "replaces a %s the host put where the run changed a directory, without writing through it (history error: %s)",
     async (kind, historyError) => {
