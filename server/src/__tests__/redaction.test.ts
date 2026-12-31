@@ -140,6 +140,23 @@ describe("redaction", () => {
     expect(() => JSON.parse(out)).not.toThrow();
   });
 
+  it("masks vendor-prefixed keys in feedback text, bare and serialized", () => {
+    // Built at runtime so no literal key shape sits in the source.
+    const keys = [
+      ["glpat", "-"],
+      ["sk", "_live_"],
+      ["pk", "_live_"],
+      ["gsk", "_"],
+    ].map(([head, sep]) => `${head}${sep}${"Ab3".repeat(8)}`);
+    for (const key of keys) {
+      for (const text of [`got ${key}. done`, JSON.stringify({ text: `got ${key}` }), JSON.stringify({ text: `got\n${key}` })]) {
+        const out = sanitizeFeedbackText(text, createFeedbackRedactionState(), "f", 1000);
+        expect(out).not.toContain(key);
+        if (text.startsWith("{")) expect(() => JSON.parse(out)).not.toThrow();
+      }
+    }
+  });
+
   it("redacts jwt-looking values even when key name is not sensitive", () => {
     const input = {
       session: "aaa.bbb.ccc",
