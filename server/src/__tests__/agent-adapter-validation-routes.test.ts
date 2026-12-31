@@ -174,6 +174,8 @@ async function createApp() {
         where: vi.fn(() => Object.assign(Promise.resolve([]), { returning: async () => [{ agentId: "agent-1" }] })),
       })),
     })),
+    // A failed cancel writes the retry marker row when none exists (BLO-70325).
+    insert: vi.fn(() => ({ values: vi.fn(() => ({ onConflictDoNothing: async () => [] })) })),
   };
   app.use("/api", agentRoutes(db as any));
   app.use(errorHandler);
