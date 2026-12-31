@@ -1891,6 +1891,7 @@ describe("secret assignment with a quoted or JSON value (BLO-70182)", () => {
     'password: {"a":{"b":"x"},"c":"hunter2"}',
     'secret: [["a"],"hunter2"]',
     'password: "hunter2"def',
+    'password: {\n  "a": "hunter2"\n}',
   ])("masks the whole value of %s", (input) => {
     const output = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
     expect(output).not.toContain("hunter2");
