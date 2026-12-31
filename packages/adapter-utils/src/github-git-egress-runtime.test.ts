@@ -1635,6 +1635,18 @@ describe.skipIf(!GIT)("content leg against a real repository", () => {
     const remedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
     expect(remedy).toContain("git tag -f -a new -m");
     expect(remedy).not.toContain("-a old");
+
+    // `git push origin refs/tags/new:refs/tags/release-1`: the local tag to recreate is `new`.
+    errors.length = 0;
+    const renamed = await runPrePushHook({
+      input: `refs/tags/new ${tagSha} refs/tags/release-1 ${"0".repeat(40)}\n`,
+      runGit: makeGitReader("git", repo),
+      stderr: (message) => errors.push(message),
+    });
+    expect(renamed).toBe(1);
+    const renamedRemedy = errors.join("\n").split("\n").find((line) => line.includes("To fix the annotated tag")) ?? "";
+    expect(renamedRemedy).toContain("git tag -f -a new -m");
+    expect(renamedRemedy).not.toContain("release-1");
   });
 
   it("prints a safe tag name verbatim and never a flag-looking one", async () => {

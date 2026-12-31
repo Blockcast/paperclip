@@ -1805,8 +1805,10 @@ export function scanAnnotatedTags(
     const parsed = parseTagObject(raw);
     const message = parsed.message;
     // The tag being pushed is the ref's tag, not the header name: `git tag new old`
-    // pushes `refs/tags/new` pointing at an object headed `old`. Deeper chain objects have no ref of their own.
-    const name = depth === 0 && update.remoteRef.startsWith("refs/tags/") ? update.remoteRef.slice("refs/tags/".length) : parsed.name;
+    // pushes `refs/tags/new` pointing at an object headed `old`. The remedy recreates a
+    // LOCAL tag, so prefer the local ref, then the remote one. Deeper chain objects have no ref of their own.
+    const pushedRef = depth === 0 ? [update.localRef, update.remoteRef].find((ref) => ref.startsWith("refs/tags/")) : undefined;
+    const name = pushedRef ? pushedRef.slice("refs/tags/".length) : parsed.name;
 
     if (message) {
       const scrubbed = scrubGitHubEgressNulText(message);
