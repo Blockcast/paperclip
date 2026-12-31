@@ -11504,7 +11504,7 @@ export function issueService(db: Db) {
     },
 
     // The run that deferred this accepted revision of the plan and then, with the other claim done, handled it itself.
-    // Null when a later run deferred again, or when that run failed: then a wake is still owed.
+    // Null when a later run deferred again, however it ended, or when that run failed: then a wake is still owed.
     findRunThatTookPlanAcceptanceBack: async (input: {
       companyId: string;
       agentId: string;
@@ -11522,11 +11522,11 @@ export function issueService(db: Db) {
           eq(heartbeatRuns.companyId, input.companyId),
           eq(heartbeatRuns.agentId, input.agentId),
           eq(heartbeatRuns.contextIssueId, input.issueId),
-          // A run that failed or was cancelled says nothing about the ones before it.
-          inArray(heartbeatRuns.status, ["running", "succeeded"]),
           // Its own mark, not one a retry copied from the run before it.
           or(
             and(
+              // One that failed or was cancelled does not hide an earlier run that took it back.
+              inArray(heartbeatRuns.status, ["running", "succeeded"]),
               sql`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackByRunId' = ${heartbeatRuns.id}::text`,
               sql`${heartbeatRuns.contextSnapshot} ->> 'acceptedPlanTakenBackRevisionId' = ${input.revisionId}`,
             ),
