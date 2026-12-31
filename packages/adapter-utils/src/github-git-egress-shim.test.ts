@@ -926,18 +926,17 @@ describe("scanAnnotatedTags", () => {
       ),
     ).toEqual([]);
   });
-  it("does not follow an `object` line that appears in the message", () => {
+  it("refuses a tag with no header `object` line, ignoring one in the message", () => {
     // Header has no valid object line; the message carries one. The walk must
-    // end rather than be redirected to the message's target.
+    // neither follow it nor end quietly: the tail would be published unscanned.
     const other = "c".repeat(40);
     const raw = ["type commit", "tag v1", "tagger T <t@example.invalid> 1700000000 +0000", "", `object ${other}`].join("\n");
-    // Followed, `cat-file -t <other>` is unanswered and the scan refuses.
-    expect(
+    expect(() =>
       scanAnnotatedTags(
         { localRef: "refs/tags/v1", localSha: tagSha, remoteRef: "refs/tags/v1", remoteSha: zero },
         fakeGit({ [`cat-file -t ${tagSha}`]: "tag\n", [`cat-file tag ${tagSha}`]: raw }),
       ),
-    ).toEqual([]);
+    ).toThrow(GitEgressScanError);
   });
   it("refuses when the peel budget runs out with a tag still unscanned", () => {
     // Exhaustion must fail closed, exactly as the alias hop limit does. A push
