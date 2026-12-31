@@ -138,7 +138,8 @@ const RUN_LOG_PAGE_BYTES = 256_000;
 // drift apart from what the API actually writes (BLO-34631).
 const REDACTED_ENV_VALUE = REDACTED_VALUE_SENTINEL;
 const COMMAND_ENV_KEY_RE = /(^command$|^cmd$|command[-_]?line|resolved[-_]?command|PAPERCLIP_RESOLVED_COMMAND)/i;
-const JWT_VALUE_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/;
+// Copy of the server's JWT_VALUE_RE; the second arm is the five-part JWE whose parts after the header may be empty.
+const JWT_VALUE_RE = /^(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|e(?:y[AJ]|w[0-3k-r])[A-Za-z0-9_-]{13,}(?:\.[A-Za-z0-9_-]*){4})$/;
 
 function formatOrgChainHealthPath(agent: AgentDetailRecord) {
   return agent.orgChainHealth?.fullChain
