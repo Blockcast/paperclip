@@ -42,7 +42,7 @@ vi.mock("../services/index.js", () => ({
   heartbeatService: () => ({}),
   deduplicateAgentName: (name: string) => name,
   logActivity: logActivityMock,
-  notifyHireApproved: vi.fn(),
+  notifyHireApproved: vi.fn(async () => undefined),
 }));
 vi.mock("../services/agent-adapter-change.js", () => ({
   cleanupAfterAdapterTypeChange: cleanupMock,
