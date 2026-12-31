@@ -506,6 +506,10 @@ describe("redactCommandText quoted values (BLO-70100)", () => {
     expect(redactCommandText(input)).toBe(expected);
   });
 
+  it.each(['["TOKEN=","x"]', '["run --token ", "x"]'])("keeps an array of strings as it is: %s", (input) => {
+    expect(redactCommandText(input)).toBe(input);
+  });
+
   it("stays linear on long quote, space and backslash runs", () => {
     for (const run of ["'\"", " ", "\\"]) {
       for (const head of ['PASSWORD="', '--password "']) {

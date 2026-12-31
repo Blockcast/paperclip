@@ -141,6 +141,8 @@ describe("pod-log-redactor: quoted values (BLO-70100)", () => {
     ['["TOKEN="]', '["TOKEN="]'],
     ['{"a":"run --token "}', '{"a":"run --token "}'],
     ['"TOKEN=",', '"TOKEN=",'],
+    ['["TOKEN=","x"]', '["TOKEN=","x"]'],
+    ['["run --token ", "x"]', '["run --token ", "x"]'],
   ])("keeps the exact shape of %s", (input, expected) => {
     expect(pod.redactText(input)).toBe(expected);
   });
