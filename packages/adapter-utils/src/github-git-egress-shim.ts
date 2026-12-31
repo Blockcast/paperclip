@@ -1299,7 +1299,7 @@ export interface GitPushFinding {
    * itself. It is a separate case because the remedy differs: a tag is retagged,
    * not amended.
    */
-  where: "message" | "header" | "content" | "tag-message";
+  where: "message" | "header" | "content" | "tag-message" | "tag-header";
   /** Which scrub classes fired. */
   classes: GitHubEgressScrubClass[];
   /**
@@ -1802,7 +1802,14 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, message } = parseTagObject(raw);
+    const { name, header, message } = parseTagObject(raw);
+    const subject = name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag";
+
+    // The tagger line is published with the object like a commit's author line.
+    const headerScrub = scrubGitHubEgressNulText(header);
+    if (headerScrub.redacted) {
+      findings.push({ commit: sha, shortCommit, subject, where: "tag-header", classes: headerScrub.classes });
+    }
 
     if (message) {
       const scrubbed = scrubGitHubEgressNulText(message);
@@ -1813,7 +1820,7 @@ export function scanAnnotatedTags(
           // Scrubbed for the same reason a commit subject is: a tag name is
           // author-chosen free text that ends up in the refusal, and in the
           // `git tag -f -a <name>` remedy line.
-          subject: name ? `tag ${scrubGitHubEgressText(name).text}` : "annotated tag",
+          subject,
           where: "tag-message",
           classes: scrubbed.classes,
         });
@@ -1839,11 +1846,13 @@ export function scanAnnotatedTags(
  * keeps header text out of the scanned body — a `tagger` line carries an email
  * address, which should not be reported as a finding.
  */
-function parseTagObject(raw: string): { name: string | null; message: string } {
+function parseTagObject(raw: string): { name: string | null; header: string; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);
-  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, message };
+  // Only the tagger line is free text; object/type/tag are hash, type and name.
+  const tagger = header.split("\n").filter((line) => line.startsWith("tagger ")).join("\n");
+  return { name: /^tag (.+)$/m.exec(header)?.[1]?.trim() ?? null, header: tagger, message };
 }
 
 export function scanPrePushUpdates(
@@ -1900,6 +1909,7 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     header: "commit header",
     content: "file content",
     "tag-message": "annotated tag message",
+    "tag-header": "annotated tag tagger line",
   } as const;
 
   // `subject` arrives scrubbed (see {@link GitPushFinding.subject}); re-applying
@@ -1918,8 +1928,9 @@ export function formatRefusal(findings: readonly GitPushFinding[]): string {
     );
   }
 
-  const commitFindings = findings.filter((finding) => finding.where !== "tag-message");
-  const tagFindings = findings.filter((finding) => finding.where === "tag-message");
+  const isTag = (finding: GitPushFinding) => finding.where === "tag-message" || finding.where === "tag-header";
+  const commitFindings = findings.filter((finding) => !isTag(finding));
+  const tagFindings = findings.filter(isTag);
   const oldest = commitFindings.length > 0 ? commitFindings[commitFindings.length - 1]! : null;
   lines.push("");
   if (oldest && new Set(commitFindings.map((finding) => finding.commit)).size === 1) {
