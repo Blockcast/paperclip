@@ -1464,6 +1464,9 @@ const KEY_ARMOR_LINE_RE = new RegExp(
     String.raw`|${KEY_QUOTE_OPEN}(?:\\[rn])*${KEY_QUOTE_CLOSE}))?\r?$`,
 );
 
+// Stands in for unchanged lines that end a dump run: neither an assignment nor inert.
+const UNCHANGED_BREAK = "~";
+
 /**
  * Reduce a unified diff to just the content it ADDS, with the `+` markers
  * removed.
@@ -1511,9 +1514,10 @@ const KEY_ARMOR_LINE_RE = new RegExp(
  * scanning more, because the cost of a spurious line is a false refusal the
  * author can read, and the cost of a dropped one is a credential on the remote.
  *
- * A `@@` line marks where an environment-dump run ends: between hunks, at an
- * unchanged line of real code inside one, and where more than
- * ENVIRONMENT_DUMP_MAX_INERT_GAP lines in a row are unchanged in every column.
+ * A separator line marks where an environment-dump run ends: `@@` between hunks, and
+ * UNCHANGED_BREAK inside one, at an unchanged line of real code or where more than
+ * ENVIRONMENT_DUMP_MAX_INERT_GAP lines in a row are unchanged in every column. A quoted value
+ * can continue across UNCHANGED_BREAK, never across `@@`.
  * Unchanged blank and comment lines there count toward the gap, unless the gap
  * also holds an unchanged assignment, which is dropped along with them.
  * shortcut: longer unchanged stretches always split; reading the new blob would close that, if
@@ -1539,10 +1543,10 @@ export function addedLinesFromPatch(patch: string): string {
       // A combined line with any ` ` or `-` column is already on that parent,
       // and every parent is either published or scanned on its own (BLO-46233).
       if (marker === "+".repeat(width)) {
-        if (apart || gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push("@@");
+        if (apart || gap.some((l) => !ENVIRONMENT_RUN_LINE_RE.test(l))) added.push(UNCHANGED_BREAK);
         else if (gap.every((l) => ENVIRONMENT_INERT_LINE_RE.test(l))) {
           // Placeholders, not text: unchanged lines are already published. A longer gap splits anyway.
-          if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP) added.push("@@");
+          if (gap.length > ENVIRONMENT_DUMP_MAX_INERT_GAP) added.push(UNCHANGED_BREAK);
           else for (const _ of gap) added.push("");
         }
         gap = [];
@@ -1622,7 +1626,7 @@ export function scanCommit(commit: string, runGit: GitReader): GitPushFinding[] 
   // The stored bytes, which no setting can re-decode, and the text `git log` on a
   // clone shows, decoded by the commit's `encoding` header. Either one can hide material.
   const object = readGit(runGit, ["cat-file", "commit", commit], commit);
-  const stored = parseTagObject(object).message;
+  const stored = parseGitObject(object).message;
   const decoded = readGit(runGit, ["log", "-1", "--encoding=UTF-8", "--format=%B", commit], commit);
   // NUL-aware like the `gh` and MCP doors: UTF-16 text decoded as UTF-8 hides from the detectors.
   const fired = [stored, decoded]
@@ -1802,7 +1806,7 @@ export function scanAnnotatedTags(
 
     const raw = readGit(runGit, ["cat-file", "tag", sha], sha);
     const shortCommit = sha.slice(0, 12);
-    const { name, message } = parseTagObject(raw);
+    const { name, message } = parseGitObject(raw);
 
     if (message) {
       const scrubbed = scrubGitHubEgressNulText(message);
@@ -1839,7 +1843,7 @@ export function scanAnnotatedTags(
  * keeps header text out of the scanned body — a `tagger` line carries an email
  * address, which should not be reported as a finding.
  */
-function parseTagObject(raw: string): { name: string | null; message: string } {
+function parseGitObject(raw: string): { name: string | null; message: string } {
   const separator = raw.indexOf("\n\n");
   const header = separator === -1 ? raw : raw.slice(0, separator);
   const message = separator === -1 ? "" : raw.slice(separator + 2);

@@ -1360,6 +1360,8 @@ function splitRequestBody(body: string): {
   let splitKey = false;
   const contentFired = new Set<GitHubEgressScrubClass>();
   const contentLocations: GitHubCliContentLocation[] = [];
+  // Prose with a NUL can only be replaced whole, which would publish markers in place of it.
+  const nulFired = new Set<GitHubEgressScrubClass>();
   const proseFired = new Set<GitHubEgressScrubClass>();
   // PEN-5734: prose values are REWRITTEN rather than refused, so their
   // locations are what the rewrite notice reports. Same attribution the
@@ -1382,7 +1384,10 @@ function splitRequestBody(body: string): {
     const scrubbed = scrubGitHubEgressNulText(text);
     splitKey ||= hasSplitPrivateKey(text);
     for (const cls of scrubbed.classes) proseFired.add(cls);
-    if (scrubbed.redacted) {
+    if (scrubbed.redacted && text.includes("\0")) {
+      for (const cls of scrubbed.classes) nulFired.add(cls);
+      contentLocations.push(...locateContent(key, text));
+    } else if (scrubbed.redacted) {
       proseLocations.push(...locateContent(key, text));
       if (key !== null) proseKeys.push(key);
     }
@@ -1439,7 +1444,9 @@ function splitRequestBody(body: string): {
   }
   // No one value holds a split key, so there is nothing safe to rewrite: refuse.
   if (splitKey && contentFired.size === 0) return "split-key";
-  if (inexactNumber && (proseFired.size > 0 || uncommented !== json)) return "inexact-number";
+  // After the split-key refusal, which existing tests pin without classes.
+  for (const cls of nulFired) contentFired.add(cls);
+  if (inexactNumber && contentFired.size === 0 && (proseFired.size > 0 || uncommented !== json)) return "inexact-number";
 
   // A key under a gist's `files` names the file, and beside file bytes any key may, so renaming
   // it would act on another one.

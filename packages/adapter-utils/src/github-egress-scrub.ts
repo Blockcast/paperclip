@@ -216,25 +216,30 @@ const SK_KEY = String.raw`sk-` + SK_AFTER_FLAG + String.raw`(?![a-z-]{1,200}(?![
 const snakeSafe = (prefix: string, tail: string) =>
   `${prefix}(?:(?<!_${prefix})|(?=[A-Za-z0-9_-]{200}|[A-Za-z0-9_-]*?(?:[0-9]|[A-Za-z0-9-]{16})))${tail}`;
 
+const VENDOR_KEYS = [
+  snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
+  snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT
+  snakeSafe("psk_", "[A-Za-z0-9_-]{16,}"), // Paperclip service key
+  SK_KEY, // OpenAI / Anthropic
+  String.raw`xox[baprs]-[A-Za-z0-9-]{10,}`, // Slack
+  String.raw`glpat-[A-Za-z0-9_-]{16,}`, // GitLab
+  String.raw`AKIA[0-9A-Z]{16}`, // AWS access key id
+  String.raw`AIza[0-9A-Za-z_-]{30,}`, // Google API key
+  String.raw`dop_v1_[a-f0-9]{32,}`, // DigitalOcean
+  String.raw`npm_[A-Za-z0-9]{30,}`, // npm
+].join("|");
+
 // The edges are not `\b`, which sees no edge at a `_` joining a token to a file name.
 // A short flag takes its value unseparated (`-F<key>`); the bound keeps the lookbehind linear.
 const VENDOR_KEY_RE = new RegExp(
-  "(?:(?<![A-Za-z0-9])|(?<=(?<![A-Za-z0-9-])-[A-Za-z]{1,8}))(?:" +
-    [
-      snakeSafe("gh[pousr]_", "[A-Za-z0-9_]{20,}"), // GitHub PAT / OAuth / server / refresh
-      snakeSafe("github_pat_", "[A-Za-z0-9_]{20,}"), // GitHub fine-grained PAT
-      snakeSafe("psk_", "[A-Za-z0-9_-]{16,}"), // Paperclip service key
-      SK_KEY, // OpenAI / Anthropic
-      String.raw`xox[baprs]-[A-Za-z0-9-]{10,}`, // Slack
-      String.raw`glpat-[A-Za-z0-9_-]{16,}`, // GitLab
-      String.raw`AKIA[0-9A-Z]{16}`, // AWS access key id
-      String.raw`AIza[0-9A-Za-z_-]{30,}`, // Google API key
-      String.raw`dop_v1_[a-f0-9]{32,}`, // DigitalOcean
-      String.raw`npm_[A-Za-z0-9]{30,}`, // npm
-    ].join("|") +
-    ")(?![A-Za-z0-9])",
+  `(?:(?<![A-Za-z0-9])|(?<=(?<![A-Za-z0-9-])-[A-Za-z]{1,8}))(?:${VENDOR_KEYS})(?![A-Za-z0-9])`,
   "g",
 );
+
+// For NUL-bearing text: no edges, to try where a NUL stood (so without the short-flag rule for `sk-`);
+// and the two keys whose own tail cannot absorb a following word, so a NUL may be their only right edge.
+const VENDOR_KEY_AT_RE = new RegExp(`(?:${VENDOR_KEYS.replace(SK_AFTER_FLAG, "")})`, "y");
+const CLOSED_TAIL_KEY_RE = /(?<![A-Za-z0-9])(?:AKIA[0-9A-Z]{16}|dop_v1_[a-f0-9]{32,})/g;
 
 // A single environment assignment line, anchored to line start under /m.
 const ENV_ASSIGNMENT_LINE = String.raw`^[ \t]*[A-Z][A-Z0-9_]{2,}=[^\r\n]*$`;
@@ -252,6 +257,14 @@ const ENV_NUL_ASSIGNMENT_LINE = String.raw`(?:^|(?<=\0))[ \t]*[A-Z][A-Z0-9_]{2,}
 const ENV_INERT_LINE = String.raw`^[ \t]*(?:#[^\r\n]*)?$`;
 const ENV_NUL_INERT_LINE = String.raw`[ \t]*(?:#[^\r\n\0]*)?`;
 
+// `env -0` values may span lines, so there only a NUL ends an entry. Starting entries only at the
+// start or after a NUL, never at every line, keeps this linear.
+// shortcut: in a patch, a dump that starts mid-value, or whose first value spans lines, counts one
+// entry fewer.
+const ENV_NUL_ENTRY = String.raw`(?<![^\0])[ \t]*[A-Z][A-Z0-9_]{2,}=[^\0]*`;
+// The first entry may also start a line, as after a patch's `@@`, if its value ends on that line.
+const ENV_NUL_FIRST_ENTRY = String.raw`(?:${ENV_NUL_ENTRY}|(?<![^\n])[ \t]*[A-Z][A-Z0-9_]{2,}=[^\n\0]*)`;
+
 /** For testing ONE line, line ending already stripped: a run can contain an
  *  assignment or an inert line, and anything else ends it. */
 export const ENVIRONMENT_RUN_LINE_RE = new RegExp(`${ENV_ASSIGNMENT_LINE}|${ENV_INERT_LINE}`);
@@ -265,11 +278,147 @@ const environmentDump = (line: string, inert: string, end: string) =>
     "gm",
   );
 
-// Newline runs go first and unchanged, so reading NULs as line ends only ever adds matches.
+// Each reads the original text and their matches are redacted together, so reading quoted values or
+// NULs only ever adds to what the plain line rule masks.
 const ENVIRONMENT_DUMP_RES = [
   environmentDump(ENV_ASSIGNMENT_LINE, ENV_INERT_LINE, String.raw`\r?\n`),
+  new RegExp(
+    `${ENV_NUL_FIRST_ENTRY}\\0(?:${ENV_NUL_ENTRY}\\0){${ENVIRONMENT_DUMP_MIN_RUN - 2},}${ENV_NUL_ENTRY}`,
+    "g",
+  ),
   environmentDump(ENV_NUL_ASSIGNMENT_LINE, ENV_NUL_INERT_LINE, String.raw`(?:\r?\n|\0)`),
 ];
+
+const ENV_ASSIGNMENT_START_RE = /^[ \t]*[A-Z][A-Z0-9_]{2,}=/gm;
+const ENV_NEWLINE_RE = /[\r\n]/g;
+const ENV_LINE_BREAK_RE = /\r?\n/y;
+const ENV_INERT_LINE_BREAK_RE = /[ \t]*(?:#[^\r\n]*)?\r?\n/y;
+// What can close a quoted value, or a bare `@@`, which the push door puts between hunks and no value crosses.
+const ENV_DOUBLE_QUOTE_END_RE = /\\[^\n]|\n@@\r?$|"/gm;
+const ENV_SINGLE_QUOTE_END_RE = /\n@@\r?$|'(?:\\''|"'"')?/gm;
+const ENV_VALUE_OR_NEWLINE_RE = /=(?=["'])|[\r\n]/g;
+// The closing quote must end the value, so an apostrophe inside a word does not close it.
+// shortcut: a quote followed by a space closes, so a word-final apostrophe in prose (`users' data`) can pair
+// with a stray `NAME='` and redact the stretch. `secret words" npm start` is the same shape and must close, so no
+// syntactic rule separates them; it fails closed (over-redacts, never leaks). Revisit if prose false positives are reported.
+const ENV_AFTER_QUOTE_RE = /(?=[ \t]|[;&|),<>}\]]|\d[<>]|\\?\r?$)/my;
+
+/** Index of the quote closing the value that opens at `open`, or -1. */
+function closingQuote(text: string, open: number): number {
+  const re = text[open] === '"' ? ENV_DOUBLE_QUOTE_END_RE : text[open] === "'" ? ENV_SINGLE_QUOTE_END_RE : null;
+  if (!re) return -1;
+  re.lastIndex = open + 1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[0].startsWith("\n")) return -1;
+    if (m[0].startsWith("\\")) continue;
+    if (m[0].length > 1) continue; // `'\''` and `'"'"'` are a quote inside a single-quoted value.
+    ENV_AFTER_QUOTE_RE.lastIndex = m.index + 1;
+    return ENV_AFTER_QUOTE_RE.test(text) ? m.index : -1;
+  }
+  return -1;
+}
+
+/** One way to read an assignment: its own line, or through a line that closes a quoted value. */
+type EnvReading = {
+  at: number;
+  end: number;
+  /** The reading through the next closing line, shared by every assignment whose values chain there. */
+  next: EnvReading | null;
+  follow: EnvReading | null;
+  /** The longest run ending just before this reading's assignment. */
+  before: number;
+  /** `reach[n]`: how far this and the `next` readings get inside a run of more than n assignments. */
+  reach: number[];
+};
+
+/**
+ * The run rule over quoted values. An assignment reads as its own line or, when it opens a quote,
+ * also as everything up to each line that closes it or a value opened after it. A span is returned
+ * for each run of ENVIRONMENT_DUMP_MIN_RUN assignments under any mix of readings, so a stray quote
+ * cannot hide one. A scanner rather than a regex: backtracking over large values overflows V8's stack.
+ */
+function quotedEnvironmentDumpSpans(text: string): [number, number][] {
+  const starts = Array.from(text.matchAll(ENV_ASSIGNMENT_START_RE), (m) => m.index!);
+  const indexAt = new Map(starts.map((start, i) => [start, i]));
+  const reading = (at: number, end: number, next: EnvReading | null): EnvReading =>
+    ({ at, end, next, follow: null, before: 0, reach: [] });
+  // Remembered, so that many values closing on one long line do not each rescan it.
+  let lineFrom = 0;
+  let lineTo = -1;
+  const lineEnd = (from: number) => {
+    if (from < lineFrom || from > lineTo) {
+      ENV_NEWLINE_RE.lastIndex = lineFrom = from;
+      lineTo = ENV_NEWLINE_RE.exec(text)?.index ?? text.length;
+    }
+    return lineTo;
+  };
+  const nextValue = (from: number) => {
+    ENV_VALUE_OR_NEWLINE_RE.lastIndex = from;
+    const m = ENV_VALUE_OR_NEWLINE_RE.exec(text);
+    return m?.[0] === "=" ? m.index : -1;
+  };
+  // The quoted readings from each value opener on, so a chain is walked once.
+  const chains = new Map<number, EnvReading | null>();
+  const links: EnvReading[] = [];
+  // Values opening later on a line that closes one count too, as does one after an opener that fails.
+  const quotedReadings = (start: number) => {
+    const walked: [number, number][] = [];
+    let chain: EnvReading | null = null;
+    for (let at = nextValue(start); at >= 0; ) {
+      const known = chains.get(at);
+      if (known !== undefined) {
+        chain = known;
+        break;
+      }
+      const close = closingQuote(text, at + 1);
+      walked.push([at, close < 0 ? -1 : lineEnd(close)]);
+      at = nextValue((close < 0 ? at : close) + 1);
+    }
+    for (let i = walked.length - 1; i >= 0; i--) {
+      const [at, end] = walked[i]!;
+      if (end >= 0 && end !== chain?.end) links.push((chain = reading(at, end, chain)));
+      chains.set(at, chain);
+    }
+    return chain;
+  };
+  // The assignment that can follow a value ending at `end`, past a few inert lines, or -1.
+  const follower = (end: number) => {
+    ENV_LINE_BREAK_RE.lastIndex = end;
+    if (!ENV_LINE_BREAK_RE.test(text)) return -1;
+    let at = ENV_LINE_BREAK_RE.lastIndex;
+    for (let inert = 0; inert <= ENVIRONMENT_DUMP_MAX_INERT_GAP; inert++) {
+      const next = indexAt.get(at);
+      if (next !== undefined) return next;
+      ENV_INERT_LINE_BREAK_RE.lastIndex = at;
+      if (!ENV_INERT_LINE_BREAK_RE.test(text)) break;
+      at = ENV_INERT_LINE_BREAK_RE.lastIndex;
+    }
+    return -1;
+  };
+  const own = starts.map((start) => reading(start, lineEnd(start), null));
+  for (const assignment of own) assignment.next = quotedReadings(assignment.at);
+  // Every `next` and `follow` sits later in the text, so position order settles both passes.
+  const readings = own.concat(links).sort((a, b) => a.at - b.at);
+  for (const r of readings) {
+    r.follow = own[follower(r.end)] ?? null;
+    if (r.next) r.next.before = Math.max(r.next.before, r.before);
+    if (r.follow) r.follow.before = Math.max(r.follow.before, r.before + 1);
+  }
+  for (let i = readings.length - 1; i >= 0; i--) {
+    const r = readings[i]!;
+    // The longest run that begins with this reading.
+    let length = 1;
+    while (length < ENVIRONMENT_DUMP_MIN_RUN && (r.follow?.reach[length - 1] ?? -1) >= 0) length++;
+    const to = r.follow?.at ?? r.end;
+    r.reach = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, n) =>
+      Math.max(r.next?.reach[n] ?? -1, n < length ? to : -1),
+    );
+  }
+  return own.flatMap(({ at, before, reach }): [number, number][] => {
+    const end = reach[Math.max(1, ENVIRONMENT_DUMP_MIN_RUN - before) - 1]!;
+    return end >= 0 ? [[at, end]] : [];
+  });
+}
 
 // PEN-6123: this rule admits NO value-shape exemption, and the attempt to give
 // it one is recorded here so it is not retried from scratch.
@@ -2683,12 +2832,28 @@ export function scrubGitHubEgressText(input: string): GitHubEgressScrubResult {
   // private key while showing no marker for it, and a reviewer greps for the
   // class in vain. The invariant is: every class reported in `classes` has a
   // visible marker in `text`.
-  for (const re of ENVIRONMENT_DUMP_RES) {
-    text = text.replace(re, (match) => {
-      const nested = [...new Set(match.match(NESTED_MARKER_RE) ?? [])];
-      fired.add("environment-dump");
-      return [redactionMarker("environment-dump"), ...nested].join(" ");
-    });
+  const spans = [
+    ...ENVIRONMENT_DUMP_RES.flatMap((re) =>
+      Array.from(text.matchAll(re), (m): [number, number] => [m.index!, m.index! + m[0].length]),
+    ),
+    ...quotedEnvironmentDumpSpans(text),
+  ].sort((a, b) => a[0] - b[0]);
+  if (spans.length > 0) {
+    fired.add("environment-dump");
+    const runs = [spans[0]!];
+    for (const [start, end] of spans) {
+      const last = runs[runs.length - 1]!;
+      if (start <= last[1]) last[1] = Math.max(last[1], end);
+      else runs.push([start, end]);
+    }
+    let out = "";
+    let done = 0;
+    for (const [start, end] of runs) {
+      const nested = [...new Set(text.slice(start, end).match(NESTED_MARKER_RE) ?? [])];
+      out += text.slice(done, start) + [redactionMarker("environment-dump"), ...nested].join(" ");
+      done = end;
+    }
+    text = out + text.slice(done);
   }
 
 
@@ -2814,13 +2979,91 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
   let length = 0;
   for (let i = 0; i < text.length; i += 1) {
     let unit = 32;
-    if (i + 1 < text.length && text.charCodeAt(littleEndian ? i + 1 : i) === 0) {
+    // Big-endian, exactly two NULs are a zero low byte and the next unit's high byte, not a pair.
+    if (
+      i + 1 < text.length &&
+      text.charCodeAt(littleEndian ? i + 1 : i) === 0 &&
+      (littleEndian || text.charCodeAt(i + 1) !== 0 || text.charCodeAt(i + 2) === 0)
+    ) {
       unit = text.charCodeAt(littleEndian ? i : i + 1);
       i += 1;
     }
     length = out.writeUInt16LE(unit, length);
   }
   return out.toString("utf16le", 0, length);
+}
+
+// A NUL between two whole locale codes (`sk-SK`, `sr-Cyrl-RS`) parts two strings of a table: deleting
+// it would join them into an `sk-` key.
+const LOCALE_CODE = String.raw`[a-z]{2,3}(?:-[A-Z][a-z]{3})?-(?:[A-Z]{2}|\d{3})`;
+const LOCALE_BOUNDARY_NUL_RE = new RegExp(
+  `\\0(?<=(?<![A-Za-z0-9-])${LOCALE_CODE}\\0)(?=${LOCALE_CODE}(?![A-Za-z0-9-]))`,
+  "g",
+);
+
+// A whole word, as in a symbol or string table: `main`, `sha256_init`, `SSL_CTX_new`, `getName`.
+const TABLE_WORD_RE =
+  /^(?=.{3})_*(?=[A-Za-z])(?:(?:(?:[A-Z]+|[a-z]+|[a-z]*(?:[A-Z][a-z]{2,})+)\d{0,4}|\d+)(?:[_-]+|$))+$/;
+
+/** A key split by NULs and set off from a word by another: deleting NULs loses that edge,
+ *  keeping them leaves the key in pieces. For `sk-` and `AKIA`, which neighbouring NUL-terminated
+ *  strings can spell, a second NUL inside ends it. For the others but `dop_v1_` (hex), two later
+ *  strings in a row that are words end it.
+ *  shortcut: a split key with two adjacent word-shaped pieces passes, and a table with no such string is joined.
+ *  A piece under 3 characters, an empty piece (NUL run) or a lone word at the end breaks adjacency, so a `ghp_`-style
+ *  constant before such a table is refused whole (fail closed); upgrade if that shows up in real binaries. */
+function hasNulBoundedVendorKey(text: string): boolean {
+  const joined = text.replaceAll("\0", "");
+  // 1 where a NUL stood, by offset into `joined`; and each NUL's offset, in order.
+  const nulAt = new Uint8Array(joined.length + 1);
+  const nuls = new Uint32Array(text.length - joined.length);
+  for (let at = text.indexOf("\0"), n = 0; at !== -1; at = text.indexOf("\0", at + 1), n += 1) {
+    nuls[n] = at - n;
+    nulAt[at - n] = 1;
+  }
+  const hasRightEdge = (key: string, start: number) => {
+    const end = start + key.length;
+    if (!/[A-Za-z0-9]/.test(joined[end] ?? "")) return true;
+    // `dop_v1_` may have run past its NUL, so any NUL after its shortest form counts.
+    return nulAt.subarray(key.startsWith("dop_v1_") ? start + 39 : end, end + 1).includes(1);
+  };
+  // The length bound comes first: the word pattern overflows the regex stack on megabytes.
+  const isWord = Array.from(nuls, (at, n) => {
+    const end = nuls[n + 1] ?? joined.length;
+    return end - at <= 128 && TABLE_WORD_RE.test(joined.slice(at, end));
+  });
+  // Two words in a row end a key: one word-shaped piece alone can sit inside a split key.
+  const words = nuls.filter((_, n) => isWord[n] && isWord[n + 1]);
+  let word = 0; // the first word after the NUL tried
+  let next = 0; // the first NUL inside the match
+  for (const match of joined.matchAll(CLOSED_TAIL_KEY_RE)) {
+    while (next < nuls.length && nuls[next]! <= match.index) next += 1;
+    const cut = match[0].startsWith("AKIA") ? nuls[next + 1] : undefined;
+    const key = match[0].slice(0, (cut ?? joined.length) - match.index);
+    // The shortest `dop_v1_` and `AKIA` keys.
+    if (key.length >= (key.startsWith("dop_v1_") ? 39 : 20) && hasRightEdge(key, match.index)) return true;
+  }
+  for (let n = 0; n < nuls.length; n += 1) {
+    const start = nuls[n]!;
+    const at = start + n; // in `text`
+    // Only the last NUL of a run, so one position is never scanned twice.
+    if (text[at + 1] === "\0") continue;
+    // NULs two characters each side are UTF-16 padding, not an edge; the UTF-16 readings cover it.
+    if ((at < 2 || text[at - 2] === "\0") && text[at + 2] === "\0") continue;
+    while (word < words.length && words[word]! <= start) word += 1;
+    const cut =
+      joined.startsWith("sk-", start) || joined.startsWith("AKIA", start)
+        ? nuls[n + 2]
+        : joined.startsWith("dop_v1_", start)
+          ? undefined
+          : words[word];
+    VENDOR_KEY_AT_RE.lastIndex = start;
+    const limit = Math.min(cut ?? Infinity, start + 4096);
+    const match = VENDOR_KEY_AT_RE.exec(joined.slice(0, limit)); // a run cut by the cap counts as a key (right edge), as at :203-205
+    if (match && limit === start + 4096 && match.index + match[0].length === limit && limit < joined.length) return true;
+    if (match && hasRightEdge(match[0], start)) return true;
+  }
+  return false;
 }
 
 /**
@@ -2830,8 +3073,11 @@ function readAsUtf16(text: string, littleEndian: boolean): string {
 export function scrubGitHubEgressNulText(text: string): GitHubEgressScrubResult {
   if (!text.includes("\0")) return scrubGitHubEgressText(text);
   // As written, with NULs deleted, and as UTF-16 (LE, then BE) misread as UTF-8.
-  const readings = [text, text.replaceAll("\0", ""), readAsUtf16(text, true), readAsUtf16(text, false)];
-  const classes = [...new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes))];
+  const deleted = text.replace(LOCALE_BOUNDARY_NUL_RE, " ").replaceAll("\0", "");
+  const readings = [text, deleted, readAsUtf16(text, true), readAsUtf16(text, false)];
+  const found = new Set(readings.flatMap((reading) => scrubGitHubEgressText(reading).classes));
+  if (hasNulBoundedVendorKey(text)) found.add("vendor-key");
+  const classes = [...found];
   if (classes.length === 0) return { text, redacted: false, classes };
   // A match in one reading has no reliable span in the original, so the whole value goes.
   return { text: classes.map(redactionMarker).join(" "), redacted: true, classes };
@@ -2909,8 +3155,8 @@ const EXCERPT_MAX_LENGTH = 200;
  * without line attribution.
  *
  * PEN-6255: an empty return is therefore NOT evidence that the input is clean,
- * and this must never be used to clear a line. `scrubGitHubEgressText` is the
- * only verdict — it is what the push door itself calls
+ * and this must never be used to clear a line. `scrubGitHubEgressNulText` is the
+ * verdict — it is what the push door itself calls on file content
  * (`github-git-egress-shim.ts`), and this runs only after that has already
  * refused. A PEM is the live example: `scrub` reports `private-key-block`
  * while this returns nothing at all, by the region rule above. Two

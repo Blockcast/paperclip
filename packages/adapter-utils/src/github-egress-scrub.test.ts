@@ -10,6 +10,7 @@ import {
   type GitHubEgressScrubClass,
   locateGitHubEgressMatches,
   redactionMarker,
+  scrubGitHubEgressNulText,
   scrubGitHubEgressText,
 } from "./github-egress-scrub.js";
 
@@ -655,6 +656,114 @@ describe("scrubGitHubEgressText", () => {
     });
   });
 
+  describe("a key with one NUL before it and another inside it", () => {
+    // Built at runtime, so no token-shaped literal is committed.
+    const tail = "Ab3".repeat(9);
+    const fine = [["gh", "p_"].join("") + tail.slice(0, 10), tail] as const;
+    const aws = [["AK", "IA"].join("") + "ABCD1234", "EFGH5678"] as const;
+    const ocean = [["dop", "_v1_"].join("") + "a1".repeat(10), "b2".repeat(6)] as const;
+
+    it.each([
+      ["a GitHub token", fine],
+      ["an sk- key", [["s", "k-"].join("") + tail.slice(0, 10), tail] as const],
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}`).classes).toContain("vendor-key");
+      expect(scrubGitHubEgressNulText(`word\0${head}\0${rest}\0more`).classes).toContain("vendor-key");
+    });
+
+    // These two have a closed tail, so a following word hides the edge a NUL gave them.
+    it.each([
+      ["an AWS key id", aws],
+      ["a DigitalOcean key", ocean],
+    ])("catches %s with only a NUL between it and the next word", (_name, [head, rest]) => {
+      expect(scrubGitHubEgressNulText(` ${head}\0${rest}\0zzzz`).classes).toContain("vendor-key");
+    });
+
+    it("lifts the word edge only where a NUL stood", () => {
+      expect(scrubGitHubEgressNulText(`\0word${fine[0]}${fine[1]}`).redacted).toBe(false);
+    });
+
+    // UTF-16 puts a NUL beside every ASCII character, which is padding, not an edge.
+    it.each([
+      ["UTF-16LE", (text: string) => Buffer.from(text, "utf16le").toString("utf8")],
+      ["UTF-16BE", (text: string) => Buffer.from(text, "utf16le").swap16().toString("utf8")],
+    ])("passes a hyphenated word in %s", (_name, encode) => {
+      const word = "see tas" + "k-definition-v2-prod\r\nand dis" + "k-pressure-node-12-total\n";
+      for (const text of [word, `\ufeff${word}`]) {
+        expect(scrubGitHubEgressNulText(encode(text)).redacted).toBe(false);
+      }
+    });
+
+    it.each([
+      ["an AWS key id", `${aws[0]}${aws[1]}MOREWORD`],
+      ["a DigitalOcean key", `${ocean[0]}${"c3".repeat(16)}zz`],
+    ])("needs a right edge after %s when the value holds a NUL elsewhere", (_name, run) => {
+      expect(scrubGitHubEgressNulText(`${run}\n\0\0binary`).redacted).toBe(false);
+      expect(scrubGitHubEgressNulText(`word\0${run}`).redacted).toBe(false);
+    });
+
+    it.each([
+      ["straight after the shortest key", `word\0${ocean[0]}${ocean[1]}\0abcxyz`],
+      ["inside a longer key", `word\0${ocean[0]}${ocean[1]}\0${"c3".repeat(8)}`],
+      ["a lone word-shaped piece inside a split key", `word\0${["gh", "p_"].join("")}Ab3Ab3\0kqz\0${"Ab3".repeat(6)}`],
+      ["after a key that follows a clean match", `${aws[0]}${aws[1]}MORE ${aws[0]}\0${aws[1]}\0zzzz`],
+    ])("takes a NUL %s as its right edge", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+
+    it.each([
+      ["a locale table", "si-LK\0sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a value", "sk-SK\0sl-SI\0sq-AL\0sr-Cyrl-RS\0"],
+      ["a locale table that starts a line", "locales:\nsk-SK\0sl-SI\0es-419\0sr-Latn-RS\0"],
+      ["short strings after a key prefix", `x ${aws[0].slice(0, 4)}\0ABCDEFGH\0IJKLMNOP\0zz`],
+      ["a symbol table after a key prefix", `x\0${["ps", "k_"].join("")}handshake\0main\0init\0`],
+      ["identifiers after a key prefix", `x\0${["gh", "p_"].join("")}list\0id\0getSessionName\0SSL_CTX_new\0sha256_init\0`],
+    ])("does not join %s across two NULs", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).redacted).toBe(false);
+    });
+
+    it("passes a very long string between NULs", () => {
+      expect(scrubGitHubEgressNulText(`x\0${"ab_".repeat(2_000_000)}\0`).redacted).toBe(false);
+    });
+
+    it("catches a short split key followed by a run longer than the lookahead cap", () => {
+      const key = `gh\0p_${"aB3".repeat(12)}`;
+      expect(scrubGitHubEgressNulText(`word\0${key}\0${"x9Q".repeat(1400)}.`).classes).toContain("vendor-key");
+    });
+
+    it("bounds the key lookahead across many NUL-separated pieces", () => {
+      const piece = `_${["gh", "p_"].join("")}${"a_".repeat(100)}`;
+      const start = Date.now();
+      scrubGitHubEgressNulText(Array.from({ length: 3000 }, () => piece).join("\0"));
+      expect(Date.now() - start).toBeLessThan(5000);
+    });
+
+    // Only `sk-` and `AKIA` end at a second NUL; a random piece is not a word.
+    it.each([
+      ["a GitHub token after a word", `word\0${fine[0].slice(0, 10)}\0Ab3Ab3\0Ab3Ab3\0Ab3Ab3Ab3`],
+      ["a DigitalOcean key before a word", ` ${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}\0zzzz`],
+      ["a DigitalOcean key after a word", `word\0${ocean[0].slice(0, 20)}\0${ocean[0].slice(20)}\0${ocean[1]}`],
+    ])("catches %s split by more than one NUL", (_name, text) => {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+
+    // The preceding character's low byte is zero, and the key ends the input.
+    it("reads a UTF-16BE key that follows a character with a zero low byte", () => {
+      const text = Buffer.from(`\u4e00${aws[0]}${aws[1]}`, "utf16le").swap16().toString("utf8");
+      expect(scrubGitHubEgressNulText(text).classes).toContain("vendor-key");
+    });
+  });
+
+  it.each(["\n", "\r\n"])("reads a NUL-separated dump with a value spanning lines (%j)", (newline) => {
+    const entries = ["VAR_A=1", "VAR_B=2", `VAR_C=first${newline}second`, "VAR_D=4", "VAR_E=5"];
+    for (const text of [entries.join("\0"), `${entries.join("\0")}\0`, `@@\n${entries.join("\0")}`]) {
+      expect(scrubGitHubEgressNulText(text).classes).toContain("environment-dump");
+    }
+    expect(scrubGitHubEgressNulText(`${entries.slice(1).join("\0")}\0`).redacted).toBe(false);
+  });
+
   describe("detector: environment-dump", () => {
     it(`redacts a run of ${ENVIRONMENT_DUMP_MIN_RUN} or more NAME=VALUE lines`, () => {
       const dump = [
@@ -668,6 +777,169 @@ describe("scrubGitHubEgressText", () => {
 
       expect(result.classes).toContain("environment-dump");
       expect(result.text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it.each([
+      ["double", ['CCC="first', "second words", 'third"']],
+      ["single", ["CCC='first", "second words", "third'"]],
+      ["escaped double", ['CCC="first \\"', "second words", 'third"']],
+    ])("counts a %s-quoted value that spans lines as one assignment", (_name, spanning) => {
+      const dump = ["AAA=1", "BBB=2", ...spanning, "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("does not let an unclosed quote join or hide assignments", () => {
+      const run = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=short`);
+      const apart = [...run.slice(0, 2), 'OPEN="left', "echo done", ...run.slice(2, 4)].join("\n");
+
+      expect(scrubGitHubEgressText(apart).redacted).toBe(false);
+      expect(scrubGitHubEgressText(['OPEN="left', "echo done", ...run].join("\n")).text).toBe(
+        `OPEN="left\necho done\n${redactionMarker("environment-dump")}`,
+      );
+    });
+
+    it.each([
+      ["has assignment-like lines and nothing after it", ['KEY="l1', "EEE=2", 'secret words"']],
+      ["closes before `;`", ['KEY="l1', 'secret words";']],
+      ["closes before a line continuation", ['KEY="l1', 'secret words" \\']],
+      ["closes before a comment", ["KEY='l1", "secret words' # note"]],
+    ])("redacts to the end of a quoted value that %s", (_name, spanning) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", ...spanning].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it.each([
+      ["`&&` and a command", '" && ./deploy'],
+      ["`>>`", '" >> out.txt'],
+      ["a numbered redirect", '" 2>&1'],
+      ["a pipe", '" | cat'],
+      ["`)`", '")'],
+      ["a comma", '",'],
+      ["a path", '" ./cmd'],
+      ["another assignment", '" NEXT=2'],
+    ])("redacts to the end of a quoted value that closes before %s", (_name, closing) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", 'KEY="l1', `secret words${closing}`].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("reads `'\\''` as part of a single-quoted value", () => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", "KEY='it", "'\\''s secret words'"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it.each([
+      ["another assignment", 'first" NEXT="more'],
+      ["an export", 'first" && export NEXT="more'],
+    ])("follows a value opened by %s on the closing line", (_name, closing) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", 'KEY="l1', closing, 'secret words"'].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("reads `'\"'\"'` as part of a single-quoted value", () => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", "KEY='it", "'\"'\"'s secret words'"].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it.each([
+      ["a `'\\''` right after `=`", ["KEY='sh -c X='\\''y'\\''", "secret words'"]],
+      ["a closing quote before a command", ['KEY="l1', 'secret words" npm start']],
+      ["a closing quote before `}`", ['KEY="l1', 'secret words"}']],
+      ["a closing quote before `]`", ['KEY="l1', 'secret words"]']],
+      ["a second value after one that does not close", ['KEY="$HOME"/bin TOKEN="l1', 'secret words"']],
+    ])("still reads a multi-line value with %s", (_name, lines) => {
+      const dump = ["AAA=1", "BBB=2", "CCC=3", "DDD=4", ...lines].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("counts a value that runs past assignments to open another on its closing line", () => {
+      const dump = ["AAA=1", "BBB=2", 'KEY="l1', 'secret words"; OTHER="', "CCC=3", "DDD=4", '"'].join("\n");
+
+      expect(scrubGitHubEgressText(dump).text).not.toContain("secret words");
+    });
+
+    it("scans many chained and failed openers without slowing down", () => {
+      const chained = 'A01="\n'.concat('B02="; C03="\n'.repeat(100_000));
+      const oneLine = `D04=${'x="y" z="y"/ '.repeat(200_000)}`;
+
+      expect(scrubGitHubEgressText(`${chained}\n${oneLine}`).classes).toContain("environment-dump");
+    }, 30_000);
+
+    it("redacts a value that a stray quote would otherwise pair past", () => {
+      const text = ['XXX="oops', "AAA=1", "BBB=2", "CCC=3", 'YYY="', 'secret words"'].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("redacts a quoted value inside a longer pairing that crosses unchanged lines", () => {
+      const added = ["AAA=1", 'XXX="start', "YYY='", "secret words", "'", "DDD=4", "EEE=5", "FFF=6", "~", 'end"'];
+
+      expect(scrubGitHubEgressText(added.join("\n")).text).not.toContain("secret words");
+    });
+
+    it("still sees a quoted value dump next to a huge unclosed quote", () => {
+      const huge = `BIG="${"\n".repeat(16 << 20)}`;
+      const dump = ["AAA=1", "BBB=2", 'CCC="first', 'second"', "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(`${huge}\nplain prose\n${dump}`).text.endsWith(
+        `plain prose\n${redactionMarker("environment-dump")}`,
+      )).toBe(true);
+    }, 60_000);
+
+    it("keeps the plain line run that a stray quote would swallow", () => {
+      const text = ['XXX="oops', "AAA=1", "BBB=2", "CCC=3", 'YYY="', "tail"].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(`${redactionMarker("environment-dump")}\ntail`);
+    });
+
+    it("does not close an unclosed quote on a later apostrophe in prose", () => {
+      const text = ["AA1=1", "AA2=2", "MSG='oops", "some prose", "this doesn't work", "AA3=3", "AA4=4"].join("\n");
+
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    });
+
+    // Pins a known limit (see the `shortcut:` at ENV_AFTER_QUOTE_RE): a word-final apostrophe followed by a
+    // space is indistinguishable from `secret words' npm start`, so a stray opener can pair with it. Fails closed.
+    it("lets a stray single quote close on a word-final apostrophe in prose", () => {
+      const text = ["AA1=1", "AA2=2", "MSG='oops", "some prose", "the users' data", "AA3=3", "AA4=4"].join("\n");
+
+      expect(scrubGitHubEgressText(text).text).toBe(redactionMarker("environment-dump"));
+    });
+
+    it("reads a quoted value across lines when a NUL sits elsewhere in the text", () => {
+      const dump = ["AAA=1", "BBB=2", 'CCC="first', "second words", 'third"', "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(`bin\0ary\n${dump}`).text).toBe(`bin\0ary\n${redactionMarker("environment-dump")}`);
+    });
+
+    it.each([
+      ["one 16 MB value", `AAA="${"\n".repeat(16 << 20)}"`],
+      ["many large values", `AAA="${"\n".repeat(9999)}"\n`.repeat(1600)],
+    ])("still redacts a plain dump next to %s", (_name, huge) => {
+      const dump = Array.from({ length: ENVIRONMENT_DUMP_MIN_RUN }, (_, i) => `VAR_${i}=short`).join("\n");
+
+      const { text } = scrubGitHubEgressText(`${huge}\nplain prose\n${dump}`);
+
+      expect(text.endsWith(`plain prose\n${redactionMarker("environment-dump")}`)).toBe(true);
+    }, 60_000);
+
+    it.each(['"', "'"])("does not carry a %s-quoted value across a hunk break", (quote) => {
+      const text = ["AAA=1", "BBB=2", `CCC=${quote}first`, "@@", `second${quote}`, "DDD=4", "EEE=5"].join("\n");
+
+      expect(scrubGitHubEgressText(text).redacted).toBe(false);
+    });
+
+    it("keeps a NUL run that leads into a quoted value", () => {
+      const nulRun = ["x", "AAA=1", "BBB=2", "CCC=3", "DDD=4"].join("\0");
+      const quoted = ['EEE="first', 'second"', "FFF=6", "GGG=7", "HHH=8", "III=9"].join("\n");
+
+      expect(scrubGitHubEgressText(`${nulRun}\n${quoted}`).text).not.toContain("AAA=1");
     });
 
     it.each([

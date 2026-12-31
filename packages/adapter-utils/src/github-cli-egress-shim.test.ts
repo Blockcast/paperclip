@@ -560,12 +560,25 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.refusals).toEqual([]);
     });
 
-    it("scrubs object keys when a NUL sends a --input body down the per-value path", () => {
+    it.each([
+      ["a value", { body: `intro ${VENDOR_TOKEN}\0 and the rest of the document` }],
+      ["a list item", { labels: [`x\0${VENDOR_TOKEN}`] }],
+      ["an object key", { meta: { [`x\0${VENDOR_TOKEN}`]: 1 } }],
+    ])("refuses, never replaces, NUL-bearing prose in %s of a --input body", (_name, parsed) => {
+      const io = makeIo({ "/tmp/c.json": JSON.stringify(parsed) });
+      const result = scrubGitHubCliInvocation(["api", "repos/o/r/issues/7", "-X", "PATCH", "--input", "/tmp/c.json"], io);
+
+      expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
+      expect(io.written).toEqual([]);
+      expect(JSON.stringify(result.refusals)).not.toContain(VENDOR_TOKEN);
+    });
+
+    it("scrubs object keys in a --input body", () => {
       const other = `${VENDOR_TOKEN}x`;
       // Read as one document, `link` through `user` looks like a credentialed URI.
       const clean = { link: "http://example.test:8080", user: "someone@me" };
       const body = JSON.stringify({
-        body: `a\0 ${SYNTHETIC_PEM}`,
+        body: `a ${SYNTHETIC_PEM}`,
         ...clean,
         meta: { [VENDOR_TOKEN]: VENDOR_TOKEN, [other]: 1 },
       });
@@ -603,6 +616,18 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
       expect(io.written).toEqual([]);
       expect(JSON.stringify(result.refusals)).not.toContain(VENDOR_TOKEN);
+    });
+
+    it("names the vendor key, not the inexact number, for a NUL-split key beside a big number", () => {
+      const body = `{"n":12345678901234567890,"a":${JSON.stringify(`${VENDOR_TOKEN.slice(0, 6)}\0${VENDOR_TOKEN.slice(6)}`)}}`;
+      const io = makeIo({ "/tmp/c.json": body });
+      const result = scrubGitHubCliInvocation(
+        ["api", "repos/o/r/issues/7/comments", "--input", "/tmp/c.json"],
+        io,
+      );
+
+      expect(result.refusals.map((r) => r.classes)).toEqual([["vendor-key"]]);
+      expect(io.written).toEqual([]);
     });
 
     it("refuses a split private key whose header a NUL breaks", () => {
@@ -661,7 +686,7 @@ describe("scrubGitHubCliInvocation", () => {
       expect(result.refusals[0]?.classes).toEqual(expect.arrayContaining(["private-key-block", "vendor-key"]));
     });
 
-    it("rewrites a whole private key that NULs interleave, not refusing it as split", () => {
+    it("refuses a whole private key that NULs interleave as content, not as split", () => {
       const body = JSON.stringify({ body: [...SYNTHETIC_PEM].join("\0") });
       const io = makeIo({ "/tmp/c.json": body });
       const result = scrubGitHubCliInvocation(
@@ -669,8 +694,9 @@ describe("scrubGitHubCliInvocation", () => {
         io,
       );
 
-      expect(result.refusals).toEqual([]);
-      expect(JSON.parse(io.written[0] as string).body).toBe(redactionMarker("private-key-block"));
+      expect(result.refusals).toEqual([expect.objectContaining({ classes: ["private-key-block"] })]);
+      expect(result.refusals[0]?.splitKey).toBeUndefined();
+      expect(io.written).toEqual([]);
     });
 
     it("does not refuse prose that merely mentions a content key", () => {
