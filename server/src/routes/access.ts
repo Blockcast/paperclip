@@ -4980,9 +4980,16 @@ export function accessRoutes(
           rejectedAt: new Date(),
           updatedAt: new Date()
         })
-        .where(eq(joinRequests.id, requestId))
+        // Guard on status: an approval that claimed the row since the read must not be overwritten.
+        .where(
+          and(
+            eq(joinRequests.id, requestId),
+            eq(joinRequests.status, "pending_approval")
+          )
+        )
         .returning()
-        .then((rows) => rows[0]);
+        .then((rows) => rows[0] ?? null);
+      if (!rejected) throw conflict("Join request is no longer pending");
 
       const actor = getActorInfo(req);
       await logActivity(db, {
