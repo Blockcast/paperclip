@@ -15,6 +15,7 @@ import {
   mergeJoinDefaultsPayloadForReplay,
 } from "../routes/access.js";
 import { errorHandler } from "../middleware/index.js";
+import { conflict } from "../errors.js";
 
 const accessServiceMock = vi.hoisted(() => ({
   isInstanceAdmin: vi.fn(),
@@ -356,6 +357,7 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       expect.objectContaining({
         adapterConfig: expect.objectContaining({ url: "wss://other.example/" }),
       }),
+      { unchangedSince: expect.objectContaining({ id: "agent-1" }) },
     );
     expect(updates[0].requestIp).not.toBe("203.0.113.9");
   });
@@ -570,6 +572,18 @@ describe("POST /invites/:token/accept on an accepted agent invite", () => {
       adapterConfig: live,
     });
     expect(await replayedConfig({})).toMatchObject({ timeoutSec: 1200 });
+  });
+
+  it("writes only if the agent is unchanged since the read, and surfaces a refusal", async () => {
+    mockLiveAgent(live);
+    await replayedConfig({});
+    expect(agentServiceMock.update.mock.calls[0]![2]).toEqual({
+      unchangedSince: expect.objectContaining({ id: "agent-1", adapterConfig: live }),
+    });
+    agentServiceMock.update.mockRejectedValueOnce(conflict("The agent's configuration changed"));
+    const { app } = createReplayApp(ANONYMOUS);
+    const res = await replay(app, { claimSecret: CLAIM_SECRET });
+    expect(res.status).toBe(409);
   });
 
   it("keeps a proxy Bearer added while the re-accept runs", async () => {
