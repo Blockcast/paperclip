@@ -20,13 +20,14 @@ type RedactionPattern = {
 };
 
 // A quoted value is taken whole; an unquoted one stops before a quote that closes a serialized string, so that
-// quote stays, while a quote inside the value does not end it (BLO-69995). An opening quote followed by , } ] : is a
-// closing quote of an empty value; a value really starting with one of those is left unmasked, the
-// cost of never breaking the serialized text around it. An unclosed escaped quote stops at the next bare quote.
+// quote stays, while a quote inside the value does not end it (BLO-69995). An opening quote followed by a newline, or
+// by , } ] : and then text that continues serialized text (`,"`, `}` then `,`), is the closing quote of an empty
+// value; `,hunter2` is masked. A value that itself looks like a continuation is left unmasked, the cost of
+// never breaking the serialized text around it. A backtick opens a quoted value too (BLO-70078). An unclosed escaped quote stops at the next bare quote.
 // shortcut: a doubly escaped inner quote (\\\") in serialized text still ends the value early.
 // `Bearer <tok>` is left to bearer_token.
 const SECRET_ASSIGNMENT_RE =
-  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*(?!bearer\s)(?:(\\*["'])(?![,}\]:]|$)(?:(?:\\[^\r\n]|[^\r\n\\])*?\2|(?<=\\["'])[^\r\n"]*|[^\r\n]*)|\\*(?!\\)(?:["'](?=[^\s,;"'`}\]).:]))?(?:[^\s,;"'`]|["'](?=[^\s,;"'`}\]).:]))+)/gi;
+  /\b(api[-_]?key|access[-_]?token|auth(?:_?token)?|authorization|bearer|secret|passwd|password|credential|jwt|private[-_]?key|cookie|connectionstring)\s*[:=]\s*(?!bearer\s)(?:(\\*["'`])(?![,}\]:](?:[\s"'{\[\\\d,}\]-]|$)|[\r\n]|$)(?:(?:\\[^\r\n]|[^\r\n\\])*?\2|(?<=\\["'])[^\r\n"]*|[^\r\n]*)|\\*(?!\\)(?:["'](?=[^\s,;"'`}\]).:]))?(?:[^\s,;"']|["'](?=[^\s,;"'`}\]).:]))+)/gi;
 
 // A `kept` group marks text a rule consumes only so it is not scanned again. It is put back as it was.
 const unlessKept = (replacement: string) => (match: string, kept?: string) =>

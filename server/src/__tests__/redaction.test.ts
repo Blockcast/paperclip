@@ -37,6 +37,25 @@ describe("redaction", () => {
     },
   );
 
+  // BLO-70078
+  it.each(["password=`hunter2`", "password=***REDACTED***`hunter2`", 'password=",hunter2"', 'password="}hunter2"', 'password="]hunter2"', 'password=":hunter2"'])(
+    "masks a backtick value or a quoted value starting with , } ] :: %s",
+    (input) => {
+      const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+      expect(out).toBe("password=[REDACTED]");
+    },
+  );
+
+  it.each([
+    JSON.stringify({ m: "set password=" }, null, 2),
+    JSON.stringify(["a password=", 1], null, 2),
+    JSON.stringify({ m: "password=", k: "v" }),
+  ])("keeps a pretty-printed or comma-continued empty value parseable: %s", (input) => {
+    const out = sanitizeFeedbackText(input, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toBe(input);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
   it("masks a quoted value holding an escaped inner quote", () => {
     const out = sanitizeFeedbackText(`password="a\\"def"`, createFeedbackRedactionState(), "f", 1000);
     expect(out).not.toMatch(/def/);
