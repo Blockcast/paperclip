@@ -19,6 +19,13 @@ describe("redactEnvValue", () => {
       "***REDACTED***",
     );
   });
+
+  it("redacts a five-part JWE with empty parts under a benign key", () => {
+    // Built at run time so no token-shaped literal sits in the source.
+    const jwe = ["e" + "yJ" + "a".repeat(20), "", "b".repeat(16), "c", "d".repeat(22)].join(".");
+    expect(redactEnvValue("CONFIG", jwe, false)).toBe("***REDACTED***");
+    expect(redactEnvValue("CONFIG", "eyrie.example.com", false)).toBe("eyrie.example.com");
+  });
 });
 
 describe("buildHeartbeatProgressLogLine", () => {
