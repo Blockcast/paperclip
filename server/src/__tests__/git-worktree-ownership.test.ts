@@ -1129,6 +1129,48 @@ describe("fresh worktree for a branch that exists only on remotes (BLO-68183)", 
     60_000,
   );
 
+  it.each([
+    ["a base ref", "main", "not from main."],
+    ["no known base ref", null, "and no base ref is known for it."],
+  ])("names the base of a saved workspace in the warning, with %s", async (_, baseRef, expected) => {
+    const { repo, realize } = setup(["fork/b"]);
+    const { cwd } = await realize();
+    const restore = () =>
+      ensurePersistedExecutionWorkspaceAvailable({
+        base: { baseCwd: repo, source: "project_primary", projectId: "p", workspaceId: "w", repoUrl: null, repoRef: null },
+        workspace: {
+          mode: "isolated_workspace",
+          strategyType: "git_worktree",
+          cwd,
+          providerRef: cwd,
+          projectId: "p",
+          projectWorkspaceId: "w",
+          repoUrl: null,
+          baseRef,
+          branchName: "pushed",
+        },
+        issue: null,
+        agent: { id: "agent-1", name: "Codex Coder", companyId: "company-1" },
+      });
+
+    // First the worktree is there, then it has to be made again.
+    expect((await restore())!.warnings.join("\n")).toContain(expected);
+    git(["worktree", "remove", "--force", "--force", cwd], repo);
+    expect((await restore())!.warnings.join("\n")).toContain(expected);
+  }, 60_000);
+
+  it("logs a recovery record that could not be cleared", async () => {
+    const repo = createRepo();
+    const warn = vi.spyOn(logger, "warn");
+    git(["config", "branch.pushed.paperclipRecoveredFrom", "refs/remotes/fork/b/pushed at 000000000000"], repo);
+    await clearRecoveryRecord(repo, "pushed");
+    expect(warn).not.toHaveBeenCalled();
+    fs.writeFileSync(path.join(repo, ".git", "config.lock"), "");
+    await clearRecoveryRecord(repo, "pushed");
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ branchName: "pushed" }), expect.stringContaining("recovery record"));
+    warn.mockRestore();
+  }, 60_000);
+
   it("drops a leftover record when the branch is then created from base", async () => {
     const { repo, realize } = setup(["fork/b"]);
     git(["config", "branch.pushed.paperclipRecoveredFrom", "refs/remotes/fork/b/pushed at 000000000000"], repo);
