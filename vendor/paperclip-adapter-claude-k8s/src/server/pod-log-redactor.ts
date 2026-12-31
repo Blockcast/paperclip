@@ -126,7 +126,7 @@ const QUOTED_RULES = {
   // line, so a space, the other quote or a chunk cut inside the value is all masked. One class per quote:
   // a group repeated per character would overflow the regex stack on a long value.
   cliq: new RegExp(
-    "((?:(?<![A-Za-z0-9_-])|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}))(?=([A-Za-z0-9_-]*?(?:\\B|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}))-))\\2" + SECRET_NAME_PATTERN + "(?:\\s+|=))(?:\"([^\"\\r\\n]+)|'([^'\\r\\n]+))",
+    "((?:(?<![A-Za-z0-9_-])|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}|\\[[0-9;:?]*[A-Za-z]))(?=([A-Za-z0-9_-]*?(?:\\B|(?<=\\\\[bfnrt]|\\\\u[0-9a-fA-F]{4}|\\[[0-9;:?]*[A-Za-z]))-))\\2" + SECRET_NAME_PATTERN + "(?:\\s+|=))(?:\"([^\"\\r\\n]+)|'([^'\\r\\n]+))",
     "gi",
   ),
   envq: new RegExp(
@@ -146,7 +146,7 @@ const COMMAND_GITHUB_FINE_GRAINED_PAT_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\
 const COMMAND_AWS_ACCESS_KEY_ID_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const COMMAND_GOOGLE_API_KEY_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])AIza[0-9A-Za-z_-]{20,}/g;
 const COMMAND_SLACK_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])xox[baprs]-[A-Za-z0-9-]{10,}/g;
-const COMMAND_PREFIXED_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])(?:glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|(?:sk_live_|pk_live_|gsk_)[A-Za-z0-9]{16,}(?:\.[A-Za-z0-9_-]+)*)/g;
+const COMMAND_PREFIXED_TOKEN_RE = /(?<=\b|\\[bfnrt]|\\u[0-9a-fA-F]{4}|\[[0-9;:?]*[A-Za-z])(?:glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*|(?:[prs]k_live_|gsk_)[A-Za-z0-9]{16,}(?:\.[A-Za-z0-9_-]+)*)/g;
 const COMMAND_PEM_PRIVATE_KEY_RE =
   /(?:-----|(?<=PRIVATE KEY(?: BLOCK)?-----)-{0,4})BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|([\s\S]*$))/g;
 const COMMAND_PEM_CUT_KEY_RE =
@@ -160,7 +160,7 @@ const COMMAND_SECRET_HINTS = [
   "api", "key", "token", "auth", "bearer", "secret", "pass", "credential",
   "jwt", "private", "cookie", "connectionstring", "sk-", "ghp_", "gho_",
   "ghu_", "ghs_", "ghr_", "akia", "asia", "aiza", "xox", "github_pat_",
-  "glpat-", "sk_live_", "pk_live_", "gsk_",
+  "glpat-", "sk_live_", "pk_live_", "rk_live_", "gsk_",
 ];
 
 function maybeContainsSecretText(text) {
@@ -191,11 +191,22 @@ function replaceSpans(text, spans, mask) {
 // no rule can remove a name another rule needs, and once with earlier rules' values overwritten by asterisks
 // (same length, as the old sequential pass saw them), so a value that is itself a secret name does not
 // hide the next name from the later rules. Values hold no quote, so masking them cannot close a string.
-// JSON after a string's closing quote. It never starts with an opener or holds two separators in a row, so a
-// quoted secret like {} or ,,, is not taken for it.
-const JSON_STRUCTURE = /^(?!\s*[[{]|[^]*[,:]\s*[,:])[\s,:[\]{}]*$/;
+const JSON_STRUCTURE = /^[\s,:[\]{}]*$/;
+// The quotes that close a string: every second one of its kind on a line, the kind being the quote and the
+// backslashes before it. Values hold no quote, so masking one moves nothing here.
+function closingQuotes(text) {
+  const open = new Set();
+  const closing = new Set();
+  for (const { 0: quote, index } of text.matchAll(/\n|(?<!\\)\\*["']/g)) {
+    if (quote === "\n") open.clear();
+    else if (open.delete(quote)) closing.add(index + quote.length - 1);
+    else open.add(quote);
+  }
+  return closing;
+}
 function maskNamedValues(text) {
   const spans = [];
+  let closing;
   // Backslashes around an unquoted value escape the quotes there, so they stay.
   const add = function (start, value) {
     const opening = /^\\+["']/.exec(value);
@@ -237,8 +248,9 @@ function maskNamedValues(text) {
             value = match[3] ?? match[4];
             quoted = match[2] ? match[3] : undefined;
           }
-          // Such a match pairs the name with a string's closing quote and would eat the comma: drop it.
-          if (quoted !== undefined && JSON_STRUCTURE.test(quoted)) continue;
+          // Such a match pairs the name with a string's closing quote and would eat the comma: drop it. After an
+          // opening quote the same signs are a secret.
+          if (quoted !== undefined && JSON_STRUCTURE.test(quoted) && (closing ??= closingQuotes(text)).has(start - 1)) continue;
           const span = add(start, value);
           if (span) found.push(span);
         }

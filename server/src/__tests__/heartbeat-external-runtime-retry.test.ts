@@ -13,6 +13,7 @@ import {
   heartbeatRunEvents,
   heartbeatRuns,
   issueComments,
+  issueRecoveryActions,
   issues,
   pluginEventOutbox,
   projects,
@@ -3928,6 +3929,8 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     // A quota failure by the holder itself must not retry the holder either.
     await escalate(agentId, "provider_quota", "quota");
     expect((await readIssue()).assigneeAgentId).not.toBe(agentId);
+    // An action from before this list existed has none: the runs are read again instead of forgetting the holder.
+    await db.update(issueRecoveryActions).set({ evidence: {} }).where(eq(issueRecoveryActions.sourceIssueId, issueId));
     // The takeover owner's own run is then lost, which would normally route back to the return owner.
     await escalate(managerId, "process_lost", "boom");
     await escalate(managerId, "process_lost", "boom again");
@@ -3936,6 +3939,9 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
     // Someone who checked the Job hands the issue back, so recovery may wake that agent again.
     await db.update(issues).set({ assigneeAgentId: agentId }).where(eq(issues.id, issueId));
     await escalate(agentId, "process_lost", "boom");
+    expect((await readIssue()).assigneeAgentId).toBe(agentId);
+    // The emptied list is remembered too: the old create does not come back.
+    await escalate(agentId, "process_lost", "boom again");
     expect((await readIssue()).assigneeAgentId).toBe(agentId);
 
     // A second ambiguous create, by the takeover owner, must not erase the first agent's marker.
