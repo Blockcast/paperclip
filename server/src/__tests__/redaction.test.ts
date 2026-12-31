@@ -1799,6 +1799,11 @@ describe("feedback redaction right after a serialized escape (BLO-69438)", () =>
     expect(out).not.toContain("c2lnbmF0dXJl");
     expect(() => JSON.parse(out)).not.toThrow();
   });
+
+  it.each(["\\n", "\\t", "\\u001b"])("masks a phone number after %s in text that is not JSON as a whole", (esc) => {
+    const out = sanitizeFeedbackText(`got {"a":"x${esc}4155550123"}`, createFeedbackRedactionState(), "f", 1000);
+    expect(out).toBe(`got {"a":"x${esc}[REDACTED_PHONE]"}`);
+  });
 });
 
 describe("external object error messages (BLO-69438)", () => {
