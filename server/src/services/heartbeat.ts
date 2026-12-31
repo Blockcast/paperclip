@@ -28759,7 +28759,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       !wakeCommentId &&
       rewokenPlanRevisionId &&
       UUID_PATTERN.test(rewokenPlanRevisionId) &&
-      readNonEmptyString(context.source) === "issue.accepted_plan_decomposition"
+      (readNonEmptyString(context.source) === "issue.accepted_plan_decomposition"
+        || readNonEmptyString(context.source) === "issue.accepted_plan_decomposition_stale")
     ) {
       const [decomposed] = await db
         .select({ id: issuePlanDecompositions.id, ownerRunId: issuePlanDecompositions.ownerRunId })
