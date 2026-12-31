@@ -4119,13 +4119,13 @@ export function pipelineService(
     if (input.transitionClass === "auto" && input.actor.type !== "system") {
       throw unprocessable("Pipeline auto autonomy is not enabled", { code: "autonomy_not_enabled" });
     }
-    // A system auto-advance can already hold this case "for no key update" (handleChildrenTerminal).
-    // Upgrading to "for update" would deadlock with a child ingest holding the foreign-key lock.
+    // "for no key update" always: the caller may already hold this case that way (a system auto-advance, or a review
+    // with edits after its patch), and upgrading to "for update" would deadlock with a child ingest's foreign-key lock.
     const { case: existing, stage: fromStage, pipeline } = await getCaseWithStageForUpdateOrThrow(
       tx,
       input.companyId,
       input.caseId,
-      input.caseLock ?? (input.transitionClass === "auto" ? sql`for no key update` : undefined),
+      input.caseLock ?? sql`for no key update`,
     );
     if (pipeline.archivedAt) throw unprocessable("Pipeline is archived", { code: "pipeline_archived" });
     const current = await assertLeaseAvailable(tx, existing, input.actor, input.leaseToken);
@@ -5378,7 +5378,8 @@ export function pipelineService(
             runningRunIdsToCancel,
           });
         }
-        const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id);
+        // no key update: the advance above locks the case that way too; "for update" would deadlock with a child ingest.
+        const { case: locked } = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, detail.case.id, sql`for no key update`);
         // A report can end a retry hold without creating a child, after the other children already finished.
         const held = await awaitsRetryChildren(tx, input.companyId, locked);
         // A replay stage records a report only while a retry holds the item.
@@ -6114,9 +6115,9 @@ export function pipelineService(
       const runningRunIdsToCancel = new Set<string>();
       const result = await db.transaction(async (tx) => {
         // Lock before reading: suggestions are set and cleared without a version bump, so only the lock keeps `suggestionId` current.
-        // The transition re-locks "for update": take that mode up front (nothing held while upgrading), unless a parent move already holds "no key update".
+        // "for no key update" throughout: the transition re-locks the same way, and "for update" would deadlock with a child ingest's foreign-key lock.
         const newParentId = input.edits?.parentCaseId;
-        const caseLock = newParentId !== undefined ? sql`for no key update` : undefined;
+        const caseLock = sql`for no key update`;
         if (newParentId !== undefined) await lockForParentMove(tx, input.companyId, input.caseId, newParentId);
         const detail = await getCaseWithStageForUpdateOrThrow(tx, input.companyId, input.caseId, caseLock);
         if (detail.stage.kind !== "review") {

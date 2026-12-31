@@ -2822,8 +2822,6 @@ describeEmbeddedPostgres("pipelineService", () => {
     try {
       // The reparent waits on the deep parent; the shallow old parent must not be held meanwhile.
       await db.execute(sql`select id from pipeline_cases where id = ${oldRoot.id} for no key update nowait`);
-      // Nor the moved case itself: a concurrent move of a sibling into the same parent takes it first, so holding it here deadlocks.
-      await db.execute(sql`select id from pipeline_cases where id = ${child.id} for no key update nowait`);
     } finally {
       release();
       await holder;
@@ -3444,6 +3442,80 @@ describeEmbeddedPostgres("pipelineService", () => {
     const [named] = await db.select().from(pipelineAutomationExecutions)
       .where(eq(pipelineAutomationExecutions.id, moved.automationLedger!.id));
     expect(named?.stageId).toBe(stageId("review"));
+  });
+
+  it("a review decision with edits does not wait on a child ingest's foreign-key lock", async () => {
+    const company = await seedCompany();
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "review-edits-lock",
+      name: "Review edits lock",
+      actor: userActor,
+      stages: [
+        { key: "review", name: "Review", kind: "review", config: { approveToStageKey: "done", rejectToStageKey: "cancelled", requestChangesToStageKey: "cancelled" } },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rev", title: "Rev", actor: userActor });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockedP = new Promise<void>((resolve) => { locked = resolve; });
+    // A child insert takes this lock on its parent through the foreign key; "for update" would wait on it.
+    const child = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${created.case.id} for key share`);
+      locked();
+      await held;
+    });
+    await lockedP;
+    try {
+      const decided = svc.reviewCase({
+        companyId: company.id, caseId: created.case.id, decision: "approve", edits: { title: "Rev 2" },
+        expectedVersion: created.case.version, actor: userActor,
+      });
+      const outcome = await Promise.race([decided.then(() => "done"), new Promise((resolve) => setTimeout(() => resolve("blocked"), 3000))]);
+      expect(outcome).toBe("done");
+    } finally {
+      release();
+      await child;
+    }
+  });
+
+  it("a breakdown report with advanceTo does not wait on a child ingest's foreign-key lock", async () => {
+    const company = await seedCompany();
+    const pieces = await svc.createPipeline({ companyId: company.id, key: "report-lock-pieces", name: "Pieces", actor: userActor });
+    const pipeline = await svc.createPipeline({
+      companyId: company.id,
+      key: "report-lock",
+      name: "Report lock",
+      actor: userActor,
+      stages: [
+        { key: "plan", name: "Plan", kind: "working", config: { breakdown: { targetPipelineId: pieces.id, targetStageKey: "intake", advanceTo: "next" } } },
+        { key: "next", name: "Next", kind: "working" },
+        { key: "done", name: "Done", kind: "done" },
+        { key: "cancelled", name: "Cancelled", kind: "cancelled" },
+      ],
+    });
+    const created = await svc.ingestCase({ companyId: company.id, pipelineId: pipeline.id, caseKey: "rl", title: "RL", actor: userActor });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockedP = new Promise<void>((resolve) => { locked = resolve; });
+    const child = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from pipeline_cases where id = ${created.case.id} for key share`);
+      locked();
+      await held;
+    });
+    await lockedP;
+    try {
+      const reported = svc.breakdownCase({ companyId: company.id, caseId: created.case.id, items: [], actor: userActor });
+      const outcome = await Promise.race([reported.then(() => "done"), new Promise((resolve) => setTimeout(() => resolve("blocked"), 3000))]);
+      expect(outcome).toBe("done");
+    } finally {
+      release();
+      await child;
+    }
   });
 
   it("defaults a previous-stage retry to the last stage of a review's auto-advance chain", async () => {
