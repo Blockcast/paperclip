@@ -488,6 +488,26 @@ describeEmbeddedPostgres("heartbeat external-runtime retry ownership", () => {
       retried: false,
     },
     {
+      name: "every relaunch after a 504 Job create is refused with a usage limit",
+      attempts: [createFailed, ...Array(6).fill({
+        ...refused,
+        errorCode: "k8s_concurrency_guard_unreachable",
+        errorMessage: "Concurrency guard unreachable: usage limit reached",
+        resultJson: { retry_after_seconds: 1 },
+      })],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create times out before it makes a Job",
+      attempts: [createFailed, { ...refused, timedOut: true, errorCode: "k8s_concurrency_guard_unreachable", errorMessage: "Timed out" }],
+      retried: false,
+    },
+    {
+      name: "the relaunch after a 504 Job create is refused with an allocation fault",
+      attempts: [createFailed, { ...guardUnreachable, errorMessage: "Request rejected (400): allocation_missing" }],
+      retried: false,
+    },
+    {
       name: "the failure was before the create call",
       attempts: [{ ...createFailed, errorMessage: "HTTP-Code: 504 Message: Gateway Timeout" }, guardUnreachable],
       retried: true,
