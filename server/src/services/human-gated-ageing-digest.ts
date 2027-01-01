@@ -305,13 +305,15 @@ export async function loadHumanGatedIssues(
       createdAt: issues.createdAt,
       // BLO-70585: a row waiting for a date (live park, future monitor, or a
       // run with a future scheduled retry) is not overdue and not escalatable.
+      // Single-table selects render columns unqualified, so the subquery
+      // must name "issues" explicitly or "id" binds to heartbeat_runs.
       waitingForDate: sql<boolean>`(
         ${issues.parkedUntil} > ${nowIso}::timestamptz
         or ${issues.monitorNextCheckAt} > ${nowIso}::timestamptz
         or exists (
           select 1 from ${heartbeatRuns}
-          where ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text
-            and ${heartbeatRuns.companyId} = ${issues.companyId}
+          where ${heartbeatRuns.contextSnapshot} ->> 'issueId' = "issues"."id"::text
+            and ${heartbeatRuns.companyId} = "issues"."company_id"
             and ${heartbeatRuns.status} = 'scheduled_retry'
             and ${heartbeatRuns.scheduledRetryAt} > ${nowIso}::timestamptz
         )
