@@ -350,6 +350,8 @@ export type HumanGatedIssue = {
    * all-clear), while an explicit `null` is a legitimate non-human-gated row.
    */
   assigneeUserId?: string | null;
+  /** Waiting for a date (live park, future monitor or scheduled retry); never aged or escalated. */
+  waitingForDate?: boolean;
   /** Issue creation time (ISO-8601). The floor of the human clock. */
   createdAt: string;
   /**

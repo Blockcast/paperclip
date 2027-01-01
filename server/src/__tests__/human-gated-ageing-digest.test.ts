@@ -17,6 +17,7 @@ import {
   companies,
   companyMemberships,
   createDb,
+  heartbeatRuns,
   issueComments,
   issueRelations,
   issues,
@@ -68,6 +69,7 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
   afterEach(async () => {
     await db.delete(issueComments);
     await db.delete(activityLog);
+    await db.delete(heartbeatRuns);
     await db.delete(issues);
     await db.delete(companyMemberships);
     await db.delete(agents);
@@ -81,6 +83,7 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
   async function createCompany(prefix = "HGD") {
     const companyId = randomUUID();
     const agentId = randomUUID();
+    const ctoAgentId = randomUUID();
     await db.insert(companies).values({
       id: companyId,
       name: `Company ${prefix}`,
@@ -94,6 +97,13 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
       role: "engineer",
       status: "idle",
     });
+    await db.insert(agents).values({
+      id: ctoAgentId,
+      companyId,
+      name: `${prefix} CTO`,
+      role: "cto",
+      status: "idle",
+    });
     await db.insert(companyMemberships).values({
       companyId,
       principalType: "user",
@@ -101,7 +111,7 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
       status: "active",
       membershipRole: "owner",
     });
-    return { companyId, agentId };
+    return { companyId, agentId, ctoAgentId };
   }
 
   // Fixture issue numbers start high so the digest row the service mints for
@@ -163,6 +173,7 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
         status: issues.status,
         description: issues.description,
         assigneeUserId: issues.assigneeUserId,
+        assigneeAgentId: issues.assigneeAgentId,
         originKind: issues.originKind,
         originId: issues.originId,
       })
@@ -174,7 +185,7 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
   // -- AC1 + AC4: the wired tick actually produces a digest -------------------
 
   it("delivers a digest naming an aged human-gated issue and its human-clock age", async () => {
-    const { companyId } = await createCompany();
+    const { companyId, ctoAgentId } = await createCompany();
     await insertHumanGatedIssue({
       companyId,
       identifier: "HGD-1",
@@ -197,8 +208,9 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
     expect(body).toContain("40.0d");
     expect(body).toContain("never touched by a human");
     expect(body).toContain("Human-gated work past its human-silence threshold");
-    // AC3: assigned to a human, not an agent.
-    expect(rows[0]?.assigneeUserId).toBe(HUMAN_USER_ID);
+    // BLO-70585: assigned to the CTO agent, never a human user.
+    expect(rows[0]?.assigneeAgentId).toBe(ctoAgentId);
+    expect(rows[0]?.assigneeUserId).toBeNull();
   });
 
   // -- AC3 idempotency: a second tick must not duplicate -----------------------
@@ -819,9 +831,9 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
     expect((await digestRow(companyId))[0]?.description ?? "").not.toContain("HGD-24");
   });
 
-  it("skips delivery when the company has no active human member", async () => {
-    const { companyId } = await createCompany();
-    await db.delete(companyMemberships).where(eq(companyMemberships.companyId, companyId));
+  it("skips delivery when the company has no CTO agent", async () => {
+    const { companyId, ctoAgentId } = await createCompany();
+    await db.delete(agents).where(eq(agents.id, ctoAgentId));
     await insertHumanGatedIssue({ companyId, identifier: "HGD-12", createdAt: daysAgo(40) });
 
     const result = await humanGatedDigestTick(db, {
@@ -833,142 +845,73 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
     expect(await digestRow(companyId)).toHaveLength(0);
   });
 
-  // BLO-39642: `local-board` holds a real owner membership but nobody reads it.
-  it("never assigns the digest to the local-board sentinel, even as the oldest owner", async () => {
-    const { companyId } = await createCompany();
-    await db.insert(companyMemberships).values({
-      companyId,
-      principalType: "user",
-      principalId: "local-board",
-      status: "active",
-      membershipRole: "owner",
-      createdAt: daysAgo(400),
-    });
-    await insertHumanGatedIssue({ companyId, identifier: "HGD-30", createdAt: daysAgo(40) });
-
-    const created = await humanGatedDigestTick(db, { now: NOW, companyId });
-    expect(created.outcomes[0]?.action).toBe("created");
-    expect((await digestRow(companyId))[0]?.assigneeUserId).toBe(HUMAN_USER_ID);
-  });
-
-  it("does not let a reopened digest keep a local-board assignee", async () => {
-    const { companyId } = await createCompany();
-    await insertHumanGatedIssue({ companyId, identifier: "HGD-31", createdAt: daysAgo(40) });
+  it("reopens a closed digest onto the CTO agent and clears a human assignee", async () => {
+    const { companyId, ctoAgentId } = await createCompany();
+    await insertHumanGatedIssue({ companyId, identifier: "HGD-20", createdAt: daysAgo(40) });
     await humanGatedDigestTick(db, { now: NOW, companyId });
     const digestId = (await digestRow(companyId))[0]?.id;
-    await db.insert(companyMemberships).values({
-      companyId,
-      principalType: "user",
-      principalId: "local-board",
-      status: "active",
-      membershipRole: "owner",
-    });
     await db
       .update(issues)
-      .set({ status: "done", assigneeUserId: "local-board" })
+      .set({ status: "done", assigneeAgentId: null, assigneeUserId: HUMAN_USER_ID })
       .where(eq(issues.id, digestId!));
 
-    const reopened = await humanGatedDigestTick(db, {
-      now: NOW,
-      companyId,
-      logger: { info: () => {}, warn: () => {}, error: () => {} },
-    });
-    expect(reopened.outcomes[0]?.action).toBe("reopened");
-    expect((await digestRow(companyId))[0]?.assigneeUserId).toBe(HUMAN_USER_ID);
-  });
-
-  // -- Reopen must apply the same active-owner test as first delivery ---------
-
-  it("reassigns a reopened digest when its recorded owner is no longer active", async () => {
-    const { companyId } = await createCompany();
-    await insertHumanGatedIssue({ companyId, identifier: "HGD-20", createdAt: daysAgo(40) });
-
-    const created = await humanGatedDigestTick(db, { now: NOW, companyId });
-    expect(created.outcomes[0]?.action).toBe("created");
-    expect((await digestRow(companyId))[0]?.assigneeUserId).toBe(HUMAN_USER_ID);
-
-    // Close the digest, then revoke the assigned human and stand up a successor.
-    const digestId = (await digestRow(companyId))[0]?.id;
-    await db.update(issues).set({ status: "done" }).where(eq(issues.id, digestId!));
-    await db
-      .update(companyMemberships)
-      .set({ status: "revoked" })
-      .where(eq(companyMemberships.principalId, HUMAN_USER_ID));
-    await db.insert(companyMemberships).values({
-      companyId,
-      principalType: "user",
-      principalId: "user_successor_owner",
-      status: "active",
-      membershipRole: "admin",
-    });
-
-    const reopened = await humanGatedDigestTick(db, {
-      now: NOW,
-      companyId,
-      logger: { info: () => {}, warn: () => {}, error: () => {} },
-    });
-
+    const reopened = await humanGatedDigestTick(db, { now: NOW, companyId });
     expect(reopened.outcomes[0]?.action).toBe("reopened");
     const row = (await digestRow(companyId))[0];
     expect(row?.status).toBe("todo");
-    // The revoked member must not keep the escalation just because the field
-    // was non-null; first delivery would never have picked them.
-    expect(row?.assigneeUserId).toBe("user_successor_owner");
+    expect(row?.assigneeAgentId).toBe(ctoAgentId);
+    expect(row?.assigneeUserId).toBeNull();
   });
 
-  it("repairs a revoked owner even when the live digest body is unchanged", async () => {
-    const { companyId } = await createCompany();
+  it("repairs a human assignee on a live digest even when the body is unchanged", async () => {
+    const { companyId, ctoAgentId } = await createCompany();
     await insertHumanGatedIssue({ companyId, identifier: "HGD-23", createdAt: daysAgo(40) });
-
-    const created = await humanGatedDigestTick(db, { now: NOW, companyId });
-    expect(created.outcomes[0]?.action).toBe("created");
+    await humanGatedDigestTick(db, { now: NOW, companyId });
     const before = (await digestRow(companyId))[0];
-    const digestId = before?.id;
-    const body = before?.description;
-
     await db
-      .update(companyMemberships)
-      .set({ status: "revoked" })
-      .where(eq(companyMemberships.principalId, HUMAN_USER_ID));
-    await db.insert(companyMemberships).values({
-      companyId,
-      principalType: "user",
-      principalId: "user_live_successor",
-      status: "active",
-      membershipRole: "admin",
-    });
+      .update(issues)
+      .set({ assigneeAgentId: null, assigneeUserId: HUMAN_USER_ID })
+      .where(eq(issues.id, before!.id));
 
     const repaired = await humanGatedDigestTick(db, { now: NOW, companyId });
     expect(repaired.outcomes[0]?.action).toBe("refreshed");
-    expect(repaired.outcomes[0]?.issueId).toBe(digestId);
-
     const row = (await digestRow(companyId))[0];
-    expect(row?.status).toBe("todo");
-    expect(row?.assigneeUserId).toBe("user_live_successor");
-    expect(row?.description).toBe(body);
+    expect(row?.assigneeAgentId).toBe(ctoAgentId);
+    expect(row?.assigneeUserId).toBeNull();
+    expect(row?.description).toBe(before?.description);
   });
 
-  it("leaves a digest retired when its owner is revoked and nobody active can take it", async () => {
+  // -- BLO-70585: rows waiting for a date are not overdue ---------------------
+
+  it("skips rows parked, monitored or retry-scheduled into the future, and counts them", async () => {
     const { companyId } = await createCompany();
-    await insertHumanGatedIssue({ companyId, identifier: "HGD-21", createdAt: daysAgo(40) });
-
-    await humanGatedDigestTick(db, { now: NOW, companyId });
-    const digestId = (await digestRow(companyId))[0]?.id;
-    await db.update(issues).set({ status: "done" }).where(eq(issues.id, digestId!));
-    await db
-      .update(companyMemberships)
-      .set({ status: "revoked" })
-      .where(eq(companyMemberships.principalId, HUMAN_USER_ID));
-
-    const result = await humanGatedDigestTick(db, {
-      now: NOW,
+    const future = new Date(NOW.getTime() + 3 * 86_400_000);
+    const past = new Date(NOW.getTime() - 3 * 86_400_000);
+    await insertHumanGatedIssue({ companyId, identifier: "HGD-OVERDUE", createdAt: daysAgo(40) });
+    const parked = await insertHumanGatedIssue({ companyId, identifier: "HGD-PARKED", createdAt: daysAgo(40) });
+    const monitored = await insertHumanGatedIssue({ companyId, identifier: "HGD-MON", createdAt: daysAgo(40) });
+    const retrying = await insertHumanGatedIssue({ companyId, identifier: "HGD-RETRY", createdAt: daysAgo(40) });
+    const expiredPark = await insertHumanGatedIssue({ companyId, identifier: "HGD-EXPIRED", createdAt: daysAgo(40) });
+    await db.update(issues).set({ parkedUntil: future }).where(eq(issues.id, parked));
+    await db.update(issues).set({ monitorNextCheckAt: future }).where(eq(issues.id, monitored));
+    await db.update(issues).set({ parkedUntil: past }).where(eq(issues.id, expiredPark));
+    const agentRow = (await db.select({ id: agents.id }).from(agents).where(eq(agents.companyId, companyId)))[0]!;
+    await db.insert(heartbeatRuns).values({
       companyId,
-      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      agentId: agentRow.id,
+      status: "scheduled_retry",
+      scheduledRetryAt: future,
+      contextSnapshot: { issueId: retrying },
     });
 
-    expect(result.outcomes[0]?.action).toBe("skipped_no_owner");
-    // Reopening onto a revoked member would read as owned while nobody can act.
-    expect((await digestRow(companyId))[0]?.status).toBe("done");
+    await humanGatedDigestTick(db, { now: NOW, companyId });
+    const body = (await digestRow(companyId))[0]?.description ?? "";
+    expect(body).toContain("HGD-OVERDUE");
+    expect(body).toContain("HGD-EXPIRED");
+    expect(body).not.toContain("HGD-PARKED");
+    expect(body).not.toContain("HGD-MON");
+    expect(body).not.toContain("HGD-RETRY");
+    expect(body).toContain("3 skipped: waiting for a date");
   });
 
   // -- Producer collection must happen under the delivery lock ----------------

@@ -33,15 +33,15 @@
  * source join the same seam without re-deciding the channel.
  */
 import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
-import { NON_HUMAN_USER_SENTINEL_IDS } from "@paperclipai/shared";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
   approvals,
-  companyMemberships,
+  agents,
   issueApprovals,
   issueComments,
   issueRelations,
+  heartbeatRuns,
   issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
@@ -279,6 +279,8 @@ const EXCLUDE_DIGEST_ROWS = sql`${issues.originKind} IS DISTINCT FROM ${HUMAN_GA
 export type LoadHumanGatedIssuesOptions = {
   /** Hold candidate issue rows through the caller's surrounding transaction. */
   lockRows?: boolean;
+  /** Clock for the waiting-for-a-date test. Defaults to the wall clock. */
+  now?: Date;
 };
 
 /**
@@ -291,6 +293,7 @@ export async function loadHumanGatedIssues(
   companyId: string,
   options: LoadHumanGatedIssuesOptions = {},
 ): Promise<HumanGatedIssue[]> {
+  const nowIso = (options.now ?? new Date()).toISOString();
   const query = db
     .select({
       id: issues.id,
@@ -300,6 +303,18 @@ export async function loadHumanGatedIssues(
       priority: issues.priority,
       assigneeUserId: issues.assigneeUserId,
       createdAt: issues.createdAt,
+      // BLO-70585: a row waiting for a date (live park, future monitor, or a
+      // run with a future scheduled retry) is not overdue and not escalatable.
+      waitingForDate: sql<boolean>`(
+        ${issues.parkedUntil} > ${nowIso}::timestamptz
+        or ${issues.monitorNextCheckAt} > ${nowIso}::timestamptz
+        or exists (
+          select 1 from ${heartbeatRuns}
+          where ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text
+            and ${heartbeatRuns.status} = 'scheduled_retry'
+            and ${heartbeatRuns.scheduledRetryAt} > ${nowIso}::timestamptz
+        )
+      )`,
     })
     .from(issues)
     .where(
@@ -336,6 +351,7 @@ export async function loadHumanGatedIssues(
       status: row.status,
       priority: row.priority,
       assigneeUserId: row.assigneeUserId,
+      waitingForDate: row.waitingForDate === true,
       // `createdAt` is notNull in the schema; the fallback only guards an
       // unparseable value, which the ageing module reports as malformed rather
       // than silently treating as "no clock".
@@ -600,7 +616,9 @@ export const humanGatedAgeingProducer: DigestProducer = {
     // Collection runs inside the company delivery transaction. Keep the
     // candidate rows locked through the digest decision so a concurrent human
     // resolution cannot commit between the ageing snapshot and its delivery.
-    const candidates = await loadHumanGatedIssues(db, companyId, { lockRows: true });
+    const allCandidates = await loadHumanGatedIssues(db, companyId, { lockRows: true, now });
+    const candidates = allCandidates.filter((candidate) => !candidate.waitingForDate);
+    const skippedForDate = allCandidates.length - candidates.length;
     if (candidates.length === 0) return null;
 
     // Probe oldest-clock-first so a bounded budget is spent where staleness is
@@ -694,6 +712,9 @@ export const humanGatedAgeingProducer: DigestProducer = {
     const markdown = [
       formatGateRevalidationSections(revalidation, { ageDaysByIssueId }),
       formatHumanGatedAgeingSections(report),
+      ...(skippedForDate > 0
+        ? [`_${skippedForDate} skipped: waiting for a date (parked, monitored or retry scheduled)._`]
+        : []),
     ].join("\n\n---\n\n");
 
     return {
@@ -784,67 +805,27 @@ export function buildDigestBody(input: DigestBodyInput): string {
 // ---------------------------------------------------------------------------
 
 /**
- * The human this digest is assigned to: owner, then admin, then the oldest
- * active membership. Mirrors `resolveEscalationOwnerUserId` in
- * `productivity-review.ts` — an escalation nobody is named on is not an
- * escalation.
+ * The agent this digest is assigned to: the company's CTO (oldest first).
+ * Sorting the human-gated queue is CTO work (Omar, BLO-70585); the digest is
+ * never assigned to a human user.
  */
-export async function resolveDigestOwnerUserId(
+export async function resolveDigestOwnerAgentId(
   db: Db,
   companyId: string,
 ): Promise<string | null> {
   const rows = await db
-    .select({
-      userId: companyMemberships.principalId,
-      membershipRole: companyMemberships.membershipRole,
-    })
-    .from(companyMemberships)
+    .select({ id: agents.id })
+    .from(agents)
     .where(
       and(
-        eq(companyMemberships.companyId, companyId),
-        eq(companyMemberships.principalType, "user"),
-        eq(companyMemberships.status, "active"),
-        notInArray(companyMemberships.principalId, [...NON_HUMAN_USER_SENTINEL_IDS]),
+        eq(agents.companyId, companyId),
+        eq(agents.role, "cto"),
+        notInArray(agents.status, ["terminated", "pending_approval"]),
       ),
     )
-    .orderBy(
-      sql`case when ${companyMemberships.membershipRole} = 'owner' then 0 when ${companyMemberships.membershipRole} = 'admin' then 1 else 2 end`,
-      companyMemberships.createdAt,
-      companyMemberships.id,
-    )
+    .orderBy(asc(agents.createdAt), asc(agents.id))
     .limit(1);
-  return rows[0]?.userId ?? null;
-}
-
-/**
- * Is this user still an active human member of the company?
- *
- * First delivery refuses to assign a digest to anyone who is not — the query
- * above filters on `status = 'active'` — so every later assignment decision has
- * to apply the same test. A membership can be revoked between a digest being
- * retired and the next actionable period reopening it, and retaining the
- * recorded id across that gap hands the escalation to someone who cannot act on
- * it while still reading as owned.
- */
-async function isActiveCompanyMember(
-  db: Db,
-  companyId: string,
-  userId: string,
-): Promise<boolean> {
-  const rows = await db
-    .select({ id: companyMemberships.id })
-    .from(companyMemberships)
-    .where(
-      and(
-        eq(companyMemberships.companyId, companyId),
-        eq(companyMemberships.principalType, "user"),
-        eq(companyMemberships.principalId, userId),
-        eq(companyMemberships.status, "active"),
-        notInArray(companyMemberships.principalId, [...NON_HUMAN_USER_SENTINEL_IDS]),
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
+  return rows[0]?.id ?? null;
 }
 
 async function findDigestIssue(db: Db, companyId: string) {
@@ -855,6 +836,7 @@ async function findDigestIssue(db: Db, companyId: string) {
       status: issues.status,
       description: issues.description,
       assigneeUserId: issues.assigneeUserId,
+      assigneeAgentId: issues.assigneeAgentId,
     })
     .from(issues)
     .where(
@@ -938,13 +920,13 @@ export async function deliverDigest(
         return { companyId, issueId: null, identifier: null, action: "skipped_empty", itemCount };
       }
 
-      const ownerUserId = await resolveDigestOwnerUserId(txDb, companyId);
-      if (!ownerUserId) {
+      const ownerAgentId = await resolveDigestOwnerAgentId(txDb, companyId);
+      if (!ownerAgentId) {
         // A digest assigned to nobody is the inertness this issue is about, one
         // layer up. Say so loudly rather than creating an unowned row.
         logger.warn(
           { companyId },
-          "human-gated ageing digest has no active human member to assign; skipping delivery",
+          "human-gated ageing digest has no CTO agent to assign; skipping delivery",
         );
         return { companyId, issueId: null, identifier: null, action: "skipped_no_owner", itemCount };
       }
@@ -953,8 +935,8 @@ export async function deliverDigest(
         description: body,
         status: "todo",
         priority: "high",
-        assigneeAgentId: null,
-        assigneeUserId: ownerUserId,
+        assigneeAgentId: ownerAgentId,
+        assigneeUserId: null,
         originKind: HUMAN_GATED_DIGEST_ORIGIN_KIND,
         originId: humanGatedDigestOriginId(companyId),
         originFingerprint: humanGatedDigestOriginId(companyId),
@@ -1017,54 +999,38 @@ export async function deliverDigest(
 
     const patch: Parameters<ReturnType<typeof issueService>["update"]>[1] = { description: body };
 
-    if (!wasTerminal) {
-      // Validate the live owner before the unchanged-body fast path. A body
-      // can remain byte-for-byte identical while its recorded human member is
-      // revoked; returning unchanged in that case strands the escalation on a
-      // user who can no longer receive or act on it.
-      const ownerStillActive =
-        existing.assigneeUserId !== null &&
-        (await isActiveCompanyMember(txDb, companyId, existing.assigneeUserId));
-      if (!ownerStillActive) {
-        const ownerUserId = await resolveDigestOwnerUserId(txDb, companyId);
-        if (!ownerUserId) {
-          // Keep the actionable row in the digest population so a later sweep
-          // can assign it when a human member returns, but never leave it
-          // visibly assigned to a revoked member.
-          if (existing.assigneeUserId !== null) {
-            await issueService(txDb).update(existing.id, {
-              assigneeAgentId: null,
-              assigneeUserId: null,
-            });
-          }
-          logger.warn(
-            { companyId, issueId: existing.id, staleAssigneeUserId: existing.assigneeUserId },
-            "human-gated ageing digest has no active human member for its live row; clearing stale owner",
-          );
-          return {
-            companyId,
-            issueId: existing.id,
-            identifier: existing.identifier,
-            action: "skipped_no_owner",
-            itemCount,
-          };
-        }
-        patch.assigneeUserId = ownerUserId;
-        patch.assigneeAgentId = null;
-      }
+    // Every path that writes the row also repairs its owner: the digest is
+    // always the CTO agent's, never a human user's, even if someone reassigned it.
+    const ownerAgentId = await resolveDigestOwnerAgentId(txDb, companyId);
+    if (!ownerAgentId) {
+      logger.warn(
+        { companyId, issueId: existing.id },
+        "human-gated ageing digest has no CTO agent to assign; skipping delivery",
+      );
+      return {
+        companyId,
+        issueId: existing.id,
+        identifier: existing.identifier,
+        action: "skipped_no_owner",
+        itemCount,
+      };
+    }
+    const ownerOk = existing.assigneeAgentId === ownerAgentId && existing.assigneeUserId === null;
+    if (!ownerOk) {
+      patch.assigneeAgentId = ownerAgentId;
+      patch.assigneeUserId = null;
+    }
 
-      // Unchanged body on a live row: rewriting would be a no-op write and,
-      // worse, a bumped `updatedAt` that makes the row look freshly handled.
-      // If owner repair populated `patch`, the write is still required.
-      if (existing.description === body && patch.assigneeUserId === undefined) {
-        return {
-          companyId,
-          issueId: existing.id,
-          identifier: existing.identifier,
-          action: "unchanged",
-          itemCount,
-        };
-      }
+    // Unchanged body on a live row: rewriting would be a no-op write and bump
+    // `updatedAt`, making the row look freshly handled.
+    if (!wasTerminal && ownerOk && existing.description === body) {
+      return {
+        companyId,
+        issueId: existing.id,
+        identifier: existing.identifier,
+        action: "unchanged",
+        itemCount,
+      };
     }
 
     if (wasTerminal) {
@@ -1074,35 +1040,6 @@ export async function deliverDigest(
       patch.status = "todo";
       patch.completedAt = null;
       patch.cancelledAt = null;
-      // Reassign when the row is unowned *or* when the recorded owner has since
-      // been deactivated or removed. Checking only for null would let a reopen
-      // deliver to an inactive member, which first delivery explicitly refuses
-      // to do — the two paths have to agree on what a valid owner is.
-      const ownerStillActive =
-        existing.assigneeUserId !== null &&
-        (await isActiveCompanyMember(txDb, companyId, existing.assigneeUserId));
-      if (!ownerStillActive) {
-        const ownerUserId = await resolveDigestOwnerUserId(txDb, companyId);
-        if (!ownerUserId) {
-          // Symmetric with creation: rather than reopen an escalation named on
-          // nobody (or on someone who can no longer act), leave it terminal and
-          // say so. A later period reopens the same durable row once the company
-          // has an active human again.
-          logger.warn(
-            { companyId, issueId: existing.id, staleAssigneeUserId: existing.assigneeUserId },
-            "human-gated ageing digest has no active human member to reopen against; leaving retired",
-          );
-          return {
-            companyId,
-            issueId: existing.id,
-            identifier: existing.identifier,
-            action: "skipped_no_owner",
-            itemCount,
-          };
-        }
-        patch.assigneeUserId = ownerUserId;
-        patch.assigneeAgentId = null;
-      }
     }
 
     await issueService(txDb).update(existing.id, patch);
