@@ -8,7 +8,10 @@ import { spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
+  copyFileSync,
   fstatSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -351,24 +354,53 @@ function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; co
 }
 
 /**
- * Make an object directory git may read. Only `pack` and the two-hex fan-out
- * are linked: they hold binary data, while `info/` holds text git would echo.
+ * Give git an object directory it can read. Only `pack` and the two-hex fan-out
+ * are used: they hold binary data, while `info/` holds text git would echo.
+ * Each file is hard-linked (or copied) into the broker's own directory and then
+ * inspected there, so the agent cannot swap a link in after the check: git never
+ * opens a path the agent can write.
  */
-function linkObjects(source: string, target: string, roots: readonly string[], checked: Set<string>): void {
+function linkObject(src: string, dst: string): void {
+  try {
+    linkSync(src, dst); // link(2) does not follow a link at `src`: a planted one is linked as a link
+  } catch (error) {
+    // shortcut: a copy where the hard link is refused (another filesystem, protected_hardlinks); costs disk for large packs.
+    if (!["EXDEV", "EPERM", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    let fd: number;
+    try {
+      fd = openSync(src, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch {
+      throw refuseCheckout("its object store holds linked files");
+    }
+    try {
+      if (!fstatSync(fd).isFile()) throw refuseCheckout("its object store holds linked files");
+      copyFileSync(`/proc/self/fd/${fd}`, dst);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  if (!lstatSync(dst).isFile()) throw refuseCheckout("its object store holds linked files");
+}
+
+function linkObjects(source: string, target: string, roots: readonly string[], copied: Map<string, string>): void {
   mkdirSync(path.join(target, "info"), { recursive: true });
   for (const entry of list(source, roots, "its object store")) {
     if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
       const real = resolve(path.join(source, entry.name), roots, "its object store");
       if (!real) continue;
+      const dst = path.join(target, entry.name);
       // Once each: every name in every store can link to the same large directory.
-      if (!checked.has(real)) {
-        // git follows a linked object file to wherever it points.
-        if (list(real, roots, "its object store").some((file) => file.isSymbolicLink())) {
-          throw refuseCheckout("its object store holds linked files");
-        }
-        checked.add(real);
+      const earlier = copied.get(real);
+      if (earlier) {
+        symlinkSync(earlier, dst);
+        continue;
       }
-      symlinkSync(real, path.join(target, entry.name));
+      mkdirSync(dst);
+      for (const file of list(real, roots, "its object store")) {
+        if (file.isSymbolicLink()) throw refuseCheckout("its object store holds linked files");
+        if (file.isFile()) linkObject(path.join(real, file.name), path.join(dst, file.name));
+      }
+      copied.set(real, dst);
     }
   }
 }
@@ -451,7 +483,7 @@ export function createBrokerGitDir(options: {
     const stores = [{ listedAs: path.join(source.commonDir, "objects"), depth: 0 }];
     const linked = new Set<string>();
     const alternates: string[] = [];
-    const checked = new Set<string>();
+    const checked = new Map<string, string>();
     for (const { listedAs, depth } of stores) {
       // git follows the links in an object directory before reading it, or anything it lists relative to itself.
       const dir = resolve(listedAs, roots, "its object store");
