@@ -358,18 +358,25 @@ function findGitDir(cwd: string, roots: readonly string[]): { gitDir: string; co
  * are used: they hold binary data, while `info/` holds text git would echo.
  * Each file is hard-linked (or copied) into the broker's own directory and then
  * inspected there, so the agent cannot swap a link in after the check: git never
- * opens a path the agent can write.
+ * opens a path the agent can write. (A hard link shares the inode, so the agent can
+ * still rewrite the bytes in place; a link is not a copy of the content.)
  */
 function linkObject(src: string, dst: string): void {
   try {
     linkSync(src, dst); // link(2) does not follow a link at `src`: a planted one is linked as a link
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
+    // Removed since it was listed (gc, repack): not offered to git, which fails cleanly if it was needed.
+    if (code === "ENOENT" || code === "ENOTDIR") return;
     // shortcut: a copy where the hard link is refused (another filesystem, protected_hardlinks); costs disk for large packs.
-    if (!["EXDEV", "EPERM", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    if (!["EXDEV", "EPERM", "EMLINK", "EACCES", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code)) throw error;
     let fd: number;
     try {
-      fd = openSync(src, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch {
+      // O_NONBLOCK: a file swapped for a FIFO must not stall the broker; fstat below refuses it.
+      fd = openSync(src, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (openError) {
+      const openCode = (openError as NodeJS.ErrnoException).code;
+      if (openCode === "ENOENT" || openCode === "ENOTDIR") return;
       throw refuseCheckout("its object store holds linked files");
     }
     try {
@@ -386,21 +393,23 @@ function linkObjects(source: string, target: string, roots: readonly string[], c
   mkdirSync(path.join(target, "info"), { recursive: true });
   for (const entry of list(source, roots, "its object store")) {
     if (entry.name === "pack" || /^[0-9a-f]{2}$/.test(entry.name)) {
-      const real = resolve(path.join(source, entry.name), roots, "its object store");
-      if (!real) continue;
       const dst = path.join(target, entry.name);
-      // Once each: every name in every store can link to the same large directory.
-      const earlier = copied.get(real);
-      if (earlier) {
-        symlinkSync(earlier, dst);
-        continue;
-      }
-      mkdirSync(dst);
-      for (const file of list(real, roots, "its object store")) {
-        if (file.isSymbolicLink()) throw refuseCheckout("its object store holds linked files");
-        if (file.isFile()) linkObject(path.join(real, file.name), path.join(dst, file.name));
-      }
-      copied.set(real, dst);
+      // Listed and linked inside one walk: `held` is the directory that was checked, so renaming a
+      // parent and planting a link afterwards changes nothing.
+      follow(path.join(source, entry.name), roots, "its object store", (held, real) => {
+        // Once each: every name in every store can link to the same large directory.
+        const earlier = copied.get(real);
+        if (earlier) {
+          symlinkSync(earlier, dst);
+          return;
+        }
+        mkdirSync(dst);
+        for (const file of entriesOf(held)) {
+          if (file.isSymbolicLink()) throw refuseCheckout("its object store holds linked files");
+          if (file.isFile()) linkObject(`${held}/${file.name}`, path.join(dst, file.name));
+        }
+        copied.set(real, dst);
+      });
     }
   }
 }
