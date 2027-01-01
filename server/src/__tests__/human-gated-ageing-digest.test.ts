@@ -850,6 +850,8 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
     await insertHumanGatedIssue({ companyId, identifier: "HGD-13", createdAt: daysAgo(40) });
     await humanGatedDigestTick(db, { now: NOW, companyId });
     await insertHumanGatedIssue({ companyId, identifier: "HGD-14", createdAt: daysAgo(41) });
+    // the first tick assigned the digest to the CTO; free the FK before deleting it
+    await db.update(issues).set({ assigneeAgentId: null }).where(eq(issues.assigneeAgentId, ctoAgentId));
     await db.delete(agents).where(eq(agents.id, ctoAgentId));
 
     const result = await humanGatedDigestTick(db, {
