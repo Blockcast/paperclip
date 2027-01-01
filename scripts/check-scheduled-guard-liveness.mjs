@@ -471,22 +471,23 @@ export const WATCHED_GUARDS = [
     graceUntil: "2026-11-12T00:00:00.000Z",
   },
 
-  // PEN-5304. Daily (cron "37 7 * * *"), at the same 48h bar as the other daily
-  // guards. Measured 2027-01-01: 7 successive completion gaps of 1438.8-1440.8
-  // min. Those are all the runs API returned (8 runs, 2026-12-25 onward, though
-  // run_number had reached 59), so the 3-4 weeks of legs PEN-5304 asked for could
-  // not be collected. The bar is structural with a small sample under it, not
-  // derived from a distribution.
+  // PEN-5304. Daily (cron "37 7 * * *"). Measured 2027-01-01: 7 successive
+  // completion gaps of 1438.8-1440.8 min. Those are all the runs API returned (8
+  // runs, 2026-12-25 onward, though run_number had reached 59), so the 3-4 weeks
+  // of legs PEN-5304 asked for could not be collected. The bar is therefore
+  // structural, not derived from a distribution.
   //
-  // Against the hourly detector: one dropped tick makes a ~2880 min leg, level
-  // with the bar, and is tolerated when the next run lands on time -- a missed
-  // audit costs a day of latency. Two make ~4320 min, over the bar for ~1440 min,
-  // so the catch is guaranteed (G - B > 60). Any conclusion counts as a
-  // completion: a red audit is not a stopped one.
+  // 60h sits midway between the two legs it has to separate. One dropped tick
+  // makes a ~48h leg and is tolerated -- a missed audit costs a day of latency --
+  // even if the next run starts up to ~12h late. Two make ~72h, over the bar for
+  // ~12h, so the hourly detector is guaranteed a sample (G - B > 60 min). A 48h
+  // bar would sit ON the one-drop leg and red whenever the following run started
+  // a few minutes late. Any conclusion counts as a completion: a red audit is not
+  // a stopped one.
   //
   // `event: "schedule"` so a manual dispatch cannot mask a dead cron. No
   // `graceUntil`: this guard already has completed schedule runs.
-  { workflow: "dependency-audit.yml", staleHours: 48, event: "schedule" },
+  { workflow: "dependency-audit.yml", staleHours: 60, event: "schedule" },
 ];
 
 /**
@@ -585,17 +586,17 @@ export const EXEMPT_SCHEDULED_WORKFLOWS = [
     workflow: "unreported-job-failure-detector.yml",
     reason:
       "A REAL COVERAGE GAP, not a category exclusion. PEN-5738 added it as a 15-minute detector " +
-      "for check runs GitHub concluded `failure` " +
-      "whose runner never reported, so it IS a guard and its silent stop genuinely goes " +
-      "unreported. It is exempt only because WATCHED_GUARDS requires a threshold derived from the " +
-      "guard's OWN measured completion-gap distribution, and a workflow added today has no legs to " +
-      "measure. Inventing one is exactly the PEN-3379 defect this file is built around, and " +
-      "watching it from merge -- when a schedule has fired zero times, because schedules only run " +
+      "for check runs GitHub concluded `failure` whose runner never reported, so it IS a guard " +
+      "and its silent stop genuinely goes unreported. It is exempt only because no bar has been " +
+      "derived for it yet. A daily guard can take a structural bar between one and two missed " +
+      "runs (see the dependency-audit.yml entry). A sub-hourly one cannot: scheduling jitter on " +
+      "this repo reached 118 min even on the hourly guards, far more than its period, so it needs " +
+      "its own measured completion gaps. " +
+      "Watching it from merge -- when a schedule has fired zero times, because schedules only run " +
       "from the default branch -- is the born-red defect argued against everywhere else here. " +
-      "Promote it once ~3-4 weeks of completions exist. Its 15-MINUTE cadence should make that " +
-      "easier than for the daily guards, not harder: ~2700 legs in 4 weeks, and the G-B > 60 " +
-      "sampling arithmetic is comfortable when the subject fires 4x per hour against an hourly " +
-      "detector. Owned by PEN-5738.",
+      "Its 15-MINUTE cadence is nominally several hundred legs a week, and the G-B > 60 sampling " +
+      "arithmetic is comfortable when the subject fires 4x per hour against an hourly detector. " +
+      "Owned by PEN-5738.",
   },
   {
     workflow: "scheduled-guard-liveness.yml",
