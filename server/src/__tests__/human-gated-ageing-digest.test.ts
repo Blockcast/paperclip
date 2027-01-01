@@ -845,6 +845,22 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
     expect(await digestRow(companyId)).toHaveLength(0);
   });
 
+  it("refreshes a live digest body when the CTO is gone, without assigning", async () => {
+    const { companyId, ctoAgentId } = await createCompany();
+    await insertHumanGatedIssue({ companyId, identifier: "HGD-13", createdAt: daysAgo(40) });
+    await humanGatedDigestTick(db, { now: NOW, companyId });
+    await insertHumanGatedIssue({ companyId, identifier: "HGD-14", createdAt: daysAgo(41) });
+    await db.delete(agents).where(eq(agents.id, ctoAgentId));
+
+    const result = await humanGatedDigestTick(db, {
+      now: NOW,
+      companyId,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+    expect(result.outcomes[0]?.action).toBe("skipped_no_owner");
+    expect((await digestRow(companyId))[0]?.description ?? "").toContain("HGD-14");
+  });
+
   it("reopens a closed digest onto the CTO agent and clears a human assignee", async () => {
     const { companyId, ctoAgentId } = await createCompany();
     await insertHumanGatedIssue({ companyId, identifier: "HGD-20", createdAt: daysAgo(40) });

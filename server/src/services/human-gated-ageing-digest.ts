@@ -311,6 +311,7 @@ export async function loadHumanGatedIssues(
         or exists (
           select 1 from ${heartbeatRuns}
           where ${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issues.id}::text
+            and ${heartbeatRuns.companyId} = ${issues.companyId}
             and ${heartbeatRuns.status} = 'scheduled_retry'
             and ${heartbeatRuns.scheduledRetryAt} > ${nowIso}::timestamptz
         )
@@ -820,7 +821,7 @@ export async function resolveDigestOwnerAgentId(
       and(
         eq(agents.companyId, companyId),
         eq(agents.role, "cto"),
-        notInArray(agents.status, ["terminated", "pending_approval"]),
+        notInArray(agents.status, ["terminated", "pending_approval", "paused"]),
       ),
     )
     .orderBy(asc(agents.createdAt), asc(agents.id))
@@ -1005,8 +1006,12 @@ export async function deliverDigest(
     if (!ownerAgentId) {
       logger.warn(
         { companyId, issueId: existing.id },
-        "human-gated ageing digest has no CTO agent to assign; skipping delivery",
+        "human-gated ageing digest has no CTO agent to assign; skipping owner repair",
       );
+      // Keep a live row's overdue list fresh even with nobody to assign it to.
+      if (!wasTerminal && existing.description !== body) {
+        await issueService(txDb).update(existing.id, { description: body });
+      }
       return {
         companyId,
         issueId: existing.id,
