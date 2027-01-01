@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -694,6 +695,19 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
     const result = await brokered(["push", bare("remote.git"), "main"], { allowFile: true });
     expect(result.code).toBe(64);
     expect(result.output).toContain("holds linked files");
+  });
+
+  it("does not follow an object file linked after the broker copied the store", () => {
+    const objects = path.join(checkout, ".git", "objects");
+    const oid = tip(checkout);
+    const file = path.join(objects, oid.slice(0, 2), oid.slice(2));
+    const privateDir = path.join(workdir, "private-link-window");
+    const brokerDir = createBrokerGitDir({ cwd: checkout, workspaceRoot, privateDir, pushArgs: ["push", "origin", "main"] });
+    const outside = path.join(workdir, "outside-file");
+    renameSync(file, outside);
+    symlinkSync(outside, file);
+    expect(lstatSync(path.join(brokerDir.gitDir, "objects", oid.slice(0, 2), oid.slice(2))).isFile()).toBe(true);
+    brokerDir.cleanup();
   });
 
   const gitFile = (...parts: string[]) => path.join(checkout, ".git", ...parts);
