@@ -40,16 +40,9 @@ permissions:
 # reasoning, including the two criteria that were rejected, is in the header of
 # scripts/check-dependency-audit.mjs.
 #
-# NOT YET WATCHED BY scheduled-guard-liveness.yml, and REGISTERED AS EXEMPT
-# rather than merely undiscussed. That registry requires a threshold derived
-# from a guard's OWN measured completion-gap distribution and says so
-# emphatically ("THRESHOLDS ARE MEASURED PER GUARD, NOT GUESSED AND NOT
-# SHARED"); this workflow has no history to derive one from, and an invented
-# number would reproduce the PEN-3379 defect inside a new guard. So it sits in
-# EXEMPT_SCHEDULED_WORKFLOWS with that reason and a named promotion condition —
-# machine-visible and reviewable, which a comment here would not be. Unlike the
-# other exempt entries this one IS a guard, so the exemption is a real and
-# temporary coverage gap, owned by PEN-5304.
+# Watched by scheduled-guard-liveness.yml: a silently stopped audit reds there.
+# The bar and its derivation are in WATCHED_GUARDS
+# (scripts/check-scheduled-guard-liveness.mjs).
 jobs:
   audit-master-dependencies:
     runs-on: arc-paperclip-light

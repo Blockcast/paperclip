@@ -1683,6 +1683,10 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
         // it would leave it one silent deschedule away from where it began.
         "comment-review-gate-census.yml",
         "commit-attribution-audit.yml",
+        // PEN-5304. The daily live-feed dependency audit (PEN-5285). Its
+        // silent stop would leave no check at all for newly published
+        // advisories.
+        "dependency-audit.yml",
         // PEN-4988. Watches §7.2 trigger 2 of the PEN-3183 git-egress boundary
         // decision — an agent Job rendering a broad read-write data mount, which
         // ends that decision's residual acceptance early.
@@ -1795,6 +1799,13 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
       "the daily guards must share one bar until each has gaps of its own",
     );
 
+    // PEN-5304: the third daily guard, on the same bar.
+    assert.equal(
+      byWorkflow.get("dependency-audit.yml"),
+      dailyClockRot,
+      "the daily guards must share one bar until each has gaps of its own",
+    );
+
     // BLO-42887: hourly CADENCE but on its own measured bar, so it is excluded
     // from the shared-hourly assertion and given its own band here. Its jitter
     // ceiling is 173 min, not the six's 118 — measured but unexplained, and not
@@ -1821,6 +1832,7 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
       ...TWICE_DAILY,
       "master-health.yml",
       "comment-review-gate-census.yml",
+      "dependency-audit.yml",
       "scheduled-production-deploy.yml",
     ]);
     for (const workflow of WATCHED_WORKFLOWS) {
@@ -2598,5 +2610,28 @@ describe("the run index is not self-consistent across filters (BLO-38286)", () =
     assert.equal(result.reason, "unparsable-timestamp", "the arm fired on a guard it cannot see in production");
     assert.equal(result.status, "unknown");
     assert.equal(crossChecks, 0, "spent a corroborating request on a verdict that was never stale");
+  });
+});
+
+describe("dependency-audit liveness (PEN-5304)", () => {
+  const workflow = "dependency-audit.yml";
+  const entry = WATCHED_GUARDS.find((guard) => guard.workflow === workflow);
+  const updatedAt = "2027-01-01T07:39:48Z";
+  // A failed audit run: the guard is red about advisories, not stopped.
+  const observation = { state: "active", newest: { updatedAt, conclusion: "failure" } };
+  const after = (hours) =>
+    classifyGuard(workflow, observation, {
+      now: Date.parse(updatedAt) + hours * 60 * 60 * 1000,
+      staleHours: entry.staleHours,
+    });
+
+  it("is watched on schedule runs only, at the daily bar", () => {
+    assert.deepEqual(entry, { workflow, staleHours: 48, event: "schedule" });
+  });
+
+  it("stays green just under the bar and reds just past it", () => {
+    assert.equal(after(47).status, "ok");
+    assert.equal(after(49).status, "stale");
+    assert.equal(after(49).reason, "stopped");
   });
 });
