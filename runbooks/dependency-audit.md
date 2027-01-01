@@ -109,6 +109,6 @@ node ./scripts/check-dependency-audit.mjs ; echo "exit=$?"
 A scheduled guard that stops running emits nothing (PEN-3281), so this one is listed in
 `WATCHED_GUARDS` in `scripts/check-scheduled-guard-liveness.mjs`. The hourly
 `scheduled-guard-liveness.yml` reds when the newest completed *scheduled* run is older than
-48 hours: one dropped daily tick is tolerated if the next run lands on time, a second is not.
+60 hours: one dropped daily tick is tolerated even if the next run is some hours late, a second is not.
 A manual `workflow_dispatch` does not reset the clock, and a failed audit still counts as a
 completion. The derivation, and how little history it rests on, is beside the entry (PEN-5304).

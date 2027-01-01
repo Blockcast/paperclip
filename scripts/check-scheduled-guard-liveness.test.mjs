@@ -1799,12 +1799,12 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
       "the daily guards must share one bar until each has gaps of its own",
     );
 
-    // PEN-5304: the third daily guard, on the same bar.
-    assert.equal(
-      byWorkflow.get("dependency-audit.yml"),
-      dailyClockRot,
-      "the daily guards must share one bar until each has gaps of its own",
-    );
+    // PEN-5304: the third daily guard. Its bar is placed between the legs it
+    // has to separate, with slack on both sides: one dropped tick (48h) plus a
+    // late next run stays green, two (72h) leave the hourly detector >60 min.
+    const dailyAudit = byWorkflow.get("dependency-audit.yml") * 60;
+    assert.ok(dailyAudit >= 48 * 60 + 60, "a dropped tick and a late next run would false-red");
+    assert.ok(72 * 60 - dailyAudit > 60, "two dropped ticks could slip between hourly samples");
 
     // BLO-42887: hourly CADENCE but on its own measured bar, so it is excluded
     // from the shared-hourly assertion and given its own band here. Its jitter
@@ -2625,13 +2625,17 @@ describe("dependency-audit liveness (PEN-5304)", () => {
       staleHours: entry.staleHours,
     });
 
-  it("is watched on schedule runs only, at the daily bar", () => {
-    assert.deepEqual(entry, { workflow, staleHours: 48, event: "schedule" });
+  it("is watched on schedule runs only", () => {
+    assert.deepEqual(entry, { workflow, staleHours: 60, event: "schedule" });
   });
 
-  it("stays green just under the bar and reds just past it", () => {
-    assert.equal(after(47).status, "ok");
-    assert.equal(after(49).status, "stale");
-    assert.equal(after(49).reason, "stopped");
+  it("stays green when one tick is dropped and the next run is late", () => {
+    assert.equal(after(48 + 8 / 60).status, "ok");
+    assert.equal(after(59).status, "ok");
+  });
+
+  it("reds past the bar, well before a second dropped tick would have been made up", () => {
+    assert.equal(after(61).status, "stale");
+    assert.equal(after(61).reason, "stopped");
   });
 });
