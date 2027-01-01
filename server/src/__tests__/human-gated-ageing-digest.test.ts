@@ -858,7 +858,23 @@ describeEmbeddedPostgres("humanGatedDigestTick (wired)", () => {
       logger: { info: () => {}, warn: () => {}, error: () => {} },
     });
     expect(result.outcomes[0]?.action).toBe("skipped_no_owner");
-    expect((await digestRow(companyId))[0]?.description ?? "").toContain("HGD-14");
+    const row = (await digestRow(companyId))[0];
+    expect(row?.description ?? "").toContain("HGD-14");
+    expect(row?.assigneeUserId).toBeNull();
+  });
+
+  it("treats a paused CTO as no owner", async () => {
+    const { companyId, ctoAgentId } = await createCompany();
+    await db.update(agents).set({ status: "paused" }).where(eq(agents.id, ctoAgentId));
+    await insertHumanGatedIssue({ companyId, identifier: "HGD-15", createdAt: daysAgo(40) });
+
+    const result = await humanGatedDigestTick(db, {
+      now: NOW,
+      companyId,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+    expect(result.outcomes[0]?.action).toBe("skipped_no_owner");
+    expect(await digestRow(companyId)).toHaveLength(0);
   });
 
   it("reopens a closed digest onto the CTO agent and clears a human assignee", async () => {
