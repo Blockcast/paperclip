@@ -1733,6 +1733,8 @@ describe("WATCHED_GUARDS is checked against the repo, not against memory", () =>
         // a deploy slot had already burned on it. Watched rather than exempt:
         // an unrun detector is the exact failure it exists to catch.
         "stranded-approval-lock-check.yml",
+        // PEN-7625. The PEN-5738 false-red detector; its silent stop had no reader.
+        "unreported-job-failure-detector.yml",
       ],
     );
   });
@@ -2637,5 +2639,32 @@ describe("dependency-audit liveness (PEN-5304)", () => {
   it("reds past the bar, well before a second dropped tick would have been made up", () => {
     assert.equal(after(61).status, "stale");
     assert.equal(after(61).reason, "stopped");
+  });
+});
+
+describe("unreported-job-failure-detector liveness (PEN-7625)", () => {
+  const workflow = "unreported-job-failure-detector.yml";
+  const entry = WATCHED_GUARDS.find((guard) => guard.workflow === workflow);
+  const updatedAt = "2027-01-01T17:37:10Z";
+  // A failed detector run is a finding about the detector, not a stop.
+  const observation = { state: "active", newest: { updatedAt, conclusion: "failure" } };
+  const after = (minutes) =>
+    classifyGuard(workflow, observation, {
+      now: Date.parse(updatedAt) + minutes * 60 * 1000,
+      staleHours: entry.staleHours,
+    });
+
+  it("is watched on schedule runs only", () => {
+    assert.deepEqual(entry, { workflow, staleHours: 2.75, event: "schedule" });
+  });
+
+  it("stays green at its own observed ceiling and at the hourly guards' jitter ceiling", () => {
+    assert.equal(after(51).status, "ok");
+    assert.equal(after(118).status, "ok");
+  });
+
+  it("reds a stop once it passes the bar", () => {
+    assert.equal(after(166).status, "stale");
+    assert.equal(after(166).reason, "stopped");
   });
 });
