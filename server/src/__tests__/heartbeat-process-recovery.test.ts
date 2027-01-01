@@ -3423,9 +3423,16 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       await expect(
         heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true }),
       ).rejects.toThrow("wakeup persistence unavailable");
+      // BLO-70509: the verdict records what was observed, not null/null.
       expect(await heartbeat.getRun(runId)).toMatchObject({
         status: "failed",
         errorCode: "job_missing",
+        resultJson: expect.objectContaining({
+          externalLifecycleRecovery: expect.objectContaining({
+            jobReason: "job_missing:exact_not_found",
+            jobMessage: expect.stringContaining(`"jobName":"${jobName}"`),
+          }),
+        }),
       });
       const { body: metrics } = await renderMetrics();
       expect(metrics.split("\n")).toContain(

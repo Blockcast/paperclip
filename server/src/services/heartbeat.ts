@@ -30285,6 +30285,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     jobStatus: AgentJobRunStatus | null;
     now: Date;
     staleKill?: boolean;
+    // BLO-70509: what the reconciler observed when it found the Job gone.
+    missingJobObservation?: {
+      jobName: string | null;
+      lookup: "exact_not_found" | "no_persisted_job_name" | "not_confirmed";
+      lookupMessage: string | null;
+      lastPhase: string | null;
+      deletionTimestamp: string | null;
+      silentForMs: number | null;
+    };
     stepMs?: Record<string, number>;
   }) {
     const step = <T>(name: string, fn: () => Promise<T>) => timeFinalizeStep(input.stepMs, name, fn);
@@ -30439,6 +30448,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           jobMessage: input.jobStatus?.message ?? null,
         }
       : externalLifecycleTerminalOutcome(input.jobStatus, preserveRecordedOutcome);
+    if (baseTerminalOutcome?.errorCode === "job_missing") {
+      const obs = input.missingJobObservation;
+      // The Job is gone, so its phase/deletionTimestamp cannot be read now; record
+      // the last phase this run carried and say so rather than leaving nulls.
+      const observed = {
+        runId: input.run.id,
+        jobName: obs?.jobName ?? input.run.externalRunId ?? null,
+        lookup: obs?.lookup ?? "not_confirmed",
+        lookupMessage: obs?.lookupMessage ?? null,
+        lastPhase: obs?.lastPhase ?? null,
+        deletionTimestamp: obs?.deletionTimestamp ?? null,
+        silentForMs: obs?.silentForMs ?? null,
+      };
+      baseTerminalOutcome.jobReason = `job_missing:${observed.lookup}`;
+      baseTerminalOutcome.jobMessage = JSON.stringify(observed);
+      logger.warn({ jobMissing: observed }, "external lifecycle Job missing; recording observation");
+    }
     let terminalOutcome =
       baseTerminalOutcome && prReviewIncompleteOverride && !input.staleKill &&
         baseTerminalOutcome.errorCode !== "job_missing"
@@ -33374,6 +33400,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               adapterConfig,
               jobStatus: null,
               now,
+              missingJobObservation: {
+                jobName: persistedJobName,
+                lookup: confirmedMissingExternalJob
+                  ? "exact_not_found"
+                  : persistedJobName ? "not_confirmed" : "no_persisted_job_name",
+                lookupMessage: confirmedMissingExternalJob
+                  ? `Kubernetes Job ${persistedJobName} was not found`
+                  : null,
+                lastPhase: (parseObject(run.resultJson).externalLifecycleRecovery as { jobPhase?: string } | undefined)?.jobPhase ?? "active",
+                deletionTimestamp: null, // shortcut: a 404 carries none; upgrade by reading the Job before GC
+                silentForMs: lastSignalRef ? now.getTime() - lastSignalRef : null,
+              },
             });
             if (finalized) {
               if (!finalized.pipelineStageExited) reaped.push(run.id);
