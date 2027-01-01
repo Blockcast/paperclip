@@ -1104,3 +1104,8 @@ serviceAccount:
 rbac:
   # -- Render Role/RoleBinding/ClusterRole/ClusterRoleBinding for the k8s-Job adapters.
   create: false
+  k8sAdaptersRole:
+    # -- Render the `<release>-k8s-adapters` Role + RoleBinding (only when `rbac.create` is also true). Set false when an identity that cannot satisfy RBAC escalation prevention (e.g. a scoped CI deploy SA) runs `helm upgrade` and that pair is owned out-of-band (BLO-21598). The cluster-scoped SSAR ClusterRole/Binding still follow `rbac.create` alone.
+    create: true
+    # -- Sets `helm.sh/resource-policy` on the Role + RoleBinding (e.g. `keep`). Roll out `keep` in one release BEFORE setting `create: false`: Helm reads the policy from the previous release's manifest, so flipping `create` first deletes the live Role and the app loses its Job adapters.
+    resourcePolicy: ""

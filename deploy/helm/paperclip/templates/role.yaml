@@ -1,4 +1,4 @@
-{{- if .Values.rbac.create }}
+{{- if and .Values.rbac.create .Values.rbac.k8sAdaptersRole.create }}
 # Namespace-scoped Role for the paperclip pod's k8s-Job adapters
 # (paperclip-adapter-claude-k8s + paperclip-adapter-opencode-k8s).
 #
@@ -22,6 +22,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "paperclip.labels" . | nindent 4 }}
+  {{- with .Values.rbac.k8sAdaptersRole.resourcePolicy }}
+  annotations:
+    helm.sh/resource-policy: {{ . | quote }}
+  {{- end }}
 rules:
   # K8s Jobs — adapter creates one Job per agent run, then deletes it.
   # `patch` (NOT in SSAR self-test) is used at claude-k8s execute.js:779
