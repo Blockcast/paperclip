@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Lets a test see what the broker listed, and change the checkout in the middle of a walk.
 const listings: string[] = [];
 let afterStep: ((reached: string) => void) | null = null;
+let linkFails: string | null = null; // errno code that every linkSync call reports
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const named = (file: unknown) => {
@@ -45,6 +46,10 @@ vi.mock("node:fs", async (importOriginal) => {
       afterStep?.(named(file));
       return stat;
     }) as typeof fs.lstatSync,
+    linkSync: (...args: Parameters<typeof fs.linkSync>) => {
+      if (linkFails) throw Object.assign(new Error(linkFails), { code: linkFails });
+      return fs.linkSync(...args);
+    },
     readdirSync: ((file: string, options: never) => {
       listings.push(named(file));
       return fs.readdirSync(file, options);
@@ -708,6 +713,55 @@ for l in $(seq 1001); do ln -s "$GIT_DIR/leaf" "$GIT_DIR/refs/fan/$l"; done`;
     symlinkSync(outside, file);
     expect(lstatSync(path.join(brokerDir.gitDir, "objects", oid.slice(0, 2), oid.slice(2))).isFile()).toBe(true);
     brokerDir.cleanup();
+  });
+
+  describe("object files in the broker's directory", () => {
+    const build = () => {
+      const oid = tip(checkout);
+      const src = path.join(checkout, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+      const dir = createBrokerGitDir({ cwd: checkout, workspaceRoot, privateDir: path.join(workdir, "private-objects"), pushArgs: ["push", "origin", "main"] });
+      return { src, dir, copy: path.join(dir.gitDir, "objects", oid.slice(0, 2), oid.slice(2)), fan: path.join(dir.gitDir, "objects", oid.slice(0, 2)) };
+    };
+    afterEach(() => {
+      linkFails = null;
+      afterStep = null;
+    });
+
+    it("copies the bytes where a hard link is refused", () => {
+      linkFails = "EXDEV";
+      const { src, dir, copy } = build();
+      expect(lstatSync(copy).isFile()).toBe(true);
+      expect(lstatSync(copy).ino).not.toBe(lstatSync(src).ino);
+      expect(readFileSync(copy).equals(readFileSync(src))).toBe(true);
+      dir.cleanup();
+    });
+
+    it("skips a file that vanished before it was linked", () => {
+      linkFails = "ENOENT";
+      const { dir, fan } = build();
+      expect(readdirSync(fan)).toEqual([]);
+      dir.cleanup();
+    });
+
+    it("takes the file from the directory it checked when a parent is swapped after the check", () => {
+      const oid = tip(checkout);
+      const fan = path.join(checkout, ".git", "objects", oid.slice(0, 2));
+      const outside = path.join(workdir, "outside-fan");
+      mkdirSync(outside);
+      writeFileSync(path.join(outside, oid.slice(2)), "outside");
+      const original = readFileSync(path.join(fan, oid.slice(2)));
+      let swapped = false;
+      afterStep = (reached) => {
+        if (swapped || reached !== fan) return;
+        swapped = true;
+        renameSync(fan, `${fan}.moved`);
+        symlinkSync(outside, fan);
+      };
+      const { dir, copy } = build();
+      expect(swapped).toBe(true);
+      expect(readFileSync(copy).equals(original)).toBe(true);
+      dir.cleanup();
+    });
   });
 
   const gitFile = (...parts: string[]) => path.join(checkout, ".git", ...parts);
