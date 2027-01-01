@@ -488,6 +488,26 @@ export const WATCHED_GUARDS = [
   // `event: "schedule"` so a manual dispatch cannot mask a dead cron. No
   // `graceUntil`: this guard already has completed schedule runs.
   { workflow: "dependency-audit.yml", staleHours: 60, event: "schedule" },
+
+  // PEN-7625. Every 15 minutes (cron "4,19,34,49 * * * *") on
+  // `arc-paperclip-light`. Measured 2027-01-01: 719 successive completion gaps
+  // from 720 `schedule` runs (all the runs API returned), 2026-12-24T22:23Z ->
+  // 2027-01-01T17:37Z: p50 14.3 min, p99 38.1, max 50.9, none over 60.
+  //
+  // The bar is NOT placed just above 50.9: eight days holds no outage and cannot
+  // establish a tail, and ordinary jitter on the hourly guards above reached
+  // 118 min. 2.75h is 1.40x that and 3.2x this guard's own observed ceiling.
+  // The price, against an hourly liveness detector: a stop is guaranteed a
+  // sample only once its leg exceeds 225 min.
+  //
+  // This reports a stop, NOT lost coverage. The detector scans only the last 60
+  // minutes, so any longer gap, including one this bar tolerates, can leave
+  // failed jobs unscanned. After a stop, dispatch it with `lookback_minutes`
+  // covering the outage.
+  //
+  // `event: "schedule"` so a manual dispatch cannot mask a dead cron. No
+  // `graceUntil`: this guard already has completed schedule runs.
+  { workflow: "unreported-job-failure-detector.yml", staleHours: 2.75, event: "schedule" },
 ];
 
 /**
@@ -581,22 +601,6 @@ export const EXEMPT_SCHEDULED_WORKFLOWS = [
       "re-formation; nothing is enforced, so its stopping degrades to the pre-BLO-41174 status quo " +
       "(orphans hold arc-merge-queue runners until they finish) rather than losing coverage. It " +
       "also has no completion-gap history to derive a threshold from.",
-  },
-  {
-    workflow: "unreported-job-failure-detector.yml",
-    reason:
-      "A REAL COVERAGE GAP, not a category exclusion. PEN-5738 added it as a 15-minute detector " +
-      "for check runs GitHub concluded `failure` whose runner never reported, so it IS a guard " +
-      "and its silent stop genuinely goes unreported. It is exempt only because no bar has been " +
-      "derived for it yet. A daily guard can take a structural bar between one and two missed " +
-      "runs (see the dependency-audit.yml entry). A sub-hourly one cannot: scheduling jitter on " +
-      "this repo reached 118 min even on the hourly guards, far more than its period, so it needs " +
-      "its own measured completion gaps. " +
-      "Watching it from merge -- when a schedule has fired zero times, because schedules only run " +
-      "from the default branch -- is the born-red defect argued against everywhere else here. " +
-      "Its 15-MINUTE cadence is nominally several hundred legs a week, and the G-B > 60 sampling " +
-      "arithmetic is comfortable when the subject fires 4x per hour against an hourly detector. " +
-      "Owned by PEN-5738.",
   },
   {
     workflow: "scheduled-guard-liveness.yml",
