@@ -92,6 +92,13 @@ describeEmbeddedPostgres("humanGatedDigestTick — PR review-request ageing prod
       role: "engineer",
       status: "idle",
     });
+    await db.insert(agents).values({
+      id: randomUUID(),
+      companyId,
+      name: `${prefix} CTO`,
+      role: "cto",
+      status: "idle",
+    });
     await db.insert(companyMemberships).values({
       companyId,
       principalType: "user",
@@ -150,13 +157,15 @@ describeEmbeddedPostgres("humanGatedDigestTick — PR review-request ageing prod
         description: issues.description,
         originId: issues.originId,
         assigneeUserId: issues.assigneeUserId,
+        assigneeAgentId: issues.assigneeAgentId,
       })
       .from(issues)
       .where(eq(issues.originKind, HUMAN_GATED_DIGEST_ORIGIN_KIND));
     const mine = rows.filter((row) => row.originId === humanGatedDigestOriginId(companyId));
     expect(mine).toHaveLength(1);
-    // AC3 of the parent seam: the digest is assigned to a human, not an agent.
-    expect(mine[0]?.assigneeUserId).toBe(HUMAN_USER_ID);
+    // BLO-70585: the digest is assigned to the CTO agent, never a human user.
+    expect(mine[0]?.assigneeAgentId).not.toBeNull();
+    expect(mine[0]?.assigneeUserId).toBeNull();
     return mine[0]?.description ?? "";
   }
 
