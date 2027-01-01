@@ -4881,6 +4881,33 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
   });
 
+  it("records not_confirmed, the active phase fallback and silence when the Job lookup fails (BLO-70509)", async () => {
+    const jobName = "agent-opencode-lookup-unconfirmed";
+    const { companyId, agentId, runId } = await seedRunFixture({
+      adapterType: "opencode_k8s",
+      processPid: null,
+      processGroupId: null,
+      includeIssue: false,
+      externalRunId: jobName,
+      lastOutputAt: new Date(Date.now() - 16 * 60 * 1000),
+    });
+    await seedAdapterInvokeEvent({ companyId, agentId, runId });
+    await seedLaunchedReservation({ companyId, agentId, runId, jobName });
+    mockListManagedAgentJobs.mockResolvedValueOnce([]);
+    // The lookup swallows its own error and returns null (k8s-job-liveness.ts).
+    mockReadAgentJobRunStatusByName.mockResolvedValueOnce(null);
+
+    await heartbeat.reapOrphanedRuns({ suppressDispatchAfterReap: true });
+
+    const recovery = (await heartbeat.getRun(runId))?.resultJson as {
+      externalLifecycleRecovery?: { jobReason?: string; jobMessage?: string };
+    };
+    expect(recovery.externalLifecycleRecovery?.jobReason).toBe("job_missing:not_confirmed");
+    const observed = JSON.parse(recovery.externalLifecycleRecovery?.jobMessage ?? "{}");
+    expect(observed).toMatchObject({ jobName, lookup: "not_confirmed", lastPhase: "active" });
+    expect(observed.silentForMs).toBeGreaterThanOrEqual(15 * 60 * 1000);
+  });
+
   it("releases an old prelaunch reservation left behind by a terminal run so the next queued run can start", async () => {
     const reservedAt = new Date(Date.now() - 16 * 60 * 1000);
     const { companyId, agentId, runId } = await seedRunFixture({
