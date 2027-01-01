@@ -30448,6 +30448,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           jobMessage: input.jobStatus?.message ?? null,
         }
       : externalLifecycleTerminalOutcome(input.jobStatus, preserveRecordedOutcome);
+    let jobMissingObserved: Record<string, unknown> | null = null;
     if (baseTerminalOutcome?.errorCode === "job_missing") {
       const obs = input.missingJobObservation;
       // The Job is gone, so its phase/deletionTimestamp cannot be read now; record
@@ -30463,7 +30464,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       };
       baseTerminalOutcome.jobReason = `job_missing:${observed.lookup}`;
       baseTerminalOutcome.jobMessage = JSON.stringify(observed);
-      logger.warn({ jobMissing: observed }, "external lifecycle Job missing; recording observation");
+      jobMissingObserved = observed;
     }
     let terminalOutcome =
       baseTerminalOutcome && prReviewIncompleteOverride && !input.staleKill &&
@@ -30646,6 +30647,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       return false;
     }
     if (!claim.updated) return false;
+    // Logged after the claim so the line only appears when the observation was recorded.
+    if (jobMissingObserved) {
+      logger.warn({ jobMissing: jobMissingObserved }, "external lifecycle Job missing; recording observation");
+    }
     let finalizedRun = claim.run;
     if (terminalOutcome.status === "failed" && finalizationAgent) {
       recordHeartbeatRunFailed(buildHeartbeatRunFailedMetricInput({
