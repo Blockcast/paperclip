@@ -1096,7 +1096,7 @@ serviceAccount:
   automountToken: false
 
 # -- Namespace-scoped RBAC for the k8s-Job adapters.
-# When `rbac.create: true`, the chart renders a Role + RoleBinding granting
+# When `rbac.create: true` (and `k8sAdaptersRole.create` is not false), the chart renders a Role + RoleBinding granting
 # the SA permission to manage Jobs/Pods/Secrets/PVCs in this namespace, plus
 # a ClusterRole + ClusterRoleBinding for SelfSubjectAccessReview (used by
 # both adapters' install-time self-test). Only enable in tandem with

@@ -1,4 +1,7 @@
 {{- if and .Values.rbac.create .Values.rbac.k8sAdaptersRole.create }}
+{{- if and .Values.rbac.k8sAdaptersRole.resourcePolicy (ne (lower (toString .Values.rbac.k8sAdaptersRole.resourcePolicy)) "keep") }}
+{{- fail "rbac.k8sAdaptersRole.resourcePolicy must be empty or \"keep\" (Helm ignores any other value)" }}
+{{- end }}
 # Namespace-scoped Role for the paperclip pod's k8s-Job adapters
 # (paperclip-adapter-claude-k8s + paperclip-adapter-opencode-k8s).
 #

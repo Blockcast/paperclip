@@ -15,7 +15,6 @@ const kinds = (extra) =>
       "--set", "rbac.create=true", "--set", "serviceAccount.automountToken=true", ...extra],
     { cwd: repoRoot, encoding: "utf8" },
   );
-const policies = (out) => (out.match(/helm\.sh\/resource-policy/g) ?? []).length;
 const has = (out, kind) => new RegExp(`^kind: ${kind}$`, "m").test(out);
 
 test("default renders Role, RoleBinding and the SSAR pair", () => {
@@ -29,7 +28,29 @@ test("k8sAdaptersRole.create=false drops only Role/RoleBinding", () => {
   assert.ok(has(out, "ClusterRole") && has(out, "ClusterRoleBinding"));
 });
 
-test("resourcePolicy=keep annotates both", () => {
-  const out = kinds(["--set", "rbac.k8sAdaptersRole.resourcePolicy=keep"]);
-  assert.equal(policies(out), policies(kinds([])) + 2);
+const only = (tpl, extra) =>
+  execFileSync(
+    "helm",
+    ["template", "paperclip", "deploy/helm/paperclip", "--namespace", "paperclip",
+      "--set", "rbac.create=true", "--set", "serviceAccount.automountToken=true",
+      "--show-only", tpl, ...extra],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+
+test("resourcePolicy=keep annotates both Role and RoleBinding", () => {
+  for (const t of ["templates/role.yaml", "templates/rolebinding.yaml"])
+    assert.match(only(t, ["--set", "rbac.k8sAdaptersRole.resourcePolicy=keep"]), /helm\.sh\/resource-policy: "keep"/, t);
+});
+
+test("an unsupported resourcePolicy fails the render", () => {
+  assert.throws(() => kinds(["--set", "rbac.k8sAdaptersRole.resourcePolicy=retain"]), /must be empty or "keep"/);
+});
+
+test("rbac.create=false wins over k8sAdaptersRole.create=true", () => {
+  const out = execFileSync(
+    "helm",
+    ["template", "paperclip", "deploy/helm/paperclip", "--namespace", "paperclip", "--set", "rbac.create=false"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.ok(!has(out, "Role") && !has(out, "RoleBinding"));
 });
