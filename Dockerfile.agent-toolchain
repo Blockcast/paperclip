@@ -199,7 +199,8 @@ RUN apt-get update \
 # Maven + JDK 17 (BLO-69024) — Traffic Router (trafficcontrol/traffic_router) is a Maven build
 # on JDK 17, the version its CI uses. Debian trixie has no JDK 17, and JDK 21 does not build it:
 # PMD there reports every ExecutorService as an unclosed resource. `java` above stays 21 for the
-# Closure Compiler; only `mvn` uses 17, through /etc/mavenrc, and a caller's JAVA_HOME wins.
+# Closure Compiler; only `mvn` uses 17, through /etc/mavenrc. It overrides JAVA_HOME on purpose:
+# a shared-HOME agent's .bashrc exports one that is not a JDK 17. ~/.mavenrc is read after it.
 # The sha256 is the one Adoptium publishes beside the archive; bump both together.
 ARG TEMURIN17_VERSION=17.0.21.1+2
 ARG TEMURIN17_SHA256=0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4
@@ -214,8 +215,8 @@ RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends maven; \
   rm -rf /var/lib/apt/lists/*; \
-  printf 'JAVA_HOME="${JAVA_HOME:-/opt/java/temurin-17}"\n' > /etc/mavenrc; \
-  mvn -version | grep -F 'Java version: 17.'; \
+  echo 'JAVA_HOME=/opt/java/temurin-17' > /etc/mavenrc; \
+  JAVA_HOME=/usr mvn -version | grep -F 'Java version: 17.'; \
   java -version 2>&1 | grep -F 'version "21.'
 
 # ---------------------------------------------------------------------------

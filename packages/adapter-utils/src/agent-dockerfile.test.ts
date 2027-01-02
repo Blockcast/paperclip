@@ -74,8 +74,10 @@ describe("paperclip agent Dockerfile", () => {
       `"\${TEMURIN17_SHA256}" | sha256sum -c -`,
     );
     expect(dockerfileToolchain).toContain("install -y --no-install-recommends maven");
-    // The build proves both versions, so a swapped default fails the image instead of the agent.
-    expect(dockerfileToolchain).toContain("mvn -version | grep -F 'Java version: 17.'");
+    // The build proves both versions, and that an inherited JAVA_HOME does not change mvn's.
+    expect(dockerfileToolchain).toContain(
+      "JAVA_HOME=/usr mvn -version | grep -F 'Java version: 17.'",
+    );
     expect(dockerfileToolchain).toContain(`java -version 2>&1 | grep -F 'version "21.'`);
   });
 
