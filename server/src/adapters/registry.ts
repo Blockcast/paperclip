@@ -151,6 +151,7 @@ import { getDisabledAdapterTypes } from "../services/adapter-plugin-store.js";
 import { processAdapter } from "./process/index.js";
 import { httpAdapter } from "./http/index.js";
 import { openrouterAdapter } from "./openrouter/index.js";
+import { codexK8sAdapter } from "./codex-k8s/index.js";
 
 function readConfiguredCommand(config: Record<string, unknown>, fallback: string): string {
   const value = typeof config.command === "string" ? config.command.trim() : "";
@@ -546,6 +547,7 @@ function registerBuiltInAdapters() {
     acpxLocalAdapter,
     claudeLocalAdapter,
     codexLocalAdapter,
+    codexK8sAdapter,
     openCodeLocalAdapter,
     piLocalAdapter,
     cursorCloudAdapter,

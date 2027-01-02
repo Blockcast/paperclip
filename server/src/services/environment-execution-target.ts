@@ -124,7 +124,7 @@ export async function resolveEnvironmentExecutionTarget(input: {
   }
 
   if (input.environment.driver === "k8s") {
-    if (input.adapterType !== "claude_k8s" && input.adapterType !== "opencode_k8s") {
+    if (input.adapterType !== "claude_k8s" && input.adapterType !== "opencode_k8s" && input.adapterType !== "codex_k8s") {
       return null;
     }
 

@@ -5,6 +5,7 @@ export const BUILTIN_ADAPTER_TYPES = new Set([
   "acpx_local",
   "claude_local",
   "codex_local",
+  "codex_k8s",
   "cursor_cloud",
   "cursor",
   "gemini_local",

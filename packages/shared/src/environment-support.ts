@@ -49,6 +49,7 @@ const REMOTE_MANAGED_ADAPTERS = new Set<AgentAdapterType>([
 export const K8S_ADAPTERS = [
   "claude_k8s",
   "opencode_k8s",
+  "codex_k8s",
 ] as const satisfies readonly AgentAdapterType[];
 
 const K8S_ADAPTER_SET = new Set<AgentAdapterType>(K8S_ADAPTERS);

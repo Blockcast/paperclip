@@ -78,6 +78,11 @@ const adapterDisplayMap: Record<string, AdapterDisplayInfo> = {
     icon: Code,
     recommended: true,
   },
+  codex_k8s: {
+    label: "Codex (Kubernetes)",
+    description: "Codex CLI in a Kubernetes Job",
+    icon: Code,
+  },
   gemini_local: {
     label: "Gemini CLI",
     description: "Gemini CLI harness",

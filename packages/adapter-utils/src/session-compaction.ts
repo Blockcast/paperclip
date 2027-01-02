@@ -89,6 +89,11 @@ export const ADAPTER_SESSION_MANAGEMENT: Record<string, AdapterSessionManagement
     nativeContextManagement: "unknown",
     defaultSessionCompaction: K8S_AGENT_SESSION_POLICY,
   },
+  codex_k8s: {
+    supportsSessionResume: true,
+    nativeContextManagement: "confirmed",
+    defaultSessionCompaction: K8S_AGENT_SESSION_POLICY,
+  },
   opencode_k8s: {
     supportsSessionResume: true,
     nativeContextManagement: "unknown",
