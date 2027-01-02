@@ -68,6 +68,17 @@ describe("paperclip agent Dockerfile", () => {
     );
   });
 
+  it("gives mvn a pinned JDK 17 and leaves java on the Debian JRE", () => {
+    expect(dockerfileToolchain).toMatch(/^ARG TEMURIN17_SHA256=[0-9a-f]{64}$/m);
+    expect(dockerfileToolchain).toContain(
+      `"\${TEMURIN17_SHA256}" | sha256sum -c -`,
+    );
+    expect(dockerfileToolchain).toContain("install -y --no-install-recommends maven");
+    // The build proves both versions, so a swapped default fails the image instead of the agent.
+    expect(dockerfileToolchain).toContain("mvn -version | grep -F 'Java version: 17.'");
+    expect(dockerfileToolchain).toContain(`java -version 2>&1 | grep -F 'version "21.'`);
+  });
+
   it("keeps Go's toolchain, module and build caches out of the image layers", () => {
     const goSteps = dockerfileToolchain
       .replace(/^\s*#.*\n/gm, "")
